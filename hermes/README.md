@@ -12,7 +12,10 @@ the formats below use placeholders only.
 | `hermes/souls/` | each profile's persona (`SOUL.md` source) |
 | `hermes/bootstrap.py` | builds or checks a Hermes root from the declaration: profiles, root config, the gateway message-cap patch, systemd units, the review manifest; then checks the gateway |
 | `hermes/harness.py` | the declaration loader and the hardened config renderer (memory off, no tools, no MCP servers, no fallbacks) |
-| `hermes/systemd/` | the gateway unit and the 6-hourly manifest refresh service and timer |
+| `hermes/presets.yaml`, `hermes/presets.py` | the named model presets and their resolver (section 6) |
+| `hermes/rotation.py`, `hermes/rotate_request.py` | the override file and the host watcher that applies a queued model rotation (section 6) |
+| `hermes/codex_failover.py` | the Codex outage watcher (section 8) |
+| `hermes/systemd/` | the gateway unit, the 6-hourly manifest refresh service and timer, the model-rotation path and service, and the Codex failover service and timer |
 | `hermes/docker/` and `docker-compose.hermes.yml` | the container path |
 
 Proposer sends each step to its role's profile and, when `HERMES_REQUIRE_ATTESTATION=true`, refuses a step whose
@@ -193,7 +196,7 @@ updated only after the backend that routes those steps elsewhere is running.
      adversary-{ceo,cfo,coo,cto}-{sol,astra,deepseek,grok}
    ```
 
-   The manifest step still attests all 24 (the writer as it is today; at the time there were 24 profiles, now 25).
+   The manifest step still attests all 24 (the writer as it is today; at the time there were 24 profiles, now 26).
 4. **Rebuild the backend** (`docker compose up -d --build backend frontend`). It routes each step to its
    specialist and requires attestation by default.
 5. **Apply the writer:** `python hermes/bootstrap.py --apply --only proposal-writer`.
@@ -356,7 +359,10 @@ profile, and compares the answer with the declaration. The line is `ok       sta
 
 ### Model presets
 
-A preset is a named model mapping declared in `hermes/presets.yaml` (Standard and Low-cost bidding). It holds no
+A preset is a named model mapping declared in `hermes/presets.yaml`: Standard (the declaration), Low-cost bidding
+(every `gpt-6-astra` slot runs `gpt-6-luna` at high effort) and Codex outage (every `openai-codex` slot runs
+`grok-4.7` on xAI; see "Codex outage failover" in section 8). The Model presets panel on Settings applies one, as
+does `POST /api/v1/llm/model-presets/apply`; it is queued and applied on the host like a rotation. It holds no
 profile names, only rules: each rule's `match` (any of `model`, `provider`, `base_url`, `reasoning_effort`) must equal
 a profile's declared fields, and then its `set` fields replace them. `hermes/presets.py` resolves a preset over
 `profiles.yaml` into one binding per profile; Standard has no rules and so is the declaration itself.

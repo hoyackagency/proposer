@@ -2,6 +2,8 @@
 
 Date: 2026-10-11
 
+**Note, 2026-11-11.** This is the validation record of that date, and its results table is unchanged. Three things in it are no longer how the application works: live generation now goes through the Hermes `gov-writer` profile (there is no direct OpenAI call), Alembic owns the Postgres schema (the "Migrations" row describes the earlier idempotent startup step), and the backend suite has grown from 288 to 6,301 tests, run by `scripts/check.sh`. Since Phase A (2026-10-24) Gov sections are written in parallel, and a draft with `[Input needed: ...]` placeholders exports only when forced. The "Reproduce" commands below still work; the local review copies linked there are git-ignored generated files and exist only after a run. See [the specification's change list](gov-proposal-template-spec.md) and `README.md`.
+
 ## Implemented
 
 Gov is a proposal-level document profile, independent of campaigns, LLM provider profiles, and pricing methods. It is available when creating a proposal and in Proposal Settings on an existing proposal. Optional bid details support requirements, evaluation instructions, supplied experience, administrative information, and buyer line-item labels.

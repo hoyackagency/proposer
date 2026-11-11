@@ -1,9 +1,36 @@
 # Hermes Adversarial Prospect Review Swarm — Implementation Specification
 
 **Date:** 2026-10-11; expanded 2026-10-12 (four roles × four models); one-pass flow 2026-10-12
-**Status:** Four-role/four-model panel on `feat/hermes-adversarial-review`, all 16 live routes verified. Owner decision of 2026-10-12 (§12): every fresh draft gets **one** adversarial review, the writer makes **one** master revision within what Hoyack offers, and that revision settles as the finalized draft. Nothing is re-reviewed. See [implementation and validation](hermes-adversarial-review-implementation.md) and [single-gateway operations](hermes-single-gateway-operations.md).
+**Status:** Merged to `main` and deployed on 2026-10-12; the four-role/four-model panel runs on every fresh draft. Owner decision of 2026-10-12 (§12): every fresh draft gets **one** adversarial review, the writer makes **one** master revision within what Hoyack offers, and that revision settles as the finalized draft. Nothing is re-reviewed. See [implementation and validation](hermes-adversarial-review-implementation.md) and [single-gateway operations](hermes-single-gateway-operations.md). Later changes are listed under "Changes since this specification" below; `README.md` describes current operation.
 **Purpose:** Give implementers a concrete contract for integrating independent client-side adversarial reviewers into Proposer.
 **Related documents:** [Hermes provider](hermes-llm-provider.md), [planning suite §11](planning-suite-spec.md#11-adversarial-review-stage-18-bounded) and [pricing engine](pricing-engine-spec.md). These three exist only as untracked files in the main checkout's `docs/`, so the links do not resolve on this branch. The planning-suite three-round loop does not apply to this flow (§7).
+
+## Changes since this specification (as of 2026-11-11)
+
+The one-review, one-revision contract in this document still holds. These later changes refine it; where a section
+below disagrees, this list and the code win.
+
+- **Hermes only (WS8, 2026-10-17).** Proposer has no direct model provider. The writer and every other step run on
+  Hermes profiles, so "the writer's own LLM configuration" below always means a Hermes profile.
+- **Specialist profiles (WS18, 2026-10-20).** The master revision runs on the `revision-editor` profile (role
+  `revision`) and the commitment audit on `commitment-auditor` (role `auditor`), not on the profile that wrote the
+  draft. It still uses the originating writer run's request and context (§7).
+- **Owner answers (WS11, 2026-10-20).** After a review is terminal the owner can answer `owner_needed` claims by
+  cluster (`POST .../adversarial-reviews/{panel}/clusters/{cluster_key}/answer`) and start one bounded writer pass
+  (`POST .../adversarial-reviews/{panel}/answers/apply`). The pass edits only for the answered claims, runs under
+  the master revision's guards, and never starts another review. §9's per-finding annotation is no longer the only
+  owner response.
+- **Schema (WS15, 2026-10-21).** Alembic owns the review tables on Postgres; `reviewanswerpass` was added.
+- **Time budgets (Phase A, 2026-10-24).** `revision_timeout_seconds` defaults to 1800 (30 to 3600) and
+  `max_duration_seconds` to 5400. The configuration block in §8 shows the current defaults.
+- **Reviewer models can rotate.** A seat's model may be changed (model rotation, model presets), and seats may share
+  a model id. The table in §2 is the declared default in `hermes/profiles.yaml`. A reviewer model's context window
+  comes from `verified_models` in that file and is recorded in the manifest; the verify script's `--context-tokens`
+  option is ignored.
+- **Parallel panels (2026-11-08).** `PIPELINE_CONCURRENCY` panels run at once per process; `concurrency` is still
+  the number of reviewers at once within a panel.
+- **Export.** Export returns 409 while the review is in progress and also while an owner-answer pass is queued or
+  running. Every export additionally runs the export checks, and a blocked export returns 422.
 
 ## 1. Required outcome and boundaries
 
@@ -267,14 +294,14 @@ enabled: false                   # enable after preflight passes for all 16 rout
 auto_review_on_draft: true       # every fresh writer draft gets one review
 shots_per_role_model: 1          # 16 reviewer calls per draft; 3 gives 48
 master_revision: true            # one writer revision after the review; false = review only
-revision_timeout_seconds: 900    # bound on the writer's master-revision call (30-1800)
+revision_timeout_seconds: 1800   # bound on the writer's master-revision call (30-3600); 900 before 2026-10-24
 max_rounds: 1                    # legacy: accepts 1-3 so stored configs parse; ignored
 max_attempts_per_job: 2          # execution/output-contract failures only
 job_timeout_seconds: 600
-max_duration_seconds: 3600
+max_duration_seconds: 5400       # 3600 before 2026-10-24
 token_budget: 1500000
 max_packet_bytes: 100000
-context_window_tokens: 32768     # must not exceed the manifest's --context-tokens
+context_window_tokens: 32768     # must not exceed each reviewer model's verified window in the manifest
 max_output_tokens: 6000
 concurrency: 3                   # concurrent reviewer calls per panel (1-16)
 reviewers:

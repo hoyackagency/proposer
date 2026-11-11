@@ -2,9 +2,21 @@
 
 **Date:** 2026-10-11
 
-**Status:** Implemented on the Gov feature branch; see [validation report](gov-template-validation.md).
+**Status:** Implemented, merged to `main` and deployed (`3737bdb`, 2026-10-11); see [validation report](gov-template-validation.md). This document is the specification as approved. Later changes are listed below.
 
 **Scope:** One generic government-style proposal template, usable for any client or bid.
+
+**Changes since this specification (as of 2026-11-11).** The template, its sections and its rules are unchanged. What changed around it:
+
+- **Model path.** Gov is written through the Hermes `gov-writer` profile (WS8 and WS18, October 2026); there is no direct model provider, so "LLM provider" in sections 2 and 10 now means a Hermes profile.
+- **Parallel sections (Phase A, 2026-10-24).** The writer makes one outline call, then one call per model-written section, `GOV_SECTION_WORKERS` at a time (default 4). A call is retried once after a retryable failure, never after a timeout; a section that still fails fails the write.
+- **Price / cost.** The `price_cost` section is filled by code from the bid context's price items, or from one pricing call (`gov.cost`) when none are supplied. Section 8's rule that generation never alters the arithmetic still holds.
+- **Review.** Every fresh Gov draft gets the one-pass adversarial review; its master revision may change only the narrative sections ([review spec](hermes-adversarial-review-swarm-spec.md)).
+- **Incomplete drafts (section 7).** A draft with `[Input needed: ...]` placeholders still prints a "DRAFT" line on the cover, but the placeholder is now a blocking export check: the export returns 422 with the findings unless it is forced (`?force=true`).
+- **Schema (section 10).** Alembic owns the Postgres schema since WS15 (2026-10-21); a new column needs a revision, not an idempotent startup step.
+- **Presentation (section 9).** Gov exports keep their plain look; the document design system (WS13) and generated cover art apply to standard proposals only. A Gov export carries charts only when the proposal has a usable engine offer.
+
+`README.md` describes current operation.
 
 ## 1. Product intent
 

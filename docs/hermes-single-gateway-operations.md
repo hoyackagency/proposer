@@ -1,17 +1,17 @@
 # Single local Hermes gateway
 
-Consolidated on 2026-10-12. Proposer is the priority application; Updraft is the next priority. Phone integrations use the same gateway.
+Consolidated on 2026-10-12. Proposer is the priority application; Updraft is the next priority. Phone integrations use the same gateway. Last updated 2026-11-11.
 
-The harness (24 Proposer profiles, the bootstrap, systemd units and the container path) is declared in the repo; install, update and troubleshooting steps are in the runbook, `hermes/README.md`. Proposer's adversarial review uses this gateway for its 16 reviewer profiles. Since the owner decision of 2026-10-12, every fresh draft gets one review followed by one writer master revision, and that revision is the finalized draft ([spec](hermes-adversarial-review-swarm-spec.md), [implementation](hermes-adversarial-review-implementation.md)). Deployment steps are [below](#deploying-the-review-feature).
+The harness (26 Proposer profiles, the bootstrap, systemd units and the container path) is declared in the repo; install, update, model rotation and troubleshooting steps are in the runbook, `hermes/README.md`. Proposer's adversarial review uses this gateway for its 16 reviewer profiles. Since the owner decision of 2026-10-12, every fresh draft gets one review followed by one writer master revision, and that revision is the finalized draft ([spec](hermes-adversarial-review-swarm-spec.md), [implementation](hermes-adversarial-review-implementation.md)). Deployment steps are [below](#deploying-the-review-feature).
 
 ## Runtime topology
 
-One WSL user service, `hermes-gateway.service`, owns `127.0.0.1:8642`. The default profile and every named profile (Proposer's 24 plus the phone and Atlas profiles) are served by that process. Docker Desktop clients reach it through `http://host.docker.internal:8642`.
+One WSL user service, `hermes-gateway.service`, owns `127.0.0.1:8642`. The default profile and every named profile (Proposer's 26 plus the phone and Atlas profiles) are served by that process. Its `gateway.api_server.max_concurrent_runs` is 32 (declared in `hermes/profiles.yaml`, raised on 2026-11-08 so three Proposer bids can run at once). Docker Desktop clients reach it through `http://host.docker.internal:8642`.
 
 | Consumer/profile | Base URL |
 |---|---|
 | Proposer writer | `http://host.docker.internal:8642/p/proposal-writer/v1` |
-| Proposer specialists | `http://host.docker.internal:8642/p/{proposal-estimator,proposal-pricing,planning-sizer,gov-writer,revision-editor,commitment-auditor,art-director}/v1` |
+| Proposer specialists | `http://host.docker.internal:8642/p/{proposal-estimator,proposal-pricing,planning-sizer,gov-writer,revision-editor,commitment-auditor,layout-editor,art-director,cover-judge}/v1` |
 | Proposer reviewers | `http://host.docker.internal:8642/p/adversary-{role}-{family}/v1` |
 | Phonebot | `http://127.0.0.1:8642/p/phonebot` |
 | John Yoder | `http://127.0.0.1:8642/p/jyoder` |
@@ -74,7 +74,14 @@ The expanded live Acme worker check completed 16/16 reviewers (17 attempts) with
 
 ## Deploying the review feature
 
-The running Proposer image (built 2026-10-11 from `3737bdb`, the Gov feature) has no review code. These steps deploy the one-pass review. They change the running application and write to production Postgres, so run them only when the owner has approved the deployment.
+**Status, 2026-11-11.** The review has been deployed and enabled since 2026-10-12, so this section is the record of that first deployment and a guide for a fresh install. The routine deploy steps are in `README.md` ("Running and deploying"). Read the steps below with these later changes in mind:
+
+- Step 2: `python hermes/bootstrap.py --apply` now writes the manifest and installs the refresh timer. The verify script takes `--hermes-root` and `--output`; `--context-tokens` is accepted and ignored, because each model's window comes from `verified_models` in `hermes/profiles.yaml`.
+- Step 3: Alembic upgrades the schema at startup (WS15); the review tables are part of the migrations. Also check `GET /api/v1/llm/in-flight` before a rebuild: background writes and owner-answer passes are cut by a restart too.
+- Step 5: the defaults are now `revision_timeout_seconds: 1800` and `max_duration_seconds: 5400`. The deployed row uses `context_window_tokens: 262144`, `max_packet_bytes: 300000`, `token_budget: 3000000` and `concurrency: 8`.
+- Step 8: with that configuration a review plus master revision usually takes 15–30 minutes, not 5–10.
+
+The original text, as written on 2026-10-12: the running Proposer image (built 2026-10-11 from `3737bdb`, the Gov feature) has no review code. These steps deploy the one-pass review. They change the running application and write to production Postgres, so run them only when the owner has approved the deployment.
 
 1. **Use the main checkout.** Deploy from `/home/hoyack/work/proposer` (compose project `proposer`, which holds `.env`, `assets/` and the Postgres volume), with the branch that carries Gov, the adversarial review and the one-pass change checked out. Never run `docker compose` from the review worktree: it would create a separate project with an empty database and turn the missing `./.env` into a directory. Tag the current images for rollback first.
 
@@ -141,8 +148,9 @@ sed -i 's/^MAX_NORMALIZED_TEXT_LENGTH = 65_536 .*/MAX_NORMALIZED_TEXT_LENGTH = 1
 ```
 
 The backup is `api_server.py.pre-cap-20261018.bak` beside the file; the checkout was clean at upstream commit
-`899f93b9b8` when patched. `hermes update` pulls that checkout and reverts the patch silently: repeat the steps above
-after every update, then refresh the manifest (below).
+`899f93b9b8` when patched. `hermes update` pulls that checkout and reverts the patch silently. Since WS18 (2026-10-20)
+`python hermes/bootstrap.py --apply` re-applies the patch, restarts the gateway and refreshes the manifest, so run it
+after every update (`hermes/README.md`, section 7); the manual steps above are the fallback.
 
 **Attestation.** `backend/scripts/verify_adversarial_profiles.py` (the 6-hourly `proposer-review-manifest.timer`,
 also run by hand with `systemctl --user start proposer-review-manifest.service`) records the value written in the
@@ -155,8 +163,9 @@ manifest is younger than 24 hours, else 65,536; `HERMES_MAX_MESSAGE_CHARS` can o
 route reports `message_cap_chars`, `message_cap_source` and `message_cap_manifest` (fresh, stale, absent,
 unreadable or missing). Order after a patch: restart the gateway first, then refresh the manifest.
 
-**Loud failure.** Every send path checks each message against the cap before sending: the shared JSON client,
-the crewai LLM behind the writers and the master revision, and the adversarial service (an oversized packet fails
+**Loud failure.** Every send path checks each message against the cap before sending: `hermes_client`, which every
+writer, specialist and master-revision call goes through (CrewAI was removed on 2026-10-19), and the adversarial
+service (an oversized packet fails
 the panel at start with a plain `error`; the draft keeps its one-time review for a manual start once the cap is
 raised). After a reverted patch, the next manifest refresh (at most 6 hours) drops the cap back to 65,536 and
 large reviews fail loudly instead of being truncated.

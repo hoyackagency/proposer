@@ -1,5 +1,12 @@
 # AGENT.md
 
+> **Status, 2026-11-11.** This is the founding brief from the first commit. The product intent, the proposal
+> philosophy, the pricing formulas, the quality bar and the non-negotiables still hold. The sections that describe
+> the implementation (stack, module layout, API, background work, tables, environment, commands) were rewritten on
+> 2026-11-11 to match what was built. [README.md](README.md) is the current reference and wins where the two differ;
+> [hermes/README.md](hermes/README.md) covers the model harness and [mcp-server/README.md](mcp-server/README.md) the
+> MCP tools.
+
 ## Project Name
 
 Hoyack Proposal Writing System
@@ -26,35 +33,30 @@ The system should not simply generate generic proposals. It should preserve disc
 
 ## Technology Baseline
 
-This project is based on the FastAPI Full Stack Project Generator pattern.
+The project started from the FastAPI Full Stack Project Generator pattern and kept only part of it.
 
-Core stack:
+Core stack, as built:
 
-- FastAPI
-- React
-- TypeScript
-- Chakra UI
-- TanStack Query
-- TanStack Router
-- SQLModel
-- PostgreSQL
-- pgvector
-- Docker
-- Docker Compose
-- GitHub Actions
-- Traefik
-- JWT authentication
+- FastAPI on Python 3.12, SQLModel, Pydantic, Alembic migrations
+- PostgreSQL 16 in Docker (the unit tests use SQLite)
+- React 18, TypeScript, Chakra UI, TanStack Query, React Router, Vite
+- Docker and Docker Compose
+- GitHub Actions, running the same Docker merge gate as `scripts/check.sh`
 
-AI and proposal-specific stack:
+AI and proposal-specific stack, as built:
 
-- hermes_client (chat_text / chat_json; CrewAI was removed and must not be reintroduced)
-- LiteLLM
-- Redis
-- Dramatiq or Celery
-- Pydantic
-- python-docx or docxtpl
-- WeasyPrint or LibreOffice headless for PDF generation
-- S3-compatible object storage for uploaded transcripts and generated documents
+- The Hermes gateway is the only path to a language model. Every call goes through `hermes_client`
+  (`chat_text` / `chat_json`) to a role's Hermes profile. CrewAI was removed and must not be reintroduced, and there
+  is no direct provider key or fallback.
+- python-docx for DOCX; headless Chromium for PDF
+- Comfy Cloud for cover art, Fireflies for meeting import, the Conch service for transcription (off by default)
+- A FastMCP stdio server (`mcp-server/`) over the REST API
+- Generated documents, client assets and the Conch upload spool are files on local bind mounts
+
+In the original brief but never built, so do not assume them: TanStack Router, pgvector, Traefik, JWT
+authentication and user accounts (this is a single-workspace app with no login), LiteLLM, Redis, Dramatiq or Celery
+(background work runs on worker threads over database queues, see "Background Job Pattern"), docxtpl, WeasyPrint or
+LibreOffice, and S3 storage.
 
 ---
 
@@ -200,6 +202,8 @@ Founder, Hoyack LLC
 ## Agent Architecture
 
 Model calls go straight through `hermes_client` (`chat_text` / `chat_json`); `app/services/llm_tasks.py` runs fixed persona+task sequences. CrewAI has been removed and must not be reintroduced. Each agent should have a specific job. Avoid building one giant agent that does everything.
+
+The agents below describe jobs. In the running system each model step belongs to a role (`app/services/llm_roles.py`), and each role runs on its own Hermes profile declared in `hermes/profiles.yaml`: estimator, pricing, writer, sizer, gov, revision, auditor, layout, art and judge, plus the 16 adversarial reviewers. The role table is in [hermes/README.md](hermes/README.md). Document generation is deterministic code (`document_service.py`, `gov_document_service.py`), not a model call.
 
 ### Interrogator Agent
 
@@ -411,6 +415,10 @@ This agent should not change proposal meaning. It should only format and package
 
 ## Pricing Logic
 
+These are the per-proposal calculators (`/proposals/{id}/pricing/...`) and they are unchanged. Three pricing paths
+were added later and are described in README.md under "Pricing": the fixed-price planning catalog, the Thunderstaff
+subscription calculator, and the estimation engines with the sliding capacity rate.
+
 ### Standard Hourly Rate
 
 ```text
@@ -591,7 +599,11 @@ Strategic Value × value_capture_percentage
 
 Each proposal should preserve the full decision path.
 
-Recommended top-level proposal structure:
+The JSON below is the conceptual shape from the brief. The stored form is relational (see "Database Tables"): the
+discovery record, analyses, pricing models, drafts and generated documents are separate tables keyed by proposal,
+and every draft is an `AgentRun`.
+
+Conceptual top-level proposal structure:
 
 ```json
 {
@@ -716,118 +728,70 @@ Recommended top-level proposal structure:
 
 ## Backend Module Structure
 
-Recommended FastAPI backend structure:
+The backend as built (2026-11-11; list the directories for the full set):
 
 ```text
-backend/app/
-  api/
-    routes/
-      clients.py
-      proposals.py
-      interviews.py
-      transcripts.py
-      agents.py
-      pricing.py
-      documents.py
-      research.py
-
-  core/
-    config.py
-    security.py
-
-  models/
-    client.py
-    proposal.py
-    qa_record.py
-    pain_chain.py
-    research_report.py
-    pricing_model.py
-    document.py
-    agent_run.py
-    prompt_template.py
-    style_example.py
-
-  schemas/
-    proposal_schema.py
-    qa_schema.py
-    pricing_schema.py
-    agent_output_schema.py
-    document_schema.py
-
-  services/
-    proposal_service.py
-    transcript_service.py
-    pricing_service.py
-    document_service.py
-    research_service.py
-    memory_service.py
-
-  agents/
-    crew.py
-    interrogator.py
-    transcript_extractor.py
-    cross_examiner.py
-    pain_chain_analyst.py
-    research_agent.py
-    scope_writer.py
-    pricing_strategist.py
-    proposal_writer.py
-    document_generator.py
-
-  workers/
-    tasks.py
-
-  templates/
-    proposals/
-      hoyack_standard.docx
-    msa/
-      hoyack_msa.docx
+backend/
+  alembic/versions/         0001 to 0016: the Postgres schema, upgraded in process at startup
+  scripts/                  operations and validation scripts (live_smoke.py, render_samples.py, seed_offerings.py, ...)
+  tests/                    unit tests, plus pipeline/ (end to end, fake gateway), smoke/ (Playwright), layout/, golden/
+  app/
+    main.py                 the FastAPI app and the lifespan that starts the worker threads
+    api/routes/             one module per resource: proposals, clients, campaigns, offerings, agents (writes, drafts),
+                            interviews, transcripts, recordings, proposal_sources, integrations (Fireflies), conch,
+                            imports, pricing, planning_pricing, planning_documents, engine_runs, estimate_baselines,
+                            estimate_checks, estimate_comparisons, adversarial, documents, layout, visuals,
+                            msa_templates, agent_configs, company_profile, llm, model_bindings, dashboard, assets
+    core/                   config.py (settings), db.py (engine, init_db, Alembic upgrade), logging.py
+    models/                 SQLModel tables
+    schemas/                Pydantic request and response models
+    estimation/             the estimation engines: engine/ (sizing, PDR, uncertainty, milestones, activities, AI),
+                            methods/, ai/, risk/, compute/, evidence/, policy/, constants/ (YAML), trace.py
+    services/
+      hermes_client.py, llm_roles.py, llm_tasks.py, llm_ledger.py, llm_status.py, llm_in_flight.py
+      model_bindings.py, model_rotation.py
+      proposal_writer_service.py, gov_writer_service.py, planning_writer_service.py, write_jobs.py
+      document_service.py, gov_document_service.py, design_tokens.py, docx_theme.py, document_profiles.py
+      offerings.py, offering_binding.py, offering_planning_chain.py, offering_letter.py
+      proposal_sources.py, proposal_definition.py, conch_*.py, fireflies_service.py, import_*.py
+      adversarial/          the review: dispatch, packet, transport, worker, revision, answers, clusters, report
+      variants/             hoyack and thunderstaff writer variants
+      pricing/              planning.py, thunderstaff.py, roi.py, sliding_rate.py, plan/ (YAML)
+      engine_runs/, estimation_evidence/    engine runs, baselines, checks, comparisons, replay, audit
+      planning_documents/   catalog, generation, rendering (Markdown, OpenAPI, ERD, Jira CSV)
+      charts/, layout/, export_check/, visuals/
+    charts_static/          the chart scripts the PDF and preview embed
+    data/hoyack_offerings.json    the seed for scripts/seed_offerings.py
 ```
+
+There is no `security.py`, no `workers/` package and no `templates/` directory. `app/agents/crew.py` is a leftover
+placeholder from before CrewAI was removed; nothing imports it.
 
 ---
 
 ## Frontend Module Structure
 
-Recommended React frontend structure:
+The frontend as built is flat. `frontend/src/routes/` and `components/` exist but are empty:
 
 ```text
 frontend/src/
-  routes/
-    login/
-    dashboard/
-    clients/
-    proposals/
-    proposals/$proposalId/
-    proposals/$proposalId/interview/
-    proposals/$proposalId/transcript/
-    proposals/$proposalId/pain-chain/
-    proposals/$proposalId/pricing/
-    proposals/$proposalId/draft/
-    proposals/$proposalId/export/
-
-  components/
-    ProposalCard.tsx
-    ClientForm.tsx
-    InterviewChat.tsx
-    TranscriptUploader.tsx
-    PainChainView.tsx
-    PricingCalculator.tsx
-    ProposalEditor.tsx
-    DocumentExportPanel.tsx
-    AgentRunStatus.tsx
-
-  api/
-    clients.ts
-    proposals.ts
-    agents.ts
-    pricing.ts
-    documents.ts
-
-  types/
-    proposal.ts
-    pricing.ts
-    agents.ts
+  main.tsx                  the app shell, the router and most views (dashboard, proposals, the proposal workspace,
+                            clients, campaigns, contracts, agents, settings, company profile)
+  api/client.ts             the one typed API client and its types
+  AdversarialReview.tsx     the review panel in the workspace
+  GovProposal.tsx           the Gov draft editor
+  VisualsPanel.tsx          cover art candidates and picks
+  ExportCheck.tsx           the export check findings
+  MeetingRecordings.tsx, ProposalSources.tsx    Conch recordings and proposal sources
+  PlanningDocuments.tsx     planning document drafts
+  EngineRuns.tsx, EngineCalculations.tsx, EngineChecks.tsx, EngineCoverage.tsx, EngineScenarios.tsx
+  StoryPointPricing.tsx, CommercialTerms.tsx
+  ModelPresets.tsx, ModelsReview.tsx    model presets and per-role model rotation (Settings)
+  *.test.tsx                Vitest component tests beside the components
 ```
+
+Routes (React Router, in `main.tsx`): `/dashboard`, `/proposals`, `/proposals/:proposalId`, `/clients`, `/campaigns`,
+`/contracts`, `/agents`, `/settings`, `/profile`. There is no login route.
 
 ---
 
@@ -838,6 +802,11 @@ Use REST-style endpoints under:
 ```text
 /api/v1
 ```
+
+The endpoints below are the original core and still exist. Many more were added (offerings, planning documents,
+engine runs and estimate baselines, the adversarial review, visuals, layout, recordings and sources, model presets
+and rotation, the LLM ledger). `backend/app/api/routes/` is the source of truth, and the running backend serves the
+full list at `/docs`.
 
 ### Clients
 
@@ -882,6 +851,11 @@ POST /api/v1/proposals/{proposal_id}/agents/research
 POST /api/v1/proposals/{proposal_id}/agents/scope
 POST /api/v1/proposals/{proposal_id}/agents/pricing
 POST /api/v1/proposals/{proposal_id}/agents/write-proposal
+POST /api/v1/proposals/{proposal_id}/agents/write-from-input
+GET /api/v1/proposals/{proposal_id}/agents/write-jobs/{job_id}
+GET /api/v1/proposals/{proposal_id}/agents/runs
+PATCH /api/v1/proposals/{proposal_id}/agents/draft
+POST /api/v1/proposals/{proposal_id}/agents/draft/regenerate-section
 ```
 
 ### Pricing
@@ -892,7 +866,9 @@ POST /api/v1/proposals/{proposal_id}/pricing/labor-value
 POST /api/v1/proposals/{proposal_id}/pricing/lost-opportunity
 POST /api/v1/proposals/{proposal_id}/pricing/revenue-enablement
 POST /api/v1/proposals/{proposal_id}/pricing/risk-reduction
-POST /api/v1/proposals/{proposal_id}/pricing/strategic-data
+POST /api/v1/proposals/{proposal_id}/pricing/strategic-data-value
+POST /api/v1/proposals/{proposal_id}/pricing/planning
+GET /api/v1/proposals/{proposal_id}/pricing
 ```
 
 ### Documents
@@ -900,6 +876,9 @@ POST /api/v1/proposals/{proposal_id}/pricing/strategic-data
 ```http
 POST /api/v1/proposals/{proposal_id}/documents/docx
 POST /api/v1/proposals/{proposal_id}/documents/pdf
+POST /api/v1/proposals/{proposal_id}/documents/markdown
+POST /api/v1/proposals/{proposal_id}/documents/check
+GET /api/v1/proposals/{proposal_id}/documents/preview
 GET /api/v1/proposals/{proposal_id}/documents
 ```
 
@@ -919,41 +898,54 @@ Use this pattern:
 6. Frontend polls for job status or uses real-time updates.
 7. User reviews and approves the result.
 
-This applies to:
+As built, there is no Redis, Celery or Dramatiq. The queues are database tables, and daemon threads started in the
+FastAPI lifespan (`backend/app/main.py`) drain them:
 
-- Transcript analysis
-- Deep research
-- Cross-examination
-- Pain chain generation
-- Pricing strategy
-- Full proposal generation
-- DOCX/PDF generation
+| Thread | Work | Switch |
+|---|---|---|
+| `write-worker` | Background proposal writes and planning-document generation (`WriteJob`) | `WRITE_WORKER_ENABLED` |
+| `adversarial-worker` | The review outbox, review panels, the master revision and owner-answer passes | `ADVERSARIAL_WORKER_ENABLED` |
+| `layout-worker` | Layout kits for the PDF export, one at a time | `ADVERSARIAL_WORKER_ENABLED` |
+| `visuals-worker` | Cover art generation and the cover judge | `VISUALS_WORKER_ENABLED` |
+| `conch-inbox-worker` | Imports transcripts after a Conch callback | `CONCH_ENABLED` and `CONCH_INBOX_WORKER_ENABLED` |
+
+`PIPELINE_CONCURRENCY` bounds how many writes and how many review panels run at once. A job that the previous process
+was running is recovered at startup. Callers poll a status route (`GET .../agents/write-jobs/{job_id}`,
+`GET .../automatic-review`); there are no webhooks or real-time pushes.
+
+A proposal write is a background job only when the caller passes `?background=true`. The MCP tools always do; the
+web UI's write call does not and waits for the answer. Also inside the request today: section regeneration,
+cross-examination, the pain chain and document export. Do not restart the backend while a write, a review panel or
+an answer pass is running.
 
 ---
 
 ## Database Tables
 
-Recommended tables:
+The tables as built (41, defined in `backend/app/models/`). Alembic owns the Postgres schema: change the models,
+then write a revision (README.md, "Migrations"). Names are as SQLModel generates them, so some have no underscore.
 
 ```text
-users
-clients
-proposals
-proposal_inputs
-qa_records
-cross_examinations
-pain_chain_analyses
-research_reports
-pricing_models
-proposal_scopes
-proposal_versions
-generated_documents
-agent_runs
-prompt_templates
-style_examples
+Core            client, campaign (offerings are campaigns of kind "offering"), proposal, agentconfig
+Discovery       qarecord, transcript, crossexamination, painchainanalysis,
+                proposalsource, proposaldefinitionsnapshot, conchsubmission, concheventinbox
+Drafts          agentrun (every draft, edit and revision is a run), write_job, pricingmodel
+Review          reviewdispatch (the outbox), reviewpanel, reviewround, reviewjob, reviewattempt,
+                reviewfinding, reviewcorrection, reviewlease, reviewanswerpass
+Estimation      engine_run, engine_run_trace, estimate_baseline, estimation_artifact, estimate_audit_event,
+                estimate_check, estimate_check_reconciliation, estimate_comparison
+Planning docs   planning_document, planning_document_version
+Documents       generateddocument, proposal_visual_slot, proposal_visual_candidate, proposal_visual_request,
+                proposal_visual_judgement, cover_judge_state
+Model calls     llm_call (the ledger of every model call)
 ```
 
+Not built: `users`, `research_reports`, `proposal_scopes`, `prompt_templates` and `style_examples`. There is no
+`proposal_versions` table; version history is the chain of `agentrun` rows.
+
 ### Important Table Notes
+
+The field lists below are the brief's minimum. The models carry many more columns; read `backend/app/models/`.
 
 #### proposals
 
@@ -1084,84 +1076,63 @@ created_at
 
 ## Environment Variables
 
-Expected environment variables may include:
+The settings are defined in `backend/app/core/config.py`; README.md ("Running and deploying") has the table with
+defaults, and `backend/.env.example` lists them. The groups in use:
 
 ```text
-PROJECT_NAME=
-ENVIRONMENT=
-DOMAIN=
-STACK_NAME=
+# Database and files
+DATABASE_URL=                 (compose sets Postgres; the default is SQLite)
+POSTGRES_DB= POSTGRES_USER= POSTGRES_PASSWORD= POSTGRES_PORT=     (read by docker-compose.yml)
+GENERATED_DOCUMENTS_DIR= CLIENT_ASSETS_DIR= CORS_ORIGIN_REGEX=
 
-POSTGRES_SERVER=
-POSTGRES_PORT=
-POSTGRES_DB=
-POSTGRES_USER=
-POSTGRES_PASSWORD=
+# Hermes gateway: the only model path. Proposer holds one gateway key and no provider key.
+HERMES_API_BASE= HERMES_API_KEY= HERMES_API_KEY_FILE=
+HERMES_PROFILE= HERMES_WRITER_PROFILES= HERMES_MODEL_ALIAS= HERMES_TIMEOUT_SECONDS=
+HERMES_REQUIRE_ATTESTATION= HERMES_REVIEW_MANIFEST_FILE= HERMES_MAX_MESSAGE_CHARS=
 
-SECRET_KEY=
-FIRST_SUPERUSER=
-FIRST_SUPERUSER_PASSWORD=
+# Workers and writing
+ADVERSARIAL_WORKER_ENABLED= WRITE_WORKER_ENABLED= VISUALS_WORKER_ENABLED= PIPELINE_CONCURRENCY=
+GOV_SECTION_WORKERS= GOV_SECTION_REASONING_EFFORT= PRICING_REASONING_EFFORT=
+OFFERING_PLANNING_BUDGET_SECONDS= PLANNING_*=
 
-BACKEND_CORS_ORIGINS=
-
-OPENAI_API_KEY=
-ANTHROPIC_API_KEY=
-LITELLM_API_BASE=
-LITELLM_MODEL=
-
-REDIS_URL=
-
-S3_ENDPOINT_URL=
-S3_ACCESS_KEY_ID=
-S3_SECRET_ACCESS_KEY=
-S3_BUCKET_NAME=
-
-SMTP_HOST=
-SMTP_PORT=
-SMTP_USER=
-SMTP_PASSWORD=
-EMAILS_FROM_EMAIL=
+# Integrations
+FIREFLIES_API_KEY= COMFY_CLOUD_API_KEY= CONCH_*=
 ```
+
+Never used, despite the original brief: `SECRET_KEY`, `FIRST_SUPERUSER*`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+`LITELLM_*`, `REDIS_URL`, `S3_*` and `SMTP_*`. Do not add a provider key: every model call goes through Hermes.
 
 ---
 
 ## Development Commands
 
-Use the commands from the FastAPI full-stack template where applicable.
+README.md ("Running and deploying", "Tests", "Migrations") is the full reference. The short form:
 
-Common commands:
+Stack. Run compose only from the main checkout: it is the live project `proposer` with the live database. Source is
+copied into the images, so a code change needs a rebuild.
 
 ```bash
-docker compose up -d
-docker compose logs
-docker compose down
+docker compose up -d --build backend frontend
+docker compose logs -f backend
+scripts/sandbox.sh up        # a separate stack (project proposer-est) for work that must not touch live data
 ```
 
-Backend:
+Checks. `scripts/check.sh` is the merge gate: every suite in Docker against a throwaway Postgres.
 
 ```bash
-cd backend
-pytest
-ruff check .
-mypy app
+scripts/check.sh                                              # the gate (also the pre-push hook and CI)
+(cd backend && python -m pytest -q -m "not pipeline and not smoke")    # the quick backend loop
+(cd mcp-server && .venv/bin/python -m pytest -q)
+(cd frontend && npm run build && npm test)                    # tsc + Vite build, then Vitest
 ```
 
-Frontend:
+There is no ruff, mypy or eslint configuration in the repo, and no `npm run lint`.
+
+Database migrations, from the repository root with `DATABASE_URL` naming a Postgres at head:
 
 ```bash
-cd frontend
-npm install
-npm run dev
-npm run build
-npm run lint
-```
-
-Database migrations:
-
-```bash
-cd backend
-alembic revision --autogenerate -m "description"
-alembic upgrade head
+alembic -c backend/alembic.ini revision --autogenerate -m "description"    # then read the revision it writes
+alembic -c backend/alembic.ini upgrade head                                # the app also does this at startup
 ```
 
 ---
@@ -1188,9 +1159,16 @@ Do not overbuild the first version.
 
 The first goal is to reduce Brandon's proposal drafting time while improving consistency and preserving reasoning.
 
+Status, 2026-11-11: items 2 to 13 are built. Item 1, user login, was never built; the app has no accounts and relies
+on the deployment's access boundary.
+
 ---
 
 ## Future Features
+
+Status, 2026-11-11. Built since this list was written: full PDF export, industry-specific templates (the Gov
+profile, the Thunderstaff subscription variant, planning and audit engagements, offerings), MSA template selection,
+and version history through agent runs (there is no side-by-side comparison view). The rest are still open.
 
 Potential future features:
 

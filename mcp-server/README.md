@@ -1,9 +1,9 @@
 # Hoyack Proposer MCP Server
 
 An [MCP](https://modelcontextprotocol.io) server that exposes the Hoyack proposal-writing app as
-tools, so an AI assistant (Claude Desktop / Claude Code) can drive the whole workflow: manage
-clients, campaigns, and contracts, run discovery, generate and edit proposal drafts, and produce
-DOCX/PDF/Markdown deliverables.
+tools, so an AI assistant (Claude Desktop, Claude Code, or the Hermes `ceo` profile) can drive the whole workflow:
+manage clients, campaigns, offerings and contracts, run discovery, generate and edit proposal drafts, price with the
+engines, and produce DOCX/PDF/Markdown deliverables. It registers 106 tools (as of 2026-11-11).
 
 It is a thin layer over the app's REST API — it makes HTTP calls to the backend, so the backend
 must be running (locally or in Docker).
@@ -59,12 +59,17 @@ Campaigns (reusable proposal blueprints — voice, win themes, deliverables, pri
 
 Agent configs: `list_agent_configs`, `create_agent_config`, `update_agent_config`
 
-Proposals: `list_proposals`, `get_proposal`, `create_proposal`, `update_proposal`, `delete_proposal`
+Proposals: `list_proposals`, `get_proposal`, `create_proposal`, `update_proposal`, `delete_proposal`,
+`get_msa_fields`. `create_proposal` and `update_proposal` take `offering_key` and `review_gate` (see Offerings).
 
 Discovery: `interview_status`, `answer_interview_question`
 
 Authoring: `run_cross_examination`, `run_pain_chain`, `write_proposal_from_input`,
-`write_proposal`, `get_write_job`, `get_latest_draft`, `list_agent_runs`, `update_draft`, `regenerate_section`
+`write_proposal`, `get_write_job`, `get_latest_draft`, `list_agent_runs`, `update_draft`, `update_gov_draft`,
+`regenerate_section`. The two write tools always queue a background job. They take `force_llm` (without it, a
+failed model call is saved as a deterministic fallback draft) and `hermes_profile`; `write_proposal_from_input`
+also takes `short_bid`. The API's
+`short_upwork_summary`, `letter_structure`, `style_exemplars` and `planning_billing` are not exposed here.
 
 Visuals (standard proposals): `generate_visuals`, `get_visuals`, `regenerate_visual`, `update_visual_slot`,
 `pick_cover`, `retry_cover`. For proposals created after the cover-judge deploy, the `cover-judge` Hermes vision
@@ -94,6 +99,13 @@ sources without changing old definition snapshots. Downloads render the same str
 and JSON for every kind, plus OpenAPI YAML, database ERD SVG, and Jira CSV where available. The download
 tool returns content and a direct URL; it does not write local files or synchronize with Jira.
 
+Engines (estimate and price with no model call): `run_engines` stores an immutable run, `list_engine_runs` and
+`get_engine_run` read runs (the full run includes the internal block), `adopt_engine_run` makes a complete run the
+adopted one, `get_engine_client_view` returns the client-safe numbers only, `set_engine_offer` picks the offered row
+(a row that is not selectable needs the owner's `exception_reason`), `clear_engine_offer` removes it, and
+`get_engine_offer_status` reports the offer, whether it is stale, and its milestones. Adopt and offer changes return
+409 while an automatic review runs.
+
 Defensible estimation: `create_estimate_baseline`, `list_estimate_baselines`, `get_estimate_baseline`,
 `review_estimate_baseline`, `freeze_estimate_baseline`, `supersede_estimate_baseline` manage the baseline an engine run
 can bind to (`run_engines` accepts `inputs.baseline_id` of a frozen baseline). `explain_engine_calculation` reads a run's
@@ -106,15 +118,23 @@ audit trail. `get_engine_run_findings` lists the evidence findings of any run, a
 cost). `create_estimate_comparison`, `get_estimate_comparison` and `list_estimate_comparisons` create and read immutable
 sensitivity scenarios with separate effort, schedule, internal-cost and selling-price deltas. Comparison runs cannot be
 adopted or offered, even with an owner exception. `run_engines` documents the Phase 3 `ai`, `risk_model`, `compute` and
-`quote_policy` inputs. Agents must not set `approved_for_offer`, invent a reviewer, or write an offer exception without
-explicit owner instruction; warn/info findings stay visible without becoming Phase 4 blocks. Compute prices, labor,
+`quote_policy` inputs, and the story-point inputs (`bidding_methodology: "story_points"` with delivery blocks).
+`approved_for_offer` is an applicability status of an AI assumption; anything else leaves the AI adjustment a
+scenario only, and its rows cannot be selected. Agents must not set `approved_for_offer`, invent a reviewer, or
+write an offer exception without explicit owner instruction; warn/info findings stay visible without becoming Phase 4 blocks. Compute prices, labor,
 delivery cost, margin, markup and comparison cost deltas are internal, not client-safe. Every request carries
 `X-Proposer-Channel: mcp` so the audit records the channel.
 
-Documents: `generate_document`, `list_documents`, `get_document_preview`,
-`get_document_download_url`
+Documents: `generate_document`, `check_document`, `list_documents`, `get_document_preview`,
+`get_document_download_url`. Every export is checked. A blocked export returns its findings (HTTP 422 from the API):
+fix the draft and retry. `check_document` is the dry run: it returns the report and saves nothing.
 
-Automatic review (read only): `get_review_status`, `get_review_report`. Every new draft gets one
+Layout (standard PDF): `prepare_layout`, `get_layout_status`. The layout kit (chart and table candidates, tightened
+sections, filler sections, pull lines) is prepared automatically after a draft settles and placed by the PDF export;
+`prepare_layout` prepares one on demand and `get_layout_status` reports `ready`, `running`, `stale`, `failed` or
+`absent`.
+
+Automatic review: `get_review_status`, `get_review_report`, `answer_review_cluster`, `apply_review_answers`. Every new draft gets one
 adversarial review (16 reviewers: CEO, CFO, COO and CTO lenses across four models). The writer then
 makes one master revision within what Hoyack offers, and that revision becomes the final draft;
 there is no second review. `get_review_status(proposal_id, run_id=None)` proxies
@@ -122,20 +142,35 @@ there is no second review. `get_review_status(proposal_id, run_id=None)` proxies
 `revision_status`, `finalized_run_id`, decision counts, the owner-needed list, `panel_id`).
 `get_review_report(proposal_id, panel_id)` returns the panel's Markdown report, including the
 master revision (applied, declined as outside the offer, owner-needed, edited sections).
+To act on `owner_needed` claims after the review is terminal, record each answer with
+`answer_review_cluster(proposal_id, panel_id, cluster_key, answer)` (the owner's own words; an empty string clears
+it), then call `apply_review_answers` once. That starts one bounded writer pass that never starts another review;
+poll `get_review_status` until `answers.last_pass.status` is `completed`, `no_changes` or `failed`. Exports and
+draft edits return 409 while the pass runs.
 
-Reference: `dashboard_summary`, `get_llm_status`, `get_llm_usage`, `list_msa_templates`, `get_msa_template`, `preview_msa_template`
+Reference: `get_company_profile`, `update_company_profile`, `dashboard_summary`, `get_llm_status`, `get_llm_usage`,
+`list_msa_templates`, `get_msa_template`, `preview_msa_template`
 
 Planning pricing (fixed-price greenfield / brownfield / audit engagements): `get_planning_catalog`,
 `quote_planning_scope` price a scope without a proposal. Pass `engagement_kind`
 (and optionally `planning_tier`, `planning_scope_override`) to `write_proposal_from_input` /
 `write_proposal` to have Proposer size the scope and price it from the planning catalog;
-implementation is never priced in a planning proposal.
+implementation is never priced in a planning proposal. Actual-hours billing (`planning_billing`) is an API option
+that these tools do not expose.
 
 Offerings (lines of business): `list_offerings` (active only; `include_inactive=true` for all), `get_offering`,
 `create_offering`, `update_offering`. An offering is a campaign of kind `offering` plus a validated profile:
 `key`, `match_criteria` (what a caller such as Updraft reads to decide whether a job fits), `planning`, `structure`
 and `review_gate_default`. Offerings are created and changed only through these tools (`/offerings`); the generic
-campaign tools refuse the offering fields. A duplicate key returns 409 and an invalid profile 422.
+campaign tools refuse the offering fields. A duplicate key returns 409, an invalid profile or a changed key 422, and
+an unknown key 404. There is no delete: retire an offering with `is_active=false`.
+
+Bind a proposal to an offering with `offering_key` on `create_proposal` or `update_proposal`. A write on a bound
+proposal (`write_proposal_from_input` with `input_text`) then runs the offering's planning chain first: it generates
+the planning documents, records an agent review of each, and for the `story_points` methodology creates an engine
+run from the Jira plan, adopts it and sets the offer. The chain never blocks the write and is skipped when the owner
+has already planned the proposal. `review_gate=true` (or the offering's `review_gate_default`) stops the chain after
+the drafts are generated, so a person reviews them.
 
 Fireflies (meetings): `list_meetings`, `get_meeting`, `import_meeting_to_proposal`
 (requires `FIREFLIES_API_KEY` in the backend `.env`)
@@ -164,9 +199,12 @@ Fireflies (meetings): `list_meetings`, `get_meeting`, `import_meeting_to_proposa
    and the owner can start its one-time review again manually.
 7. `get_latest_draft` returns the finalized draft; refine it with `update_draft` /
    `regenerate_section` if needed (edits after finalization do not trigger another review).
-   Check `owner_needed` in the status, or read `get_review_report`, for findings that need a decision.
+   Check `owner_needed` in the status, or read `get_review_report`, for findings that need a decision. With the
+   owner's answers, call `answer_review_cluster` per claim and `apply_review_answers` once, then poll
+   `get_review_status` until `answers.last_pass.status` is final.
 8. `generate_document(proposal_id, format="docx")` and share via `get_document_download_url`.
-   It returns 409 only while the automatic review is in progress; the review verdict never blocks export.
+   It returns 409 while the automatic review or an owner-answer pass is in progress; the review verdict never blocks
+   export. Every export is checked: a blocked export lists its findings, and `check_document` is the dry run.
 
 ## Run directly (debugging)
 

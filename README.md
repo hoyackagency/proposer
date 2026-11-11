@@ -1,21 +1,23 @@
 # Hoyack Proposer
 
-Proposer writes Hoyack client proposals. It turns discovery material (an interview, pasted notes or a
-Fireflies meeting) into a priced, structured draft, has the draft attacked once by a 16-reviewer
-adversarial panel, lets the writer make one master revision, and exports the result as DOCX, PDF or
-Markdown with an optional Master Services Agreement. A stdio MCP server exposes the same workflow to AI
-agents, including the Hermes `ceo` profile.
+Proposer writes Hoyack client proposals. It turns discovery material (an interview, pasted notes, a Fireflies
+meeting or a transcribed recording) into a priced, structured draft, has the draft attacked once by a 16-reviewer
+adversarial panel, lets the writer make one master revision, and exports the result as DOCX, PDF or Markdown with an
+optional Master Services Agreement. A stdio MCP server exposes the same workflow to AI agents, including the Hermes
+`ceo` profile.
+
+Last checked against the code on 2026-11-11 (main `7ae09db`, Alembic revision 0016).
 
 ## Architecture
 
 | Piece | What it is |
 |---|---|
-| `backend/` | FastAPI + SQLModel on Python 3.12. The writer calls Hermes profiles directly (`hermes_client`, `llm_tasks`). PDF export shells out to headless Chromium. |
-| `frontend/` | React 18 + TypeScript + Chakra UI + TanStack Query, served by the Vite dev server on port 5175, which proxies `/api` to the backend. |
+| `backend/` | FastAPI + SQLModel on Python 3.12. Every model call goes through the Hermes gateway (`hermes_client`, `llm_roles`, `llm_tasks`). PDF export shells out to headless Chromium. |
+| `frontend/` | React 18 + TypeScript + Chakra UI + TanStack Query + React Router, served by the Vite dev server on port 5175, which proxies `/api` to the backend. Pages: dashboard, proposals and the proposal workspace, clients, campaigns, contracts, agents, settings, company profile. |
 | `db` | Postgres 16 in Docker, named volume `postgres_data`. This is the live data; the `proposer.db` SQLite files in the repo are local leftovers. |
-| Review worker | A daemon thread started in the FastAPI lifespan (`ADVERSARIAL_WORKER_ENABLED`, default on). It drains the review outbox and runs panels. |
-| `mcp-server/` | FastMCP stdio server, a thin HTTP proxy over the REST API. |
-| Hermes gateway | Optional, on the host (`127.0.0.1:8642`). It serves Proposer's 24 profiles (seven specialists, `proposal-writer` among them, `art-director` and the 16 reviewers), declared in `hermes/profiles.yaml`. |
+| Workers | Daemon threads started in the FastAPI lifespan (`backend/app/main.py`) over database queues: the write worker, the adversarial review worker, the layout worker, the visuals worker and, when Conch is on, the Conch inbox worker. There is no Redis or Celery. |
+| `mcp-server/` | FastMCP stdio server with 106 tools, a thin HTTP proxy over the REST API. |
+| Hermes gateway | On the host (`127.0.0.1:8642`). It is the only path to a language model. It serves Proposer's 26 profiles, declared in `hermes/profiles.yaml`: eight specialists (`proposal-writer` among them), `art-director`, `cover-judge` and the 16 reviewers. |
 
 Alembic owns the Postgres schema (`backend/alembic/`). On startup `init_db()` (`backend/app/core/db.py`) upgrades
 Postgres to the newest revision in process, in one transaction, and logs one `db.migrate` line; against a database
@@ -26,7 +28,8 @@ campaigns, agent configs and company profile. To change the schema, change the m
 `alembic -c backend/alembic.ini revision --autogenerate -m "..."` from the repository root with `DATABASE_URL`
 naming a Postgres at head, and read the revision it writes before committing it.
 
-API routes live under `/api/v1` (`backend/app/api/routes/`); `GET /health` returns `{"status": "ok"}`.
+API routes live under `/api/v1` (`backend/app/api/routes/`); `GET /health` returns `{"status": "ok"}`. The app has
+no login or user accounts: protect it with the deployment's access boundary.
 
 ## Proposal templates
 
@@ -41,41 +44,76 @@ API routes live under `/api/v1` (`backend/app/api/routes/`); `GET /health` retur
   platform fee, one partner credit applied to build and monthly, and list price and credit shown as
   separate lines.
 - **Planning and audit engagements.** Pass `engagement_kind` = `greenfield`, `brownfield` or `audit`
-  (tier `poc`, `sprint` or `program`, optional) to write a fixed-price planning proposal. The model only
-  sizes the scope; `services/pricing/planning.py` prices it from the planning catalog. The draft carries a
-  `planning_table` and never prices implementation. A planning price guard sets `needs_review` when a
-  figure outside the planning fee appears.
-- **Gov.** A proposal-level document profile (`proposal_template: "gov"`), independent of campaign and
-  provider. It has fixed sections, among them a requirements traceability matrix, technical approach,
-  staffing, schedule and acceptance, quality and risk, past performance and an engine-filled price/cost
-  section, plus linked review items. Optional bid context holds requirements, evaluation factors and
-  experience. The MSA is omitted unless `gov_attach_msa` is set. See
-  [docs/gov-proposal-template-spec.md](docs/gov-proposal-template-spec.md) and
+  (tier `poc`, `sprint` or `program`, optional; `planning_scope_override` replaces the sized scope) to write a
+  fixed-price planning proposal. The model only sizes the scope; `services/pricing/planning.py` prices it from the
+  planning catalog. The draft carries a `planning_table` and never prices implementation. `planning_billing:
+  "actual_hours"` on the write request bills the raw hours rounded up, with no tier floor; the default is the
+  catalog tier. A planning price guard sets `needs_review` when a dollar figure other than the fee, the 20% deposit
+  and the balance appears.
+- **Gov.** A proposal-level document profile (`proposal_template: "gov"`), independent of campaign. It has fixed
+  sections, among them a requirements traceability matrix, technical approach, staffing, schedule and acceptance,
+  quality and risk, past performance and an engine-filled price/cost section, plus linked review items. Optional bid
+  context holds requirements, evaluation factors and experience. The writer makes one outline call and then writes
+  the sections in parallel (`GOV_SECTION_WORKERS`). The MSA is omitted unless `gov_attach_msa` is set. A draft with
+  `[Input needed: ...]` placeholders prints a "DRAFT" cover line and exports only with `force` (see "Documents and
+  contracts"). See [docs/gov-proposal-template-spec.md](docs/gov-proposal-template-spec.md) and
   [docs/gov-template-validation.md](docs/gov-template-validation.md).
+
+**Upwork bids.** A proposal marked `upwork_safe` exports without Hoyack or client contact details and with payment
+terms Upwork allows: time and materials becomes hourly billing through Upwork (weekly, no advance, no escrow), any
+other method becomes escrow, and explicit Upwork terms are kept. The write request's `short_upwork_summary` shortens
+only the executive summary to a few sentences with no price; a dollar amount in it sets `needs_review`. `short_bid`
+shortens the whole bid, and applies on its own at a budget of 10,000 or less. Bids are written in the first person.
+`letter_structure` and `style_exemplars` on the write request shape that summary's structure and tone.
 
 Every draft is an `AgentRun` (`proposal_writer`). Edits and section regenerations save new runs, so
 history is kept. Normalized proposals can be imported: `POST /api/v1/imports/scan-proposal` writes
 nothing and reports what it found, then `POST /api/v1/proposals/import` commits the reviewed report.
 
-Charts and cover art are enabled by default (`include_charts`, `include_visuals`). Cover art must also
-be generated and a candidate selected in the Visuals panel before it prints. Graphs require supported
-source data. Advisory offers with a block pricing table (Proposal scope, Hourly rate, Hours per block,
-Block 1 fee) show the shared hour allowance and its arithmetic value at the stated rate, rather than a
-delivery timeline or invoice forecast. These block exports preserve the approved narrative instead of
-inserting layout-generated prose. Inconsistent block prices are not charted.
+Charts, the Engagement at a Glance page and cover art are on by default per proposal (`include_charts`,
+`include_glance`, `include_visuals`). Charts are drawn from the pricing model or the adopted engine offer and need
+supported source data. Advisory offers with a block pricing table (Proposal scope, Hourly rate, Hours per block,
+Block 1 fee) show the shared hour allowance and its arithmetic value at the stated rate, rather than a delivery
+timeline or invoice forecast. These block exports preserve the approved narrative instead of inserting
+layout-generated prose. Inconsistent block prices are not charted. Cover art and the layout pass are described under
+"Documents and contracts".
 
-## Campaigns
+## Campaigns and offerings
 
 A campaign is a reusable blueprint: voice and tone, win themes, target client, default deliverables and
 exclusions, a default pricing table and method, and the variant (`hoyack_consultative` or
 `thunderstaff_subscription`). Attach one or more campaigns to every proposal. The first campaign that
 names a non-default variant picks the variant.
 
+An **offering** is a line of business: a campaign of kind `offering` with a validated profile. The profile holds a
+`key`, `match_criteria` (what a caller such as Updraft reads to decide whether a job fits), `planning` (which
+planning documents to generate, the bidding methodology and the block-hour cap), an optional letter `structure`, and
+`review_gate_default`.
+
+- Routes: `GET /offerings` (active only; `?include_inactive=true` for all), `GET /offerings/{key}`,
+  `POST /offerings` (409 on a duplicate key) and `PATCH /offerings/{key}`. There is no delete; retire an offering
+  with `is_active: false`. The generic campaign routes refuse the offering fields.
+- Bind a proposal with `offering_key` on proposal create or update (422 for an unknown or inactive key). The
+  offering becomes the proposal's first campaign, and its planning settings fill only the fields the caller left at
+  their defaults.
+- **Unattended planning chain.** A background `write-from-input` with `input_text` on an offering-bound proposal
+  first generates the offering's planning documents, records an agent review of each (which makes it a proposal
+  source), and, for the `story_points` methodology, creates an engine run from the Jira plan, adopts it and sets the
+  offer. It is bounded by `OFFERING_PLANNING_BUDGET_SECONDS`, never blocks the write, and is skipped when the owner
+  has already planned the proposal. The result is stored on the writer run (`input_json.planning_chain`).
+- **Review gate.** With the gate on (`review_gate` on the proposal, else the offering's default) the chain stops
+  after generating the drafts, so a person reviews them; the bid is still written from the notes.
+- Seed the six Hoyack offerings (`greenfield`, `orphan_adoption`, `managed_devops`, `ai_governance`,
+  `ai_augmented_development`, `data_pipelines`) through the API with
+  `python -m scripts.seed_offerings --api-base http://localhost:8000/api/v1 --live`, run from `backend/`. It upserts
+  by key and refuses port 8000 without `--live`. The source is `backend/app/data/hoyack_offerings.json`.
+- There is no offerings screen in the web UI yet; use the API or the MCP tools.
+
 ## Discovery
 
 - **Interview:** `POST /proposals/{id}/interview/start`, `/answer`, `GET /status`.
 - **Pasted notes or a transcript:** `POST /proposals/{id}/agents/write-from-input` takes raw input, plus
-  optional owner `adversarial_constraints`, provider and pricing options, and writes the draft in one
+  optional owner `adversarial_constraints` and pricing options, and writes the draft in one
   call. `/transcripts` stores and analyzes transcripts. `/imports/extract-text` reads `.docx` and
   plain-text uploads.
 - **Fireflies:** `/integrations/fireflies/meetings` and `/import` pull a recorded meeting into a proposal.
@@ -104,6 +142,30 @@ Settings: `CONCH_ENABLED`, `CONCH_BASE_URL`, `CONCH_API_TOKEN`, `CONCH_CALLBACK_
 `CONCH_MAX_UPLOAD_SIZE_MB` and `CONCH_SPOOL_DIR`. The MCP tool `write_proposal_from_input` accepts
 `definition_snapshot_id` as the alternative to `input_text`.
 
+## Planning documents
+
+A proposal can carry optional, versioned planning documents, written from a frozen definition snapshot. The ten
+kinds, in catalog order: `lean_canvas`, `brd`, `frd`, `nfr`, `ux`, `backend`, `openapi`, `database`, `jira_plan` and
+`jira_register` (derived from the plan, never edited directly).
+
+- **Settings** (`PUT /proposals/{id}/planning-documents/settings`): `document_profile` (`general`,
+  `software_development`, `planning` or `gov`), the kinds to write, `bidding_methodology` (`sfp`, `story_points`,
+  `bottom_up` or `mixed`) and `max_block_hours`. A profile's defaults apply only with `apply_profile=true`.
+- **Generate** (`POST .../planning-documents/generate`): needs a `definition_snapshot_id` and runs as a background
+  job by default (202 with a write job; poll `GET /proposals/{id}/agents/write-jobs/{job_id}`). One model call per
+  kind; a failure keeps the drafts that succeeded.
+- **Review and include.** Each result is a `draft` version. `POST .../{document_id}/review` marks the current version
+  reviewed and creates a proposal source; only a reviewed version can be selected
+  (`POST .../{document_id}/selection`). An edit (`PUT .../{document_id}`) saves the next version as a draft and
+  archives the document's earlier sources. Old versions and old definition snapshots are kept.
+- **Download** (`GET .../{document_id}/download?format=`): Markdown and JSON for every kind, plus OpenAPI YAML, the
+  database ERD as SVG and Jira CSV for the two Jira kinds.
+- **Price from the plan.** `POST .../{document_id}/versions/{version_id}/engine-run` creates an engine run from a
+  reviewed `jira_plan` under the `story_points` methodology.
+
+The workspace panel is `frontend/src/PlanningDocuments.tsx`. Design notes: `docs/planning-document-suite-spec.md`
+(local, not committed).
+
 ## Pricing
 
 - **Per-proposal calculators** (`/proposals/{id}/pricing/...`): time and materials, labor value,
@@ -112,43 +174,107 @@ Settings: `CONCH_ENABLED`, `CONCH_BASE_URL`, `CONCH_API_TOKEN`, `CONCH_CALLBACK_
 - **Default drafts:** a pricing model call produces a cost model (hours, billing rate, budget,
   milestones, weekly burn), which is saved as a `PricingModel` with a 20% deposit.
 - **Planning and audit:** `GET /api/v1/pricing/planning/catalog` and `POST /api/v1/pricing/planning/quote`
-  price a scope without a proposal. The `PLANNING_*` settings tune the catalog.
+  price a scope without a proposal, at the catalog tier. The `PLANNING_*` settings tune the catalog.
 - **Thunderstaff:** subscription and ROI calculators (`services/pricing/thunderstaff.py`, `roi.py`).
-- **Estimation and sliding-rate engines (wired):** the phase-1 estimation engine (`backend/app/estimation/`:
-  constants registry, SFP sizing, PDR, uncertainty cone, milestones, repeatability, AI activities) and the
-  sliding capacity-rate pricing engine (`backend/app/services/pricing/sliding_rate.py` with `plan/v1_4.yaml`:
-  budget, retainer and menu quotes, invoices) run through the engine-run routes, the Engine runs page
-  (`frontend/src/EngineRuns.tsx`), the service layer and the MCP tools in
-  `mcp-server/proposer_mcp/tools/engines.py` (`run_engines`, `get_engine_run`, `adopt_engine_run`, the offer
-  status tools).
+- **Estimation and sliding-rate engines.** An engine run estimates and prices a scope with no model call. The
+  estimation engine (`backend/app/estimation/`: constants registry, Simple Function Point sizing, repeatability gate,
+  delivery rate, uncertainty cone, milestones, AI activities, work packages, risk simulation, compute budgets,
+  calculation trace) feeds the sliding capacity-rate pricing engine
+  (`backend/app/services/pricing/sliding_rate.py` with `plan/v1_4.yaml`), which prices a capacity menu of rows named
+  `R{resources}@{pace}`. A run can also be priced from story points and delivery blocks. A run is immutable; it
+  stores its inputs, outputs, versions and hashes.
+  - Routes: `POST` and `GET /proposals/{id}/engine-runs`, `GET .../engine-runs/{run_id}`,
+    `POST .../engine-runs/{run_id}/adopt`, `GET .../engine-runs/{run_id}/client-view` (client-safe numbers only) and
+    `PUT`, `GET`, `DELETE /proposals/{id}/engine-offer`.
+  - To reach a proposal, a complete run is adopted and one priced row is set as the offer. A row marked not
+    selectable needs an owner `exception_reason`. Adopt and offer changes return 409 while an automatic review runs.
+  - In the workspace the Engine runs panel (`frontend/src/EngineRuns.tsx` and the `Engine*.tsx` panels beside it)
+    lists runs, adopts, sets the offer and shows calculations, coverage, checks and scenarios. Creating a run,
+    baselines and recording checks are API and MCP only.
+- **Defensible estimation.** Evidence around an engine run:
+  - *Baselines* (`/proposals/{id}/estimate-baselines`): a requirements baseline moves working, reviewed, frozen,
+    superseded. A run binds to a frozen baseline with `inputs.baseline_id`.
+  - *Trace, verify, replay:* `GET .../engine-runs/{run_id}/calculations` reads the calculation trace,
+    `GET .../verify` checks the stored hashes, and `POST .../replay` re-runs the engines over the archived inputs
+    and constants and writes nothing. `GET /proposals/{id}/estimate-audit` is the append-only audit trail.
+  - *Findings* (`GET .../engine-runs/{run_id}/findings`): severity `block`, `warn` or `info`. Only a block refuses an
+    offer.
+  - *Independent checks* (`.../engine-runs/{run_id}/checks`, `.../estimate-checks/{check_id}/reconcile`): a
+    separately authored estimate compared with the run's P50. A divergence above 15% shows as a warning finding
+    until it is reconciled.
+  - *Comparisons* (`/proposals/{id}/estimate-comparisons`): immutable sensitivity scenarios against a base run,
+    with separate effort, schedule, internal-cost and selling-price deltas. A scenario run can never be adopted or
+    offered.
+  - *Phase 3 inputs* on a run: `ai`, `risk_model` (Monte Carlo), `compute` and `quote_policy` (percentile 50, 70 or
+    80; default 70). Catalogs: `GET /api/v1/estimation/ai-assumptions` and `/estimation/compute-prices`. The compute
+    catalog ships empty, which means no reviewed prices, not zero cost.
+  - Labor and delivery cost, margin, markup, compute prices and cost deltas are internal. Only the client view is
+    safe to show a client.
 - **Sandbox stack:** `scripts/sandbox.sh up|down|status|logs` runs a second compose project, `proposer-est`,
   from the current checkout (or worktree) so estimation work never touches the live stack: backend
   `localhost:8100`, frontend `localhost:5275`, Postgres `localhost:5433`, own volume
   `proposer-est_postgres_data`. It uses `docker-compose.sandbox.yml` over `docker-compose.yml`, points Hermes at an
-  unreachable host, and mounts no `.env`. `down` keeps the data; `down --wipe` drops it.
+  unreachable host, turns attestation off and mounts no `.env`. `down` keeps the data; `down --wipe` drops it. The
+  scripted walk-throughs `backend/scripts/sandbox_smoke.py`, `sandbox_full_scope.py`, `sandbox_phase3.py` and
+  `sandbox_planning_documents.py` run against it and refuse port 8000.
 
-## LLM providers
+## Models: Hermes only
 
-The writer provider and model come from the active agent config (Agents page) or per request. Providers
-are `openai` (the default; seeded configs use `gpt-5.6-sol`), `anthropic`, `deepseek`, `grok`,
-`perplexity`, `ollama` and `hermes`. Keys come from the environment or the repo `.env`
-(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...).
+Proposer reaches a language model only through the single local Hermes gateway. It holds one gateway key and no
+model-provider key, and nothing falls back to another provider. The backend calls
+`{HERMES_API_BASE}/p/<profile>/v1` with `HERMES_API_KEY` or, failing that, `API_SERVER_KEY` from the read-only file
+at `HERMES_API_KEY_FILE`.
 
-**Hermes** is an OpenAI-compatible provider that goes through the single local Hermes gateway. The
-"model" is a Hermes profile name, normally `proposal-writer`, and runs record `model_used` as `hermes/<profile>`. The
-backend calls `{HERMES_API_BASE}/p/<profile>/v1` with `HERMES_API_KEY` or, failing that, `API_SERVER_KEY`
-from the read-only file at `HERMES_API_KEY_FILE`. To check it:
+- **Roles.** Each model step belongs to a role, and each role runs on its own profile
+  (`backend/app/services/llm_roles.py`): estimator, pricing, writer, sizer, gov, revision, auditor, layout, art and
+  judge. The 16 reviewers are `adversary-{role}-{family}`. As declared, the eight specialists run `gpt-6-astra` and
+  `art-director` and `cover-judge` run `gpt-5.6-sol`; the table is in [hermes/README.md](hermes/README.md).
+- **Per request.** A write request may name `hermes_profile`. `llm_provider` accepts only `"hermes"`; anything else
+  is refused. The active `proposal_writer` agent config can set `hermes_profile` and `role_profiles`. Runs record
+  `model_used` as `hermes/<profile>`.
+- **Attestation.** With `HERMES_REQUIRE_ATTESTATION=true` (the compose default), a step whose profile the fresh host
+  manifest does not attest fails.
+- **Fallback draft.** When the writer call fails and the request did not set `force_llm`, the run is saved with
+  status `fallback` and `model_used` `deterministic-fallback`: a template draft, not model output. The MCP write
+  tools take `force_llm`.
+- **Ledger.** Every gateway call is a row in `llm_call` (caller, profile, model, effort, tokens, outcome, latency).
+  `GET /api/v1/llm/usage` totals it, `GET /api/v1/llm/usage/calls` lists rows, and `GET /api/v1/llm/status` reports
+  the gateway, the manifest, the message cap and each role's profile and attestation.
+- **Presets and rotation.** Settings has two panels. *Model presets* applies a named mapping from
+  `hermes/presets.yaml`: Standard (the declaration), Low-cost bidding or Codex outage (Grok). *Models & review*
+  moves chosen profiles to another model. Both queue a request that a host watcher applies, restarting the gateway;
+  they are refused with 409 while writes, reviews or other model work are in flight
+  (`GET /api/v1/llm/in-flight`). The live binding can therefore differ from the declaration: read
+  `GET /api/v1/llm/model-bindings` or `/llm/model-presets`. A timer on the host switches to the Codex outage preset
+  while the Codex account is spent and switches back afterwards.
 
 ```bash
 curl -s 'http://localhost:8000/api/v1/llm/hermes/health?profile=proposal-writer'   # ok: true when gateway and profile answer
+curl -s http://localhost:8000/api/v1/llm/status                                    # 10 roles, each attested
 ```
 
-Install, update and troubleshooting (host or container): [hermes/README.md](hermes/README.md). Gateway topology and history: [docs/hermes-single-gateway-operations.md](docs/hermes-single-gateway-operations.md).
+Install, update, model rotation and troubleshooting (host or container): [hermes/README.md](hermes/README.md).
+Gateway topology and history: [docs/hermes-single-gateway-operations.md](docs/hermes-single-gateway-operations.md).
+
+## Writing a draft
+
+`POST /proposals/{id}/agents/write-proposal` writes from the stored discovery record, and
+`POST /proposals/{id}/agents/write-from-input` from pasted input or a definition snapshot.
+
+- By default the call waits and returns the draft run. The web UI writes this way.
+- With `?background=true` it answers 202 with a write job, and the write worker runs it. Poll
+  `GET /proposals/{id}/agents/write-jobs/{job_id}` until `completed` or `failed`. The MCP write tools always use
+  this path, and only this path runs an offering's planning chain.
+- One write per proposal: a second write while one is queued or running returns 409.
+- A queued job reports `held: "model rotation pending"` while a model rotation is waiting; neither worker starts new
+  work until it is applied.
+- `PIPELINE_CONCURRENCY` sets how many background writes, and how many review panels, run at once.
+- A write the previous process was running is failed at startup, so it can be submitted again.
 
 ## Adversarial review (one pass)
 
 Every fresh draft gets **one** adversarial review by 16 Hermes reviewers: CEO, CFO, COO and CTO lenses
-across `gpt-5.6-sol`, `gpt-6-astra`, `deepseek-v4.1-flash` and `grok-4.6`, one profile each
+across `gpt-5.6-sol`, `gpt-6-astra`, `deepseek-v4.1-flash` and `grok-4.6` as declared, one profile each
 (`adversary-{role}-{family}`). The consolidated findings go back to the **writer**, which makes **one
 master revision** within what Hoyack offers. It applies each finding, declines it as outside the offer
 (citing the basis), or marks it `owner_needed`. The revision becomes the finalized draft. Nothing is
@@ -158,34 +284,40 @@ re-reviewed.
   section regenerations, imports and the revision itself never trigger another review.
 - The revision may change only the narrative sections and append to scope limitations (Gov: its narrative
   sections). Pricing and every other key stay byte-identical. A text guard drops edits containing new
-  commercial wording or figures.
+  commercial wording or figures, and a commitment auditor reads every new sentence.
 - The round-1 verdict and score are informational. They never set run status and never block export.
 - Export (DOCX, PDF, Markdown, MCP `generate_document`) returns **409** "Automatic review in progress..."
-  only while the review is queued, running or revising.
+  while the review is queued, running or revising, and while an owner-answer pass is queued or running.
 - Before sending, the owner reads the **"New wording to check before sending"** list (the panel in the
   workspace, the Markdown report, `authored_count` in the status). It holds the sentences the writer
   authored rather than kept word for word, because the guard's word lists cannot catch every paraphrase.
+
+**Owner answers.** After the review is terminal, the owner can answer the `owner_needed` claims. Record each answer
+with `POST /proposals/{id}/adversarial-reviews/{panel_id}/clusters/{cluster_key}/answer` (an empty answer clears
+it), then start one bounded writer pass with `POST .../adversarial-reviews/{panel_id}/answers/apply` (202). The pass
+is one writer call plus the commitment auditor under the same guards as the master revision, it edits only for the
+answered claims, and it never starts another review. Its status is `queued`, `running`, `completed`, `no_changes` or
+`failed` (`answers.last_pass.status` in the review status). Draft edits and exports return 409 while it runs.
 
 Full design: [docs/hermes-adversarial-review-implementation.md](docs/hermes-adversarial-review-implementation.md)
 and [docs/hermes-adversarial-review-swarm-spec.md](docs/hermes-adversarial-review-swarm-spec.md).
 
 ### Prerequisites
 
-1. The Hermes gateway (`hermes-gateway.service`, user unit) serves the 24 profiles; `python hermes/bootstrap.py --apply` builds them ([hermes/README.md](hermes/README.md)).
+1. The Hermes gateway (`hermes-gateway.service`, user unit) serves the 26 profiles; `python hermes/bootstrap.py --apply` builds them ([hermes/README.md](hermes/README.md)).
 2. `~/.hermes/secrets/proposer-ceo-api.env` contains only `API_SERVER_KEY=...`. Compose mounts it at
    `/run/secrets/hermes.env`, and the reviewers use the same key.
-3. The **nonsecret reviewer manifest** `~/.hermes/proposer-manifest/review-profiles.json`. Compose mounts its
+3. The **nonsecret manifest** `~/.hermes/proposer-manifest/review-profiles.json`. Compose mounts its
    directory read-only at `/run/hermes-manifest` (never the file: each refresh replaces the file atomically, and a
    file bind mount would keep serving the old one). The directory **must exist before `docker compose up`**
    (`bootstrap.py --apply` creates it); if it is missing, Docker creates it root-owned and empty and every
-   preflight fails. Preflight and
-   every reviewer call reject a manifest older than 24 hours, and the manifest's `--context-tokens` must
-   be at least the panel's `context_window_tokens`.
-4. The systemd user timer `proposer-review-manifest.timer` (`~/.config/systemd/user`, not in the repo)
-   refreshes the manifest every 6 hours. It runs
-   `backend/scripts/verify_adversarial_profiles.py --context-tokens 262144 --output ~/.hermes/proposer-manifest/review-profiles.json`
-   with the Python the bootstrap was run with. The directory mount lets the running container see each
-   refresh.
+   preflight fails. Preflight and every reviewer call reject a manifest older than 24 hours, and each reviewer
+   model's verified context window (`verified_models` in `hermes/profiles.yaml`, recorded in the manifest) must be
+   at least the panel's `context_window_tokens`.
+4. The systemd user timer `proposer-review-manifest.timer` refreshes the manifest every 6 hours. Its unit is in
+   `hermes/systemd/` and `bootstrap.py --apply` installs it under `~/.config/systemd/user`. It runs
+   `backend/scripts/verify_adversarial_profiles.py --hermes-root ~/.hermes --output ~/.hermes/proposer-manifest/review-profiles.json`
+   with the Python the bootstrap was run with. The directory mount lets the running container see each refresh.
 
 ```bash
 test -f ~/.hermes/proposer-manifest/review-profiles.json   # check before any `up`
@@ -209,12 +341,20 @@ curl -s -X PUT "$API/adversarial/config" -H 'Content-Type: application/json' -d 
 `PUT` stores the whole object: omitted fields revert to their defaults, so GET, edit and PUT back.
 `schema_version` must be `"2.0"`. `PUT` does not run preflight, so run preflight before enabling.
 Drafts written while the panel is off are settled as `disabled` and are never reviewed later; the owner
-can start one manually. The deployed configuration is `enabled: true`, `context_window_tokens: 262144`,
-`max_packet_bytes: 300000`, `token_budget: 3000000` and `concurrency: 8`, with `master_revision: true` and
-one shot per reviewer. Its time budgets are stored in the row: `revision_timeout_seconds: 1800` (at most
-3600) and `max_duration_seconds: 5400` are the defaults for a fresh install, and the deployed row is set
-to them at the Phase A deploy (GET, edit, PUT); before that it holds 900 and 3600. A changed default never
-changes a stored row. `max_rounds` is legacy and ignored.
+can start one manually.
+
+| Field | Fresh-install default | Deployed row (read 2026-11-11) |
+|---|---|---|
+| `enabled` | `false` | `true` |
+| `concurrency` (reviewers at once per panel) | `3` | `8` |
+| `context_window_tokens` | `32768` | `262144` |
+| `max_packet_bytes` | `100000` | `300000` |
+| `token_budget` | `1500000` | `3000000` |
+| `revision_timeout_seconds` (at most 3600) | `1800` | `1800` |
+| `max_duration_seconds` | `5400` | `5400` |
+
+`master_revision` is `true` with one shot per reviewer in both. A changed default never changes a stored row.
+`max_rounds` is legacy and ignored.
 
 ### Monitoring and operations
 
@@ -225,16 +365,18 @@ curl -s "$API/proposals/<proposal_id>/adversarial-reviews/<panel_id>/report"   #
 
 The status endpoint returns `status`/`terminal` (`draft_running`, `queued`, `running` and `revising` are
 in progress), the informational `verdict`/`score`, coverage, `revision_status` (`not_needed`, `applied`,
-`no_applicable_changes`, `failed`, `skipped`), `finalized_run_id`, decision counts and the `owner_needed`
-list. A review plus revision usually takes 15–30 minutes at concurrency 8 (17–26 minutes in the
-2026-10-23 test pool); the master revision alone may take up to 30 minutes, inside the panel's 90-minute
-budget. When a panel gets zero valid reviews (gateway down, stale manifest), it ends `failed`, the base
-draft stays final and export is not blocked; the owner can start the review again manually.
+`no_applicable_changes`, `failed`, `skipped`), `finalized_run_id`, decision counts, `authored_count`,
+`commitment_flags`, the `owner_needed` list, the `answers` block and `held` while a model rotation is pending. A
+review plus revision usually takes 15–30 minutes at concurrency 8 (17–26 minutes in the 2026-10-23 test pool); the
+master revision alone may take up to 30 minutes, inside the panel's 90-minute budget. When a panel gets zero valid
+reviews (gateway down, stale manifest), it ends `failed`, the base draft stays final and export is not blocked; the
+owner can start the review again manually.
 
 **Never rebuild or restart the backend while a panel is `queued`, `running` or `revising`.** Interrupted
 calls quarantine their reviewer profiles. Check first:
 
 ```bash
+curl -s "$API/llm/in-flight"     # the model work a restart would cut
 docker compose exec db psql -U proposer -d proposer -c "select status, count(*) from reviewpanel group by status"
 ```
 
@@ -243,10 +385,35 @@ Once you have confirmed upstream is idle, release a quarantined profile:
 
 ## Documents and contracts
 
-`/proposals/{id}/documents/docx`, `/pdf` and `/markdown` render the latest draft, and
-`/documents/preview` renders HTML. PDF uses headless Chromium, which is installed in the backend image.
+`POST /proposals/{id}/documents/docx`, `/pdf` and `/markdown` render the latest draft, and
+`GET /documents/preview` renders HTML. PDF uses headless Chromium, which is installed in the backend image.
 Files land in `backend/generated_documents`, and client logos in `backend/client_assets`. The Hoyack logo
 comes from `assets/`.
+
+**Export checks.** Every export runs 18 checks over the document (`backend/app/services/export_check/`). Blocking
+checks include unfilled placeholders, missing MSA fields, contact details in an Upwork-safe export, unrendered
+Markdown, a total that differs from the priced total, payment wording that contradicts the terms, internal figures
+in client text and a stale engine offer. Warnings include client contract details printed as generic words, warranty
+language, stray dollar amounts and a missing chart. A blocked export returns **422** with
+`{"detail": "export blocked", "check_report": {...}}`; fix the draft and retry, or pass `?force=true` to export
+anyway with the override recorded. `POST /proposals/{id}/documents/check?format=` is the dry run: it returns the
+report and saves nothing. The company profile can override a check's severity.
+
+**Layout pass (standard PDF).** After a draft settles, the `layout-editor` profile prepares a layout kit in the
+background: chart and table candidates, tightened sections, held-back filler sections and pull lines. The PDF export
+measures the rendered pages and uses the kit to repair them: a body page with 25% or more free space gets a chart or
+table sized to the hole, never art. An export never waits for the kit and uses at most four Chromium renders.
+`POST /proposals/{id}/layout/prepare` prepares a kit on demand and `GET /proposals/{id}/layout` reports its state
+(`ready`, `running`, `stale`, `failed` or `absent`).
+
+**Cover art.** Generated art appears on the cover only. `POST /proposals/{id}/visuals/generate` has the
+`art-director` profile write a cover scene and Comfy Cloud render the candidates (`COMFY_CLOUD_API_KEY`); it is
+never started automatically and applies to standard proposals. For proposals created since the cover-judge deploy,
+the `cover-judge` vision profile then picks the best candidate, or rejects them all and writes a revised scene. It
+never replaces a pick made by the owner or an agent. `POST .../visuals/cover/retry` renders again from the revised
+scene; it costs image credits and is never automatic. A Comfy 402 (credits or subscription) fails the queued
+candidates and holds new generation for 10 minutes. `GET /proposals/{id}/visuals` lists candidates, who picked
+(`picked_by`), the judge's decision and the retry budget.
 
 The look of the PDF, DOCX and preview (WS13) comes from one module, `backend/app/services/design_tokens.py`:
 colours, the Teko/Open Sans type scale (the font files are vendored in `assets/fonts/`, embedded in the PDF and
@@ -259,29 +426,35 @@ one proposal for a visual check without the UI (dry-run exports, a read-only dat
 pypdfium2); see its docstring for the environment it needs. The Markdown export is pinned by golden hashes in
 `backend/tests/test_ws13_markdown_golden.py` (`WS13_GOLDEN_RECORD=1` re-records them after an intended change).
 
-MSA templates are Markdown files in `docs/` (default `MSA-2024.md`), managed through `/msa-templates`. An
+MSA templates are Markdown files in `docs/` (default `MSA-2026.md`), managed through `/msa-templates`. An
 `msa_template` of blank or `none` drops the MSA. In Docker, `docs/` is mounted read-only at `/docs`, so
 add or edit MSA files on the host.
 
+**Clients.** Missing client legal details (entity type, formation jurisdiction, address) never block a proposal:
+the contract prints generic words, the client reads `legal_fields_missing`, and the export check raises the
+`msa_placeholder` warning. `GET /clients?legal_fields=incomplete` lists the clients to complete. A client cannot be
+deleted while it has proposals (409).
+
 ## MCP server
 
-`mcp-server/` provides 43 tools over stdio. They cover clients, campaigns, agent configs and proposals;
-the interview and Fireflies (`list_meetings`, `import_meeting_to_proposal`); authoring
-(`write_proposal_from_input`, `write_proposal`, `get_latest_draft`, `update_draft`, `update_gov_draft`,
-`regenerate_section`, cross-examination and pain chain); planning (`get_planning_catalog`,
-`quote_planning_scope`); documents (`generate_document`, `get_document_download_url`, ...); MSA templates;
-and review: `get_review_status(proposal_id, run_id=None)` and `get_review_report(proposal_id, panel_id)`.
+`mcp-server/` provides 106 tools over stdio. They cover clients, campaigns, offerings, agent configs and proposals;
+the interview, Fireflies, recordings and sources; authoring (`write_proposal_from_input`, `write_proposal`,
+`get_write_job`, `get_latest_draft`, `update_draft`, `update_gov_draft`, `regenerate_section`, cross-examination and
+pain chain); the review (`get_review_status`, `get_review_report`, `answer_review_cluster`, `apply_review_answers`);
+planning pricing and planning documents; the engines and defensible estimation; documents (`generate_document`,
+`check_document`, ...), layout and visuals; and reference tools (company profile, dashboard, LLM status and usage,
+MSA templates). The full list is in [mcp-server/README.md](mcp-server/README.md).
 
 ```bash
 cd mcp-server && python -m venv .venv && .venv/bin/pip install -e .
 claude mcp add proposer --env PROPOSER_API_BASE=http://localhost:8000/api/v1 -- "$PWD/.venv/bin/proposer-mcp"
 ```
 
-`PROPOSER_API_TIMEOUT` defaults to 600 s. The server's built-in instructions set the review protocol for
-agents. After writing, poll `get_review_status` until `terminal`, then call `get_latest_draft`. Do not
-edit while the review runs, because an edit stops the revision. Have the owner read the new wording when
-`authored_count > 0`. The Hermes `ceo` profile drives Proposer through this server: Proposer prices and
-`ceo` writes narrative. Details: [mcp-server/README.md](mcp-server/README.md).
+`PROPOSER_API_TIMEOUT` defaults to 600 s. The server's built-in instructions set the protocol for agents. A write
+returns a background job: poll `get_write_job`, then poll `get_review_status` until `terminal`, then call
+`get_latest_draft`. Do not edit while the review runs, because an edit stops the revision. Have the owner read the
+new wording when `authored_count > 0`. A blocked export lists its findings. The Hermes `ceo` profile drives Proposer
+through this server: Proposer prices and `ceo` writes narrative.
 
 ## Running and deploying
 
@@ -289,33 +462,51 @@ Run Docker only from **this checkout** (`/home/hoyack/work/proposer`, compose pr
 holds `.env`, `assets/` and the Postgres volume. Running compose from another worktree creates a separate
 project with an empty database, and a missing `./.env` becomes a directory.
 
-The repo `.env` is gitignored and mounted read-only at `/app/.env`. It holds the provider keys and
-`FIREFLIES_API_KEY`. Compose also reads it for interpolation: `POSTGRES_DB`/`USER`/`PASSWORD`/`PORT`,
-`HERMES_API_BASE` (default `http://host.docker.internal:8642`), `HERMES_PROFILE` (default `proposal-writer`),
-`HERMES_ENV_FILE` and `HERMES_REVIEW_MANIFEST_DIR` (host paths of the mounted key file and manifest directory),
-`HERMES_REQUIRE_ATTESTATION` (default `true`).
+The repo `.env` is gitignored and mounted read-only at `/app/.env`, where the backend reads its settings. It holds
+the integration keys (`FIREFLIES_API_KEY`, `COMFY_CLOUD_API_KEY`, the `CONCH_*` values) and no model-provider key.
+Compose also reads it for interpolation: `POSTGRES_DB`/`USER`/`PASSWORD`/`PORT`,
+`HERMES_API_BASE` (default `http://host.docker.internal:8642`), `HERMES_PROFILE` and `HERMES_WRITER_PROFILES`
+(default `proposal-writer`), `HERMES_ENV_FILE` and `HERMES_REVIEW_MANIFEST_DIR` (host paths of the mounted key file
+and manifest directory), `HERMES_REQUIRE_ATTESTATION` (default `true`), `HERMES_MAX_MESSAGE_CHARS` and
+`PIPELINE_CONCURRENCY` (default `3`).
 
-Other backend settings (`backend/app/core/config.py`, set as env vars):
+Compose also bind-mounts `./hermes/state` read-only and `./hermes/state/requests` writable, for model rotation.
+`python hermes/bootstrap.py --apply` creates those folders; run it before the first `docker compose up`, or Docker
+creates them root-owned and the host watcher refuses them.
+
+Other backend settings (`backend/app/core/config.py`, set as env vars; `backend/.env.example` lists them):
 
 | Variable | Default |
 |---|---|
 | `DATABASE_URL` | `sqlite:///./proposer.db`; compose sets Postgres |
-| `PROPOSAL_WRITER_MODEL`, `PROPOSAL_WRITER_REASONING_EFFORT` | `gpt-5.6-sol`, `medium` |
 | `HERMES_API_KEY_FILE`, `HERMES_MODEL_ALIAS`, `HERMES_TIMEOUT_SECONDS` | `/run/secrets/hermes.env`, `hermes-agent`, `1800` |
-| `GOV_SECTION_WORKERS`, `GOV_SECTION_REASONING_EFFORT` | `4` (1-8 sections written at once), `high` (sent to the gateway for the Gov outline and section calls; empty = each profile's own effort) |
+| `HERMES_WRITER_PROFILES` | `proposal-writer`: extra profiles a write may name, comma-separated; the role profiles are always allowed |
+| `HERMES_REQUIRE_ATTESTATION` | `false` in code; compose sets `true` |
+| `HERMES_MAX_MESSAGE_CHARS` | unset; it can only lower the message cap the manifest attests |
 | `HERMES_REVIEW_MANIFEST_FILE` | `/run/hermes-manifest/review-profiles.json` |
-| `ADVERSARIAL_WORKER_ENABLED` | `true` (set `false` for API-only processes) |
-| `WRITE_WORKER_ENABLED` | `true`: the write worker runs background writes (`?background=true`); set `false` for API-only processes |
-| `PIPELINE_CONCURRENCY` | `1`: how many background writes, and how many review panels, run at once (each counted separately; an owner-answer pass counts as a panel). `1` is the old one-at-a-time behaviour. Neither worker starts new work while a model rotation request is queued. Each panel runs up to 8 reviewers at once, so the Hermes gateway's `gateway.api_server.max_concurrent_runs` (declared in `hermes/profiles.yaml`, 32) must cover 8 × this value plus writers; a reviewer that meets the cap's HTTP 429 waits up to 300 s before failing |
+| `GOV_SECTION_WORKERS`, `GOV_SECTION_REASONING_EFFORT` | `4` (1-8 sections written at once), `high` (sent to the gateway for the Gov outline and section calls; empty = each profile's own effort) |
+| `PRICING_REASONING_EFFORT` | `high`: sent for the pricing tasks; empty = each profile's own effort |
+| `ADVERSARIAL_WORKER_ENABLED` | `true`: the review worker and the layout worker (set `false` for API-only processes) |
+| `WRITE_WORKER_ENABLED` | `true`: the write worker runs background writes (`?background=true`) and planning-document generation; set `false` for API-only processes |
+| `VISUALS_WORKER_ENABLED` | `true`: cover art generation and the cover judge |
+| `PIPELINE_CONCURRENCY` | `1` in code, `3` in compose: how many background writes, and how many review panels, run at once (each counted separately; an owner-answer pass counts as a panel). Neither worker starts new work while a model rotation request is queued. Each panel runs up to 8 reviewers at once, so the Hermes gateway's `gateway.api_server.max_concurrent_runs` (declared in `hermes/profiles.yaml`, 32) must cover 8 × this value plus writers; a reviewer that meets the cap's HTTP 429 waits up to 300 s before failing |
+| `OFFERING_PLANNING_BUDGET_SECONDS` | `1800`: the time budget of an offering's planning chain before a background write |
 | `PLANNING_EFFICIENCY_FACTOR`, `PLANNING_SPRINT_HOURS`, `PLANNING_POC_FLOOR_HOURS`, `PLANNING_MAX_HOURS` | `5.0`, `100`, `16`, `1000` |
-| `GENERATED_DOCUMENTS_DIR`, `CLIENT_ASSETS_DIR`, `CORS_ORIGIN_REGEX` | set by compose |
+| `PLANNING_HISTORICAL_FEE_BAND_LOW`, `PLANNING_HISTORICAL_FEE_BAND_HIGH`, `PLANNING_CATALOG_VERSION` | `1000`, `100000`, `2026-10-09.1` |
+| `COMFY_CLOUD_API_KEY`, `COMFY_CLOUD_BASE_URL` | unset, `https://cloud.comfy.org` |
+| `VISUALS_JOB_TIMEOUT_MINUTES`, `VISUALS_ART_DIRECTION_TIMEOUT_SECONDS` | `30`, `240` |
+| `FIREFLIES_API_KEY` | unset |
+| `CONCH_*` | see "Conch recordings"; off by default |
+| `GENERATED_DOCUMENTS_DIR`, `CLIENT_ASSETS_DIR`, `CONCH_SPOOL_DIR`, `CORS_ORIGIN_REGEX` | set by compose |
 
-Source is copied into the images at build time, so every code change needs a rebuild. Tag the current
-images for rollback first (existing tags look like `before-onepass-20261012`):
+Source is copied into the images at build time, so every code change needs a rebuild. Deploy only when no write,
+review or answer pass is running. Tag the current images for rollback first (existing tags look like
+`before-offerings-20261111`):
 
 ```bash
 cd /home/hoyack/work/proposer
-test -f .env && test -f ~/.hermes/secrets/proposer-ceo-api.env && test -f ~/.hermes/proposer-manifest/review-profiles.json
+test -f .env && test -f ~/.hermes/secrets/proposer-ceo-api.env && test -f ~/.hermes/proposer-manifest/review-profiles.json && test -d hermes/state/requests
+curl -s http://localhost:8000/api/v1/llm/in-flight      # nothing a restart would cut
 docker tag proposer-backend:latest proposer-backend:before-<change>-<yyyymmdd>
 docker tag proposer-frontend:latest proposer-frontend:before-<change>-<yyyymmdd>
 docker compose up -d --build backend frontend
@@ -323,8 +514,10 @@ curl -s http://localhost:8000/health
 docker compose exec backend ls -l /run/hermes-manifest/review-profiles.json   # must be a regular file
 ```
 
+Rebuild the image after a change to `hermes/profiles.yaml` too: the backend carries a copy of the declaration.
+
 Rollback: retag the saved images as `latest` and run `docker compose up -d --no-build --force-recreate backend frontend`.
-Startup only adds schema, so tables and columns added by the newer build stay in place.
+Startup only upgrades the schema, so tables and columns added by the newer build stay in place.
 
 Backend `http://localhost:8000`, frontend `http://localhost:5175`. Without Docker, run
 `pip install -e ".[dev]" && uvicorn app.main:app --reload` in `backend/` (SQLite unless `DATABASE_URL` is
@@ -335,34 +528,42 @@ set) and `npm install && npm run dev` in `frontend/`.
 ```bash
 (cd backend && ~/anaconda3/envs/proposer/bin/python -m pytest -q -p no:cacheprovider)   # host conda env "proposer"
 (cd frontend && npm run build)                                                        # tsc type-check + Vite build
+(cd frontend && npm test)                                                             # Vitest component tests
 (cd mcp-server && .venv/bin/python -m pytest -q)                                      # needs .venv/bin/pip install -e ".[dev]"
 ```
 
 **Running the checks.** `scripts/check.sh` is the merge gate: it builds the `test` stage of the backend
 image and runs every suite (backend including the `pipeline` end-to-end scenarios, MCP, frontend build,
 and the Playwright `smoke` test) in Docker against a throwaway Postgres, so a clean checkout needs only
-Docker. `scripts/check.sh --host` runs the same suites on the host conda env (`PYTHON` picks the interpreter,
-e.g. `PYTHON=~/anaconda3/envs/proposer/bin/python scripts/check.sh --host`); the smoke runs there only
-when playwright and `frontend/dist` are present, and skips otherwise. For the quickest backend loop use
+Docker. It runs in its own compose project, `proposer-gate`, so it never touches the live stack.
+`scripts/check.sh --host` runs the backend suite, the MCP suite and the frontend build on the host (`PYTHON` picks
+the interpreter, e.g. `PYTHON=~/anaconda3/envs/proposer/bin/python scripts/check.sh --host`); the smoke runs there
+only when playwright and `frontend/dist` are present, and skips otherwise. For the quickest backend loop use
 `pytest -m "not pipeline and not smoke"` in `backend/`. `scripts/install-hooks.sh` installs a pre-push hook
-that runs the gate (`git push --no-verify` skips it), and CI runs the same Docker gate. `python backend/scripts/live_smoke.py` is a budgeted
-real-Hermes smoke of the running stack (exit 0 ok, 1 refused or failed call, 2 stack unhealthy, 3 review
-timeout, 4 export error, 5 review ended without a completed 16-reviewer panel) and appends a line to `docs/ops/live-smoke-log.md`; run it before any deploy that
-changes the writer, the review, the Hermes client, prompts or profiles.
+that runs the gate (`git push --no-verify` skips it), and CI (`.github/workflows/ci.yml`, on push and pull request)
+runs the same Docker gate. The Vitest component tests (`npm test`) are not part of the gate; run them by hand after
+a frontend change.
 
-The backend suite (3,544 tests collected as of 2026-10-22, about 3 minutes) uses SQLite fixtures and needs no
-Postgres, except `tests/pipeline/test_migrations.py`, which runs on Postgres only and needs
-`PIPELINE_DATABASE_URL` (it skips without it; `scripts/check.sh` supplies one); 9 of those tests skip on a checkout without the gitignored LMI mechanics files under `docs/`.
-The count includes the `pipeline` and `smoke` tests. The gate runs the form
-`python -m pytest -q --deselect tests/test_gov.py::test_pdf_toc_tracks_headings_not_matrix_cross_references`:
-on a host where `chromium` resolves to the snap build, the deselected Gov PDF table-of-contents test
-fails because snap Chromium's `/tmp` is private, so the PDF never appears where pytest expects it. With
-`/snap/bin` off `PATH` (so a non-snap Chrome is used), the test passes.
+`python backend/scripts/live_smoke.py` is a budgeted real-Hermes smoke of the running stack: one write, one review
+panel and one PDF export, about 10 minutes. Exit codes: 0 ok, 1 refused or failed call, 2 stack unhealthy, 3 review
+timeout, 4 export error, 5 review ended without a completed 16-reviewer panel, 6 no gateway ledger row for the
+write, 7 a ledger row ran on a profile other than its caller's role profile. It appends a line to
+`docs/ops/live-smoke-log.md`; run it before any deploy that changes the writer, the review, the Hermes client,
+prompts or profiles.
+
+The backend suite (6,301 tests collected as of 2026-11-11, of which 25 are `pipeline` and 1 is `smoke`) uses SQLite
+fixtures and needs no Postgres, except `tests/pipeline/test_migrations.py`, which runs on Postgres only and needs
+`PIPELINE_DATABASE_URL` (it skips without it; `scripts/check.sh` supplies one). Some engine tests skip on a checkout
+without the gitignored LMI mechanics files under `docs/`. The MCP suite has 227 tests, and the frontend has 13
+Vitest files. `scripts/check.sh --host` deselects
+`tests/test_gov.py::test_pdf_toc_tracks_headings_not_matrix_cross_references` when `chromium` resolves to the snap
+build: snap Chromium's `/tmp` is private, so the PDF never appears where pytest expects it. With `/snap/bin` off
+`PATH` (so a non-snap Chrome is used), the test runs and passes.
 
 `backend/scripts/test.sh` runs pytest via `docker compose run` of the backend service. It runs **as
 root**, with `backend/` bind-mounted **writable** at `/src`, so root-owned cache files can land in your
 tree. It also inherits the service's `DATABASE_URL`, which points at the live Postgres. Prefer the host
-command.
+command or the gate.
 
 **Controlled Acme validation** uses scripted reviewers and writer, a temporary SQLite database and no
 provider calls. Run it in a throwaway container from the backend image (it has `/usr/bin/chromium`),
@@ -385,13 +586,11 @@ review in a temporary database; it costs inference, and `--master-revision` adds
 `validate_gov_acme.py` validates the Gov template on the synthetic Acme RFP, and `validate_gov_browser.py`
 is a Playwright UI smoke test of that draft against an isolated test server (`GOV_UI_URL`).
 
-CI (`.github/workflows/ci.yml`, on push and PR) installs the backend and imports the app, then installs
-and builds the frontend. It does not run pytest.
-
 ## Migrations
 
-Alembic owns the Postgres schema; `docs/schema.md` describes the tables, delete semantics and the workflow. From the
-repository root, with `DATABASE_URL` naming a Postgres:
+Alembic owns the Postgres schema (revisions `0001` to `0016` in `backend/alembic/versions/`); `docs/schema.md`
+(local, not committed) describes the tables, delete semantics and the workflow. From the repository root, with
+`DATABASE_URL` naming a Postgres:
 
 ```bash
 alembic -c backend/alembic.ini upgrade head                          # the app does this at startup
@@ -403,8 +602,10 @@ The old one-off SQLite-to-Postgres copy script is retired; git history keeps it.
 
 ## Repository conventions
 
-`docs/`, `assets/`, `inputs/`, `outputs/`, `temp/`, generated documents, client assets and `*.db` are
-gitignored. `docs/` holds the MSA templates and local specs. Only five docs are committed (force-added):
+`docs/`, `assets/` (except `assets/fonts/`), `inputs/`, `outputs/`, `temp/`, generated documents, client assets and
+`*.db` are gitignored. `docs/` holds the MSA templates and local specs. Only five docs are committed (force-added):
 `gov-proposal-template-spec.md`, `gov-template-validation.md`, `hermes-adversarial-review-swarm-spec.md`,
 `hermes-adversarial-review-implementation.md` and `hermes-single-gateway-operations.md`. To commit a new
-doc there, use `git add -f`.
+doc there, use `git add -f`. [AGENT.md](AGENT.md) is the founding brief with a current implementation summary;
+[hermes/README.md](hermes/README.md) is the Hermes runbook and [mcp-server/README.md](mcp-server/README.md) the MCP
+tool reference.
