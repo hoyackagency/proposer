@@ -112,3 +112,51 @@ def test_no_offering_unchanged_defaults(api, client_id):
     assert body["planning_document_kinds"] == [] and body["max_block_hours"] is None
     assert body["review_gate"] is None and body["effective_review_gate"] is False
     assert body["campaign_ids_json"] == "[]"
+
+
+def _bound_proposal(db_session, *, key="greenfield", offering_method="auto", other_method="fixed_price", extra_ids=()):
+    owner = Client(company_name="Co")
+    bound = Campaign(name=key.title(), kind="offering", offering_key=key,
+                     default_pricing_method=offering_method)
+    other = Campaign(name="Retainer", default_pricing_method=other_method)
+    db_session.add_all([owner, bound, other])
+    db_session.commit()
+    proposal = Proposal(client_id=owner.id, title="T", offering_id=bound.id,
+                        campaign_ids_json=json.dumps([str(bound.id), *extra_ids, str(other.id)]))
+    db_session.add(proposal)
+    db_session.commit()
+    db_session.refresh(proposal)
+    return proposal, bound, other
+
+
+def test_offering_auto_pricing_method_does_not_override_campaign(db_session):
+    """R8: the bound offering is first in campaign_ids (voice, variant); its "auto" method yields to a co-attached
+    campaign's explicit one, while an explicit offering method still wins and unbound proposals are unchanged."""
+    from app.services import proposal_writer_service as pws
+
+    proposal, bound, other = _bound_proposal(db_session)
+    campaigns = pws._proposal_campaigns(proposal)
+    assert [c.id for c in campaigns] == [bound.id, other.id]
+    assert pws._campaign_pricing_method(campaigns, proposal.offering_id) == "fixed_price"
+    assert pws.effective_pricing_method(None, proposal, campaigns) == "fixed_price"
+    # without the binding the first campaign's method is read, exactly as before
+    assert pws._campaign_pricing_method(campaigns) == "auto"
+    assert pws._campaign_pricing_method([]) == "auto"
+    assert pws._campaign_pricing_method([bound], proposal.offering_id) == "auto"
+
+    explicit, _, _ = _bound_proposal(db_session, key="ai_governance", offering_method="value_pricing")
+    assert pws.effective_pricing_method(None, explicit, pws._proposal_campaigns(explicit)) == "value_pricing"
+
+
+def test_proposal_campaigns_accepts_str_ids_and_skips_junk(db_session):
+    from app.services import proposal_writer_service as pws
+
+    proposal, bound, other = _bound_proposal(db_session, extra_ids=("not-a-uuid", str(UUID(int=7))))
+    assert [c.id for c in pws._proposal_campaigns(proposal)] == [bound.id, other.id]
+
+
+def test_proposal_detail_skips_junk_campaign_id(api, db_session):
+    proposal, bound, other = _bound_proposal(db_session, extra_ids=("not-a-uuid",))
+    res = api.get(f"/api/v1/proposals/{proposal.id}")
+    assert res.status_code == 200, res.text
+    assert [c["id"] for c in res.json()["campaigns"]] == [str(bound.id), str(other.id)]

@@ -36,6 +36,8 @@ class OfferingPlanning(BaseModel):
 
     @model_validator(mode="after")
     def _check_kinds(self) -> "OfferingPlanning":
+        if len(set(self.kinds)) != len(self.kinds):
+            raise ValueError("kinds must not repeat a document kind")
         # Catalog dependencies are soft (generation passes NOT_PROVIDED for a missing upstream), so only the two
         # hard links are enforced: the register is built from the plan, and story points are priced from the plan.
         if "jira_register" in self.kinds and "jira_plan" not in self.kinds:

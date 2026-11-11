@@ -66,6 +66,19 @@ def _fail(session: Session, run: AgentRun, exc: Exception, *, kind: DocumentKind
     return run
 
 
+def _stop(session: Session, run: AgentRun, kind: DocumentKind) -> AgentRun:
+    run = session.get(AgentRun, run.id)
+    output = _output(run)
+    output["stopped_before"] = kind
+    run.output_json = json.dumps(output, sort_keys=True)
+    run.status = "failed"
+    run.error_message = f"time budget exceeded before {kind}"
+    run.completed_at = _now()
+    run.tokens_used = llm_ledger.total_tokens(agent_run_id=run.id)[0]
+    _save_run(session, run)
+    return run
+
+
 def generate_documents(
     session: Session,
     proposal_id: UUID,
@@ -73,7 +86,14 @@ def generate_documents(
     *,
     definition: DefinitionInput,
     on_run_created: Callable[[AgentRun], None] | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> AgentRun:
+    """Generate ``request.kinds`` in catalog order, one Hermes call per kind (the register is derived from the plan).
+
+    ``should_stop`` (the unattended chain's budget) is asked before starting each kind after the first: once it says
+    stop, generation ends there, the drafts already generated are kept, and the run fails with ``stopped_before``
+    naming the kind it did not start. Without it (the manual planning route) every kind is generated.
+    """
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise ValueError("Proposal not found")
@@ -113,7 +133,9 @@ def generate_documents(
     with llm_ledger.scope(
         caller="planning.documents", proposal_id=proposal_id, agent_run_id=run.id
     ):
-        for kind in kinds:
+        for index, kind in enumerate(kinds):
+            if should_stop is not None and index > 0 and should_stop():
+                return _stop(session, run, kind)
             try:
                 entry = DOCUMENT_CATALOG[kind]
                 if kind == "jira_register":

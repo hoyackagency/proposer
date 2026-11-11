@@ -20,7 +20,10 @@ def proposal_detail(session: Session, proposal: Proposal) -> dict:
     campaign_ids = _loads(proposal.campaign_ids_json) if proposal.campaign_ids_json else []
     campaigns = []
     for campaign_id in campaign_ids if isinstance(campaign_ids, list) else []:
-        campaign = session.get(Campaign, UUID(str(campaign_id)))
+        try:
+            campaign = session.get(Campaign, UUID(str(campaign_id)))  # a junk stored id is skipped, as in the writer
+        except ValueError:
+            continue
         if campaign:
             campaigns.append(campaign.model_dump(mode="json"))
     return {

@@ -52,3 +52,10 @@ def test_experience_entry_offerings_defaults_empty_and_round_trips():
     assert ExperienceEntry(**base).offerings == []
     e = ExperienceEntry(**base, offerings=["greenfield", "data_pipelines"])
     assert ExperienceEntry.model_validate(e.model_dump()).offerings == ["greenfield", "data_pipelines"]
+
+
+def test_planning_rejects_duplicate_kinds():
+    with pytest.raises(ValidationError, match="repeat"):
+        OfferingPlanning(enabled=True, kinds=["brd", "brd"])
+    with pytest.raises(ValidationError):
+        OfferingPlanning(enabled=True, kinds=["jira_plan", "brd", "jira_plan"], methodology="story_points")

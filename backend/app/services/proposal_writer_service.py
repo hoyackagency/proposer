@@ -339,7 +339,8 @@ def _selected_pricing_method(request: ProposalWriterRequest | None, proposal: Pr
     if request is not None and _is_planning_request(request):
         return "fixed_price"
     return ((request.pricing_method if request else None) or (proposal.pricing_method if proposal else None)
-            or _campaign_pricing_method(_proposal_campaigns(proposal) if proposal else []))
+            or _campaign_pricing_method(_proposal_campaigns(proposal) if proposal else [],
+                                        getattr(proposal, "offering_id", None)))
 
 
 def _pricing_checks(request, proposal, *, pace: float | None = None, today: date | None = None) -> PricingChecks:
@@ -2717,7 +2718,7 @@ def effective_pricing_method(request: ProposalWriterRequest | None, proposal: Pr
     if request is not None and _is_planning_request(request):
         return "fixed_price"
     for method in (request.pricing_method if request else None, proposal.pricing_method if proposal else None,
-                   _campaign_pricing_method(campaigns)):
+                   _campaign_pricing_method(campaigns, getattr(proposal, "offering_id", None))):
         if method and method != "auto":
             return method
     return "t_and_m"
@@ -2907,8 +2908,14 @@ def _proposal_campaigns(proposal: Proposal) -> list[Campaign]:
     return campaigns
 
 
-def _campaign_pricing_method(campaigns: list[Campaign]) -> str:
-    return campaigns[0].default_pricing_method if campaigns else "auto"
+def _campaign_pricing_method(campaigns: list[Campaign], offering_id: UUID | None = None) -> str:
+    """The first campaign's default pricing method. The bound offering campaign (prepended to campaign_ids for its
+    voice and variant) is passed over when its method is "auto", so a co-attached campaign's explicit method wins."""
+    for campaign in campaigns:
+        if offering_id is not None and str(campaign.id) == str(offering_id) and campaign.default_pricing_method == "auto":
+            continue
+        return campaign.default_pricing_method
+    return "auto"
 
 
 def _loads_list(raw: str | None) -> list:

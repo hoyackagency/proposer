@@ -425,3 +425,84 @@ def test_background_writer_failure_still_records_chain(engine, scripted, monkeyp
     with Session(engine) as session:
         assert session.exec(select(WriteJob)).first().status == "failed"
     assert recorded_chain(engine, run_id)["status"] == "fallback"
+
+
+def ungate(engine, proposal_id) -> None:
+    with Session(engine) as session:
+        row = session.get(Proposal, proposal_id)
+        row.review_gate = False
+        session.add(row)
+        session.commit()
+
+
+def test_chain_skips_when_owner_reviewed_document(engine, scripted):
+    """R7: once the owner has reviewed a planning document, a redraft's chain leaves planning alone."""
+    from app.services.planning_documents.service import review_document
+
+    proposal = seed(engine, gate=True)
+    assert chain(engine, proposal).status == "gated"
+    with Session(engine) as session:
+        brd = session.exec(select(PlanningDocument).where(PlanningDocument.proposal_id == proposal.id,
+                                                          PlanningDocument.kind == "brd")).one()
+        review_document(session, proposal.id, brd.id, channel="owner")
+    ungate(engine, proposal.id)
+    calls = list(scripted["calls"])
+
+    result = chain(engine, proposal)
+    assert (result.status, result.reason) == ("skipped", "already_planned")
+    assert scripted["calls"] == calls
+    assert docs(engine, proposal.id)["brd"] == "reviewed" and docs(engine, proposal.id)["lean_canvas"] == "draft"
+    assert engine_runs(engine, proposal.id) == []
+
+
+@pytest.mark.parametrize("planned", ["offer_and_adopted_run", "adopted_run_only", "offer_only"])
+def test_chain_skips_when_offer_or_adopted_run_exists(engine, scripted, planned):
+    proposal = seed(engine)
+    if planned == "offer_only":
+        with Session(engine) as session:
+            row = session.get(Proposal, proposal.id)
+            row.engine_offer_json = json.dumps({"run_id": "00000000-0000-0000-0000-000000000000", "row_id": "r1"})
+            session.add(row)
+            session.commit()
+    else:
+        assert chain(engine, proposal).status == "priced"
+        if planned == "adopted_run_only":
+            with Session(engine) as session:
+                row = session.get(Proposal, proposal.id)
+                row.engine_offer_json = None
+                session.add(row)
+                session.commit()
+    calls, runs = len(scripted["calls"]), len(engine_runs(engine, proposal.id))
+
+    result = chain(engine, proposal)
+    assert (result.status, result.reason) == ("skipped", "already_planned")
+    assert len(scripted["calls"]) == calls and len(engine_runs(engine, proposal.id)) == runs
+
+
+def test_first_time_chain_runs_even_after_agent_only_drafts(engine, scripted):
+    """Agent drafts from a gated run are not owner choices: the next chain still plans (not already_planned)."""
+    proposal = seed(engine, gate=True)
+    assert chain(engine, proposal).status == "gated"
+    ungate(engine, proposal.id)
+    result = chain(engine, proposal)
+    assert result.status == "priced", result
+    assert set(docs(engine, proposal.id).values()) == {"reviewed"}
+
+
+def test_chain_times_out_between_kinds_keeping_drafts(engine, scripted):
+    """R9: each model call costs 400 s on the injected clock; past 900 s the chain stops before the next kind."""
+    proposal = seed(engine)
+    result = chain(engine, proposal, budget_seconds=900, now=lambda: 400.0 * len(scripted["calls"]))
+
+    assert result.status == "timeout"
+    assert "before jira_plan" in result.reason and "generate" in result.reason
+    assert result.documents == ["lean_canvas", "brd", "frd"]
+    assert scripted["calls"] == ["lean_canvas", "brd", "frd"]
+    assert docs(engine, proposal.id) == {"lean_canvas": "draft", "brd": "draft", "frd": "draft"}
+    assert engine_runs(engine, proposal.id) == []
+
+
+def test_default_budget_fits_sequential_generation():
+    from app.core.config import Settings
+
+    assert Settings.model_fields["offering_planning_budget_seconds"].default == 1800

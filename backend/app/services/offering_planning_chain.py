@@ -6,7 +6,9 @@ with the engine's recommended row set as the offer (no capacity target: the chea
 "no_target_cheapest_row"). Other methodologies stop after review ("fallback"). Only background writes run the chain.
 
 The chain never raises and never blocks the bid: every step runs in a session of its own (rolled back on failure), the
-time budget is checked between steps, and the outcome is a ChainResult the writer run records.
+time budget is checked between steps and, while generating, before each next document kind, and the outcome is a
+ChainResult the writer run records. A redraft never overwrites what the owner chose: a proposal with an adopted engine
+run, an engine offer or an owner-reviewed planning document is skipped ("already_planned").
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ from uuid import UUID
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
-from app.models import AgentRun, Campaign, PlanningDocument, Proposal, QARecord
+from app.models import AgentRun, Campaign, EngineRun, PlanningDocument, PlanningDocumentVersion, Proposal, QARecord
 from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.schemas.planning_document import PlanningGenerateRequest
 from app.services import offerings
@@ -113,6 +115,24 @@ def _skip_reason(session: Session, proposal: Proposal) -> str | None:
     return None
 
 
+def _already_planned(session: Session, proposal: Proposal) -> bool:
+    """A redraft never overwrites what the owner chose (R7): an adopted engine run, an engine offer, or a planning
+    document version the owner reviewed means planning already happened, so the chain leaves it alone."""
+    if proposal.engine_offer:
+        return True
+    adopted = session.exec(select(EngineRun.id).where(EngineRun.proposal_id == proposal.id,
+                                                      EngineRun.adopted == True)).first()  # noqa: E712
+    if adopted is not None:
+        return True
+    owner_reviewed = session.exec(
+        select(PlanningDocumentVersion.id)
+        .join(PlanningDocument, PlanningDocument.id == PlanningDocumentVersion.document_id)
+        .where(PlanningDocument.proposal_id == proposal.id, PlanningDocumentVersion.status == "reviewed",
+               PlanningDocumentVersion.channel == "owner")
+    ).first()
+    return owner_reviewed is not None
+
+
 def _kinds(session: Session, proposal: Proposal) -> list[str]:
     kinds = planning_settings(proposal)["kinds"]
     if not kinds:
@@ -149,8 +169,11 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
                 own.rollback()
                 raise _StepFailed(f"{name}: {_error(exc)}") from exc
 
+    def over_budget() -> bool:
+        return now() - started > budget_seconds
+
     def check_budget(after: str) -> None:
-        if now() - started > budget_seconds:
+        if over_budget():
             raise _Timeout(f"budget of {budget_seconds:g}s exceeded after {after}")
 
     def result(status: ChainStatus, reason: str | None = None, offer_row_id: str | None = None) -> ChainResult:
@@ -165,6 +188,8 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
             reason = _skip_reason(own, proposal)
             if reason is not None:
                 return reason, [], None, False
+            if _already_planned(own, proposal):
+                return "already_planned", [], None, False
             kinds = _kinds(own, proposal)
             return None, kinds, proposal.bidding_methodology, effective_review_gate(own, proposal)
 
@@ -179,12 +204,15 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
 
             definition = input_definition(own, proposal_id, include_smartform=True)
             request = PlanningGenerateRequest(definition_snapshot_id=definition.snapshot_id, kinds=kinds)
-            return generate_documents(own, proposal_id, request, definition=definition)
+            return generate_documents(own, proposal_id, request, definition=definition, should_stop=over_budget)
 
         run = step("generate", generate)
         output = json.loads(run.output_json or "{}")
         versions = output.get("versions") or {}
         state["documents"] = [kind for kind in kinds if kind in versions]
+        stopped_before = output.get("stopped_before")
+        if stopped_before:
+            raise _Timeout(f"budget of {budget_seconds:g}s exceeded during generate, before {stopped_before}")
         if run.status != "completed":
             failures = output.get("failures") or {}
             kind = next(iter(failures), None)
