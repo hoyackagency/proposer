@@ -129,7 +129,7 @@ def test_status_fresh_manifest(client, tmp_path, monkeypatch) -> None:
     writer = body["profiles"]["writer"]
     assert writer == {"name": "proposal-writer", "attested": True, "model": "gpt-w", "reasoning_effort": "max"}
     assert body["profiles"]["art_director"]["attested"] is False
-    assert body["profiles"]["reviewers"] == {"attested": 16, "expected": 16, "missing": []}
+    assert body["profiles"]["reviewers"] == {"attested": 16, "expected": 16, "missing": [], "quarantined": []}
     assert body["checked_at"]
 
 
@@ -137,7 +137,7 @@ def test_status_lists_a_missing_reviewer(client, tmp_path, monkeypatch) -> None:
     write_manifest(tmp_path, monkeypatch, drop=("adversary-coo-grok",))
     monkeypatch.setattr(llm_status, "_gateway_health", lambda base: 200)
     reviewers = client.get("/api/v1/llm/status").json()["profiles"]["reviewers"]
-    assert reviewers == {"attested": 15, "expected": 16, "missing": ["adversary-coo-grok"]}
+    assert reviewers == {"attested": 15, "expected": 16, "missing": ["adversary-coo-grok"], "quarantined": []}
 
 
 def test_status_stale_manifest_is_not_fresh_and_attests_nothing(client, tmp_path, monkeypatch) -> None:

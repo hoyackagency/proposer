@@ -16,6 +16,7 @@ from pathlib import Path
 from app.core.config import get_settings
 from app.schemas.adversarial import default_reviewers
 from app.services import hermes_client, llm_roles
+from app.services.adversarial import store as review_store
 from app.services.proposal_writer_service import default_hermes_profile
 from app.services.visuals.config import DEFAULT_SETTINGS as _VISUAL_DEFAULTS
 
@@ -132,7 +133,10 @@ def _build(session) -> dict:
         "profiles": {
             "writer": writer,
             "art_director": art_director,
-            "reviewers": {"attested": len(expected) - len(missing), "expected": len(expected), "missing": missing},
+            # quarantined: seats that run no review until an operator clears them
+            # (scripts/recover_adversarial_profile.py), each with when its last call ended.
+            "reviewers": {"attested": len(expected) - len(missing), "expected": len(expected), "missing": missing,
+                          "quarantined": _safely(lambda: review_store.quarantined_profiles(session), [])},
         },
         # WS18: every model step's role and the profile that answers it (llm_roles.ROLES order).
         "roles": roles(session, manifest["verified_at"]),

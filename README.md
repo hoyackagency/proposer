@@ -239,7 +239,8 @@ at `HERMES_API_KEY_FILE`.
   tools take `force_llm`.
 - **Ledger.** Every gateway call is a row in `llm_call` (caller, profile, model, effort, tokens, outcome, latency).
   `GET /api/v1/llm/usage` totals it, `GET /api/v1/llm/usage/calls` lists rows, and `GET /api/v1/llm/status` reports
-  the gateway, the manifest, the message cap and each role's profile and attestation.
+  the gateway, the manifest, the message cap, each role's profile and attestation, and any quarantined reviewer
+  seats (`profiles.reviewers.quarantined`).
 - **Presets and rotation.** Settings has two panels. *Model presets* applies a named mapping from
   `hermes/presets.yaml`: Standard (the declaration), Low-cost bidding or Codex outage (Grok). *Models & review*
   moves chosen profiles to another model. Both queue a request that a host watcher applies, restarting the gateway;
@@ -383,6 +384,12 @@ calls quarantine their reviewer profiles. Check first:
 curl -s "$API/llm/in-flight"     # the model work a restart would cut
 docker compose exec db psql -U proposer -d proposer -c "select status, count(*) from reviewpanel group by status"
 ```
+
+A reviewer call that outlasts the job timeout (600 s) also quarantines its seat, because Proposer cannot tell whether
+the gateway is still running it. A quarantined seat fails every later review at once, so panels finish with fewer
+than 16 valid reviews until it is cleared. `GET /llm/status` lists the seats under `profiles.reviewers.quarantined`
+(with `since`, when the seat's last call ended), the gateway status chip in the proposal workspace turns red and
+counts them, and `backend/scripts/live_smoke.py` prints them.
 
 Once you have confirmed upstream is idle, release a quarantined profile:
 `docker compose exec backend python scripts/recover_adversarial_profile.py --profile adversary-ceo-sol --reason '...' --confirm-upstream-idle`.
@@ -555,10 +562,10 @@ write, 7 a ledger row ran on a profile other than its caller's role profile. It 
 `docs/ops/live-smoke-log.md`; run it before any deploy that changes the writer, the review, the Hermes client,
 prompts or profiles.
 
-The backend suite (6,301 tests collected as of 2026-11-11, of which 25 are `pipeline` and 1 is `smoke`) uses SQLite
+The backend suite (6,354 tests collected as of 2026-11-11, of which 25 are `pipeline` and 1 is `smoke`) uses SQLite
 fixtures and needs no Postgres, except `tests/pipeline/test_migrations.py`, which runs on Postgres only and needs
 `PIPELINE_DATABASE_URL` (it skips without it; `scripts/check.sh` supplies one). Some engine tests skip on a checkout
-without the gitignored LMI mechanics files under `docs/`. The MCP suite has 227 tests, and the frontend has 13
+without the gitignored LMI mechanics files under `docs/`. The MCP suite has 227 tests, and the frontend has 14
 Vitest files. `scripts/check.sh --host` deselects
 `tests/test_gov.py::test_pdf_toc_tracks_headings_not_matrix_cross_references` when `chromium` resolves to the snap
 build: snap Chromium's `/tmp` is private, so the PDF never appears where pytest expects it. With `/snap/bin` off

@@ -97,6 +97,33 @@ def has_writer_gateway_usage(rows: list[dict]) -> bool:
     return any(r.get("caller") == "writer.draft" and r.get("usage_source") == "gateway" for r in rows)
 
 
+def quarantine_note(status) -> str:
+    """One line naming the quarantined reviewer seats in a GET /llm/status body; empty when there are none (or the
+    backend is older and does not report them). A quarantined seat fails its review at once, so the panel cannot
+    reach every valid review until an operator clears it."""
+    try:
+        seats = status["profiles"]["reviewers"]["quarantined"]
+    except (KeyError, TypeError):
+        return ""
+    if not seats:
+        return ""
+    names = ", ".join(f"{seat.get('profile')} (since {seat.get('since') or 'unknown'})" for seat in seats)
+    return (f"{len(seats)} reviewer seat(s) quarantined: {names}. Their reviews will fail until each is cleared, once "
+            "its gateway call is confirmed finished: docker compose exec backend python "
+            "scripts/recover_adversarial_profile.py --profile <name> --reason '...' --confirm-upstream-idle")
+
+
+def _quarantine_warning(http) -> None:
+    """Print quarantine_note for the running backend to stderr. Never raises: the note is advice, not a check."""
+    try:
+        response = http.get("/llm/status")
+        note = quarantine_note(response.json()) if response.status_code == 200 else ""
+    except Exception:
+        note = ""
+    if note:
+        print(note, file=sys.stderr)
+
+
 def summary_row(f: dict) -> str:
     return (f"| {f['when']} | {f['proposal']} | {f['write_s']:.0f} s | {f['model']} | {f['valid_reviews']}/16 | {f['verdict']} | "
             f"{f['authored']} | {f['export_warns']} warn / {f['export_blocks']} block |")
@@ -151,6 +178,8 @@ def main(argv=None) -> int:
         if not preflight.get("ready"):
             print(f"refusing: adversarial preflight not ready: {preflight}", file=sys.stderr)
             return 1
+        if not args.skip_review:
+            _quarantine_warning(http)
         client = find_or_create_client(http, args.client)
         proposal = _ok(http.post("/proposals", json={"client_id": client["id"], "title": f"Live smoke {datetime.now(timezone.utc):%Y-%m-%d %H:%M}Z",
                                                      "project_name": "Live smoke", "pricing_method": "t_and_m", "msa_template": "none"}), "create proposal")
@@ -199,6 +228,7 @@ def main(argv=None) -> int:
                     if status.get("status") != "completed" or status.get("valid_reviews") != expected:
                         figures.update(verdict=str(status.get("status") or "UNKNOWN").upper())
                         print(f"review did not complete with {expected} valid reviews: {status}; export skipped", file=sys.stderr)
+                        _quarantine_warning(http)
                         review_ok = False
                         rc = 5
             if review_ok:

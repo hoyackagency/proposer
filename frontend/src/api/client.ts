@@ -1386,7 +1386,8 @@ export type LlmStatus = {
   profiles: {
     writer: LlmProfileStatus;
     art_director: LlmProfileStatus;
-    reviewers: { attested: number; expected: number; missing: string[] };
+    // quarantined: seats that run no review until an operator clears them; absent on an older backend.
+    reviewers: { attested: number; expected: number; missing: string[]; quarantined?: { profile: string; slots: number; since: string | null }[] };
   };
   roles: LlmRoleStatus[];
   checked_at: string;

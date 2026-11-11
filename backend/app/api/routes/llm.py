@@ -243,6 +243,7 @@ def llm_usage_calls(
 
 @router.get("/status")
 def llm_status_route(session: SessionDep) -> dict:
-    """Gateway health, manifest age, message cap, which writer/art-director/reviewer profiles are attested, and
-    roles: every model step's role, its profile and that profile's attestation. Cached for 60 s; no model is called."""
+    """Gateway health, manifest age, message cap, which writer/art-director/reviewer profiles are attested, which
+    reviewer seats are quarantined (profiles.reviewers.quarantined), and roles: every model step's role, its profile and
+    that profile's attestation. Cached for 60 s; no model is called."""
     return llm_status.status(session)

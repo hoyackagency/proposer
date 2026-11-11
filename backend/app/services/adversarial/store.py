@@ -1,9 +1,10 @@
 import time
-from sqlalchemy import delete, update
+from datetime import timezone
+from sqlalchemy import delete, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 from app.models import AgentConfig
-from app.models.adversarial import ReviewLease
+from app.models.adversarial import ReviewAttempt, ReviewJob, ReviewLease
 from app.schemas.adversarial import PanelConfig
 
 QUARANTINED = 1e19  # a quarantined lease never expires: its expires_at is at least this
@@ -142,6 +143,34 @@ def quarantined_keys(session, base):
         for r in rows
         if r.key == base or (r.key.startswith(base + ":") and r.key[len(base) + 1:].isdigit())
     ]
+
+
+def quarantined_profiles(session) -> list[dict]:
+    """Every quarantined reviewer seat, by profile name, for the status report: how many of its leases carry the
+    quarantine (numbered slots and the bare key from before slots) and when its most recent call ended. That call is
+    the uncertain one, since a quarantined seat runs nothing after it; None when no attempt is on record."""
+    prefix = "profile:"
+    rows = session.exec(
+        select(ReviewLease).where(ReviewLease.key.startswith(prefix), ReviewLease.expires_at >= QUARANTINED)
+    ).all()
+    slots: dict[str, int] = {}
+    for row in rows:
+        name = row.key[len(prefix):]
+        base, _, tail = name.rpartition(":")
+        if base and tail.isdigit():
+            name = base
+        if ":" in name:
+            continue  # not a seat's own lease (a per-panel shot lease is never quarantined)
+        slots[name] = slots.get(name, 0) + 1
+    seats = []
+    for name in sorted(slots):
+        ended = session.exec(
+            select(func.max(ReviewAttempt.completed_at)).join(ReviewJob).where(ReviewJob.profile == name)
+        ).one()
+        if ended is not None and ended.tzinfo is None:
+            ended = ended.replace(tzinfo=timezone.utc)
+        seats.append({"profile": name, "slots": slots[name], "since": ended.isoformat() if ended else None})
+    return seats
 
 
 def quarantined_any(engine, base, slots):
