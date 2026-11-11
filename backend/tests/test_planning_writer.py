@@ -634,3 +634,39 @@ def test_short_planning_writer_prompt_allows_only_the_fee_in_summary(session, mo
     assert "Never write a dollar amount, an hour total, a phase duration or an implementation price anywhere" not in prompt
     assert "The executive_summary must thank the client" not in prompt
     assert context in prompt
+
+
+# Updraft 16.3 (D-FPP2): a planning-only engagement the client asked for is billed at its real hours.
+import math
+
+from app.services import write_jobs
+
+
+def audit_scope(**overrides) -> PlanningScopeInputs:
+    base = dict(engagement_kind="audit", functional_areas=5, repos_or_locations=1, rationale="One repository to audit.")
+    base.update(overrides)
+    return PlanningScopeInputs(**base)
+
+
+def test_actual_hours_planning_request_is_billed_at_real_hours_end_to_end(session, fake_llm) -> None:
+    fake_llm.setattr(planning_writer, "_size_scope_with_llm", lambda context, request, kind, **_: audit_scope(engagement_kind=kind))
+    proposal = seed(session)
+    run = write_jobs.run_write(session, proposal.id, "write_from_input", {
+        "input_text": "Audit our one Python repository and report findings.",
+        "engagement_kind": "audit",
+        "planning_billing": "actual_hours",
+        "force_llm": True,
+    })
+    assert run.status == "completed", run.error_message
+    output = json.loads(run.output_json)
+    table = output["planning_table"]
+    assert table["billing_mode"] == "actual_hours"
+    assert table["raw_hours"] == 32.2  # intake 4 + FRD 4 + inventory 8 + findings 12, plus 15% review
+    assert table["billed_hours"] == math.ceil(table["raw_hours"]) == 33  # the catalog's POC rounding bills 40
+    assert table["fixed_fee"] == table["billed_hours"] * 150 == 4950
+    assert "whole hours" in table["rounding_note"] and "sprint" not in table["rounding_note"]
+    assert output["pricing_model"]["total_budget"] == 4950 and output["pricing_model"]["total_hours"] == 33
+    stored_input = json.loads(run.input_json)
+    assert stored_input["planning_billing"] == "actual_hours"
+    assert stored_input["engagement_kind"] == "audit"
+    assert pws._writer_request_from_run(run).planning_billing == "actual_hours"

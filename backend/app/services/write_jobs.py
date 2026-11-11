@@ -118,6 +118,7 @@ def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayloa
         billing_rate_override=request.billing_rate_override,
         engagement_kind=request.engagement_kind,
         planning_tier=request.planning_tier,
+        planning_billing=request.planning_billing,
         planning_scope_override=request.planning_scope_override,
     )
     return writer_request, definition

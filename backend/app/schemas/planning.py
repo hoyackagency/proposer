@@ -80,6 +80,10 @@ class PlanningPricingTable(BaseModel):
     fixed_fee: float
     sprints: float
     timeline_weeks: int
+    billing_mode: Literal["catalog_tier", "actual_hours"] = Field(
+        default="catalog_tier",
+        description="catalog_tier rounds billed hours to the tier minimum; actual_hours bills ceil(raw hours) with no tier minimum.",
+    )
     efficiency_factor: float
     rounding_note: str
     review_scope: str = Field(default="", description="Client-facing text for the review-and-iteration row; the same string in the document and the UI.")

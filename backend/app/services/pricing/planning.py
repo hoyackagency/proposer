@@ -50,6 +50,9 @@ PROGRAM_THRESHOLD_HOURS = 150        # calculator-selected sprint with raw hours
 AUDIT_SPRINT_THRESHOLD_HOURS = 50    # calculator-selected audit at or above this raw figure is a sprint
 DEPOSIT_PCT = 0.20
 MAX_BILLING_RATE = 10_000          # above this the rate is a typo, not a rate-card value
+CATALOG_TIER_BILLING = "catalog_tier"  # billed hours rounded to the tier (POC floor, sprint, program)
+ACTUAL_HOURS_BILLING = "actual_hours"  # billed hours are ceil(raw hours): no POC, sprint or program floor
+BILLING_MODES = (CATALOG_TIER_BILLING, ACTUAL_HOURS_BILLING)
 
 IMPLEMENTATION_PRICING_NOTE = (
     "Implementation is not priced here. The planning engagement produces the PRDs and story points "
@@ -226,7 +229,16 @@ def _ceil_to(value: float, step: int) -> int:
     return int(math.ceil(Decimal(str(value)) / Decimal(step))) * step
 
 
-def _billed_hours(tier: str, raw: float, rules: PlanningRules) -> int:
+def _check_billing(billing: str) -> None:
+    if billing not in BILLING_MODES:
+        raise PlanningPricingError(f"unknown planning billing mode {billing!r}; expected one of {BILLING_MODES}")
+
+
+def _billed_hours(tier: str, raw: float, rules: PlanningRules, billing: str = CATALOG_TIER_BILLING) -> int:
+    _check_billing(billing)
+    if billing == ACTUAL_HOURS_BILLING:
+        # The client asked for planning only: bill the real hours, whole hours up, with no tier minimum.
+        return max(1, int(math.ceil(Decimal(str(raw)))))
     if tier == "poc":
         return max(rules.poc_floor_hours, _ceil_to(raw, DAY_HOURS))
     if tier == "sprint":
@@ -268,7 +280,15 @@ def _validate(scope: PlanningScopeInputs, billing_rate: float, rules: PlanningRu
         raise PlanningPricingError("efficiency factor must be positive")
 
 
-def _rounding_note(tier: str, tier_source: str, subtotal: float, review: float, raw: float, billed: int, rules: PlanningRules) -> str:
+def _rounding_note(
+    tier: str, tier_source: str, subtotal: float, review: float, raw: float, billed: int, rules: PlanningRules,
+    billing: str = CATALOG_TIER_BILLING,
+) -> str:
+    if billing == ACTUAL_HOURS_BILLING:
+        return (
+            f"{subtotal:g} deliverable hours plus {review:g} review and iteration hours ({REVIEW_ITERATION_PCT:.0%}) "
+            f"total {raw:g} hours, billed as {_plural(billed, 'whole hour', 'whole hours')} with no tier minimum."
+        )
     basis = (
         f"{subtotal:g} deliverable hours plus {review:g} hours of review and iteration "
         f"({REVIEW_ITERATION_PCT:.0%}) give {raw:g} raw hours"
@@ -294,9 +314,11 @@ def _sprints_text(billed: int, rules: PlanningRules) -> str:
     return f"{sprints:g} sprint" if sprints == 1 else f"{sprints:g} sprints"
 
 
-def _review_scope(tier: str, billed: int, rules: PlanningRules) -> str:
+def _review_scope(tier: str, billed: int, rules: PlanningRules, billing: str = CATALOG_TIER_BILLING) -> str:
     """Client-facing text for the review-and-iteration row (document and UI share it)."""
     base = REVIEW_ITERATION_LABEL
+    if billing == ACTUAL_HOURS_BILLING:
+        return f"{base}."
     if tier == "poc":
         if billed <= rules.poc_floor_hours:
             return f"{base}; billed at the {rules.poc_floor_hours}-hour minimum for a planning proof of concept."
@@ -313,8 +335,14 @@ def price_planning_scope(
     billing_rate: float,
     efficiency_factor: float | None = None,
     rules: PlanningRules | None = None,
+    billing: str = CATALOG_TIER_BILLING,
 ) -> PlanningPricingTable:
-    """Turn counts into billed hours and a fixed fee. Raises on incoherent input."""
+    """Turn counts into billed hours and a fixed fee. Raises on incoherent input.
+
+    ``billing`` is opt-in: catalog_tier (the default every existing caller gets) rounds to the tier;
+    actual_hours bills ceil(raw hours) with no POC, sprint or program floor (Updraft D-FPP2).
+    """
+    _check_billing(billing)
     rules = rules or PlanningRules.from_settings(efficiency_factor)
     if efficiency_factor is not None and rules.efficiency_factor != efficiency_factor:
         rules = replace(rules, efficiency_factor=float(efficiency_factor))
@@ -337,14 +365,17 @@ def price_planning_scope(
     if tier_source == "calculator" and tier == "sprint" and raw > PROGRAM_THRESHOLD_HOURS:
         tier = "program"
 
-    billed = _billed_hours(tier, raw, rules)
+    billed = _billed_hours(tier, raw, rules, billing)
     if billed > rules.max_hours:
         raise PlanningPricingError(
             f"planning scope prices at {billed} billed hours, above the {rules.max_hours} hour ceiling; "
             "a plan that large is a multi-phase program a human scopes"
         )
     fee = money(Decimal(billed) * Decimal(str(billing_rate)))
-    timeline_weeks = 1 if tier == "poc" else math.ceil(billed / (rules.sprint_hours / 2))
+    if billing == ACTUAL_HOURS_BILLING:
+        timeline_weeks = max(1, math.ceil(billed / (rules.sprint_hours / 2)))
+    else:
+        timeline_weeks = 1 if tier == "poc" else math.ceil(billed / (rules.sprint_hours / 2))
     low, high = rules.historical_fee_band
     flags = ["planning_fee_outside_historical_band"] if fee < low or fee > high else []
 
@@ -363,9 +394,10 @@ def price_planning_scope(
         fixed_fee=fee,
         sprints=round_half_up(Decimal(billed) / Decimal(rules.sprint_hours), 2),
         timeline_weeks=timeline_weeks,
+        billing_mode=billing,
         efficiency_factor=rules.efficiency_factor,
-        rounding_note=_rounding_note(tier, tier_source, subtotal, review, raw, billed, rules),
-        review_scope=_review_scope(tier, billed, rules),
+        rounding_note=_rounding_note(tier, tier_source, subtotal, review, raw, billed, rules, billing),
+        review_scope=_review_scope(tier, billed, rules, billing),
         catalog_version=rules.catalog_version,
         implementation_pricing_note=AUDIT_PRICING_NOTE if scope.engagement_kind == "audit" else IMPLEMENTATION_PRICING_NOTE,
         audit_flags=flags,
@@ -399,7 +431,7 @@ def review_row_hours(table: PlanningPricingTable) -> float:
 
 def review_row_scope(table: PlanningPricingTable) -> str:
     """The review row's client-facing text, computed when the table was priced (derived for older tables)."""
-    return table.review_scope or _review_scope(table.tier, int(table.billed_hours), PlanningRules.from_settings())
+    return table.review_scope or _review_scope(table.tier, int(table.billed_hours), PlanningRules.from_settings(), table.billing_mode)
 
 
 def planning_table_to_cost_model(table: PlanningPricingTable) -> PricingCostModel:
@@ -437,7 +469,7 @@ def planning_table_to_cost_model(table: PlanningPricingTable) -> PricingCostMode
             scope=review_row_scope(table),
             tasks=[
                 PricingTaskEstimate(task=REVIEW_ITERATION_LABEL, hours=table.review_iteration_hours, notes=f"{REVIEW_ITERATION_PCT:.0%} of the deliverable subtotal"),
-                PricingTaskEstimate(task="Tier rounding", hours=round_half_up(Decimal(str(review_hours)) - Decimal(str(table.review_iteration_hours)), 2), notes=table.rounding_note),
+                PricingTaskEstimate(task="Whole-hour rounding" if table.billing_mode == ACTUAL_HOURS_BILLING else "Tier rounding", hours=round_half_up(Decimal(str(review_hours)) - Decimal(str(table.review_iteration_hours)), 2), notes=table.rounding_note),
             ],
             hours=review_hours,
             estimate=review_estimate,

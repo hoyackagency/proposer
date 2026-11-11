@@ -301,12 +301,13 @@ def run_planning_writer(
             updates["tier"] = request.planning_tier
         scope = scope.model_copy(update=updates)
         billing_rate = resolve_planning_billing_rate(client, proposal, request.billing_rate_override)
-        table = price_planning_scope(scope, billing_rate)
+        table = price_planning_scope(scope, billing_rate, billing=request.planning_billing or "catalog_tier")
         payment_terms = planning_payment_terms(table, pws._payment_terms_for_request(request))
         pricing_markdown = render_planning_pricing_markdown(table, payment_terms)
         pws._log_generation_event(
             "planning_writer.priced", run=run, proposal=proposal, client=client, request=request,
             elapsed_ms=pws._elapsed_ms(started), tier=table.tier, billed_hours=table.billed_hours, fixed_fee=table.fixed_fee,
+            billing_mode=table.billing_mode,
         )
         narrative_context = pws._proposal_context(
             proposal, client, qa_records, pricing, request,
@@ -365,6 +366,7 @@ def run_planning_writer(
             "variant": "planning_fixed",
             "engagement_kind": kind,
             "planning_tier": request.planning_tier,
+            "planning_billing": request.planning_billing,
             "planning_scope_override": request.planning_scope_override.model_dump() if request.planning_scope_override else None,
             "planning_scope": scope.model_dump() if scope else None,
             "target_budget": request.target_budget,

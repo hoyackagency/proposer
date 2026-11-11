@@ -225,6 +225,13 @@ class ProposalWriterRequest(BaseModel):
         description="greenfield, brownfield, or audit prices a fixed-price planning engagement from the planning catalog; implementation or None keeps the existing writer paths.",
     )
     planning_tier: Literal["poc", "sprint", "program"] | None = Field(default=None, description="Force the planning tier instead of letting the calculator decide.")
+    planning_billing: Literal["catalog_tier", "actual_hours"] | None = Field(
+        default=None,
+        description=(
+            "actual_hours bills a planning engagement at ceil(raw hours) with no tier minimum; catalog_tier or None "
+            "keeps the catalog's tier rounding. Ignored outside a planning engagement."
+        ),
+    )
     planning_scope_override: PlanningScopeInputs | None = Field(default=None, description="Hand the planning counts in directly and skip the scope-sizing model.")
     target_monthly_budget: float | None = Field(default=None, description="Monthly cap or upper band, e.g. 25000 for $20-25k.")
     start_date: date | None = Field(default=None, description="Requested start date.")
@@ -266,7 +273,7 @@ class ProposalWriterRequest(BaseModel):
         stripped = value.strip()
         return stripped or None
 
-    @field_validator("engagement_kind", "planning_tier", mode="before")
+    @field_validator("engagement_kind", "planning_tier", "planning_billing", mode="before")
     @classmethod
     def blank_planning_strings_are_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():

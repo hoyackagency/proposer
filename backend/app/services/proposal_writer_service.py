@@ -501,12 +501,13 @@ def _planning_request_fields(request: ProposalWriterRequest) -> dict:
     return {
         "engagement_kind": request.engagement_kind,
         "planning_tier": request.planning_tier,
+        **({"planning_billing": request.planning_billing} if request.planning_billing is not None else {}),
         "planning_scope_override": request.planning_scope_override.model_dump() if request.planning_scope_override else None,
     }
 
 
 def _planning_identity_from_output(run: AgentRun) -> dict:
-    """Recover the planning kind (and a requested tier) from a stored planning table.
+    """Recover the planning kind (and a requested tier and actual-hours billing) from a stored planning table.
 
     Derived runs written by older code, or by callers that dropped the request
     keys, still identify themselves as planning through output_json.
@@ -520,6 +521,8 @@ def _planning_identity_from_output(run: AgentRun) -> dict:
     identity = {"engagement_kind": table["engagement_kind"]}
     if table.get("tier_source") == "requested" and table.get("tier"):
         identity["planning_tier"] = table["tier"]
+    if table.get("billing_mode") == "actual_hours":
+        identity["planning_billing"] = "actual_hours"
     return identity
 
 
@@ -1484,6 +1487,11 @@ def _writer_request_from_run(run: AgentRun) -> ProposalWriterRequest:
         data = {}
     if data.get("engagement_kind") is None:
         data.update(_planning_identity_from_output(run))
+    elif data.get("planning_billing") is None:
+        # A derived run whose input dropped the mode still reprices at actual hours when its table was billed so.
+        recovered = _planning_identity_from_output(run).get("planning_billing")
+        if recovered is not None:
+            data["planning_billing"] = recovered
     return ProposalWriterRequest(
         **{k: data[k] for k in RC3_REQUEST_FIELDS if data.get(k) is not None},
         target_budget=data.get("target_budget"),
@@ -1498,6 +1506,7 @@ def _writer_request_from_run(run: AgentRun) -> ProposalWriterRequest:
         billing_rate_override=data.get("billing_rate_override"),
         engagement_kind=data.get("engagement_kind"),
         planning_tier=data.get("planning_tier"),
+        planning_billing=data.get("planning_billing"),
         planning_scope_override=data.get("planning_scope_override"),
     )
 
