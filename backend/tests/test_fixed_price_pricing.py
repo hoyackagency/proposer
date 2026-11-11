@@ -151,3 +151,172 @@ def test_the_pricing_regeneration_prompt_carries_the_scope_rule_only_for_fixed_p
     pws._run_pricing_modeler(prop, client, [], None, writer_draft(), request, session=db_session)
     assert (pws.FIXED_PRICE_SCOPE_RULE in tasks["pricing"]) is (method == "fixed_price")
     assert pws.FIXED_PRICE_WRITER_RULE not in tasks["pricing"]
+
+
+# The pricing_zero_scope terminal error
+
+ZERO = reply_json(milestones(0, 0), total_hours=0, total_budget=0)
+EMPTY = reply_json([], total_hours=None, total_budget=None, weekly_burn=None)
+
+
+def test_both_pricing_replies_without_priced_work_raise_the_terminal_error(monkeypatch):
+    with pytest.raises(pws.PricingZeroScopeError) as caught:
+        run_validated(ZERO, ZERO, checks(), monkeypatch)
+    message = str(caught.value)
+    assert message.startswith("pricing_zero_scope: ") and "did not return a usable pricing model" in message
+    assert isinstance(caught.value, pws.WriterOutputError) and caught.value.code == "pricing_zero_scope"
+
+
+def test_nulls_and_empty_milestones_count_as_zero_scope(monkeypatch):
+    with pytest.raises(pws.PricingZeroScopeError):
+        run_validated(ZERO, EMPTY, checks(), monkeypatch)
+
+
+def test_a_correction_that_is_not_json_stays_a_plain_writer_error(monkeypatch):
+    with pytest.raises(pws.WriterOutputError) as caught:
+        run_validated(ZERO, "I cannot price this.", checks(), monkeypatch)
+    assert not isinstance(caught.value, pws.PricingZeroScopeError)
+    assert str(caught.value).startswith("The pricing step did not return a usable pricing model")
+
+
+def test_other_methods_never_raise_the_terminal_error(monkeypatch):
+    with pytest.raises(pws.WriterOutputError) as caught:
+        run_validated(ZERO, ZERO, checks(method="t_and_m", rate=None), monkeypatch)
+    assert not isinstance(caught.value, pws.PricingZeroScopeError)
+    assert str(caught.value).startswith("The pricing step did not return a usable pricing model after one correction: ")
+
+
+def test_pricing_checks_exclude_a_planning_request_from_the_fixed_price_path():
+    kind = sorted(pws.PLANNING_ENGAGEMENT_KINDS)[0]
+    request = ProposalWriterRequest(pricing_method="fixed_price", billing_rate_override=150, engagement_kind=kind)
+    assert pws._is_planning_request(request) and pws._pricing_checks(request, None).billing_rate is None
+
+
+# The writer's echo of the pricing model
+
+NULL_ECHO = dict(billing_rate=150.0, recommended_weekly_hours=15.0, weekly_burn=None, timeline_weeks=None, total_hours=None,
+                 total_budget=None, milestones=[])
+
+
+def writer_run(db_session, monkeypatch, method, writer_replies, *, force_llm=None):
+    """Run _run_writer_tasks with the pricing step accepted; writer_replies are the draft JSONs, first then corrections."""
+    from tests.test_exhibits_writer import writer_draft
+
+    request = ProposalWriterRequest(pricing_method=method)
+    prop, client, _tasks = captured_tasks(db_session, monkeypatch, request)
+    replies, follow_ups = list(writer_replies), []
+
+    def run(profile, specs, *, prior=None, **kw):
+        if specs[0].name == "writer":
+            return {"writer": replies.pop(0)}
+        return {"estimate": "Facts.", "pricing": priced_model().model_dump_json()}
+
+    def follow_up(profile, task, outputs, raw, message, timeout=None):
+        follow_ups.append(message)
+        return replies.pop(0)
+
+    monkeypatch.setattr(pws.llm_tasks, "run_sequence", run)
+    monkeypatch.setattr(pws.llm_tasks, "follow_up", follow_up)
+    draft = pws._run_writer_tasks(prop, client, [], None, request, session=db_session)
+    return draft, follow_ups
+
+
+def draft_json(echo="keep"):
+    from tests.test_exhibits_writer import writer_draft
+
+    data = json.loads(writer_draft().model_dump_json())
+    if echo is None:
+        data.pop("pricing_model")
+    elif echo != "keep":
+        data["pricing_model"] = echo
+    return json.dumps(data)
+
+
+def test_a_null_echo_never_fails_the_draft_and_the_checked_model_wins(db_session, monkeypatch):
+    draft, follow_ups = writer_run(db_session, monkeypatch, "t_and_m", [draft_json(NULL_ECHO)])
+    assert follow_ups == []
+    assert draft.pricing_model.total_hours == 40 and draft.pricing_model.total_budget == 6000
+
+
+def test_a_declined_fixed_price_echo_is_corrected_once(db_session, monkeypatch):
+    draft, follow_ups = writer_run(db_session, monkeypatch, "fixed_price", [draft_json(NULL_ECHO), draft_json()])
+    assert follow_ups == [pws.WRITER_PRICE_CORRECTION]
+    assert draft.pricing_model.total_hours == 40 and draft.pricing_model.total_budget == 6000
+
+
+def test_a_writer_that_declines_twice_raises_the_terminal_error(db_session, monkeypatch):
+    with pytest.raises(pws.PricingZeroScopeError) as caught:
+        writer_run(db_session, monkeypatch, "fixed_price", [draft_json(NULL_ECHO), draft_json(NULL_ECHO)])
+    assert str(caught.value).startswith("pricing_zero_scope: The writer step")
+
+
+def test_a_correction_that_is_not_json_raises_the_terminal_error(db_session, monkeypatch):
+    with pytest.raises(pws.PricingZeroScopeError):
+        writer_run(db_session, monkeypatch, "fixed_price", [draft_json(NULL_ECHO), "I cannot price this."])
+
+
+def test_a_missing_or_non_object_echo_is_not_a_refusal(db_session, monkeypatch):
+    for echo in (None, "n/a"):
+        draft, follow_ups = writer_run(db_session, monkeypatch, "fixed_price", [draft_json(echo)])
+        assert follow_ups == [] and draft.pricing_model.total_budget == 6000
+
+
+def test_an_echo_with_priced_milestones_is_accepted_without_a_follow_up(db_session, monkeypatch):
+    draft, follow_ups = writer_run(db_session, monkeypatch, "fixed_price", [draft_json()])
+    assert follow_ups == [] and draft.pricing_model.total_hours == 40
+
+
+# Run level and API
+
+def zero_scope_run(session, monkeypatch, force_llm):
+    from tests.test_exhibits_writer import seed, FAKE_LLM, FIXED_SETTINGS
+
+    request = ProposalWriterRequest(pricing_method="fixed_price", force_llm=force_llm)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda *a: FIXED_SETTINGS)
+    monkeypatch.setattr(pws, "_resolve_llm_config", lambda *a, **k: dict(FAKE_LLM))
+    monkeypatch.setattr(pws, "_prepare_hermes", lambda *a: None)
+    monkeypatch.setattr(pws.llm_tasks, "run_sequence", lambda profile, specs, **kw: {"estimate": "Facts.", "pricing": ZERO})
+    monkeypatch.setattr(pws.llm_tasks, "follow_up", lambda *a, **k: ZERO)
+    with pytest.raises(pws.PricingZeroScopeError):
+        pws.run_proposal_writer(session, seed(session).id, request)
+    from sqlmodel import select
+    from app.models import AgentRun
+
+    return session.exec(select(AgentRun)).all()
+
+
+@pytest.mark.parametrize("force_llm", [True, False])
+def test_a_refused_price_fails_the_run_and_saves_no_fallback_draft(db_session, monkeypatch, force_llm):
+    rows = zero_scope_run(db_session, monkeypatch, force_llm)
+    assert len(rows) == 1 and rows[0].status == "failed"
+    assert rows[0].error_message.startswith("pricing_zero_scope:")
+    assert "PricingZeroScopeError" not in rows[0].error_message
+
+
+def test_the_sync_write_route_answers_502_with_the_code(db_session, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import app.api.routes.agents as agent_routes
+    from app.core.db import get_session
+    from app.main import app
+    from tests.test_exhibits_writer import seed
+
+    def refuse(*args, **kwargs):
+        raise pws.PricingZeroScopeError("pricing_zero_scope: The pricing step did not return a usable pricing model after one correction.")
+
+    monkeypatch.setattr(agent_routes, "run_proposal_writer", refuse)
+    app.dependency_overrides[get_session] = lambda: db_session
+    try:
+        proposal_id = seed(db_session).id
+        for path, body in (("write-from-input", {"input_text": "notes"}), ("write-proposal", {})):
+            response = TestClient(app).post(f"/api/v1/proposals/{proposal_id}/agents/{path}", json=body)
+            assert response.status_code == 502, (path, response.text)
+            assert "Proposal writer failed: pricing_zero_scope:" in response.json()["detail"]
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+
+
+def test_a_background_job_error_carries_the_code():
+    from app.services import write_jobs
+
+    assert write_jobs.describe_error(pws.PricingZeroScopeError("pricing_zero_scope: x")).startswith("Proposal writer failed: pricing_zero_scope:")

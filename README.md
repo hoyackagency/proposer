@@ -270,6 +270,8 @@ Gateway topology and history: [docs/hermes-single-gateway-operations.md](docs/he
   work until it is applied.
 - `PIPELINE_CONCURRENCY` sets how many background writes, and how many review panels, run at once.
 - A write the previous process was running is failed at startup, so it can be submitted again.
+- A fixed-price write the model will not price fails with an `error_message` starting `pricing_zero_scope:` (HTTP 502
+  on a synchronous write). It is terminal for that input, so do not retry it unchanged.
 
 ## Adversarial review (one pass)
 
