@@ -1,7 +1,7 @@
 import { CommercialTerms } from "./CommercialTerms";
 import { ModelsReview } from "./ModelsReview";
 import { ModelPresets } from "./ModelPresets";
-import { quarantineSummary } from "./llmStatusChip";
+import { llmStatusView } from "./llmStatusChip";
 import { AdversarialReview } from "./AdversarialReview";
 import { EngineRuns, ENGINE_PRICING_NOTE, useEnginePriced } from "./EngineRuns";
 import { VisualsPanel } from "./VisualsPanel";
@@ -3179,35 +3179,13 @@ function PlanningTableView({ table }: { table: PlanningPricingTable }) {
   );
 }
 
-function formatCap(chars: number | null): string {
-  if (chars == null) return "unknown";
-  return chars >= 1048576 && chars % 1048576 === 0 ? `${chars / 1048576} MiB` : chars >= 1024 && chars % 1024 === 0 ? `${chars / 1024} KiB` : `${chars} chars`;
-}
-
-function formatAge(seconds: number | null): string {
-  if (seconds == null) return "absent";
-  if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))} min`;
-  if (seconds < 172800) return `${Math.round(seconds / 3600)} h`;
-  return `${Math.round(seconds / 86400)} d`;
-}
-
 function LlmStatusChip({ status, error }: { status?: LlmStatus; error?: string }) {
   if (error) return <Badge colorScheme="red" title={error} textTransform="none" data-testid="llm-status-chip">Gateway status unavailable</Badge>;
   if (!status) return <Badge colorScheme="gray">Gateway checking...</Badge>;
-  const roles = status.roles ?? [];
-  const unattested = roles.filter((r) => !r.attested);
-  const quarantine = quarantineSummary(status);
-  const bad = !status.gateway.ok || !status.manifest.fresh || unattested.length > 0 || quarantine !== null;
-  const text = `Gateway ${status.gateway.ok ? "ok" : "down"} · manifest ${formatAge(status.manifest.age_seconds)} · cap ${formatCap(status.message_cap.chars)} (${status.message_cap.source ?? "unknown"}) · roles ${roles.length - unattested.length}/${roles.length}${quarantine ? ` · ${quarantine.text}` : ""}`;
-  const missing = status.profiles.reviewers.missing;
-  const reviewerTip = missing.length
-    ? `Reviewers attested ${status.profiles.reviewers.attested}/${status.profiles.reviewers.expected}. Missing: ${missing.join(", ")}`
-    : `Reviewers attested ${status.profiles.reviewers.attested}/${status.profiles.reviewers.expected}`;
-  const roleTip = roles.map((r) => `${r.attested ? "✓" : "✗"} ${r.role}: ${r.profile ?? "unknown"}${r.attested ? "" : " (not attested)"}`);
-  const tip = [...(quarantine?.tip ?? []), reviewerTip, ...roleTip].join("\n");
+  const view = llmStatusView(status);
   return (
-    <Badge colorScheme={bad ? "red" : "green"} title={tip} textTransform="none" whiteSpace="normal" data-testid="llm-status-chip">
-      {text}
+    <Badge colorScheme={view.bad ? "red" : "green"} title={view.tip} textTransform="none" whiteSpace="normal" data-testid="llm-status-chip">
+      {view.text}
     </Badge>
   );
 }

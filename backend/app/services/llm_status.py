@@ -110,6 +110,16 @@ def _safely(fn, fallback):
         return fallback
 
 
+def _quarantined(session) -> list[dict]:
+    """The quarantined reviewer seats. A failed read rolls the session back first: on Postgres a failed statement
+    aborts the transaction, and the role reads that follow in the same session would fail with it."""
+    try:
+        return review_store.quarantined_profiles(session)
+    except Exception:
+        session.rollback()
+        raise
+
+
 def _writer_profile_name(session, settings) -> str | None:
     return default_hermes_profile(session) or settings.hermes_profile
 
@@ -136,7 +146,7 @@ def _build(session) -> dict:
             # quarantined: seats that run no review until an operator clears them
             # (scripts/recover_adversarial_profile.py), each with when its last call ended.
             "reviewers": {"attested": len(expected) - len(missing), "expected": len(expected), "missing": missing,
-                          "quarantined": _safely(lambda: review_store.quarantined_profiles(session), [])},
+                          "quarantined": _safely(lambda: _quarantined(session), [])},
         },
         # WS18: every model step's role and the profile that answers it (llm_roles.ROLES order).
         "roles": roles(session, manifest["verified_at"]),

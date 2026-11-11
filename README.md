@@ -388,8 +388,9 @@ docker compose exec db psql -U proposer -d proposer -c "select status, count(*) 
 A reviewer call that outlasts the job timeout (600 s) also quarantines its seat, because Proposer cannot tell whether
 the gateway is still running it. A quarantined seat fails every later review at once, so panels finish with fewer
 than 16 valid reviews until it is cleared. `GET /llm/status` lists the seats under `profiles.reviewers.quarantined`
-(with `since`, when the seat's last call ended), the gateway status chip in the proposal workspace turns red and
-counts them, and `backend/scripts/live_smoke.py` prints them.
+(with `since`, when the seat's last recorded call ended), the gateway status chip in the proposal workspace turns
+red and counts them, and `backend/scripts/live_smoke.py` prints them. The status is cached for 60 seconds, so a
+cleared seat can still be listed for up to a minute.
 
 Once you have confirmed upstream is idle, release a quarantined profile:
 `docker compose exec backend python scripts/recover_adversarial_profile.py --profile adversary-ceo-sol --reason '...' --confirm-upstream-idle`.
@@ -562,7 +563,7 @@ write, 7 a ledger row ran on a profile other than its caller's role profile. It 
 `docs/ops/live-smoke-log.md`; run it before any deploy that changes the writer, the review, the Hermes client,
 prompts or profiles.
 
-The backend suite (6,354 tests collected as of 2026-11-11, of which 25 are `pipeline` and 1 is `smoke`) uses SQLite
+The backend suite (6,360 tests collected as of 2026-11-11, of which 25 are `pipeline` and 1 is `smoke`) uses SQLite
 fixtures and needs no Postgres, except `tests/pipeline/test_migrations.py`, which runs on Postgres only and needs
 `PIPELINE_DATABASE_URL` (it skips without it; `scripts/check.sh` supplies one). Some engine tests skip on a checkout
 without the gitignored LMI mechanics files under `docs/`. The MCP suite has 227 tests, and the frontend has 14

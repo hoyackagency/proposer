@@ -109,3 +109,74 @@ def test_quarantine_note_lists_the_seats_and_the_recovery_command():
                                     {"profiles": {"reviewers": {"quarantined": []}}}, None])
 def test_quarantine_note_is_empty_without_a_quarantine_or_on_an_older_backend(status):
     assert live_smoke.quarantine_note(status) == ""
+
+
+# ---- main(): the note is printed before the write and when the review falls short; it never changes the outcome ----
+
+from tests.test_live_smoke_script import _api, _install  # noqa: E402  the smoke's scripted API
+
+QUARANTINED_STATUS = {"roles": [{"role": "estimator", "profile": "proposal-estimator"},
+                                {"role": "pricing", "profile": "proposal-pricing"},
+                                {"role": "writer", "profile": "proposal-writer"}],
+                      "profiles": {"reviewers": {"quarantined": [
+                          {"profile": "adversary-ceo-sol", "slots": 1, "since": SINCE.isoformat()}]}}}
+
+
+def _short_review(status_response):
+    """The scripted API with a review that ends 7 of 16, and `status_response` for GET /llm/status."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/llm/status"):
+            return status_response()
+        if request.url.path.endswith("/automatic-review"):
+            return httpx.Response(200, json={"terminal": True, "status": "completed", "valid_reviews": 7,
+                                             "expected_reviews": 16, "verdict": "CONCERNS", "authored_count": 0})
+        return _api(request)
+    return handler
+
+
+def test_smoke_names_the_quarantined_seats_before_the_write_and_when_the_review_falls_short(monkeypatch, tmp_path, capsys):
+    seen = _install(monkeypatch, _short_review(lambda: httpx.Response(200, json=QUARANTINED_STATUS)))
+    assert live_smoke.main(["--log", str(tmp_path / "log.md")]) == 5  # the exit code is the review's, as before
+    err = capsys.readouterr().err
+    assert err.count("1 reviewer seat(s) quarantined: adversary-ceo-sol") == 2
+    paths = [r.url.path.rsplit("/", 1)[-1] for r in seen]
+    assert paths.index("status") < paths.index("write-from-input")  # the first note comes before the write
+
+
+def test_smoke_skip_review_does_not_read_the_quarantine(monkeypatch, tmp_path, capsys):
+    _install(monkeypatch, _short_review(lambda: httpx.Response(200, json=QUARANTINED_STATUS)))
+    assert live_smoke.main(["--skip-review", "--log", str(tmp_path / "log.md")]) == 0
+    assert "quarantined" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("broken", [lambda: httpx.Response(200, content=b"not json"),
+                                    lambda: httpx.Response(200, json=[1, 2]),
+                                    lambda: (_ for _ in ()).throw(httpx.ReadTimeout("slow"))])
+def test_a_broken_quarantine_read_never_changes_the_smoke(monkeypatch, tmp_path, capsys, broken):
+    """Only the advisory reads are broken: the roles read after the write still answers."""
+    calls = {"n": 0}
+
+    def status_response():
+        calls["n"] += 1
+        return httpx.Response(200, json=QUARANTINED_STATUS) if calls["n"] == 2 else broken()
+
+    _install(monkeypatch, _short_review(status_response))
+    assert live_smoke.main(["--log", str(tmp_path / "log.md")]) == 5
+    assert "quarantined" not in capsys.readouterr().err
+    assert calls["n"] == 3
+
+
+def test_a_failed_quarantine_read_rolls_the_session_back_and_the_rest_of_the_status_still_answers(db_session, monkeypatch):
+    """On Postgres a failed statement aborts the transaction; without a rollback the reads after it would fail too."""
+    def broken(_session):
+        raise RuntimeError("statement failed")
+
+    rollbacks = []
+    monkeypatch.setattr(llm_status, "_gateway_health", lambda base: 200)
+    monkeypatch.setattr(store, "quarantined_profiles", broken)
+    monkeypatch.setattr(db_session, "rollback", lambda: rollbacks.append(1))
+    llm_status.cache_clear()
+    body = llm_status.status(session=db_session)
+    llm_status.cache_clear()
+    assert rollbacks == [1]
+    assert body["profiles"]["reviewers"]["quarantined"] == [] and len(body["roles"]) > 0

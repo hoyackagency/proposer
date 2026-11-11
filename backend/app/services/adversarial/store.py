@@ -147,8 +147,9 @@ def quarantined_keys(session, base):
 
 def quarantined_profiles(session) -> list[dict]:
     """Every quarantined reviewer seat, by profile name, for the status report: how many of its leases carry the
-    quarantine (numbered slots and the bare key from before slots) and when its most recent call ended. That call is
-    the uncertain one, since a quarantined seat runs nothing after it; None when no attempt is on record."""
+    quarantine (numbered slots and the bare key from before slots) and when its last recorded call ended. That is
+    normally the uncertain call, since a quarantined seat starts nothing after it, but a call another panel already
+    had running on a second slot can end later; None when no attempt is on record."""
     prefix = "profile:"
     rows = session.exec(
         select(ReviewLease).where(ReviewLease.key.startswith(prefix), ReviewLease.expires_at >= QUARANTINED)
