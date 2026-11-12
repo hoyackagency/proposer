@@ -219,7 +219,8 @@ def engine_cost_model(view: OfferView, scope: dict, pricing_method: str | None =
     total_hours = sum((Decimal(str(m["hours"])) for m in view.milestones), Decimal(0))
     schedule = {}
     if view.approved_rate is not None:  # the stored fee table: schedule figures from the offer row, never schema defaults
-        weeks = Decimal(str(view.row["weeks"]))
+        # The weeks the milestone dates use (elapsed weeks when the row has them); a tiny job can quantize to 0.00.
+        weeks = max(Decimal(str(view.row.get("elapsed_weeks", view.row["weeks"]))), Decimal("0.01"))
         weekly_hours = round_half_up(total_hours / weeks, 2)  # the planning producer's rounding (pricing/planning.py)
         schedule = {"timeline_weeks": max(int(round_half_up(weeks, 0)), 1), "recommended_weekly_hours": weekly_hours,
                     "weekly_burn": money(Decimal(str(weekly_hours)) * Decimal(str(view.approved_rate)))}

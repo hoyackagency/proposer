@@ -183,6 +183,11 @@ The workspace panel is `frontend/src/PlanningDocuments.tsx`. Design notes: `docs
   (`backend/app/services/pricing/sliding_rate.py` with `plan/v1_4.yaml`), which prices a capacity menu of rows named
   `R{resources}@{pace}`. A run can also be priced from story points and delivery blocks. A run is immutable; it
   stores its inputs, outputs, versions and hashes.
+  - **Approved rate.** When the proposal carries `billing_rate_override`, the run is priced at exactly that rate:
+    each milestone is its hours times the rate, with no rate floor, sliding premium, premium tier, minimum fee or
+    Upwork fee on top, so every row costs the same and rows differ by schedule only (the recommended row is the
+    smallest team at its fastest pace). The writer run then stores that fee table as `pricing_model`. Changing or
+    removing the rate afterwards makes the offer stale. Without an approved rate nothing changes.
   - Routes: `POST` and `GET /proposals/{id}/engine-runs`, `GET .../engine-runs/{run_id}`,
     `POST .../engine-runs/{run_id}/adopt`, `GET .../engine-runs/{run_id}/client-view` (client-safe numbers only) and
     `PUT`, `GET`, `DELETE /proposals/{id}/engine-offer`.
@@ -564,7 +569,7 @@ write, 7 a ledger row ran on a profile other than its caller's role profile. It 
 `docs/ops/live-smoke-log.md`; run it before any deploy that changes the writer, the review, the Hermes client,
 prompts or profiles.
 
-The backend suite (6367 tests collected as of 2026-11-11, of which 25 are `pipeline` and 1 is `smoke`) uses SQLite
+The backend suite (6,418 tests collected as of 2026-11-11, of which 25 are `pipeline` and 1 is `smoke`) uses SQLite
 fixtures and needs no Postgres, except `tests/pipeline/test_migrations.py`, which runs on Postgres only and needs
 `PIPELINE_DATABASE_URL` (it skips without it; `scripts/check.sh` supplies one). Some engine tests skip on a checkout
 without the gitignored LMI mechanics files under `docs/`. The MCP suite has 227 tests, and the frontend has 14

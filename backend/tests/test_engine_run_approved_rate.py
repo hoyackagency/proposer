@@ -317,3 +317,18 @@ def test_a_frozen_legacy_offer_is_still_usable_at_the_same_fee_and_unit(legacy) 
     assert reason is None and view is not None
     assert view.approved_rate is None and view.row["row_id"] == "R1@30"
     assert (view.row["fee"], view.row["unit"], view.row["premium_unit"]) == ("226893.33", "194.44", "233.33")
+
+
+def test_the_stored_model_survives_a_row_whose_weeks_round_to_zero() -> None:
+    """A very small job can quantize to 0.00 weeks: the schedule figures must not divide by zero, and the timeline
+    follows the same weeks the milestone dates use (elapsed weeks when the row has them)."""
+    from app.services.engine_pricing import engine_cost_model
+    from tests.test_engine_pricing_render import approved_view
+
+    view = approved_view()
+    tiny = view.model_copy(update={"row": {**view.row, "weeks": "0.00"}})
+    model = engine_cost_model(tiny, {})
+    assert model.timeline_weeks == 1 and model.recommended_weekly_hours > 0 and model.weekly_burn > 0
+
+    elapsed = view.model_copy(update={"row": {**view.row, "weeks": "4.00", "elapsed_weeks": "9.00"}})
+    assert engine_cost_model(elapsed, {}).timeline_weeks == 9
