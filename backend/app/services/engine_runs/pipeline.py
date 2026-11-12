@@ -258,6 +258,7 @@ def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal
     # way the engine unit already is, then the higher of the two is billed.
     floor = roundup(inputs.commercial.rate_floor * (1 + plan.surcharge(cap_in.payment_terms)))
     advance_share = inputs.commercial.advance_percent / 100
+    approved = inputs.commercial.approved_rate
     client_rows, internal_rows = [], []
     for pace in cap_in.paces:
         for resources in range(cap_in.resources_min, cap_in.resources_max + 1):
@@ -274,13 +275,26 @@ def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal
                 internal_rows.append({"row_id": row_id, "advice": menu_row.advice})
                 continue
             engine_unit = q.rate.core_unit
-            unit = max(engine_unit, floor)
-            priced_rate = q.rate if unit == engine_unit else replace(q.rate, core_unit=unit, premium_unit=tier_unit(plan, unit, "premium"))
-            fee = compute_fee(milestones, priced_rate, resources, plan)
-            ids = list(fee.milestone_prices)
-            amounts = [_gross(fee.milestone_prices[mid], inputs) for mid in ids]
-            client_fee = _gross(fee.fee, inputs)
-            amounts[-1] += client_fee - sum(amounts, Decimal(0))  # minimum-fee line and rounding residue on the last milestone
+            if approved is not None:
+                # An approved rate is the client-facing rate and the only one: hours x rate, no floor, premium tier,
+                # minimum fee, residue or gross-up (owner, 2026-11-12). The engine still supplies hours and schedule.
+                ids = [m.milestone_id for m in milestones]
+                amounts = [money(m.hours * approved) for m in milestones]
+                client_fee = sum(amounts, Decimal(0))
+                shown_unit = shown_premium = approved
+                billed_hours, sell_unit, floor_bound, gross_up = sum((m.hours for m in milestones), Decimal(0)), approved, False, Decimal(0)
+                charged_before_gross_up = client_fee
+            else:
+                unit = max(engine_unit, floor)
+                priced_rate = q.rate if unit == engine_unit else replace(q.rate, core_unit=unit, premium_unit=tier_unit(plan, unit, "premium"))
+                fee = compute_fee(milestones, priced_rate, resources, plan)
+                ids = list(fee.milestone_prices)
+                amounts = [_gross(fee.milestone_prices[mid], inputs) for mid in ids]
+                client_fee = _gross(fee.fee, inputs)
+                amounts[-1] += client_fee - sum(amounts, Decimal(0))  # minimum-fee line and rounding residue on the last milestone
+                shown_unit, shown_premium = _gross(unit, inputs), _gross(priced_rate.premium_unit, inputs)
+                billed_hours, sell_unit, floor_bound = q.rate.billed_hours, unit, unit != engine_unit
+                charged_before_gross_up, gross_up = fee.fee, client_fee - money(fee.fee)
             invoices = []
             for mid, amount in zip(ids, amounts):
                 advance = money(advance_share * amount)
@@ -289,8 +303,8 @@ def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal
             client_rows.append({
                 "row_id": row_id, "resources": resources, "pace": str(pace), "priced": True,
                 "selectable": menu_row.selectable, "advice": _client_advice(menu_row),
-                "unit": str(_gross(unit, inputs)), "premium_unit": str(_gross(priced_rate.premium_unit, inputs)),
-                "billed_hours": str(q.rate.billed_hours), "fee": str(client_fee),
+                "unit": str(shown_unit), "premium_unit": str(shown_premium),
+                "billed_hours": str(billed_hours), "fee": str(client_fee),
                 "weeks": str(q.rate.weeks.quantize(Decimal("0.01"))), "end_date": finish.isoformat(),
                 "meets_target": cap_in.target_date is not None and finish <= cap_in.target_date,
                 "recommended": False,
@@ -298,11 +312,12 @@ def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal
                 "invoices": invoices,
             })
             internal_rows.append({
-                "row_id": row_id, "advice": menu_row.advice, "engine_unit": str(engine_unit), "floor_bound": unit != engine_unit, "loaded_floor": str(floor),
+                "row_id": row_id, "advice": menu_row.advice, "engine_unit": str(engine_unit), "floor_bound": floor_bound, "loaded_floor": str(floor),
                 "utilization": jsonable(q.rate.utilization), "vs_standard_pct": str(menu_row.vs_standard_pct),
-                "flags": list(q.rate.flags), "billed_hours": str(q.rate.billed_hours),
+                "flags": list(q.rate.flags), "billed_hours": str(billed_hours),
                 "capacity_weeks": str(q.rate.billed_hours / (resources * pace)), "floor_weeks": str(cp_hours / pace),
-                "engine_fee": str(fee.fee), "gross_up": str(client_fee - money(fee.fee)),
+                "engine_fee": str(charged_before_gross_up), "gross_up": str(gross_up),
+                **({"sell_unit": str(sell_unit)} if approved is not None else {}),
             })
     recommend(client_rows)
     return client_rows, internal_rows

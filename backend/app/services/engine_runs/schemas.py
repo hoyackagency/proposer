@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, TypeAdapter, field_validator, model_validator
+from pydantic import Field, TypeAdapter, field_validator, model_serializer, model_validator
 
 from app.estimation.ai.schemas import AiScenarioInput
 from app.estimation.compute.budget import exact_product, exact_sum
@@ -154,6 +154,16 @@ class Commercial(_Strict):
     upwork_fee_percent: Decimal = Decimal("10")
     rate_floor: Decimal = Decimal("175")
     advance_percent: Decimal = Decimal("20")
+    # The rate Updraft approved for this job (the proposal's billing_rate_override). When set, every priced row is
+    # hours x this rate and nothing else. Left out of the stored inputs when unset, so runs without one hash as before.
+    approved_rate: Decimal | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_rate(self, handler):
+        data = handler(self)
+        if data.get("approved_rate") is None:
+            data.pop("approved_rate", None)
+        return data
 
 
 class QuotePolicy(_Strict):

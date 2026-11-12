@@ -308,7 +308,7 @@ def add_economics(inputs: EngineRunInput, mixed: MixedEstimate, internal_rows: l
     for row in internal_rows:
         if "engine_fee" not in row:  # an unpriced row
             continue
-        sell_unit = max(Decimal(row["engine_unit"]), Decimal(row["loaded_floor"]))
+        sell_unit = Decimal(row["sell_unit"]) if "sell_unit" in row else max(Decimal(row["engine_unit"]), Decimal(row["loaded_floor"]))
         economics = {"row_id": row["row_id"], **row_economics(
             mixed.role_hours, Decimal(row["billed_hours"]), Decimal(row["engine_fee"]), sell_unit, rates, inputs.costs,
             compute=implementation, currency=currency)}

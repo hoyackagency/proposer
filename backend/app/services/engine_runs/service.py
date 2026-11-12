@@ -80,7 +80,9 @@ def current_commercial(session: Session, proposal: Proposal) -> Commercial:
     profile = get_profile(session)
     terms = proposal.payment_terms or (profile.default_payment_terms.model_dump() if profile.default_payment_terms else None)
     advance = terms["advance_percent"] if terms and terms.get("advance_percent") is not None else 20
+    override = proposal.billing_rate_override
     return Commercial(
+        approved_rate=_plain(override) if override and override > 0 else None,
         upwork_safe=bool(proposal.upwork_safe),
         upwork_fee_percent=_plain(profile.upwork_fee_percent),
         rate_floor=_plain(profile.rate_floor),
