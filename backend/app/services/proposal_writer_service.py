@@ -158,6 +158,13 @@ def _sourced_fact(item) -> str:
     return f"{name} ({basis})" if basis else name
 
 
+# Owner 2026-11-12: with no fitting sourced fact the letter is silent on past work: no disclaimer, no offer of examples.
+NO_PAST_WORK_DISCLAIMER = ("no prior project, no statement that there is no exact example, and no offer to share "
+                           "examples, even if the client asks for them.")
+SAY_NOTHING_ABOUT_PAST_WORK = "say nothing about past work at all: " + NO_PAST_WORK_DISCLAIMER
+SAY_NOTHING_ELSE_ABOUT_PAST_WORK = "say nothing else about past work: " + NO_PAST_WORK_DISCLAIMER
+
+
 def letter_structure_instruction(request: ProposalWriterRequest) -> str:
     """Updraft 16.2 (D-WB7): the move grammar of my past winning Upwork letters, for the short executive summary.
 
@@ -179,13 +186,14 @@ def letter_structure_instruction(request: ProposalWriterRequest) -> str:
     if facts:
         rule = "Past work: when the letter mentions past work, cite only these sourced facts: " + "; ".join(facts) + "."
         if claim:
-            rule += f" If none of them fits this job, use this capability statement instead: {claim}"
+            rule += (f" If none of them fits this job, use only this capability statement instead: {claim} "
+                     f"Beyond it, {SAY_NOTHING_ELSE_ABOUT_PAST_WORK}")
+        else:
+            rule += f" If none of them fits this job, {SAY_NOTHING_ABOUT_PAST_WORK}"
     elif claim:
         rule = f"Past work: no sourced fact matches this job, so use only this capability statement: {claim}"
     else:
-        rule = ("Past work: no sourced fact matches this job, so say nothing about past work at all: no prior "
-                "project, no statement that there is no exact example, and no offer to share examples, even if the "
-                "client asks for them.")
+        rule = f"Past work: no sourced fact matches this job, so {SAY_NOTHING_ABOUT_PAST_WORK}"
     if not rule.endswith("."):
         rule += "."
     lines.append(rule + " Either way, never invent prior work, clients, numbers or outcomes, and never take facts "

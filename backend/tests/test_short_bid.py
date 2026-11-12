@@ -905,3 +905,20 @@ def test_with_no_sourced_fact_and_no_claim_the_letter_says_nothing_about_past_wo
             "them.") in block
     assert "never invent prior work, clients, numbers or outcomes" in block
     assert "capability statement" not in block and "LS-CLAIM" not in block
+
+
+def test_with_sourced_facts_and_no_claim_a_job_none_fits_gets_no_past_work_and_no_capability_statement():
+    block = pws.letter_structure_instruction(_ls_request(letter_structure=_letter_structure(capability_fallback=None)))
+    assert "cite only these sourced facts: LS-Twilio (LS-DETAIL SMS reminders)." in block
+    assert ("If none of them fits this job, say nothing about past work at all: no prior project, no statement that "
+            "there is no exact example, and no offer to share examples, even if the client asks for them.") in block
+    assert "capability statement" not in block and "LS-CLAIM" not in block
+    assert "never invent prior work, clients, numbers or outcomes" in block
+
+
+def test_with_sourced_facts_and_a_claim_a_job_none_fits_gets_only_the_claim_and_no_disclaimer():
+    block = pws.letter_structure_instruction(_ls_request())
+    assert ("If none of them fits this job, use only this capability statement instead: LS-CLAIM I lead architecture "
+            "and delivery on software projects. Beyond it, say nothing else about past work: no prior project, no "
+            "statement that there is no exact example, and no offer to share examples, even if the client asks for "
+            "them.") in block
