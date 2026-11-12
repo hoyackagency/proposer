@@ -346,18 +346,30 @@ def test_approved_rate_draft_stores_an_exact_fee_table(offered_at_rate, writer_s
     assert model["milestones"] and all(m["hours"] > 0 for m in model["milestones"])
     for m in model["milestones"]:
         assert m["estimate"] == round(m["hours"] * model["billing_rate"], 2)
-    assert model["total_hours"] == sum(m["hours"] for m in model["milestones"])
-    assert model["total_budget"] == round(sum(m["estimate"] for m in model["milestones"]), 2)
+    assert Decimal(str(model["total_hours"])) == sum((Decimal(str(m["hours"])) for m in model["milestones"]), Decimal(0))
+    assert Decimal(str(model["total_budget"])) == sum((Decimal(str(m["estimate"])) for m in model["milestones"]), Decimal(0))
     assert _cost_models(s, proposal) == []  # still no LLM cost model row
 
 
-def test_the_stored_model_is_the_one_the_render_binds(offered_at_rate, writer_stubs) -> None:
-    from app.schemas.proposal_writer import ProposalDraft
+def test_the_stored_model_matches_the_offer_row_figure_for_figure(offered_at_rate, writer_stubs) -> None:
+    """Checked against the engine run's own offer row, not against another build of the same model, so a writer that
+    stored a model built any other way (schema defaults, an LLM table, a different rate) would fail."""
+    from app.services.pricing.money import money, round_half_up
 
     s, proposal, run, _ = offered_at_rate
-    out = json.loads(pws.run_proposal_writer(s, proposal.id, ProposalWriterRequest(force_llm=True)).output_json)
-    bound_draft = engine_pricing.bind_standard(s, proposal, ProposalDraft.model_validate(out))
-    assert bound_draft.pricing_model.model_dump() == ProposalDraft.model_validate(out).pricing_model.model_dump()
+    model = json.loads(pws.run_proposal_writer(s, proposal.id, ProposalWriterRequest(force_llm=True)).output_json)["pricing_model"]
+    row = next(r for r in run.outputs["client"]["menu"] if r["row_id"] == "R2@30")
+    hours = {m["id"]: Decimal(m["hours"]) for m in run.outputs["client"]["milestones"]}
+    assert [m["milestone"] for m in model["milestones"]] == list(row["milestone_amounts"])
+    assert [Decimal(str(m["hours"])) for m in model["milestones"]] == [hours[mid] for mid in row["milestone_amounts"]]
+    assert [Decimal(str(m["estimate"])) for m in model["milestones"]] == [Decimal(a) for a in row["milestone_amounts"].values()]
+    assert Decimal(str(model["total_budget"])) == Decimal(row["fee"]) and model["billing_rate"] == 150
+    assert Decimal(str(model["total_hours"])) == sum(hours.values()) == Decimal(row["billed_hours"])
+    weeks = Decimal(row["weeks"])  # the schedule figures come from the offer row, not the schema's defaults
+    weekly = round_half_up(sum(hours.values()) / weeks, 2)
+    assert (model["timeline_weeks"], model["recommended_weekly_hours"], model["weekly_burn"]) == (
+        max(int(round_half_up(weeks, 0)), 1), weekly, money(Decimal(str(weekly)) * 150))
+    assert (model["recommended_weekly_hours"], model["weekly_burn"], model["timeline_weeks"]) != (15, 1875, 1)
 
 
 def test_without_an_approved_rate_the_writer_still_stores_no_pricing_model(offered, writer_stubs) -> None:

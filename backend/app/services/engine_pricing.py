@@ -211,9 +211,20 @@ def engine_cost_model(view: OfferView, scope: dict, pricing_method: str | None =
     from app.schemas.proposal_writer import PricingCostModel
     from app.services import engine_pricing_render as render
 
+    from decimal import Decimal
+
+    from app.services.pricing.money import money, round_half_up
+
     amounts = view.row["milestone_amounts"]
+    total_hours = sum((Decimal(str(m["hours"])) for m in view.milestones), Decimal(0))
+    schedule = {}
+    if view.approved_rate is not None:  # the stored fee table: schedule figures from the offer row, never schema defaults
+        weeks = Decimal(str(view.row["weeks"]))
+        weekly_hours = round_half_up(total_hours / weeks, 2)  # the planning producer's rounding (pricing/planning.py)
+        schedule = {"timeline_weeks": max(int(round_half_up(weeks, 0)), 1), "recommended_weekly_hours": weekly_hours,
+                    "weekly_burn": money(Decimal(str(weekly_hours)) * Decimal(str(view.approved_rate)))}
     return PricingCostModel(
-        billing_rate=float(view.row["unit"]), total_hours=float(view.hours[f"P{view.priced_percentile}"]),
+        billing_rate=float(view.row["unit"]), total_hours=float(total_hours), **schedule,
         total_budget=float(view.row["fee"]),
         milestones=[{"milestone": m["id"], "scope": render._scope(view, scope, m), "hours": float(m["hours"]),
                      "estimate": float(amounts[m["id"]])} for m in view.milestones],

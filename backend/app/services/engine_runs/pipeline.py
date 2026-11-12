@@ -231,6 +231,12 @@ def _gross(amount: Decimal, inputs: EngineRunInput) -> Decimal:
     return money(amount / (1 - c.upwork_fee_percent / 100)) if c.upwork_safe else money(amount)
 
 
+def _net(amount: Decimal, inputs: EngineRunInput) -> Decimal:
+    """What Hoyack keeps of a charged amount: Upwork keeps `upwork_fee_percent` of it when the bid is Upwork-safe."""
+    c = inputs.commercial
+    return money(amount * (1 - c.upwork_fee_percent / 100)) if c.upwork_safe else money(amount)
+
+
 def _client_advice(menu_row) -> str | None:
     """Client wording for an engine menu row; the engine's own advice (method detail) stays internal."""
     if menu_row.quote is None:
@@ -282,8 +288,10 @@ def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal
                 amounts = [money(m.hours * approved) for m in milestones]
                 client_fee = sum(amounts, Decimal(0))
                 shown_unit = shown_premium = approved
-                billed_hours, sell_unit, floor_bound, gross_up = sum((m.hours for m in milestones), Decimal(0)), approved, False, Decimal(0)
-                charged_before_gross_up = client_fee
+                # Internal revenue is what Hoyack keeps: the charged fee less Upwork's share when the bid is Upwork-safe.
+                charged_before_gross_up = _net(client_fee, inputs)
+                sell_unit, gross_up = _net(approved, inputs), client_fee - charged_before_gross_up
+                billed_hours, floor_bound = sum((m.hours for m in milestones), Decimal(0)), False
             else:
                 unit = max(engine_unit, floor)
                 priced_rate = q.rate if unit == engine_unit else replace(q.rate, core_unit=unit, premium_unit=tier_unit(plan, unit, "premium"))
@@ -319,17 +327,28 @@ def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal
                 "engine_fee": str(charged_before_gross_up), "gross_up": str(gross_up),
                 **({"sell_unit": str(sell_unit)} if approved is not None else {}),
             })
-    recommend(client_rows)
+    recommend(client_rows, approved is not None)
     return client_rows, internal_rows
 
 
-def recommend(client_rows: list[dict]) -> None:
+def lowest_fee_row(rows: list[dict], approved: bool = False) -> dict | None:
+    """The row to offer among eligible ones (the one rule for `recommend` and the planning chain): the lowest fee. At an
+    approved rate every row has the same fee, so ties go to the fewest resources, then the earliest end date, then menu
+    order (owner, 2026-11-12). Without an approved rate the first lowest-fee row in menu order wins, as before."""
+    if not rows:
+        return None
+    if approved:
+        return min(rows, key=lambda r: (Decimal(str(r["fee"])), r["resources"], r["end_date"]))
+    return min(rows, key=lambda r: Decimal(str(r["fee"])))
+
+
+def recommend(client_rows: list[dict], approved: bool = False) -> None:
     """Flag the cheapest priced, selectable row that meets the target (clearing any earlier flag)."""
     for row in client_rows:
         row["recommended"] = False
-    eligible = [r for r in client_rows if r["priced"] and r["selectable"] and r["meets_target"]]
-    if eligible:
-        min(eligible, key=lambda r: Decimal(r["fee"]))["recommended"] = True
+    winner = lowest_fee_row([r for r in client_rows if r["priced"] and r["selectable"] and r["meets_target"]], approved)
+    if winner is not None:
+        winner["recommended"] = True
 
 
 def _client_milestone(m: dict, titles: dict, priced_hours: dict) -> dict:

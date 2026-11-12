@@ -112,3 +112,53 @@ def test_mixed_run_with_economics_discloses_no_cost_figures() -> None:
         found = [w for w in ("cost", "margin", "markup", "labor", "delivery_cost", "economics", *UNSAFE) if w in text]
         assert not found, f"{row_id}: {found}"
         assert json.dumps(internal["economics"][0]["delivery_cost"]) not in view.model_dump_json()
+
+
+# --- at an approved rate ---------------------------------------------------------------------------------------------
+def approved_view(rate="150", *, premium=False, row_id="R2@30", **commercial):
+    from app.services.engine_runs.schemas import Commercial
+    from tests.engine_run_fixtures import SYNTHETIC_PLAN, synthetic_input, view_from
+
+    data = synthetic_input(milestone_plan=SYNTHETIC_PLAN, resources_max=3)
+    if premium:
+        requirements = list(data.requirements)
+        requirements[4] = requirements[4].model_copy(update={"requirement": requirements[4].requirement.model_copy(update={"premium": True})})
+        data = data.model_copy(update={"requirements": requirements})
+    stamped = Commercial(approved_rate=Decimal(rate), **commercial) if rate else Commercial(**commercial)
+    return view_from(data.model_copy(update={"commercial": stamped}), row_id)
+
+
+def test_the_alternatives_note_promises_no_higher_price_at_an_approved_rate() -> None:
+    view = approved_view()
+    assert view.alternatives
+    for text in (render.alternatives(view), render.standard_pricing(view, {}, "Terms."), render.gov_content(view, "Terms.")):
+        assert "A larger team finishes sooner at the same price." in text
+        assert "higher price" not in text and "coordination" not in text
+    assert len({r["fee"] for r in view.alternatives} | {view.row["fee"]}) == 1  # the note is true: every row costs the same
+
+
+def test_the_alternatives_note_is_unchanged_without_an_approved_rate() -> None:
+    view = approved_view(rate=None)
+    for text in (render.alternatives(view), render.standard_pricing(view, {}, "Terms."), render.gov_content(view, "Terms.")):
+        assert "A larger team finishes sooner at a higher price because of the coordination it needs." in text
+        assert "at the same price" not in text
+
+
+def test_a_premium_requirement_at_an_approved_rate_prints_no_other_rate() -> None:
+    view = approved_view(premium=True, upwork_safe=True, upwork_fee_percent=Decimal("10"))
+    assert view.approved_rate is not None and not view.uses_premium
+    terms = "Payment terms apply."
+    texts = {"pricing": render.standard_pricing(view, {}, terms), "facts": render.facts_block(view, terms),
+             "contract_fees": render.contract_fees(view, {}, terms), "gov": render.gov_content(view, terms)}
+    for name, text in texts.items():
+        assert "specialized" not in text.lower() and "premium" not in text.lower(), name
+        assert set(re.findall(r"\$[\d,]+\.\d\d/hour", text)) <= {"$150.00/hour"}, name
+    assert "| Rate | $150.00/hour |" in texts["pricing"] and "| Rate | $150.00/hour |" in texts["contract_fees"]
+    hours_by_id = {m["id"]: Decimal(str(m["hours"])) for m in view.milestones}
+    for milestone, amount in view.row["milestone_amounts"].items():  # every milestone, premium line included, is hours x 150
+        assert Decimal(amount) == (hours_by_id[milestone] * 150).quantize(Decimal("0.01"))
+
+
+def test_the_same_premium_requirement_without_a_rate_still_prints_its_specialized_rate() -> None:
+    view = approved_view(rate=None, premium=True)
+    assert view.uses_premium and "Rate for specialized items" in render.pricing_summary(view, "Terms.")

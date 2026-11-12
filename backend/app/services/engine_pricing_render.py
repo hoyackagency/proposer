@@ -7,6 +7,7 @@ from decimal import ROUND_HALF_UP, Decimal
 EFFORT_NOTE = ("Effort is estimated with a calibrated sizing method and an uncertainty range; "
                "the price is set at the 70th-percentile estimate.")
 ALTERNATIVES_NOTE = "Other team sizes. A larger team finishes sooner at a higher price because of the coordination it needs."
+ALTERNATIVES_NOTE_AT_APPROVED_RATE = "Other team sizes. A larger team finishes sooner at the same price."
 
 
 def money(value) -> str:
@@ -240,7 +241,8 @@ def alternatives(view) -> str:
         return ""
     lines = ["| Team | Price | Estimated completion |", "| --- | ---: | --- |"]
     lines += [f"| {team(r['resources'], r['pace'])} | {money(r['fee'])} | {day(r['end_date'])} |" for r in view.alternatives]
-    return ALTERNATIVES_NOTE + "\n\n" + "\n".join(lines)
+    note = ALTERNATIVES_NOTE if view.approved_rate is None else ALTERNATIVES_NOTE_AT_APPROVED_RATE
+    return note + "\n\n" + "\n".join(lines)
 
 
 def effort_range(view) -> str:
@@ -289,8 +291,9 @@ def gov_content(view, terms_text, charts=()) -> str:
 
 
 def gov_rows(view, scope, columns) -> list[dict]:
-    """One row per milestone priced as a unit, so quantity x unit price = amount on every row (the amounts carry the
-    team coordination allowance and any specialized-item rate, which an hours x rate row would not tie to)."""
+    """One row per milestone priced as a unit, so quantity x unit price = amount on every row. Without an approved rate the
+    amounts carry the team coordination allowance and any specialized-item rate, which an hours x rate row would not tie
+    to; at an approved rate they are hours x rate, shown as the same one-unit rows."""
     rows = []
     for m in view.milestones:
         amount = money(view.row["milestone_amounts"][m["id"]])

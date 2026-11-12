@@ -484,3 +484,28 @@ def test_economics_compute_total_and_currency_are_required_and_reconciled():
     outputs["internal"]["economics"][0]["compute_currency"] = "EUR"
     problems = reconcile(result.trace, outputs)
     assert any("compute_currency" in problem for problem in problems), problems
+
+
+def _economics(**commercial):
+    from app.services.engine_runs.schemas import Commercial
+
+    rates = LaborCostBasis(rates={"senior": D(80), "engineer_qa": D(50), "project_management": D(60), "devops": D(70)})
+    inputs = mixed_input().model_copy(update={"commercial": Commercial(approved_rate=D("150"), **commercial), "labor_cost": rates})
+    outputs = run_engines(inputs).outputs
+    fees = {r["row_id"]: D(r["fee"]) for r in outputs["client"]["menu"] if r["priced"]}
+    return fees, {r["row_id"]: r for r in outputs["internal"]["economics"]}
+
+
+def test_approved_rate_economics_price_is_the_charged_fee():
+    fees, rows = _economics()
+    assert rows and all(D(rows[rid]["price"]) == fee and rows[rid]["sell_unit"] == "150.00" for rid, fee in fees.items())
+
+
+def test_approved_rate_economics_are_net_of_the_upwork_fee_when_upwork_safe():
+    plain_fees, plain = _economics()
+    fees, rows = _economics(upwork_safe=True, upwork_fee_percent=D("10"))
+    assert fees == plain_fees  # the client pays the same
+    for rid, fee in fees.items():
+        assert D(rows[rid]["price"]) == (fee * D("0.9")).quantize(D("0.01")) < D(plain[rid]["price"])
+        assert rows[rid]["sell_unit"] == "135.00"
+        assert D(rows[rid]["margin"]) < D(plain[rid]["margin"])  # the old gross-up-free figure overstated margin

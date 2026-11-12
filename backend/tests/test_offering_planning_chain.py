@@ -247,7 +247,7 @@ def test_chain_timeout_between_steps(engine, scripted):
 
 
 def test_no_recommended_row(engine, scripted, monkeypatch, target_date):
-    def recommend_none(rows):
+    def recommend_none(rows, approved=False):
         for row in rows:
             row["recommended"] = False
 

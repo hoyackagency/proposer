@@ -29,6 +29,7 @@ from app.models import AgentRun, Campaign, EngineRun, PlanningDocument, Planning
 from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.schemas.planning_document import PlanningGenerateRequest
 from app.services import offerings
+from app.services.engine_runs.pipeline import lowest_fee_row
 from app.services.hermes_client import redact
 from app.services.offering_binding import effective_review_gate
 from app.services.planning_documents.catalog import DOCUMENT_CATALOG, planning_settings
@@ -140,10 +141,10 @@ def _kinds(session: Session, proposal: Proposal) -> list[str]:
     return sorted(set(kinds), key=lambda kind: DOCUMENT_CATALOG[kind]["order"])
 
 
-def cheapest_row(menu: list[dict]) -> str | None:
-    """The cheapest priced, selectable menu row: engine_runs.pipeline.recommend's rule minus meets_target."""
-    eligible = [row for row in menu if row.get("priced") and row.get("selectable")]
-    return min(eligible, key=lambda row: Decimal(str(row["fee"])))["row_id"] if eligible else None
+def cheapest_row(menu: list[dict], approved: bool = False) -> str | None:
+    """The cheapest priced, selectable menu row: engine_runs.pipeline.recommend's rule (lowest_fee_row) minus meets_target."""
+    row = lowest_fee_row([row for row in menu if row.get("priced") and row.get("selectable")], approved)
+    return row["row_id"] if row else None
 
 
 def _error(exc: BaseException) -> str:
@@ -240,9 +241,10 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
                                            created_by=CREATED_BY)
             client = created.outputs.get("client") or {}
             has_target = bool((created.inputs.get("capacity") or {}).get("target_date"))
-            return created.id, created.status, client.get("recommended"), has_target, list(client.get("menu") or [])
+            approved = (created.inputs.get("commercial") or {}).get("approved_rate") is not None
+            return created.id, created.status, client.get("recommended"), has_target, list(client.get("menu") or []), approved
 
-        run_id, run_status, recommended, has_target, menu = step("engine_run", engine_run)
+        run_id, run_status, recommended, has_target, menu, approved = step("engine_run", engine_run)
         state["engine_run_id"] = run_id
         if run_status != "complete":
             raise _StepFailed(f"engine_run: the run is {run_status}")
@@ -258,7 +260,7 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
         if not recommended and not has_target:
             # No capacity target, so no row can meet one and recommend() flags none: the cheapest priced, selectable
             # row (recommend()'s rule without meets_target). The engine's own outputs are left as they are.
-            recommended = cheapest_row(menu)
+            recommended = cheapest_row(menu, approved)
             reason = "no_target_cheapest_row"
         if not recommended:
             return result("no_recommended_row", "the engine recommended no row" if has_target

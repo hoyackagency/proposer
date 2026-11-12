@@ -282,7 +282,7 @@ def apply_schedule(inputs: EngineRunInput, mixed: MixedEstimate, client_rows: li
             if internal["role_capacity_short"]:
                 client["selectable"] = False
                 client["advice"] = client["advice"] or NEEDS_REVIEW
-    recommend(client_rows)
+    recommend(client_rows, inputs.commercial.approved_rate is not None)
     fastest = max(cap.paces)
     chain_weeks, chain = wait_aware_chain(hours, waits, depends_on, fastest)
     if mixed.uncertainty_method is not None and cap.role_availability:
@@ -299,8 +299,9 @@ def apply_schedule(inputs: EngineRunInput, mixed: MixedEstimate, client_rows: li
 
 def add_economics(inputs: EngineRunInput, mixed: MixedEstimate, internal_rows: list[dict], out: dict,
                   currency: str = ECONOMICS_CURRENCY) -> None:
-    """Internal economics (ECO-01) per priced menu row, under ``outputs.internal`` only. The sell unit is the engine or
-    floor unit before the Upwork gross-up, and the price is the engine fee before it."""
+    """Internal economics (ECO-01) per priced menu row, under ``outputs.internal`` only. The price is what Hoyack keeps: the
+    engine fee before the Upwork gross-up, or at an approved rate the charged fee less Upwork's share when the bid is
+    Upwork-safe. The sell unit is the matching unit (the engine or floor unit, or the approved rate, on the same basis)."""
     rates = inputs.labor_cost.rates if inputs.labor_cost is not None else None
     implementation = next((entry for entry in out["internal"].get("compute", [])
                            if entry["purpose"] == "implementation"), None)

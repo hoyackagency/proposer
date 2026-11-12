@@ -8,6 +8,7 @@ the writer request) and one with the review gate (chain gated, no engine run, th
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -169,8 +170,8 @@ def test_offering_bid_at_an_approved_rate_prices_hours_times_that_rate(pipeline)
     assert model["milestones"] and model["total_budget"] == float(row["fee"])
     for milestone in model["milestones"]:
         assert milestone["estimate"] == round(milestone["hours"] * model["billing_rate"], 2)
-    assert model["total_hours"] == sum(m["hours"] for m in model["milestones"])
-    assert round(sum(m["estimate"] for m in model["milestones"]), 2) == model["total_budget"]
+    assert Decimal(str(model["total_hours"])) == sum((Decimal(str(m["hours"])) for m in model["milestones"]), Decimal(0))
+    assert sum((Decimal(str(m["estimate"])) for m in model["milestones"]), Decimal(0)) == Decimal(str(model["total_budget"]))
 
     internal_units = {r["engine_unit"] for r in engine_run["outputs"]["internal"]["rows"] if "engine_unit" in r}
     preview = http.get(f"{flow.API}/proposals/{pid}/documents/preview").text
@@ -182,3 +183,15 @@ def test_offering_bid_at_an_approved_rate_prices_hours_times_that_rate(pipeline)
         lambda: flow._ok(http.get(f"{flow.API}/proposals/{pid}/automatic-review", params={"run_id": job["agent_run_id"]})),
         lambda status: bool(status.get("terminal")), budget=120,
     )
+
+    # the pipeline's final draft, read after the review and master revision settled (the scripted panel's revision applies
+    # no changes, so this is the first writer run itself): it still carries the exact fee table
+    final = flow._ok(http.get(f"{flow.API}/proposals/{pid}/agents/runs/latest/proposal-writer"))
+    final_model = json.loads(final["output_json"])["pricing_model"]
+    assert final_model is not None and final_model["billing_rate"] == 150 and final_model["pricing_method"] == "fixed_price"
+    assert [(m["milestone"], m["hours"], m["estimate"]) for m in final_model["milestones"]] == [
+        (m["milestone"], m["hours"], m["estimate"]) for m in model["milestones"]]
+    assert Decimal(str(final_model["total_budget"])) == Decimal(row["fee"])
+    assert Decimal(str(final_model["total_hours"])) == sum((Decimal(str(m["hours"])) for m in final_model["milestones"]), Decimal(0))
+    for field in ("timeline_weeks", "recommended_weekly_hours", "weekly_burn"):
+        assert final_model[field] == model[field]
