@@ -152,6 +152,19 @@ def cheapest_row(menu: list[dict], approved: bool = False) -> str | None:
     return row["row_id"] if row else None
 
 
+def select_offer_row(client: dict, has_target: bool, approved: bool) -> tuple[str | None, str | None]:
+    """The row the chain offers for an engine run's client view: the engine's recommended row, or, when no capacity target
+    was set (so no row can meet one and none is flagged), the cheapest priced, selectable row (recommend()'s rule without
+    meets_target; reason "no_target_cheapest_row"). (None, ...) when the run leaves nothing to offer. The Jira plan's dry
+    run asks the same question, so what generation accepts is what the chain can price."""
+    recommended = client.get("recommended")
+    reason = None
+    if not recommended and not has_target:
+        recommended = cheapest_row(list(client.get("menu") or []), approved)
+        reason = "no_target_cheapest_row"
+    return recommended, reason
+
+
 def _error(exc: BaseException) -> str:
     return redact(f"{type(exc).__name__}: {exc}")
 
@@ -252,9 +265,9 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
             client = created.outputs.get("client") or {}
             has_target = bool((created.inputs.get("capacity") or {}).get("target_date"))
             approved = (created.inputs.get("commercial") or {}).get("approved_rate") is not None
-            return created.id, created.status, client.get("recommended"), has_target, list(client.get("menu") or []), approved
+            return created.id, created.status, client, has_target, approved
 
-        run_id, run_status, recommended, has_target, menu, approved = step("engine_run", engine_run)
+        run_id, run_status, client, has_target, approved = step("engine_run", engine_run)
         state["engine_run_id"] = run_id
         if run_status != "complete":
             raise _StepFailed(f"engine_run: the run is {run_status}")
@@ -266,12 +279,8 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
             engine_runs.adopt(own, proposal_id, run_id, channel="agent")
 
         step("adopt", adopt)
-        reason = None
-        if not recommended and not has_target:
-            # No capacity target, so no row can meet one and recommend() flags none: the cheapest priced, selectable
-            # row (recommend()'s rule without meets_target). The engine's own outputs are left as they are.
-            recommended = cheapest_row(menu, approved)
-            reason = "no_target_cheapest_row"
+        # The engine's own outputs are left as they are; with no target the cheapest priced, selectable row is the offer.
+        recommended, reason = select_offer_row(client, has_target, approved)
         if not recommended:
             return result("no_recommended_row", "the engine recommended no row" if has_target
                           else "no priced, selectable row")

@@ -130,7 +130,7 @@ def test_a_plan_that_breaks_no_engine_rule_is_stored_after_one_call(gateway, eng
     assert len(gateway["sent"]) == 1 and stored["tasks"]
 
 
-def test_nothing_but_value_error_leaves_the_check(engine, monkeypatch):  # noqa: F811
+def test_an_error_that_is_not_a_value_error_leaves_the_check_unchanged(engine, monkeypatch):  # noqa: F811
     proposal, _ = seed(engine)
     model = validate_content("jira_plan", jira_plan())
 
@@ -138,7 +138,7 @@ def test_nothing_but_value_error_leaves_the_check(engine, monkeypatch):  # noqa:
         raise RuntimeError("registry unreadable")
 
     monkeypatch.setattr("app.services.engine_runs.pipeline.run_engines", boom)
-    with Session(engine) as session, pytest.raises(ValueError, match="registry unreadable"):
+    with Session(engine) as session, pytest.raises(RuntimeError, match="registry unreadable"):
         engine_check.dry_run(session, session.get(Proposal, proposal.id), model)
 
 
