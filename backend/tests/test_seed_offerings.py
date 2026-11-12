@@ -96,3 +96,13 @@ def test_a_reseed_brings_an_existing_offering_to_the_new_rate_and_signals(api):
     row = api.get("/api/v1/offerings/greenfield").json()
     assert row["default_billing_rate"] == 150
     assert {"data entry", "copywriting"} <= set(row["profile"]["match_criteria"]["exclude_signals"])
+
+
+def test_ai_governance_is_defined_by_the_clients_situation():
+    """Owner, 2026-11-12: any project that is AI-led or wants to be, any organization concerned about how it uses AI
+    or how it could. Not tied to an industry."""
+    data = json.loads(seed_offerings.SEED_PATH.read_text())
+    offering = next(o for o in data["offerings"] if o["key"] == "ai_governance")
+    assert "AI-led or wants to be" in offering["description"]
+    assert "concerned about how it uses AI" in offering["match_criteria"]["description"]
+    assert {"AI adoption", "AI-led", "AI governance", "ISO 42001"} <= set(offering["match_criteria"]["include_signals"])

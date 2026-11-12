@@ -207,9 +207,9 @@
       "key": "ai_governance",
       "name": "AI governance",
       "family": "advise",
-      "description": "First-time AI adoption with compliance: ISO 42001, NIST AI RMF and SOC 2; monitoring AI systems, controlling who can do what with what, and mitigating harm.",
+      "description": "For any project that is AI-led or wants to be, and any organization concerned about how it uses AI, or how it does not yet but could: adopting AI in a compliant way (ISO 42001, NIST AI RMF, SOC 2), monitoring AI systems, controlling who can do what with what, and mitigating harm.",
       "match_criteria": {
-        "description": "Advisory work to adopt AI under a compliance framework, with monitoring and access control around AI systems.",
+        "description": "Advisory work for an organization concerned about how it uses AI, or how it could: adopting AI under a compliance framework, with monitoring and access control around AI systems.",
         "include_signals": [
           "ISO 42001",
           "NIST AI RMF",
@@ -221,7 +221,12 @@
           "access control for AI",
           "responsible AI",
           "risk",
-          "audit"
+          "audit",
+          "AI adoption",
+          "AI strategy",
+          "AI readiness",
+          "AI usage policy",
+          "AI-led"
         ],
         "exclude_signals": [
           "build an app",
