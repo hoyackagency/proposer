@@ -4,7 +4,7 @@ from decimal import Decimal, DecimalException
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
 from app.estimation.compute.budget import exact_product, exact_sum
 from app.services.planning_documents.catalog import DocumentKind
@@ -34,6 +34,33 @@ RequirementId = Annotated[str, Field(pattern=r"^R-\d{3,}$")]
 NfrRequirementId = Annotated[str, Field(pattern=r"^NFR-\d{3,}$")]
 AcceptanceCriterionId = Annotated[str, Field(pattern=r"^AC-\d{3,}$")]
 JiraId = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9]+-\d+$")]
+
+
+ENGINE_ROLES = ("project_management", "senior", "engineer_qa", "devops")
+# A job title maps to the first role whose keywords it contains; anything else is delivery work (engineer_qa).
+_ROLE_KEYWORDS = (
+    ("project_management", ("project manager", "program manager", "project management", "scrum", "product owner",
+                            "delivery manager", "coordinator")),
+    ("devops", ("devops", "sre", "site reliability", "infrastructure", "release engineer", "platform engineer")),
+    ("senior", ("senior", "architect", "lead", "principal", "staff", "head of", "director")),
+)
+DEFAULT_ENGINE_ROLE = "engineer_qa"
+
+
+def engine_role(value: Any) -> Any:
+    """The one place a Jira task's role becomes one of the engine's four roles (a non-string is left to fail)."""
+    if not isinstance(value, str):
+        return value
+    key = re.sub(r"[\s_-]+", " ", value.strip().lower())
+    if key.replace(" ", "_") in ENGINE_ROLES:
+        return key.replace(" ", "_")
+    for role, keywords in _ROLE_KEYWORDS:
+        if any(re.search(rf"\b{re.escape(word)}\b", key) for word in keywords):
+            return role
+    return DEFAULT_ENGINE_ROLE
+
+
+EngineRole = Annotated[Literal["project_management", "senior", "engineer_qa", "devops"], BeforeValidator(engine_role)]
 
 
 def _decimal_size(value: Decimal) -> Decimal:
@@ -765,7 +792,7 @@ class JiraTask(PlanningModel):
     prd_description: NonEmptyStr
     acceptance_criteria: list[AcceptanceCriterion] = Field(min_length=1)
     dependencies: list[JiraId] = []
-    primary_role: NonEmptyStr
+    primary_role: EngineRole
     coverage_key: NonEmptyStr
     story_points: PositiveDecimal
     hours_per_story_point: PositiveDecimal
@@ -794,7 +821,7 @@ class DeliveryBlock(PlanningModel):
     id: NonEmptyStr
     title: NonEmptyStr
     epic_id: NonEmptyStr
-    primary_role: NonEmptyStr
+    primary_role: EngineRole
     task_ids: list[JiraId] = Field(min_length=1)
     acceptance_criteria: list[AcceptanceCriterion] = Field(min_length=1)
     dependencies: list[NonEmptyStr] = []
@@ -882,7 +909,7 @@ class JiraRegisterRow(PlanningModel):
     prd_description: NonEmptyStr
     acceptance_criteria: list[AcceptanceCriterion]
     dependencies: list[JiraId]
-    primary_role: NonEmptyStr
+    primary_role: EngineRole
     coverage_key: NonEmptyStr
     story_points: PositiveDecimal
     hours_per_story_point: PositiveDecimal
