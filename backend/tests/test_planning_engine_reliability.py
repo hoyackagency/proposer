@@ -12,7 +12,9 @@ from sqlmodel import Session
 
 from app.services import hermes_client, write_jobs
 from app.services.planning_documents import service as planning_service
-from app.services.planning_documents.schemas import CONTENT_MODELS, DatabaseEntity, engine_role
+from app.services.planning_documents.schemas import CONTENT_MODELS, ENGINE_ROLES, DatabaseEntity, engine_role
+from app.estimation.methods.packages import Role
+from typing import get_args
 from test_planning_document_generation import request, seed  # noqa: F401
 from test_planning_document_generation import engine  # noqa: F401
 from test_planning_document_schemas import valid_contents
@@ -22,7 +24,6 @@ from tests.test_story_point_engine import jira_plan, persist_jira_version
 
 JOB_TITLES = ["n8n Automation Developer", "AWS Data Engineer", "Senior Solutions Architect", "Project Manager",
               "DevOps Engineer", "Quality Assurance Analyst", "Technical Writer"]
-ENGINE_ROLES = {"project_management", "senior", "engineer_qa", "devops"}
 
 
 @pytest.mark.parametrize("title,expected", [
@@ -32,9 +33,16 @@ ENGINE_ROLES = {"project_management", "senior", "engineer_qa", "devops"}
     ("DevOps Engineer", "devops"), ("Site Reliability Engineer", "devops"),
     ("QA Engineer", "engineer_qa"), ("senior", "senior"), ("Engineer QA", "engineer_qa"),
     ("Technical Writer", "engineer_qa"), ("", "engineer_qa"),
+    ("PM", "project_management"), ("Product Manager", "project_management"),
+    ("Dev Ops Engineer", "devops"), ("DevSecOps Engineer", "devops"), ("Sr Developer", "senior"),
+    ("Lead Generation Specialist", "engineer_qa"), ("Senior Lead Generation Analyst", "senior"),
 ])
 def test_engine_role_maps_titles_with_one_default(title, expected):
     assert engine_role(title) == expected
+
+
+def test_engine_roles_are_the_engines_own_list():
+    assert ENGINE_ROLES == get_args(Role)
 
 
 def test_job_title_roles_in_a_stored_plan_still_create_a_valid_run(db):  # noqa: F811
@@ -54,15 +62,32 @@ def test_job_title_roles_in_a_stored_plan_still_create_a_valid_run(db):  # noqa:
 
     assert run.status == "complete", run.reason
     roles = {task["primary_role"] for block in run.inputs["delivery_blocks"] for task in block["tasks"]}
-    assert roles <= ENGINE_ROLES and len(roles) > 1
+    assert roles <= set(ENGINE_ROLES) and len(roles) > 1
+    stored = {task["primary_role"] for task in version.content["tasks"]}
+    assert stored <= set(JOB_TITLES) and not stored <= set(ENGINE_ROLES)  # the stored content is untouched
 
 
-def test_jira_schema_offers_only_engine_roles_to_the_model():
-    schema = json.dumps(CONTENT_MODELS["jira_plan"].model_json_schema())
-    for role in ENGINE_ROLES:
-        assert role in schema
+def test_stored_job_title_draft_still_reviews_and_its_register_downloads(db):  # noqa: F811
+    session, proposal = db
+    plan = jira_plan()
+    for index, task in enumerate(plan["tasks"]):
+        task["primary_role"] = JOB_TITLES[index % len(JOB_TITLES)]
+    for index, block in enumerate(plan.get("delivery_blocks") or []):
+        block["primary_role"] = JOB_TITLES[index % len(JOB_TITLES)]
+    version = persist_jira_version(proposal, plan, status="draft")
+    assert "n8n Automation Developer" in version.content_json
+
+    reviewed = planning_service.review_document(session, proposal.id, version.document_id)
+    assert reviewed.status == "reviewed" and "n8n Automation Developer" in reviewed.content_json
+    register = planning_service._derive_register(session, reviewed)
+    download = planning_service.download(session, proposal.id, register.document_id, "csv")
+    assert "n8n Automation Developer" in download.content
 
 
+def test_jira_prompt_names_the_engine_roles_and_other_kinds_do_not():
+    from app.services.planning_documents import generate
+    assert all(role in generate._system("jira_plan") for role in ENGINE_ROLES)
+    assert "primary_role is exactly one of" not in generate._system("brd")
 
 
 def _generate(gateway, engine, kind, replies):  # noqa: F811

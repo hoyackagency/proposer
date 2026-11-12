@@ -1,11 +1,12 @@
 import math
 import re
 from decimal import Decimal, DecimalException
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
+from app.estimation.methods.packages import Role
 from app.estimation.compute.budget import exact_product, exact_sum
 from app.services.planning_documents.catalog import DocumentKind
 
@@ -36,31 +37,42 @@ AcceptanceCriterionId = Annotated[str, Field(pattern=r"^AC-\d{3,}$")]
 JiraId = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9]+-\d+$")]
 
 
-ENGINE_ROLES = ("project_management", "senior", "engineer_qa", "devops")
+ENGINE_ROLES: tuple[str, ...] = get_args(Role)  # the engine's own list; there is no second copy
 # A job title maps to the first role whose keywords it contains; anything else is delivery work (engineer_qa).
 _ROLE_KEYWORDS = (
-    ("project_management", ("project manager", "program manager", "project management", "scrum", "product owner",
-                            "delivery manager", "coordinator")),
-    ("devops", ("devops", "sre", "site reliability", "infrastructure", "release engineer", "platform engineer")),
-    ("senior", ("senior", "architect", "lead", "principal", "staff", "head of", "director")),
+    ("project_management", ("project manager", "program manager", "project management", "pm", "product manager",
+                            "scrum", "product owner", "delivery manager", "coordinator")),
+    ("devops", ("devops", "dev ops", "devsecops", "sre", "site reliability", "infrastructure", "release engineer",
+                "platform engineer")),
+    ("senior", ("senior", "sr", "architect", "lead", "principal", "staff", "head of", "director")),
 )
 DEFAULT_ENGINE_ROLE = "engineer_qa"
 
 
 def engine_role(value: Any) -> Any:
-    """The one place a Jira task's role becomes one of the engine's four roles (a non-string is left to fail)."""
+    """The one place a Jira role (free text in stored content) becomes one of the engine's four roles (a non-string is
+    left to fail). Applied when a plan is generated and where a stored plan enters the engine, never on stored content."""
     if not isinstance(value, str):
         return value
     key = re.sub(r"[\s_-]+", " ", value.strip().lower())
     if key.replace(" ", "_") in ENGINE_ROLES:
         return key.replace(" ", "_")
+    key = re.sub(r"\blead generation\b", " ", key)  # a sales activity, not a lead role
     for role, keywords in _ROLE_KEYWORDS:
         if any(re.search(rf"\b{re.escape(word)}\b", key) for word in keywords):
             return role
     return DEFAULT_ENGINE_ROLE
 
 
-EngineRole = Annotated[Literal["project_management", "senior", "engineer_qa", "devops"], BeforeValidator(engine_role)]
+def with_engine_roles(plan: dict) -> dict:
+    """A copy of a Jira plan dict whose tasks and delivery blocks carry engine roles (the input is not changed)."""
+    out = dict(plan)
+    for field in ("tasks", "delivery_blocks"):
+        items = plan.get(field)
+        if isinstance(items, list):
+            out[field] = [{**item, "primary_role": engine_role(item["primary_role"])}
+                          if isinstance(item, dict) and "primary_role" in item else item for item in items]
+    return out
 
 
 def _decimal_size(value: Decimal) -> Decimal:
@@ -792,7 +804,7 @@ class JiraTask(PlanningModel):
     prd_description: NonEmptyStr
     acceptance_criteria: list[AcceptanceCriterion] = Field(min_length=1)
     dependencies: list[JiraId] = []
-    primary_role: EngineRole
+    primary_role: NonEmptyStr
     coverage_key: NonEmptyStr
     story_points: PositiveDecimal
     hours_per_story_point: PositiveDecimal
@@ -821,7 +833,7 @@ class DeliveryBlock(PlanningModel):
     id: NonEmptyStr
     title: NonEmptyStr
     epic_id: NonEmptyStr
-    primary_role: EngineRole
+    primary_role: NonEmptyStr
     task_ids: list[JiraId] = Field(min_length=1)
     acceptance_criteria: list[AcceptanceCriterion] = Field(min_length=1)
     dependencies: list[NonEmptyStr] = []
@@ -909,7 +921,7 @@ class JiraRegisterRow(PlanningModel):
     prd_description: NonEmptyStr
     acceptance_criteria: list[AcceptanceCriterion]
     dependencies: list[JiraId]
-    primary_role: EngineRole
+    primary_role: NonEmptyStr
     coverage_key: NonEmptyStr
     story_points: PositiveDecimal
     hours_per_story_point: PositiveDecimal

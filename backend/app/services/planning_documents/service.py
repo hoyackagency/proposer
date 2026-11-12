@@ -50,6 +50,7 @@ from app.services.planning_documents.schemas import (
     JiraRegister,
     OpenApiSpecification,
     validate_content,
+    with_engine_roles,
 )
 
 UNSET = object()
@@ -474,7 +475,8 @@ def engine_input_from_jira(proposal: Proposal, jira_version: PlanningDocumentVer
     if proposal.bidding_methodology != "story_points":
         raise ValueError("Jira engine conversion requires proposal bidding_methodology=story_points")
 
-    plan = validate_content("jira_plan", jira_version.content)
+    # Stored roles are free text; the engine takes its four, so map them here (the stored content is left as it is).
+    plan = validate_content("jira_plan", with_engine_roles(jira_version.content))
     blocks = build_delivery_blocks(plan, proposal.max_block_hours)
     package_ids = {block.id: f"WP-{index:03d}" for index, block in enumerate(blocks, start=1)}
     task_map = {task.id: task for task in plan.tasks}
