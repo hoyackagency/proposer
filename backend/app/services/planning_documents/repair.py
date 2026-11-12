@@ -26,16 +26,41 @@ def _renumber_duplicate_acceptance_ids(document: dict, owner_fields: tuple[str, 
         seen.add(criterion["id"])
 
 
+def _derive_block_totals(plan: dict) -> None:
+    """A delivery block's story_points and hours are the sums over its tasks, so they are written from the tasks (a block
+    naming a task that is not there or one whose numbers are unreadable is left as it is)."""
+    from app.services.planning_documents.schemas import JiraTask, _exact_sum
+
+    tasks: dict[str, JiraTask] = {}
+    for task in plan.get("tasks") or []:
+        try:
+            tasks[task["id"]] = JiraTask.model_validate(task)
+        except Exception:
+            continue
+    for block in plan.get("delivery_blocks") or []:
+        if not isinstance(block, dict) or not isinstance(block.get("task_ids"), list):
+            continue
+        members = [tasks.get(task_id) if isinstance(task_id, str) else None for task_id in block["task_ids"]]
+        if not members or None in members:
+            continue
+        block["story_points"] = format(_exact_sum(task.story_points for task in members), "f")
+        block["hours"] = format(_exact_sum(task.hours for task in members), "f")
+
+
 def _derive_block_dependencies(plan: dict) -> None:
-    """A delivery block's dependencies are fully derived from the task dependencies, so when the reply is otherwise a
-    valid plan its stated block dependencies are replaced by the derived ones; anything else is left as it is."""
+    """A delivery block's dependencies are fully derived from the task dependencies, so when the rest of the reply is a
+    valid plan its stated block dependencies (even an unknown block, a cycle or itself) are replaced by the derived ones;
+    anything else is left as it is."""
     from app.services.planning_documents.jira import derived_block_dependencies
     from app.services.planning_documents.schemas import validate_content
 
-    model = validate_content("jira_plan", plan)
-    if not model.delivery_blocks:
+    blocks = plan.get("delivery_blocks") or []
+    if not blocks:
         return
-    derived = derived_block_dependencies(model)
+    probe = deepcopy(plan)
+    for block in probe["delivery_blocks"]:
+        block["dependencies"] = []
+    derived = derived_block_dependencies(validate_content("jira_plan", probe))
     for block in plan["delivery_blocks"]:
         block["dependencies"] = derived[block["id"]]
 
@@ -74,6 +99,10 @@ def repair_content(kind: str, value: Any) -> Any:
         elif kind == "jira_plan":
             _renumber_duplicate_acceptance_ids(fixed, ("tasks", "delivery_blocks"))
             fixed = with_engine_roles(fixed)
+            try:
+                _derive_block_totals(fixed)
+            except Exception:  # unreadable numbers: the model gets the problems
+                pass
             try:
                 _derive_block_dependencies(fixed)
             except Exception:  # not a valid plan yet: the model gets the problems

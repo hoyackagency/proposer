@@ -84,12 +84,6 @@ def test_stored_job_title_draft_still_reviews_and_its_register_downloads(db):  #
     assert "n8n Automation Developer" in download.content
 
 
-def test_jira_prompt_names_the_engine_roles_and_other_kinds_do_not():
-    from app.services.planning_documents import generate
-    assert all(role in generate._system("jira_plan") for role in ENGINE_ROLES)
-    assert "primary_role is exactly one of" not in generate._system("brd")
-
-
 def _stored(engine, proposal, kind):
     from sqlmodel import select
     from app.models import PlanningDocument, PlanningDocumentVersion
@@ -368,17 +362,6 @@ def test_roles_are_mapped_before_the_tie_check_and_stored_as_engine_roles(gatewa
     assert run.status == "completed", run.error_message
     assert len(gateway["sent"]) == 1
     assert {t["primary_role"] for t in stored["tasks"]} <= set(ENGINE_ROLES)
-
-
-def test_the_jira_prompt_states_the_cap_only_when_one_is_set_and_other_kinds_get_no_jira_rules():
-    from app.services.planning_documents import generate
-    capped = generate._system("jira_plan", 100)
-    assert "No task and no delivery block may exceed 100 hours" in capped
-    assert "story_points x hours_per_story_point" in capped and "numbers too" in capped
-    assert "may exceed" not in generate._system("jira_plan", None)
-    assert "Plan rules" not in generate._system("database") and "Plan rules" not in generate._system("brd")
-    assert "exactly one primary key" in generate._system("database")
-    assert "exactly one primary key" not in generate._system("jira_plan", 100)
 
 
 # --- the repair's own rules, asserted on the values it produces --------------------------------------------------

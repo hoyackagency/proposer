@@ -475,9 +475,19 @@ def engine_input_from_jira(proposal: Proposal, jira_version: PlanningDocumentVer
     if proposal.bidding_methodology != "story_points":
         raise ValueError("Jira engine conversion requires proposal bidding_methodology=story_points")
 
+    return engine_input_from_plan(
+        jira_version.content, proposal.max_block_hours, source_id=str(jira_version.id),
+        maturity_evidence=f"Reviewed Jira plan version {jira_version.version} ({jira_version.content_sha256}).",
+    )
+
+
+def engine_input_from_plan(content: dict, max_block_hours, *, source_id: str, maturity_evidence: str) -> EngineRunInput:
+    """The engine input for a Jira plan's content: pure, with no guard on review state (the callers hold those). The
+    reviewed-version path and the generation's dry run both build the input here, so what generation checks is what the
+    engine will be given."""
     # Stored roles are free text; the engine takes its four, so map them here (the stored content is left as it is).
-    plan = validate_content("jira_plan", with_engine_roles(jira_version.content))
-    blocks = build_delivery_blocks(plan, proposal.max_block_hours)
+    plan = validate_content("jira_plan", with_engine_roles(content))
+    blocks = build_delivery_blocks(plan, max_block_hours)
     package_ids = {block.id: f"WP-{index:03d}" for index, block in enumerate(blocks, start=1)}
     task_map = {task.id: task for task in plan.tasks}
     packages: list[WorkPackageInput] = []
@@ -536,7 +546,7 @@ def engine_input_from_jira(proposal: Proposal, jira_version: PlanningDocumentVer
                 basis=Basis(
                     status=evidence.status,
                     note=evidence.note,
-                    source_id=source.source_id if source is not None else str(jira_version.id),
+                    source_id=source.source_id if source is not None else source_id,
                     locator=source.locator if source is not None else f"reviewed Jira task {task.id}",
                 ),
             ))
@@ -565,13 +575,13 @@ def engine_input_from_jira(proposal: Proposal, jira_version: PlanningDocumentVer
         classifications=[],
         maturity=Maturity(
             state="rc",
-            evidence=f"Reviewed Jira plan version {jira_version.version} ({jira_version.content_sha256}).",
-            sources=[str(jira_version.id)],
+            evidence=maturity_evidence,
+            sources=[source_id],
         ),
         capacity=CapacitySettings(start_date=date.today()),
         packages=packages,
         bidding_methodology="story_points",
-        delivery_block_cap_hours=proposal.max_block_hours,
+        delivery_block_cap_hours=max_block_hours,
         delivery_blocks=delivery_blocks,
     )
 

@@ -1,0 +1,584 @@
+{
+ "complexity_drivers": [
+  {
+   "description": "The inspection creation fields, room lists, checklist labels, and required completion rules are not provided. These decisions may affect data structures, screens, and workflow validation.",
+   "evidence": {
+    "note": "The source describes inspections and room checklists but does not define their fields or contents.",
+    "sources": [
+     {
+      "excerpt": "An inspector opens today's assigned inspections, completes a checklist per room (pass / fail / note, up to five photos per item), and submits.",
+      "locator": "Job posting description",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "not_provided"
+   },
+   "name": "Unspecified inspection and checklist definitions"
+  },
+  {
+   "description": "Photo formats and storage, report contents and layout, the company logo asset, and how the property manager email address is supplied are not specified.",
+   "evidence": {
+    "note": "These details influence checklist completion, PDF generation, and report delivery; the supplied definition does not establish them.",
+    "sources": [
+     {
+      "excerpt": "When an inspection is submitted the system should generate a PDF report with our logo and email it to the property manager.",
+      "locator": "Job posting description",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "not_provided"
+   },
+   "name": "Photo handling and report inputs"
+  },
+  {
+   "description": "Authentication implementation and email service configuration, as well as failure handling for report email, are unspecified.",
+   "evidence": {
+    "note": "The requirements specify email-and-password sign-in and report email delivery but do not describe implementation or operational behavior.",
+    "sources": [
+     {
+      "excerpt": "Users sign in with email and password; there are two roles, inspector and office manager.",
+      "locator": "Job posting description",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "not_provided"
+   },
+   "name": "Authentication and email delivery decisions"
+  },
+  {
+   "description": "The cloud host, deployment setup, code handover format, acceptance authority, and detailed phone-browser coverage are not specified.",
+   "evidence": {
+    "note": "The client requests deployment to a cloud host and code handover and requires phone-browser usability, but does not provide the implementation or acceptance details.",
+    "sources": [
+     {
+      "excerpt": "The application must work well on a phone browser. The client wants it deployed on a cloud host and the code handed over; no host is specified.",
+      "locator": "Job posting description",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "not_provided"
+   },
+   "name": "Unspecified cloud deployment and acceptance details"
+  }
+ ],
+ "delivery_blocks": [
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-015",
+     "statement": "Inspectors and office managers can sign in with email and password, with access according to their respective roles.",
+     "verification": "Verify sign-in and role-based access for both user roles."
+    },
+    {
+     "id": "AC-016",
+     "statement": "An office manager can create and assign inspections and view their status.",
+     "verification": "Verify inspection creation, assignment, and status display; details requiring confirmation remain subject to review."
+    }
+   ],
+   "dependencies": [],
+   "epic_id": "EPIC-1",
+   "hours": "65",
+   "id": "DB-1",
+   "primary_role": "senior",
+   "story_points": "13",
+   "task_ids": [
+    "APP-1",
+    "APP-2"
+   ],
+   "title": "Account access and inspection administration"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-017",
+     "statement": "An inspector can use a phone browser to view today's assigned inspections, complete room checklists with pass or fail results, notes, and up to five photos per item, and submit an inspection.",
+     "verification": "Exercise the inspector workflow in a phone browser; date rules, checklist definitions, device coverage, and validation details need confirmation."
+    }
+   ],
+   "dependencies": [
+    "DB-1"
+   ],
+   "epic_id": "EPIC-2",
+   "hours": "155",
+   "id": "DB-2",
+   "primary_role": "senior",
+   "story_points": "31",
+   "task_ids": [
+    "APP-3",
+    "APP-4",
+    "APP-5",
+    "APP-7"
+   ],
+   "title": "Inspector assignment, checklist, submission, and phone-browser workflow"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-018",
+     "statement": "Inspection submission triggers a PDF report with the company's logo and email delivery to the property manager.",
+     "verification": "Verify PDF creation and email delivery; report content, logo asset, email setup, and failure handling need confirmation."
+    }
+   ],
+   "dependencies": [
+    "DB-2"
+   ],
+   "epic_id": "EPIC-3",
+   "hours": "40",
+   "id": "DB-3",
+   "primary_role": "senior",
+   "story_points": "8",
+   "task_ids": [
+    "APP-6"
+   ],
+   "title": "Branded PDF report and email delivery"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-019",
+     "statement": "The application is deployed to a cloud host and the application code is handed over.",
+     "verification": "Verify the deployment and code handover against details to be agreed."
+    }
+   ],
+   "dependencies": [
+    "DB-1",
+    "DB-2",
+    "DB-3"
+   ],
+   "epic_id": "EPIC-4",
+   "hours": "25",
+   "id": "DB-4",
+   "primary_role": "devops",
+   "story_points": "5",
+   "task_ids": [
+    "APP-8"
+   ],
+   "title": "Cloud deployment and code handover"
+  }
+ ],
+ "epics": [
+  {
+   "id": "EPIC-1",
+   "outcome": "Inspectors and office managers can sign in with role-appropriate access; office managers can create, assign, and monitor inspections.",
+   "requirement_ids": [
+    "R-001",
+    "R-002",
+    "R-005"
+   ],
+   "title": "Account access and inspection administration"
+  },
+  {
+   "id": "EPIC-2",
+   "outcome": "Inspectors can view today's assigned inspections in a phone browser, complete room checklists, and submit them.",
+   "requirement_ids": [
+    "R-003",
+    "R-004",
+    "R-005",
+    "R-007"
+   ],
+   "title": "Inspector mobile workflow"
+  },
+  {
+   "id": "EPIC-3",
+   "outcome": "Submitting an inspection triggers generation of a logo-branded PDF and email delivery to the property manager.",
+   "requirement_ids": [
+    "R-005",
+    "R-006"
+   ],
+   "title": "Branded inspection reporting"
+  },
+  {
+   "id": "EPIC-4",
+   "outcome": "The web application is deployed to a cloud host and the application code is handed over.",
+   "requirement_ids": [
+    "R-007"
+   ],
+   "title": "Deployment and handover"
+  }
+ ],
+ "functional_requirements": [
+  {
+   "id": "R-001",
+   "title": "Sign in and role access"
+  },
+  {
+   "id": "R-002",
+   "title": "Create and assign inspections"
+  },
+  {
+   "id": "R-003",
+   "title": "View today's assigned inspections"
+  },
+  {
+   "id": "R-004",
+   "title": "Complete room checklists"
+  },
+  {
+   "id": "R-005",
+   "title": "Submit inspection and view status"
+  },
+  {
+   "id": "R-006",
+   "title": "Generate and email inspection report"
+  },
+  {
+   "id": "R-007",
+   "title": "Phone-browser application, cloud deployment, and code handover"
+  }
+ ],
+ "methodology": {
+  "assumptions": [
+   "Story points and hours are provisional planning estimates based on the supplied requirements; they are not calibrated against a delivery team's historical velocity.",
+   "For planning only, use 5 hours per story point across tasks. This conversion is an estimate, not a measured rate.",
+   "Task scope assumes the first version excludes offline mode, native apps, payments, and integrations with other systems.",
+   "Unspecified workflow details, content, hosting choices, and delivery acceptance criteria may change the estimates after review."
+  ],
+  "calibration_status": "not_calibrated",
+  "name": "story_points",
+  "sources": [
+   {
+    "excerpt": "We do not need offline mode, native apps, payments or integrations with other systems in the first version. We want someone to design, build and deploy it on a cloud host of your choice and hand over the code.",
+    "locator": "Job posting description",
+    "source_id": "meeting_notes",
+    "title": "Meeting Notes"
+   }
+  ]
+ },
+ "sources": [
+  {
+   "excerpt": "We run a property inspection company with 14 inspectors. Today they fill in paper checklists and type them up later. We want a new web application (it must work well on a phone browser) where an inspector opens today's assigned inspections, completes a checklist per room (pass / fail / note, up to five photos per item), and submits. An office manager needs a screen to create inspections, assign them to inspectors, and see status. When an inspection is submitted the system should generate a PDF report with our logo and email it to the property manager. Users sign in with email and password; there are two roles, inspector and office manager. We have about 60 inspections a week. We do not need offline mode, native apps, payments or integrations with other systems in the first version. We want someone to design, build and deploy it on a cloud host of your choice and hand over the code.",
+   "locator": "Job posting description",
+   "source_id": "meeting_notes",
+   "title": "Meeting Notes"
+  }
+ ],
+ "tasks": [
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-001",
+     "statement": "A user can sign in using an email address and password.",
+     "verification": "Verify accepted sign-in for an inspector and an office manager; exact authentication and session behavior requires confirmation."
+    },
+    {
+     "id": "AC-002",
+     "statement": "The application supports inspector and office manager roles and provides access according to the signed-in user's role.",
+     "verification": "Verify that each role reaches its intended application functions; detailed authorization rules require confirmation."
+    }
+   ],
+   "coverage_key": "R-001: sign-in and role access",
+   "dependencies": [],
+   "epic_id": "EPIC-1",
+   "evidence_basis": {
+    "note": "The sign-in credentials and two roles are explicit. Implementation details for authentication, sessions, and authorization are not provided; effort is provisionally estimated.",
+    "sources": [
+     {
+      "excerpt": "Users sign in with email and password; there are two roles, inspector and office manager.",
+      "locator": "Job posting description",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "inferred"
+   },
+   "hours_per_story_point": "5",
+   "id": "APP-1",
+   "prd_description": "Provide sign-in for inspectors and office managers using email and password. Restrict access according to the user's inspector or office manager role. Authentication mechanics and credential handling details are not specified and require implementation decisions.",
+   "primary_role": "senior",
+   "requirement_ids": [
+    "R-001"
+   ],
+   "story_points": "5",
+   "title": "Implement email-and-password sign-in and role access"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-003",
+     "statement": "An office manager can create an inspection and assign it to an inspector.",
+     "verification": "Verify creation and assignment through the office-manager screen; required inspection fields need confirmation."
+    },
+    {
+     "id": "AC-004",
+     "statement": "An office manager can view inspection status.",
+     "verification": "Verify that the office-manager screen displays inspection status; status values and filtering details need confirmation."
+    }
+   ],
+   "coverage_key": "R-002 and R-005: inspection administration",
+   "dependencies": [
+    "APP-1"
+   ],
+   "epic_id": "EPIC-1",
+   "evidence_basis": {
+    "note": "Create, assign, and view status are specified. Inspection fields, status definitions, and administration workflow details are not provided; effort is provisionally estimated.",
+    "sources": [
+     {
+      "excerpt": "An office manager needs a screen to create inspections, assign them to inspectors, and see status.",
+      "locator": "Job posting description",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "inferred"
+   },
+   "hours_per_story_point": "5",
+   "id": "APP-2",
+   "prd_description": "Provide office-manager functions to create inspections, assign each inspection to an inspector, and view inspection status. The exact fields required to create an inspection and the status values are not specified.",
+   "primary_role": "senior",
+   "requirement_ids": [
+    "R-002",
+    "R-005"
+   ],
+   "story_points": "8",
+   "title": "Create, assign, and monitor inspections"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-005",
+     "statement": "An inspector can view today's assigned inspections in the phone-browser application.",
+     "verification": "Verify that the signed-in inspector sees assigned inspections for the applicable day; date and time-zone rules need confirmation."
+    }
+   ],
+   "coverage_key": "R-003: today's assigned inspections",
+   "dependencies": [
+    "APP-1",
+    "APP-2"
+   ],
+   "epic_id": "EPIC-2",
+   "evidence_basis": {
+    "note": "The inspector's daily assignment view and phone-browser use are explicit. Date handling and detailed listing behavior are not provided; effort is provisionally estimated.",
+    "sources": [
+     {
+      "excerpt": "An inspector opens today's assigned inspections.",
+      "locator": "Job posting description",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "inferred"
+   },
+   "hours_per_story_point": "5",
+   "id": "APP-3",
+   "prd_description": "Provide an inspector with a phone-browser view of inspections assigned for today. The rules for determining today, including time zone and date boundaries, are not specified.",
+   "primary_role": "senior",
+   "requirement_ids": [
+    "R-003",
+    "R-007"
+   ],
+   "story_points": "5",
+   "title": "Show today's assigned inspections"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-006",
+     "statement": "An inspector can record pass or fail for checklist items organized by room.",
+     "verification": "Verify that checklist items can be completed with either pass or fail for each room; checklist content needs confirmation."
+    },
+    {
+     "id": "AC-007",
+     "statement": "An inspector can add a note and attach up to five photos to a checklist item.",
+     "verification": "Verify note entry, photo attachment, and enforcement of the five-photo maximum per item; supported file formats and upload behavior need confirmation."
+    }
+   ],
+   "coverage_key": "R-004: room checklists",
+   "dependencies": [
+    "APP-3"
+   ],
+   "epic_id": "EPIC-2",
+   "evidence_basis": {
+    "note": "Room-based pass/fail checklists, notes, and the five-photo limit are explicit. Checklist content and photo storage, formats, and upload mechanics are unspecified; effort is provisionally estimated.",
+    "sources": [
+     {
+      "excerpt": "Completes a checklist per room (pass / fail / note, up to five photos per item).",
+      "locator": "Job posting description",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "inferred"
+   },
+   "hours_per_story_point": "5",
+   "id": "APP-4",
+   "prd_description": "Allow inspectors to complete a checklist for each room in an assigned inspection. Checklist items support pass or fail, an optional note, and up to five photos per item. Checklist definitions, room lists, and photo handling details are not specified.",
+   "primary_role": "senior",
+   "requirement_ids": [
+    "R-004"
+   ],
+   "story_points": "13",
+   "title": "Complete room checklists with notes and photos"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-008",
+     "statement": "An inspector can submit an inspection.",
+     "verification": "Verify submission of an inspection with completed checklist data; submission validation rules need confirmation."
+    },
+    {
+     "id": "AC-009",
+     "statement": "An office manager can view the inspection's status after submission.",
+     "verification": "Verify that the manager's status view reflects submission; exact status labels and update behavior need confirmation."
+    }
+   ],
+   "coverage_key": "R-005: inspection submission and status",
+   "dependencies": [
+    "APP-4",
+    "APP-2"
+   ],
+   "epic_id": "EPIC-2",
+   "evidence_basis": {
+    "note": "Inspector submission and manager status viewing are explicit. Submission validation and status transitions are not specified; effort is provisionally estimated.",
+    "sources": [
+     {
+      "excerpt": "An inspector ... submits. An office manager needs a screen to ... see status.",
+      "locator": "Job posting description",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "inferred"
+   },
+   "hours_per_story_point": "5",
+   "id": "APP-5",
+   "prd_description": "Allow an inspector to submit an inspection after completing its checklists and make the resulting inspection status visible to the office manager. Validation requirements and status values are not specified.",
+   "primary_role": "senior",
+   "requirement_ids": [
+    "R-005"
+   ],
+   "story_points": "5",
+   "title": "Submit completed inspections and update status"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-010",
+     "statement": "Submitting an inspection triggers generation of a PDF report that includes the company's logo.",
+     "verification": "Verify that submission produces a PDF with the supplied company logo; report content and layout need confirmation."
+    },
+    {
+     "id": "AC-011",
+     "statement": "The generated PDF report is emailed to the property manager.",
+     "verification": "Verify delivery to the property manager's email address; email configuration and handling of delivery failures need confirmation."
+    }
+   ],
+   "coverage_key": "R-006: PDF report and email delivery",
+   "dependencies": [
+    "APP-5"
+   ],
+   "epic_id": "EPIC-3",
+   "evidence_basis": {
+    "note": "PDF generation with the company logo and email delivery upon submission are explicit. Required report content, logo asset, email service, recipient source, and failure handling are not provided; effort is provisionally estimated.",
+    "sources": [
+     {
+      "excerpt": "When an inspection is submitted the system should generate a PDF report with our logo and email it to the property manager.",
+      "locator": "Job posting description",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "inferred"
+   },
+   "hours_per_story_point": "5",
+   "id": "APP-6",
+   "prd_description": "When an inspection is submitted, generate a PDF report that includes the company's logo and email it to the property manager. Report layout, logo asset, email configuration, delivery failure handling, and recipient data collection are not specified.",
+   "primary_role": "senior",
+   "requirement_ids": [
+    "R-006"
+   ],
+   "story_points": "8",
+   "title": "Generate and email the inspection PDF report"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-012",
+     "statement": "The inspector workflow works in a phone browser, including viewing assignments, completing checklists, attaching photos, and submitting an inspection.",
+     "verification": "Exercise the inspector workflow in a phone browser; device and browser coverage and pass criteria need confirmation."
+    }
+   ],
+   "coverage_key": "R-007: phone-browser usability",
+   "dependencies": [
+    "APP-3",
+    "APP-4",
+    "APP-5"
+   ],
+   "epic_id": "EPIC-2",
+   "evidence_basis": {
+    "note": "Phone-browser usability and the core inspector workflow are explicit. Device/browser coverage and responsive acceptance thresholds are unspecified; effort is provisionally estimated.",
+    "sources": [
+     {
+      "excerpt": "We want a new web application (it must work well on a phone browser).",
+      "locator": "Job posting description",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "inferred"
+   },
+   "hours_per_story_point": "5",
+   "id": "APP-7",
+   "prd_description": "Design and build the web application's inspector workflow so it works well in a phone browser, including assignment viewing, checklist completion, photo attachment, and submission. Specific devices, browsers, responsive breakpoints, and usability thresholds are not provided.",
+   "primary_role": "engineer_qa",
+   "requirement_ids": [
+    "R-007",
+    "R-003",
+    "R-004",
+    "R-005"
+   ],
+   "story_points": "8",
+   "title": "Design and implement the phone-browser experience"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-013",
+     "statement": "The application is deployed on a cloud host.",
+     "verification": "Verify that the deployed application is accessible in the agreed environment; cloud host and deployment acceptance criteria need confirmation."
+    },
+    {
+     "id": "AC-014",
+     "statement": "The application code is handed over.",
+     "verification": "Verify that the code handover is completed in the agreed format; handover format and access details need confirmation."
+    }
+   ],
+   "coverage_key": "R-007: cloud deployment and code handover",
+   "dependencies": [
+    "APP-1",
+    "APP-2",
+    "APP-3",
+    "APP-4",
+    "APP-5",
+    "APP-6",
+    "APP-7"
+   ],
+   "epic_id": "EPIC-4",
+   "evidence_basis": {
+    "note": "Cloud deployment and code handover are explicit. The cloud host, deployment requirements, and handover details are not specified; effort is provisionally estimated.",
+    "sources": [
+     {
+      "excerpt": "We want someone to design, build and deploy it on a cloud host of your choice and hand over the code.",
+      "locator": "Job posting description",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "inferred"
+   },
+   "hours_per_story_point": "5",
+   "id": "APP-8",
+   "prd_description": "Deploy the application to a cloud host and hand over the application code. The host, deployment configuration, handover format, and acceptance authority are not specified.",
+   "primary_role": "devops",
+   "requirement_ids": [
+    "R-007"
+   ],
+   "story_points": "5",
+   "title": "Deploy the application to a cloud host and hand over code"
+  }
+ ]
+}

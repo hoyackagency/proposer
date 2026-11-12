@@ -8,12 +8,13 @@ from uuid import UUID
 from sqlmodel import Session, select
 
 from app.core.config import get_settings
+from app.estimation.methods.catalog_loader import load_catalog
 from app.models import AgentRun, PlanningDocument, Proposal
 from app.schemas.planning_document import PlanningGenerateRequest
 from app.services import hermes_client, llm_ledger
 from app.services import proposal_writer_service as pws
 from app.services.planning_documents.catalog import DOCUMENT_CATALOG, DocumentKind
-from app.services.planning_documents.jira import build_delivery_blocks
+from app.services.planning_documents.engine_check import plan_check
 from app.services.planning_documents.repair import repair_content
 from app.services.planning_documents.schemas import CONTENT_MODELS, ENGINE_ROLES, NOT_PROVIDED
 from app.services.planning_documents.service import (
@@ -31,11 +32,20 @@ JSON schema:
 """
 
 def _jira_rules(max_block_hours) -> str:
+    keys = ", ".join(load_catalog().keys)  # the engine's own list, read when the prompt is built
     rules = (
         "\nPlan rules: story_points and hours_per_story_point are always numbers, never not_provided (estimate them "
         "and say so in evidence_basis); a delivery block's story_points and hours are numbers too. Every acceptance "
         "criterion id is unique across the whole plan (AC-001, AC-002, ...). primary_role is exactly one of: "
-        + ", ".join(ENGINE_ROLES) + "."
+        + ", ".join(ENGINE_ROLES) + ". "
+        f"coverage_key is exactly one of [{keys}]: functional.* keys are for tasks that implement a functional "
+        "requirement; nfr.*, delivery.* and ai_oversight.* keys are for work that is not tied to a requirement. "
+        "Ownership: every requirement in functional_requirements is referenced through requirement_ids by tasks in "
+        "exactly one delivery block, never by none, never by tasks in two blocks (without delivery_blocks, each epic is "
+        "one block); a task with no requirement_ids never carries a functional.* key; each nfr.*, delivery.* or "
+        "ai_oversight.* key is used in one delivery block only. Text: an evidence note is at most 300 characters; "
+        "delivery block titles are at most 120 characters; evidence notes and delivery block titles carry no money, "
+        "percentages or hours (the engine supplies every figure)."
     )
     if max_block_hours is not None:
         rules += (
@@ -60,10 +70,10 @@ def _system(kind: DocumentKind, max_block_hours=None) -> str:
         CONTENT_MODELS[kind].model_json_schema(), sort_keys=True)
 
 
-def _plan_options(max_block_hours) -> dict:
-    """What only the Jira plan needs: the engine's own packaging as a check (what is stored is what the engine will
-    accept: the hour cap, role ties, ...) and two correction requests (every other kind keeps one)."""
-    return {"check": lambda plan: build_delivery_blocks(plan, max_block_hours), "retries": 2}
+def _plan_options(session: Session, proposal: Proposal) -> dict:
+    """What only the Jira plan needs: an engine dry run as the check (what is stored is a plan the engine prices) and
+    two correction requests (every other kind keeps one)."""
+    return {"check": plan_check(session, proposal), "retries": 2}
 
 
 def _now() -> datetime:
@@ -203,7 +213,7 @@ def generate_documents(
                         CONTENT_MODELS[kind],
                         timeout=get_settings().hermes_timeout_seconds,
                         repair=lambda value, kind=kind: repair_content(kind, value),
-                        **_plan_options(proposal.max_block_hours) if kind == "jira_plan" else {},
+                        **_plan_options(session, proposal) if kind == "jira_plan" else {},
                     )
                 replied = True
                 document = session.exec(select(PlanningDocument).where(

@@ -93,7 +93,7 @@ def valid_contents() -> dict[str, dict]:
                 ],
                 "dependencies": [],
                 "primary_role": "senior",
-                "coverage_key": "job-create",
+                "coverage_key": "functional.build",
                 "story_points": "5",
                 "hours_per_story_point": "4",
                 "evidence_basis": EVIDENCE,
@@ -109,7 +109,7 @@ def valid_contents() -> dict[str, dict]:
                 ],
                 "dependencies": ["ACME-101"],
                 "primary_role": "engineer_qa",
-                "coverage_key": "job-notify",
+                "coverage_key": "functional.test",
                 "story_points": "3",
                 "hours_per_story_point": "6",
                 "evidence_basis": {

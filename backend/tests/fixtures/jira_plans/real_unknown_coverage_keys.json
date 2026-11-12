@@ -1,0 +1,553 @@
+{
+ "complexity_drivers": [
+  {
+   "description": "Expected row counts, required-column definitions, duplicate handling, and validation thresholds are not supplied, so these details must be agreed to make validation behavior testable.",
+   "evidence": {
+    "note": "The source names the validation checks but does not define their rules or thresholds.",
+    "sources": [
+     {
+      "excerpt": "validates them (row counts, required columns, duplicate order ids)",
+      "locator": "Frozen source, Meeting Notes",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "published"
+   },
+   "name": "Unspecified input and validation rules"
+  },
+  {
+   "description": "The four destination table names and summary dimensions and measures are identified, but column definitions, relationships, and calculation rules are not supplied.",
+   "evidence": {
+    "note": "The source specifies table names and summary fields but not their detailed definitions.",
+    "sources": [
+     {
+      "excerpt": "loads them into a Postgres database on RDS with a clean schema (customers, products, orders, order_lines), and produces one daily summary table (revenue and units by product category and customer region).",
+      "locator": "Frozen source, Meeting Notes",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "published"
+   },
+   "name": "Unspecified schema and summary calculations"
+  },
+  {
+   "description": "Email recipients and timing, failure criteria, safe-rerun semantics, and analyst access configuration are unspecified.",
+   "evidence": {
+    "note": "The source requests email alerts, safe date-specific reruns, and direct analyst queries without defining their operational details.",
+    "sources": [
+     {
+      "excerpt": "Failed loads must alert us by email and be safe to re-run for a given date. No dashboards are needed; our analyst will query the summary table directly.",
+      "locator": "Frozen source, Meeting Notes",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "published"
+   },
+   "name": "Recovery and access behavior not defined"
+  }
+ ],
+ "delivery_blocks": [
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-009",
+     "statement": "Terraform definitions for the agreed pipeline infrastructure are provided.",
+     "verification": "Review the Terraform deliverable."
+    }
+   ],
+   "dependencies": [],
+   "epic_id": "EP-001",
+   "hours": "20",
+   "id": "BLK-001",
+   "primary_role": "devops",
+   "story_points": "5",
+   "task_ids": [
+    "DATA-1"
+   ],
+   "title": "Terraform infrastructure foundation"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-010",
+     "statement": "The four nightly CSV file types are picked up from SFTP and checked for row counts, required columns, and duplicate order IDs.",
+     "verification": "Confirm the pickup and stated validation checks; detailed file and validation rules are not provided."
+    }
+   ],
+   "dependencies": [],
+   "epic_id": "EP-002",
+   "hours": "40",
+   "id": "BLK-002",
+   "primary_role": "engineer_qa",
+   "story_points": "10",
+   "task_ids": [
+    "DATA-2",
+    "DATA-3"
+   ],
+   "title": "Nightly intake and validation"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-011",
+     "statement": "Nightly input data is loaded into the named RDS Postgres tables: customers, products, orders, and order_lines.",
+     "verification": "Confirm each input is loaded into its corresponding named table."
+    }
+   ],
+   "dependencies": [
+    "BLK-001",
+    "BLK-002"
+   ],
+   "epic_id": "EP-003",
+   "hours": "32",
+   "id": "BLK-003",
+   "primary_role": "senior",
+   "story_points": "8",
+   "task_ids": [
+    "DATA-4"
+   ],
+   "title": "RDS schema and data loading"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-012",
+     "statement": "The daily summary table provides revenue and units by product category and customer region and is available for direct analyst querying.",
+     "verification": "Confirm the summary dimensions and measures and verify direct query access. Calculation and access details are not provided."
+    }
+   ],
+   "dependencies": [
+    "BLK-003"
+   ],
+   "epic_id": "EP-004",
+   "hours": "28",
+   "id": "BLK-004",
+   "primary_role": "senior",
+   "story_points": "7",
+   "task_ids": [
+    "DATA-5",
+    "DATA-6"
+   ],
+   "title": "Daily summary and analyst access"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-013",
+     "statement": "Failed loads generate email alerts, date-specific reruns are safe, and a short runbook and handover call are provided.",
+     "verification": "Test an agreed failure and rerun scenario, then confirm runbook delivery and handover completion. Detailed alert and rerun behavior is not provided."
+    }
+   ],
+   "dependencies": [
+    "BLK-002",
+    "BLK-003",
+    "BLK-001",
+    "BLK-004"
+   ],
+   "epic_id": "EP-005",
+   "hours": "40",
+   "id": "BLK-005",
+   "primary_role": "senior",
+   "story_points": "10",
+   "task_ids": [
+    "DATA-7",
+    "DATA-8"
+   ],
+   "title": "Failure recovery, runbook, and handover"
+  }
+ ],
+ "epics": [
+  {
+   "id": "EP-001",
+   "outcome": "Pipeline infrastructure is defined in Terraform for deployment within the existing AWS account.",
+   "requirement_ids": [
+    "R-006"
+   ],
+   "title": "Terraform infrastructure foundation"
+  },
+  {
+   "id": "EP-002",
+   "outcome": "The pipeline picks up the four nightly CSV files from the existing SFTP server and checks row counts, required columns, and duplicate order IDs.",
+   "requirement_ids": [
+    "R-001",
+    "R-002"
+   ],
+   "title": "Nightly file intake and validation"
+  },
+  {
+   "id": "EP-003",
+   "outcome": "Nightly customer, product, order, and order-line data is loaded into the named tables in RDS Postgres.",
+   "requirement_ids": [
+    "R-003"
+   ],
+   "title": "RDS schema and data loading"
+  },
+  {
+   "id": "EP-004",
+   "outcome": "A daily summary table provides revenue and units by product category and customer region for direct analyst querying.",
+   "requirement_ids": [
+    "R-004",
+    "R-008"
+   ],
+   "title": "Daily summary and analyst access"
+  },
+  {
+   "id": "EP-005",
+   "outcome": "Failed loads generate email alerts, a date-specific rerun is supported, and the delivery includes a short runbook and handover call.",
+   "requirement_ids": [
+    "R-005",
+    "R-007"
+   ],
+   "title": "Failure recovery and handover"
+  }
+ ],
+ "functional_requirements": [
+  {
+   "id": "R-001",
+   "title": "Pick up nightly NetSuite CSV files"
+  },
+  {
+   "id": "R-002",
+   "title": "Validate nightly files"
+  },
+  {
+   "id": "R-003",
+   "title": "Load data into the clean RDS Postgres schema"
+  },
+  {
+   "id": "R-004",
+   "title": "Produce the daily summary table"
+  },
+  {
+   "id": "R-005",
+   "title": "Alert on failed loads and support safe reruns"
+  },
+  {
+   "id": "R-006",
+   "title": "Define infrastructure in Terraform"
+  },
+  {
+   "id": "R-007",
+   "title": "Provide runbook and handover"
+  },
+  {
+   "id": "R-008",
+   "title": "Provide direct analyst access to the summary table"
+  }
+ ],
+ "methodology": {
+  "assumptions": [
+   "Story points are provisional planning estimates based on the described scope and unresolved implementation details.",
+   "Hours per story point is estimated at four hours for planning purposes; no historical calibration data was provided.",
+   "The estimate assumes the existing AWS account and SFTP server are accessible and that the stated approximate nightly data volumes remain representative."
+  ],
+  "calibration_status": "not_calibrated",
+  "name": "story_points",
+  "sources": [
+   {
+    "excerpt": "Volumes are small: about 3,000 orders and 12,000 order lines per night.",
+    "locator": "Frozen source, Meeting Notes",
+    "source_id": "meeting_notes",
+    "title": "Meeting Notes"
+   }
+  ]
+ },
+ "sources": [
+  {
+   "excerpt": "Every night our ERP (NetSuite) exports orders, order lines, customers and products as CSV files to an SFTP server. We need a data engineer to build a pipeline on AWS that picks up the four files each night, validates them (row counts, required columns, duplicate order ids), loads them into a Postgres database on RDS with a clean schema (customers, products, orders, order_lines), and produces one daily summary table (revenue and units by product category and customer region). Failed loads must alert us by email and be safe to re-run for a given date. We want the infrastructure defined in Terraform, a short runbook, and a handover call.",
+   "locator": "Frozen source, Meeting Notes",
+   "source_id": "meeting_notes",
+   "title": "Meeting Notes"
+  }
+ ],
+ "tasks": [
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-001",
+     "statement": "Terraform definitions for the agreed pipeline infrastructure are provided.",
+     "verification": "Review the Terraform deliverable. The source does not identify specific infrastructure resources or deployment details."
+    }
+   ],
+   "coverage_key": "R-006",
+   "dependencies": [],
+   "epic_id": "EP-001",
+   "evidence_basis": {
+    "note": "Estimated from the request to define pipeline infrastructure in Terraform. Resource selection and deployment requirements are unspecified.",
+    "sources": [
+     {
+      "excerpt": "We want the infrastructure defined in Terraform",
+      "locator": "Frozen source, Meeting Notes",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "judgment"
+   },
+   "hours_per_story_point": "4",
+   "id": "DATA-1",
+   "prd_description": "Create Terraform definitions for the AWS pipeline infrastructure. The specific AWS resources, deployment details, and environment configuration are not provided and require agreement during implementation.",
+   "primary_role": "devops",
+   "requirement_ids": [
+    "R-006"
+   ],
+   "story_points": "5",
+   "title": "Define pipeline infrastructure in Terraform"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-002",
+     "statement": "The pipeline picks up the nightly orders, order lines, customers, and products CSV files from the existing SFTP server.",
+     "verification": "Confirm that each of the four file types is picked up. SFTP authentication and file naming details are not provided."
+    }
+   ],
+   "coverage_key": "R-001",
+   "dependencies": [],
+   "epic_id": "EP-002",
+   "evidence_basis": {
+    "note": "Estimated for integrating with the existing SFTP source and handling four file types. Authentication and transfer details are unspecified.",
+    "sources": [
+     {
+      "excerpt": "Every night our ERP (NetSuite) exports orders, order lines, customers and products as CSV files to an SFTP server.",
+      "locator": "Frozen source, Meeting Notes",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "judgment"
+   },
+   "hours_per_story_point": "4",
+   "id": "DATA-2",
+   "prd_description": "Implement nightly pickup of the orders, order lines, customers, and products CSV files from the existing SFTP server. SFTP authentication, file naming, readiness signals, and missing-file behavior are not provided.",
+   "primary_role": "engineer_qa",
+   "requirement_ids": [
+    "R-001"
+   ],
+   "story_points": "5",
+   "title": "Pick up four nightly CSV files from SFTP"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-003",
+     "statement": "The pipeline performs row-count and required-column checks on the nightly files and checks for duplicate order IDs.",
+     "verification": "Exercise each stated validation check. Expected values, required-column definitions, and duplicate handling are not provided."
+    }
+   ],
+   "coverage_key": "R-002",
+   "dependencies": [
+    "DATA-2"
+   ],
+   "epic_id": "EP-002",
+   "evidence_basis": {
+    "note": "Estimated for implementing the three specified validation categories across four input files. Validation rules and thresholds remain unspecified.",
+    "sources": [
+     {
+      "excerpt": "validates them (row counts, required columns, duplicate order ids)",
+      "locator": "Frozen source, Meeting Notes",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "judgment"
+   },
+   "hours_per_story_point": "4",
+   "id": "DATA-3",
+   "prd_description": "Check row counts and required columns in the nightly inputs and check for duplicate order IDs. Expected counts, column definitions, duplicate handling, and validation thresholds are not provided; agree these details before implementation.",
+   "primary_role": "engineer_qa",
+   "requirement_ids": [
+    "R-002"
+   ],
+   "story_points": "5",
+   "title": "Validate nightly files and order identifiers"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-004",
+     "statement": "The four nightly data sets load into the corresponding customers, products, orders, and order_lines tables in RDS Postgres.",
+     "verification": "Confirm that each input is loaded into its named table. Table structure and detailed load behavior are not provided."
+    }
+   ],
+   "coverage_key": "R-003",
+   "dependencies": [
+    "DATA-1",
+    "DATA-3"
+   ],
+   "epic_id": "EP-003",
+   "evidence_basis": {
+    "note": "Estimated for schema creation and loading four data sets at the stated approximate volume. Table definitions and relationships are unspecified.",
+    "sources": [
+     {
+      "excerpt": "loads them into a Postgres database on RDS with a clean schema (customers, products, orders, order_lines)",
+      "locator": "Frozen source, Meeting Notes",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "judgment"
+   },
+   "hours_per_story_point": "4",
+   "id": "DATA-4",
+   "prd_description": "Create the customers, products, orders, and order_lines tables in RDS Postgres and load their corresponding nightly CSV data. Column definitions, relationships, data types, and invalid-row behavior are not provided and require agreement.",
+   "primary_role": "senior",
+   "requirement_ids": [
+    "R-003"
+   ],
+   "story_points": "8",
+   "title": "Create clean Postgres schema and load nightly data"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-005",
+     "statement": "The daily summary table contains revenue and units grouped by product category and customer region.",
+     "verification": "Confirm the table includes both measures and both grouping dimensions. Calculation rules and availability time are not provided."
+    }
+   ],
+   "coverage_key": "R-004",
+   "dependencies": [
+    "DATA-4"
+   ],
+   "epic_id": "EP-004",
+   "evidence_basis": {
+    "note": "Estimated for producing the requested daily aggregate from the loaded data. Revenue and unit calculation rules are unspecified.",
+    "sources": [
+     {
+      "excerpt": "produces one daily summary table (revenue and units by product category and customer region)",
+      "locator": "Frozen source, Meeting Notes",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "judgment"
+   },
+   "hours_per_story_point": "4",
+   "id": "DATA-5",
+   "prd_description": "Produce one daily summary table with revenue and units grouped by product category and customer region. Calculation rules, source columns, and availability time are not provided and require agreement.",
+   "primary_role": "senior",
+   "requirement_ids": [
+    "R-004"
+   ],
+   "story_points": "5",
+   "title": "Build daily summary table"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-006",
+     "statement": "The analyst can query the daily summary table directly; no dashboard is included.",
+     "verification": "Confirm direct query access for the agreed analyst connection. Access method and permissions are not provided."
+    }
+   ],
+   "coverage_key": "R-008",
+   "dependencies": [
+    "DATA-5"
+   ],
+   "epic_id": "EP-004",
+   "evidence_basis": {
+    "note": "Estimated for exposing the requested table for direct querying. Access method and permissions are unspecified.",
+    "sources": [
+     {
+      "excerpt": "No dashboards are needed; our analyst will query the summary table directly.",
+      "locator": "Frozen source, Meeting Notes",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "judgment"
+   },
+   "hours_per_story_point": "4",
+   "id": "DATA-6",
+   "prd_description": "Make the daily summary table available for direct analyst querying. The access method, database permissions, and analyst connection details are not provided.",
+   "primary_role": "senior",
+   "requirement_ids": [
+    "R-008"
+   ],
+   "story_points": "2",
+   "title": "Make summary table available for analyst queries"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-007",
+     "statement": "A failed load generates an email alert, and a load can be safely rerun for a given date.",
+     "verification": "Cause a load failure and verify an email alert; rerun the date and verify the agreed expected data state. Alert and rerun details are not provided."
+    }
+   ],
+   "coverage_key": "R-005",
+   "dependencies": [
+    "DATA-2",
+    "DATA-3",
+    "DATA-4"
+   ],
+   "epic_id": "EP-005",
+   "evidence_basis": {
+    "note": "Estimated for failure detection, email notification, and date-specific rerun support. Alert configuration and rerun semantics are unspecified.",
+    "sources": [
+     {
+      "excerpt": "Failed loads must alert us by email and be safe to re-run for a given date.",
+      "locator": "Frozen source, Meeting Notes",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "judgment"
+   },
+   "hours_per_story_point": "4",
+   "id": "DATA-7",
+   "prd_description": "Send email alerts when a load fails and support safe reruns for a given date. Alert recipients, timing, failure criteria, and the expected rerun state are not provided and require agreement.",
+   "primary_role": "senior",
+   "requirement_ids": [
+    "R-005"
+   ],
+   "story_points": "8",
+   "title": "Implement failure email alerts and date-specific reruns"
+  },
+  {
+   "acceptance_criteria": [
+    {
+     "id": "AC-008",
+     "statement": "A short runbook is delivered and a handover call is conducted.",
+     "verification": "Confirm receipt of the runbook and completion of the handover call."
+    }
+   ],
+   "coverage_key": "R-007",
+   "dependencies": [
+    "DATA-1",
+    "DATA-2",
+    "DATA-3",
+    "DATA-4",
+    "DATA-5",
+    "DATA-6",
+    "DATA-7"
+   ],
+   "epic_id": "EP-005",
+   "evidence_basis": {
+    "note": "Estimated for concise operational documentation and handover. Detailed content and participants are unspecified.",
+    "sources": [
+     {
+      "excerpt": "a short runbook, and a handover call",
+      "locator": "Frozen source, Meeting Notes",
+      "source_id": "meeting_notes",
+      "title": "Meeting Notes"
+     }
+    ],
+    "status": "judgment"
+   },
+   "hours_per_story_point": "4",
+   "id": "DATA-8",
+   "prd_description": "Provide a short runbook for the delivered pipeline and conduct a handover call. Runbook contents, call participants, and scheduling details are not provided.",
+   "primary_role": "project_management",
+   "requirement_ids": [
+    "R-007"
+   ],
+   "story_points": "2",
+   "title": "Prepare runbook and conduct handover"
+  }
+ ]
+}
