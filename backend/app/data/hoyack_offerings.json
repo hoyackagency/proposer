@@ -24,7 +24,7 @@
       },
       {
         "id": "past_work",
-        "instruction": "One sentence of past work taken only from a sourced fact supplied with the request; if none, use the capability fallback claim."
+        "instruction": "Only when a sourced past-work fact is supplied with the request, one sentence citing it. With no sourced fact, leave this move out entirely: say nothing about past work, never state a lack of a specific example, and never offer to share examples, even if the client asks for examples or a portfolio."
       },
       {
         "id": "how",
@@ -34,10 +34,7 @@
         "id": "close",
         "instruction": "Close with my availability to start or talk. No price, rate or hours anywhere in the letter."
       }
-    ],
-    "capability_fallback": {
-      "claim": "I have the experience necessary to do it, but I can't cite a specific example of me working with that exact thing."
-    }
+    ]
   },
   "offerings": [
     {

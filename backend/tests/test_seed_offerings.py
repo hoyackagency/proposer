@@ -85,8 +85,36 @@ def test_every_offering_excludes_the_work_that_is_not_offered_without_repeating_
         assert signals[-2:] == ["data entry", "copywriting"] and len(signals) == len(set(signals)), payload["profile"]["key"]
 
 
-def test_the_capability_fallback_is_the_owners_own_sentence():
-    assert {p["profile"]["structure"]["capability_fallback"]["claim"] for p in _payloads()} == {OWNER_NO_EXAMPLE_CLAIM}
+# Owner 2026-11-12 (docs/superpowers/plans/2026-11-12-no-past-work-disclaimer.md): the no-example sentence is retired.
+# Past work is cited only from a sourced fact; with none the letter says nothing about past work at all.
+PAST_WORK_INSTRUCTION = (
+    "Only when a sourced past-work fact is supplied with the request, one sentence citing it. With no sourced fact, "
+    "leave this move out entirely: say nothing about past work, never state a lack of a specific example, and never "
+    "offer to share examples, even if the client asks for examples or a portfolio.")
+
+
+def test_no_offering_carries_the_retired_no_example_sentence():
+    assert OWNER_NO_EXAMPLE_CLAIM not in seed_offerings.SEED_PATH.read_text()
+    for payload in _payloads():
+        structure = payload["profile"]["structure"]
+        assert structure.get("capability_fallback") is None, payload["profile"]["key"]
+        parsed = OfferingCreate.model_validate(payload).profile.structure
+        assert parsed.capability_fallback is None
+        assert {m.id: m.instruction for m in parsed.moves}["past_work"] == PAST_WORK_INSTRUCTION
+
+
+def test_a_reseed_clears_the_retired_claim_from_an_existing_offering(api):
+    seed_offerings.seed(api, "/api/v1")
+    row = api.get("/api/v1/offerings/greenfield").json()
+    old = {**row["profile"], "structure": {**row["profile"]["structure"],
+                                           "capability_fallback": {"claim": OWNER_NO_EXAMPLE_CLAIM}}}
+    api.patch("/api/v1/offerings/greenfield", json={"profile": old}).raise_for_status()
+    assert api.get("/api/v1/offerings/greenfield").json()["profile"]["structure"]["capability_fallback"]
+    assert seed_offerings.seed(api, "/api/v1") == {"created": 0, "updated": 1, "unchanged": 5}
+    structure = api.get("/api/v1/offerings/greenfield").json()["profile"]["structure"]
+    assert structure.get("capability_fallback") is None
+    assert {m["id"]: m["instruction"] for m in structure["moves"]}["past_work"] == PAST_WORK_INSTRUCTION
+    assert seed_offerings.seed(api, "/api/v1") == {"created": 0, "updated": 0, "unchanged": 6}
 
 
 def test_a_reseed_brings_an_existing_offering_to_the_new_rate_and_signals(api):
