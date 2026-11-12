@@ -101,6 +101,13 @@ planning documents to generate, the bidding methodology and the block-hour cap),
   source), and, for the `story_points` methodology, creates an engine run from the Jira plan, adopts it and sets the
   offer. It is bounded by `OFFERING_PLANNING_BUDGET_SECONDS`, never blocks the write, and is skipped when the owner
   has already planned the proposal. The result is stored on the writer run (`input_json.planning_chain`).
+  Each document's reply is repaired where the fix is unambiguous (duplicate acceptance ids, a key declared twice,
+  derived Jira block totals and dependencies) and otherwise sent back to the model, at most twice, with every problem
+  named. For `story_points` the chain also dry-runs the engine on the Jira plan before storing it, so a stored plan is
+  one the engine prices (catalog coverage keys, one owning block per requirement, the block-hour cap); a `ux`,
+  `openapi` or `database` document that stays invalid is skipped and listed in `planning_chain.skipped_documents`,
+  and any other failed kind stops the chain with its reason. The manual planning route makes no dry run: it stores
+  the reply as an editable draft.
 - **Review gate.** With the gate on (`review_gate` on the proposal, else the offering's default) the chain stops
   after generating the drafts, so a person reviews them; the bid is still written from the notes.
 - Seed the six Hoyack offerings (`greenfield`, `orphan_adoption`, `managed_devops`, `ai_governance`,
