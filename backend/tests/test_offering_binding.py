@@ -183,3 +183,29 @@ def test_offering_binding_fields_stay_out_of_the_writer_context_and_review_bindi
                                         session=db_session)
         assert "offering_id" not in context and "review_gate" not in context
         assert str(bound.offering_id) not in context
+
+
+def _context(db_session, monkeypatch, proposal, **request):
+    from app.schemas.proposal_writer import ProposalWriterRequest
+    from app.services import proposal_writer_service as pws
+
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
+    return pws._proposal_context(proposal, db_session.get(Client, proposal.client_id), [], None,
+                                 ProposalWriterRequest(**request), session=db_session)
+
+
+def test_an_approved_rate_is_the_only_rate_the_writer_reads(db_session, monkeypatch):
+    """The caller's approved rate (Updraft sends one per job, for example 250 for coaching) must not sit beside the
+    offering's default rate in the prompt. Without an approved rate the campaign line reads as before."""
+    proposal, _bound, _other = _bound_proposal(db_session)
+    rate_line = "default billing rate: $125.00/hour"
+    plain = _context(db_session, monkeypatch, proposal)
+    assert rate_line in plain and "Default pricing method:" in plain
+
+    approved = _context(db_session, monkeypatch, proposal, billing_rate_override=250)
+    assert "default billing rate" not in approved and "Default pricing method:" in approved
+    assert "Client blended billing rate: $250.00/hour" in approved
+
+    proposal.billing_rate_override = 175  # the proposal's own approved rate counts the same way
+    on_proposal = _context(db_session, monkeypatch, proposal)
+    assert "default billing rate" not in on_proposal and "Client blended billing rate: $175.00/hour" in on_proposal

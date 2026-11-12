@@ -2310,7 +2310,8 @@ def _proposal_context(
     pricing_text = pricing.model_dump_json() if pricing else "{}"
     billing_rate = _effective_billing_rate(client, request, proposal)
     campaigns = _proposal_campaigns(proposal)
-    campaign_text = _campaign_context_block(campaigns)
+    campaign_text = _campaign_context_block(
+        campaigns, rate_approved=bool(request.billing_rate_override or proposal.billing_rate_override))
     pricing_method = _selected_pricing_method(request, proposal)
     # A planning request is one path: the Hoyack rules carry it even when the
     # proposal's campaign names another variant (Thunderstaff).
@@ -3107,8 +3108,10 @@ def _loads_dict(raw: str | None) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _campaign_context_block(campaigns: list[Campaign]) -> str:
-    """Render selected campaigns as readable, labeled guidance for the LLM (not raw JSON)."""
+def _campaign_context_block(campaigns: list[Campaign], *, rate_approved: bool = False) -> str:
+    """Render selected campaigns as readable, labeled guidance for the LLM (not raw JSON). With rate_approved (the
+    request or the proposal carries an approved billing rate) a campaign's default rate is left out: the approved
+    rate, stated once in the context, is then the only rate the writer reads."""
     if not campaigns:
         return "No campaign selected for this proposal."
     blocks: list[str] = []
@@ -3165,10 +3168,9 @@ def _campaign_context_block(campaigns: list[Campaign]) -> str:
             lines.append("Default exclusions:")
             lines.extend(f"- {item}" for item in exclusions)
 
-        lines.append(
-            f"Default pricing method: {campaign.default_pricing_method}; "
-            f"default billing rate: ${campaign.default_billing_rate:,.2f}/hour."
-        )
+        method_line = f"Default pricing method: {campaign.default_pricing_method}"
+        lines.append(f"{method_line}." if rate_approved
+                     else f"{method_line}; default billing rate: ${campaign.default_billing_rate:,.2f}/hour.")
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 
