@@ -27,6 +27,7 @@ class OfferView(BaseModel):
     alternatives: list[dict] = []
     milestone_dates: list[dict] = []
     target: dict | None = None  # WS6: {"date", "verdict", "chain_end"} when the run has a target date
+    approved_rate: str | None = Field(default=None, exclude_if=lambda value: value is None)  # set: every row is hours x this rate
     bidding_methodology: Literal["story_points"] | None = Field(default=None, exclude_if=lambda value: value is None)
     delivery_blocks: list[dict] | None = Field(default=None, exclude_if=lambda value: value is None)
 
@@ -71,7 +72,7 @@ def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
         return None, "the engine run has no milestones"
     stamped = run.inputs.get("commercial") or {}
     current = json.loads(current_commercial(session, proposal).model_dump_json())
-    changed = sorted(key for key, value in current.items() if str(value) != str(stamped.get(key)))
+    changed = sorted(key for key in current.keys() | stamped.keys() if str(current.get(key)) != str(stamped.get(key)))
     if changed:
         return None, "the engine run was priced with outdated " + ", ".join(changed) + "; re-run the engines"
     return _view(run, row, client), None
@@ -164,6 +165,7 @@ def _milestone_dates(start: date, weeks: Decimal, milestones: list[dict], holida
 
 def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
     inputs = run.inputs
+    approved = inputs.get("commercial", {}).get("approved_rate")
     premium = {item["requirement"]["r_id"] for item in inputs.get("requirements", []) if item["requirement"].get("premium")}
     premium |= {p["package_id"] for p in inputs.get("packages") or [] if p.get("premium")}  # premium package lines (P3)
     milestones = client["milestones"]
@@ -173,12 +175,14 @@ def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
         priced_percentile=client.get("priced_percentile", 70),
         phase3="uncertainty" in run.outputs,
         start_date=client["start_date"], target_date=client.get("target_date"),
-        uses_premium=any(r in premium for m in milestones for r in m["r_ids"]),
+        # an approved rate is the one rate: there is no separate specialized-item rate to show
+        uses_premium=approved is None and any(r in premium for m in milestones for r in m["r_ids"]),
         alternatives=_alternatives(client["menu"], row),
         milestone_dates=_milestone_dates(date.fromisoformat(client["start_date"]), Decimal(row.get("elapsed_weeks", row["weeks"])), milestones,
                                          holidays, date.fromisoformat(row["end_date"])),
         target=client.get("target"),
         bidding_methodology=client.get("bidding_methodology"), delivery_blocks=client.get("delivery_blocks"),
+        approved_rate=approved,
     )
 
 
@@ -200,10 +204,27 @@ def _resolve_charts(session, proposal, draft, view, mask=None):
                                  kinds=chart_service.data.engine_kinds_for(view), mask=mask)
 
 
+def engine_cost_model(view: OfferView, scope: dict, pricing_method: str | None = None):
+    """The engine row as a PricingCostModel: the one place its figures become one. The render binds it onto every
+    engine-priced draft; the writer stores it when the bid carries an approved rate (Updraft checks that table).
+    `pricing_method` is carried only at an approved rate, where this model is the stored fee table."""
+    from app.schemas.proposal_writer import PricingCostModel
+    from app.services import engine_pricing_render as render
+
+    amounts = view.row["milestone_amounts"]
+    return PricingCostModel(
+        billing_rate=float(view.row["unit"]), total_hours=float(view.hours[f"P{view.priced_percentile}"]),
+        total_budget=float(view.row["fee"]),
+        milestones=[{"milestone": m["id"], "scope": render._scope(view, scope, m), "hours": float(m["hours"]),
+                     "estimate": float(amounts[m["id"]])} for m in view.milestones],
+        **({"pricing_method": pricing_method} if view.approved_rate is not None and pricing_method else {}),
+    )
+
+
 def bind_standard(session, proposal, draft, *, charts: bool = False, mask=None):
     """Render-time engine pricing for a standard draft (WS3c). The stored draft is never changed. `mask` (a str -> str function)
     runs over the chart specs' text before they are drawn: the Upwork-safe export's guard on every printed word."""
-    from app.schemas.proposal_writer import PricingCostModel, ProposalDraft
+    from app.schemas.proposal_writer import ProposalDraft
     from app.services import engine_pricing_render as render
     from app.services.exhibits import TASK_BREAKDOWN_TITLE
 
@@ -216,13 +237,8 @@ def bind_standard(session, proposal, draft, *, charts: bool = False, mask=None):
     engine_charts = _resolve_charts(session, proposal, draft, view, mask) if charts else None
     kinds = tuple(engine_charts["images"]) if engine_charts else ()
     scope = draft.milestone_scope
-    amounts = view.row["milestone_amounts"]
-    model = PricingCostModel(
-        billing_rate=float(view.row["unit"]), total_hours=float(view.hours[f"P{view.priced_percentile}"]),
-        total_budget=float(view.row["fee"]),
-        milestones=[{"milestone": m["id"], "scope": render._scope(view, scope, m), "hours": float(m["hours"]),
-                     "estimate": float(amounts[m["id"]])} for m in view.milestones],
-    )
+    stored = draft.pricing_model
+    model = engine_cost_model(view, scope, stored.pricing_method if stored is not None and draft.engine_run_id else None)
     exhibits = [e for e in draft.exhibits if not (e.source == "computed" and e.title == TASK_BREAKDOWN_TITLE)]
     return draft.model_copy(update={
         "pricing": render.standard_pricing(view, scope, terms, charts=kinds), "pricing_model": model, "exhibits": exhibits,

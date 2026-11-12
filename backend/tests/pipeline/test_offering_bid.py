@@ -145,3 +145,40 @@ def test_offering_bid_unattended_and_gated(pipeline, monkeypatch) -> None:
     assert len(planning_calls) == 18  # nine model-called kinds for each proposal
     assert pipeline.gateway.calls_of("unknown") == []
     assert pipeline.gateway.base.startswith("http://127.0.0.1:")
+
+
+def test_offering_bid_at_an_approved_rate_prices_hours_times_that_rate(pipeline) -> None:
+    """Updraft sets billing_rate_override at create; the engine prices the bid at exactly it, the stored writer run carries
+    the exact fee table, and the rendered pricing names no other rate (owner, 2026-11-12)."""
+    http = pipeline.http
+    pipeline.use_script(planning_script())
+    pipeline.set_draft(DRAFT)
+    seed_offerings.seed(http, flow.API)
+
+    pid = new_proposal(http, "Approved rate greenfield bid", billing_rate_override=150)
+    job, run = background_write(http, pid)
+    chain = chain_of(run)
+    assert chain["status"] == "priced", chain
+    engine_run = flow._ok(http.get(f"{flow.API}/proposals/{pid}/engine-runs/{chain['engine_run_id']}"))
+    assert engine_run["inputs"]["commercial"]["approved_rate"] == "150"
+    row = next(r for r in engine_run["outputs"]["client"]["menu"] if r["row_id"] == chain["offer_row_id"])
+    assert row["unit"] == row["premium_unit"] == "150"  # the proposal is upwork_safe: nothing is grossed up either
+
+    model = json.loads(run["output_json"])["pricing_model"]
+    assert model["pricing_method"] == "fixed_price" and model["billing_rate"] == 150
+    assert model["milestones"] and model["total_budget"] == float(row["fee"])
+    for milestone in model["milestones"]:
+        assert milestone["estimate"] == round(milestone["hours"] * model["billing_rate"], 2)
+    assert model["total_hours"] == sum(m["hours"] for m in model["milestones"])
+    assert round(sum(m["estimate"] for m in model["milestones"]), 2) == model["total_budget"]
+
+    internal_units = {r["engine_unit"] for r in engine_run["outputs"]["internal"]["rows"] if "engine_unit" in r}
+    preview = http.get(f"{flow.API}/proposals/{pid}/documents/preview").text
+    assert "$150.00/hour" in preview and "specialized" not in preview.lower()
+    for unit in internal_units - {"150"}:
+        assert f"${float(unit):,.2f}/hour" not in preview
+
+    flow.wait_until(
+        lambda: flow._ok(http.get(f"{flow.API}/proposals/{pid}/automatic-review", params={"run_id": job["agent_run_id"]})),
+        lambda status: bool(status.get("terminal")), budget=120,
+    )

@@ -833,7 +833,13 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         draft = exhibits_service.apply_exhibits(draft, request.include_exhibits)
         draft = _apply_experience(draft, proposal)
         if view:
-            draft = draft.model_copy(update={"milestone_scope": engine_pricing.describe_milestones(view, request, session=session)})
+            scope = engine_pricing.describe_milestones(view, request, session=session)
+            draft = draft.model_copy(update={"milestone_scope": scope})
+            if view.approved_rate is not None:
+                # At an approved rate the engine's fee table is the stored pricing model: Updraft checks it, and the
+                # render binds the very same one (engine_pricing.engine_cost_model).
+                method = effective_pricing_method(request, proposal, _proposal_campaigns(proposal))
+                draft = draft.model_copy(update={"pricing_model": engine_pricing.engine_cost_model(view, scope, method)})
         review_error = _upwork_summary_review(draft, request)
         _log_generation_event(
             "proposal_writer.draft_finalized",

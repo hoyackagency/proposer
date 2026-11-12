@@ -170,3 +170,11 @@ def test_a_legacy_run_without_the_key_still_verifies_and_replays(db) -> None:
     assert "approved_rate" not in json.loads(run.inputs_json)["commercial"]  # exactly the legacy payload shape
     assert verify_run(run).status == "intact"
     assert replay_run(session, proposal.id, run.id).status == "reproduced"
+
+
+@pytest.mark.parametrize("plan", [None, SYNTHETIC_PLAN])
+def test_the_milestone_hours_sum_to_the_priced_total_hours(plan) -> None:
+    """The stored fee table's total_hours is the priced percentile's total; it must equal the sum of its milestone hours."""
+    inputs = synthetic_input(milestone_plan=plan)
+    client = run_engines(inputs.model_copy(update={"commercial": Commercial(approved_rate=Decimal("150"))})).outputs["client"]
+    assert sum((Decimal(m["hours"]) for m in client["milestones"]), Decimal(0)) == Decimal(client["hours"][f"P{client['priced_percentile']}"])

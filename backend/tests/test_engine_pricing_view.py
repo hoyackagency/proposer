@@ -86,3 +86,36 @@ def test_premium_package_line_discloses_the_specialized_rate(db) -> None:
     service.set_offer(session, proposal.id, run.id, "R1@30")
     session.refresh(proposal)
     assert engine_offer_view(session, proposal).uses_premium is True
+
+
+# --- an approved rate is a stamped commercial input ---------------------------------------------------------------
+def _rate(session, proposal, value) -> None:
+    proposal.billing_rate_override = value
+    session.add(proposal); session.commit()
+
+
+def test_offer_at_the_approved_rate_is_live_and_the_view_carries_it(db) -> None:
+    session, proposal = db
+    _rate(session, proposal, 150)
+    offered(session, proposal)
+    view, reason = offer_status(session, proposal)
+    assert reason is None and view.row["unit"] == "150" and view.approved_rate == "150"
+
+
+@pytest.mark.parametrize("later", [175, None])
+def test_changing_or_removing_the_rate_after_the_offer_makes_it_stale(db, later) -> None:
+    session, proposal = db
+    _rate(session, proposal, 150)
+    offered(session, proposal)
+    _rate(session, proposal, later)
+    view, reason = offer_status(session, proposal)
+    assert view is None and "approved_rate" in reason and "re-run the engines" in reason
+
+
+def test_adding_a_rate_after_an_unrated_offer_makes_it_stale(db) -> None:
+    session, proposal = db
+    offered(session, proposal)
+    assert offer_status(session, proposal)[1] is None
+    _rate(session, proposal, 150)
+    view, reason = offer_status(session, proposal)
+    assert view is None and "approved_rate" in reason

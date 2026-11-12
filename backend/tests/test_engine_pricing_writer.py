@@ -43,6 +43,7 @@ def test_milestone_scope_is_stored_but_not_in_the_writer_schema() -> None:
 
 # --- master revision: facts in the writer context, engine amounts as the money guard (WS3c fix) ---
 import json
+from decimal import Decimal
 
 from app.schemas.proposal_writer import ProposalWriterRequest
 from app.services.adversarial import revision as revision_module
@@ -314,3 +315,65 @@ def test_explicit_advance_change_preserves_engine_stale_offer_guard(offered, wri
     with pytest.raises(ExportBlocked) as caught:
         generate_markdown(s, proposal.id, output_dir=tmp_path / "out")
     assert "engine_stale" in {finding.id for finding in caught.value.report.blocking}
+
+
+# --- an approved rate: the writer run stores the engine's fee table as pricing_model (Updraft's fixed-price check) ---
+@pytest.fixture
+def offered_at_rate(bound):
+    from app.models import Client
+    from app.services.engine_runs import service
+    from tests.engine_run_fixtures import synthetic_input
+
+    http, s, proposal, draft, tmp_path = bound
+    client = s.get(Client, proposal.client_id)
+    client.entity_type, client.formation_jurisdiction, client.contact_title = "corporation", "Ohio", "President"
+    s.add(client)
+    proposal.billing_rate_override = 150
+    proposal.pricing_method = "fixed_price"
+    s.add(proposal); s.commit()
+    run = service.create_run(s, proposal.id, synthetic_input(resources_max=3))
+    service.adopt(s, proposal.id, run.id)
+    service.set_offer(s, proposal.id, run.id, "R2@30")
+    s.refresh(proposal)
+    return s, proposal, run, tmp_path
+
+
+def test_approved_rate_draft_stores_an_exact_fee_table(offered_at_rate, writer_stubs) -> None:
+    s, proposal, run, _ = offered_at_rate
+    out = json.loads(pws.run_proposal_writer(s, proposal.id, ProposalWriterRequest(force_llm=True)).output_json)
+    model = out["pricing_model"]
+    assert model["pricing_method"] == "fixed_price" and model["billing_rate"] == 150
+    assert model["milestones"] and all(m["hours"] > 0 for m in model["milestones"])
+    for m in model["milestones"]:
+        assert m["estimate"] == round(m["hours"] * model["billing_rate"], 2)
+    assert model["total_hours"] == sum(m["hours"] for m in model["milestones"])
+    assert model["total_budget"] == round(sum(m["estimate"] for m in model["milestones"]), 2)
+    assert _cost_models(s, proposal) == []  # still no LLM cost model row
+
+
+def test_the_stored_model_is_the_one_the_render_binds(offered_at_rate, writer_stubs) -> None:
+    from app.schemas.proposal_writer import ProposalDraft
+
+    s, proposal, run, _ = offered_at_rate
+    out = json.loads(pws.run_proposal_writer(s, proposal.id, ProposalWriterRequest(force_llm=True)).output_json)
+    bound_draft = engine_pricing.bind_standard(s, proposal, ProposalDraft.model_validate(out))
+    assert bound_draft.pricing_model.model_dump() == ProposalDraft.model_validate(out).pricing_model.model_dump()
+
+
+def test_without_an_approved_rate_the_writer_still_stores_no_pricing_model(offered, writer_stubs) -> None:
+    s, proposal, run, _ = offered
+    out = json.loads(pws.run_proposal_writer(s, proposal.id, ProposalWriterRequest(force_llm=True)).output_json)
+    assert out["pricing_model"] is None
+
+
+def test_the_rendered_pricing_names_one_rate_only(offered_at_rate, writer_stubs) -> None:
+    import app.services.document_service as docs
+
+    s, proposal, run, tmp_path = offered_at_rate
+    pws.run_proposal_writer(s, proposal.id, ProposalWriterRequest(force_llm=True))
+    record = docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "out")
+    text = open(tmp_path / "out" / record.storage_key, encoding="utf-8").read()
+    assert "| Rate | $150.00/hour |" in text and "Rate for specialized items" not in text and "includes team coordination" not in text
+    sliding = {r["engine_unit"] for r in run.outputs["internal"]["rows"] if "engine_unit" in r} | {"175"}  # the engine's units, the floor
+    for unit in sliding - {"150"}:
+        assert f"${Decimal(unit):,.2f}/hour" not in text

@@ -165,7 +165,7 @@ def pricing_summary(view, terms_text: str) -> str:
              f"| Rate | {money(row['unit'])}/hour |"]
     if view.uses_premium:
         lines.append(f"| Rate for specialized items | {money(row['premium_unit'])}/hour |")
-    effort = f"{hours(row['billed_hours'])} hours" + (" (includes team coordination)" if row["resources"] > 1 else "")
+    effort = f"{hours(row['billed_hours'])} hours" + (" (includes team coordination)" if row["resources"] > 1 and view.approved_rate is None else "")
     lines += [f"| Billed effort | {effort} |", f"| Total price | {money(row['fee'])} |",
               f"| Estimated completion | {day(row['end_date'])} |"]
     text = "\n".join(lines)

@@ -18,7 +18,7 @@ def resolve_terms(proposal, profile: CompanyProfile, draft=None) -> PaymentTerms
         from app.services.engagement import pricing_terms_paragraph, terms_from_pricing_text
 
         pricing = getattr(draft, "pricing", "") or ""
-        if getattr(model, "pricing_method", None) and pricing_terms_paragraph(pricing):
+        if getattr(model, "pricing_method", None) and not getattr(draft, "engine_run_id", None) and pricing_terms_paragraph(pricing):
             # Newly finalised free-text terms are authoritative, including unparseable timing (no invoice table).
             # Older drafts and engine/Gov calls without a model keep the company-default precedence.
             terms = terms_from_pricing_text(pricing)
