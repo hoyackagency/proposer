@@ -214,6 +214,24 @@ def test_same_panel_never_processed_twice(env, cap, monkeypatch):
         return got
 
     monkeypatch.setattr(store, "acquire", acquire)
+    # A loop skips a panel whose lease it already sees held, so a contest only happens when both loops look before
+    # either claims. Make that certain rather than a matter of thread timing: each loop's first look at the held
+    # leases waits for the other loop's, so both see nothing held and both try every panel.
+    both_looked = threading.Barrier(2)
+    looked = threading.local()
+    real_held_keys = store.held_keys
+
+    def held_keys(session, keys):
+        held = real_held_keys(session, keys)
+        if keys and not getattr(looked, "done", False):
+            looked.done = True
+            try:
+                both_looked.wait(WAIT)
+            except threading.BrokenBarrierError:
+                pass  # the other loop never looked: the assertions below report it
+        return held
+
+    monkeypatch.setattr(store, "held_keys", held_keys)
     waited = []
 
     def hold_until_contested(r, packet):
