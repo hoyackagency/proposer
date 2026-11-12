@@ -167,7 +167,7 @@ def test_all_ten_generate_through_durable_job_in_dependency_order(api, engine, s
             canonical, _ = canonical_content(dependency, valid_contents()[dependency])
             assert upstream == json.loads(canonical)
         assert call["model_cls"].model_json_schema()["title"] in call["system"]
-        assert call["options"].get("retries") == (2 if call["kind"] == "jira_plan" else None)  # one correction elsewhere
+        assert call["options"].get("retries") == 2  # two correction requests for every kind
         assert call["options"]["timeout"] > 0
 
     rows = documents(engine, proposal.id)

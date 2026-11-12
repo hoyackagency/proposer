@@ -286,16 +286,23 @@ def _sp_plan(mutate=None):
 
 
 def _generate_capped(gateway, engine, replies, cap=100):  # noqa: F811
+    """The Jira plan of a story-point proposal, generated as the unattended chain does (with the engine dry run)."""
+    import functools
+
+    from app.services.planning_documents.generate import generate_documents
+
     proposal, snapshot = seed(engine)
     with Session(engine) as session:
         row = session.get(type(proposal), proposal.id)
         row.max_block_hours = cap
+        row.bidding_methodology = "story_points"
         session.add(row)
         session.commit()
     answers = iter(replies)
     gateway["respond"] = lambda _system, _user: next(answers)
     with Session(engine) as session:
-        run = write_jobs.run_write(session, proposal.id, "planning_documents", request(snapshot, ["jira_plan"]))
+        run = write_jobs.run_write(session, proposal.id, "planning_documents", request(snapshot, ["jira_plan"]),
+                                   writer=functools.partial(generate_documents, engine_check=True))
         stored = None
         if run.status == "completed":
             from sqlmodel import select
@@ -341,7 +348,7 @@ def test_an_over_cap_plan_gets_the_exact_message_as_a_correction(gateway, engine
     assert message in gateway["sent"][1][-1]["content"]
 
 
-def test_the_jira_plan_gets_two_correction_requests_and_other_kinds_one(gateway, engine):  # noqa: F811
+def test_the_jira_plan_gets_two_correction_requests(gateway, engine):  # noqa: F811
     bad = json.dumps(_sp_plan(_over_cap_task))
     run, _ = _generate_capped(gateway, engine, [bad, bad, json.dumps(_sp_plan())])
     assert run.status == "completed", run.error_message

@@ -585,7 +585,7 @@ def test_a_database_reply_that_stays_invalid_is_skipped_and_the_chain_prices(eng
     assert result.status == "priced", result
     assert result.skipped_documents == ["database"]
     assert "database" not in result.documents
-    assert gateway["kinds"].count("database") == 2  # the reply and its one correction, both invalid
+    assert gateway["kinds"].count("database") == 3  # the reply and its two corrections, all invalid
 
 
 def test_a_database_call_the_gateway_fails_stops_the_chain(engine, gateway):

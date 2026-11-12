@@ -31,49 +31,85 @@ this document's schema; generated content is a draft synthesis and still require
 JSON schema:
 """
 
-def _jira_rules(max_block_hours) -> str:
-    keys = ", ".join(load_catalog().keys)  # the engine's own list, read when the prompt is built
+def _jira_rules(max_block_hours, engine: bool) -> str:
+    """The Jira plan's rules. The reference and number rules are the schema's and always stated; the engine's rules (roles,
+    coverage keys, ownership, text, the hour cap) only for a proposal bid by story points, the one the engine prices."""
     rules = (
         "\nPlan rules: story_points and hours_per_story_point are always numbers, never not_provided (estimate them "
         "and say so in evidence_basis); a delivery block's story_points and hours are numbers too. Every acceptance "
-        "criterion id is unique across the whole plan (AC-001, AC-002, ...). primary_role is exactly one of: "
-        + ", ".join(ENGINE_ROLES) + ". "
+        "criterion id is unique across the whole plan (AC-001, AC-002, ...). " + REFERENCE_RULES["jira_plan"]
+    )
+    if not engine:
+        return rules + "\n"
+    keys = ", ".join(load_catalog().keys)  # the engine's own list, read when the prompt is built
+    rules += (
+        " primary_role is exactly one of: " + ", ".join(ENGINE_ROLES) + ". "
         f"coverage_key is exactly one of [{keys}]: functional.* keys are for tasks that implement a functional "
         "requirement; nfr.*, delivery.* and ai_oversight.* keys are for work that is not tied to a requirement. "
-        "Ownership: every requirement in functional_requirements is referenced through requirement_ids by tasks in "
+        "Ownership: functional_requirements has at least one requirement, and every requirement in "
+        "functional_requirements is referenced through requirement_ids by tasks in "
         "exactly one delivery block, never by none, never by tasks in two blocks (without delivery_blocks, each epic is "
         "one block); a task with no requirement_ids never carries a functional.* key; each nfr.*, delivery.* or "
         "ai_oversight.* key is used in one delivery block only. Text: an evidence note is at most 300 characters; "
-        "delivery block titles are at most 120 characters; evidence notes and delivery block titles carry no money, "
+        "delivery block titles are at most 120 characters (without delivery_blocks, so are epic titles, which become "
+        "the block titles); evidence notes and delivery block titles carry no money, "
         "percentages or hours (the engine supplies every figure)."
     )
     if max_block_hours is not None:
         rules += (
             f" No task and no delivery block may exceed {max_block_hours} hours. A block's hours are the sum of "
-            "story_points x hours_per_story_point over its tasks (without delivery_blocks each epic is one block). "
+            "story_points x hours_per_story_point over its tasks (without delivery_blocks each epic is one block, so "
+            "an epic's tasks together follow the cap). "
             "Split larger work into several coherent blocks."
         )
     return rules + "\n"
 
 
+# Which field must match which definitions, for each kind whose model checks references (read from the validators in
+# schemas.py; a kind without such a check has no entry and keeps its prompt unchanged).
+REFERENCE_RULES = {
+    "frd": "Reference rules: a requirement's actor is the exact name of an item in actors; every entry in a "
+           "requirement's data is the exact name of an item in data_definitions; a requirement's dependencies are ids of "
+           "other items in requirements.",
+    "nfr": "Reference rules: every affected_requirement_ids entry is the id of an item in functional_requirements.",
+    "ux": "Reference rules: a journey's persona is the exact name of an item in personas; requirement_ids of a journey "
+          "or a view are ids of items in functional_requirements.",
+    "backend": "Reference rules: requirement_ids of a component, integration, job or control, and "
+               "requirement_traceability.requirement_id, are ids of items in functional_requirements; "
+               "requirement_traceability component_ids are ids of items in components.",
+    "openapi": "Reference rules: every $ref is local (starts with #/) and points to an object that exists in this "
+               "document, under components, of the kind the place expects.",
+    "database": "Reference rules: an attribute's references and a foreign key's references are written Entity.attribute "
+                "and name an entity in entities and one of its attributes; a key's attributes are attributes of its own "
+                "entity; a relationship's and an index's entity and attributes name an item in entities and its attributes.",
+    "jira_plan": "Reference rules: requirement_ids of an epic or a task are ids of items in functional_requirements; a "
+                 "task's and a delivery block's epic_id is the id of an item in epics; a task's dependencies are ids of "
+                 "other items in tasks; a delivery block's task_ids are ids of items in tasks.",
+}
 # Appended to the system prompt per kind: rules the schema alone leaves to the model's judgment.
 KIND_RULES = {
     "database": "\nDatabase rules: each entity has exactly one primary key (a composite key flags every member attribute with primary_key; do not also list it under keys).\n",
 }
 
 
-def _system(kind: DocumentKind, max_block_hours=None) -> str:
+def _system(kind: DocumentKind, max_block_hours=None, engine: bool = False) -> str:
     """The system prompt: shared rules, this kind's rules, then the schema last (the scripted gateway reads its title)."""
     head, schema_label = SYSTEM.rsplit("JSON schema:", 1)
-    rules = _jira_rules(max_block_hours) if kind == "jira_plan" else KIND_RULES.get(kind, "")
+    if kind == "jira_plan":
+        rules = _jira_rules(max_block_hours, engine)
+    else:
+        rules = KIND_RULES.get(kind, "") + (f"\n{REFERENCE_RULES[kind]}\n" if kind in REFERENCE_RULES else "")
     return head + rules + "JSON schema:" + schema_label + json.dumps(
         CONTENT_MODELS[kind].model_json_schema(), sort_keys=True)
 
 
-def _plan_options(session: Session, proposal: Proposal) -> dict:
-    """What only the Jira plan needs: an engine dry run as the check (what is stored is a plan the engine prices) and
-    two correction requests (every other kind keeps one)."""
-    return {"check": plan_check(session, proposal), "retries": 2}
+def _call_options(session: Session, proposal: Proposal, kind: DocumentKind, engine_check: bool) -> dict:
+    """Two correction requests for every kind (one validator error is reported per attempt, and a stopped keystone kind
+    wastes the whole chain); the Jira plan's engine dry run as the check only when the caller asks for it."""
+    options: dict = {"retries": 2}
+    if engine_check and kind == "jira_plan":
+        options["check"] = plan_check(session, proposal)
+    return options
 
 
 def _now() -> datetime:
@@ -136,6 +172,7 @@ def generate_documents(
     on_run_created: Callable[[AgentRun], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
     optional_kinds: frozenset[str] = frozenset(),
+    engine_check: bool = False,
 ) -> AgentRun:
     """Generate ``request.kinds`` in catalog order, one Hermes call per kind (the register is derived from the plan).
 
@@ -145,6 +182,9 @@ def generate_documents(
     A kind in ``optional_kinds`` whose reply stayed invalid is recorded under ``failures`` and generation goes on without
     it (its dependants see it as not_provided); a failed call (the gateway, a timeout) and any other kind's failure end
     the run as before.
+    ``engine_check`` (only the unattended chain asks, for a story-point proposal) makes the Jira plan pass an engine dry
+    run inside its correction loop; the manual route stores the reply as an editable draft and the engine reports at run
+    creation.
     """
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
@@ -208,12 +248,12 @@ def generate_documents(
                     }, sort_keys=True)
                     content = hermes_client.chat_json(
                         str(config["hermes_profile"]),
-                        _system(kind, proposal.max_block_hours),
+                        _system(kind, proposal.max_block_hours, proposal.bidding_methodology == "story_points"),
                         prompt,
                         CONTENT_MODELS[kind],
                         timeout=get_settings().hermes_timeout_seconds,
                         repair=lambda value, kind=kind: repair_content(kind, value),
-                        **_plan_options(session, proposal) if kind == "jira_plan" else {},
+                        **_call_options(session, proposal, kind, engine_check),
                     )
                 replied = True
                 document = session.exec(select(PlanningDocument).where(

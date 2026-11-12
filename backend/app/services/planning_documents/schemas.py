@@ -272,13 +272,13 @@ class FunctionalRequirementsDocument(PlanningModel):
         _unique_values(acceptance_ids, "acceptance criterion")
         for requirement in self.requirements:
             if requirement.actor not in actor_names:
-                raise ValueError(f"{requirement.id} references unknown actor {requirement.actor}")
+                raise ValueError(f"{requirement.id} references unknown actor {requirement.actor}; a requirement's actor must be the exact name of an item in actors")
             unknown_data = set(requirement.data) - data_names
             if unknown_data:
-                raise ValueError(f"{requirement.id} references unknown data: {sorted(unknown_data)}")
+                raise ValueError(f"{requirement.id} references unknown data: {sorted(unknown_data)}; every entry in a requirement's data must be the exact name of an item in data_definitions")
             unknown_dependencies = set(requirement.dependencies) - requirement_ids
             if unknown_dependencies:
-                raise ValueError(f"{requirement.id} references unknown requirements: {sorted(unknown_dependencies)}")
+                raise ValueError(f"{requirement.id} references unknown requirements: {sorted(unknown_dependencies)}; dependencies must be ids of other items in requirements")
         _reject_cycles(
             {requirement.id: requirement.dependencies for requirement in self.requirements}, "requirement"
         )
@@ -297,7 +297,7 @@ class NonfunctionalRequirementsDocument(PlanningModel):
         for requirement in self.requirements:
             unknown = set(requirement.affected_requirement_ids) - functional_ids
             if unknown:
-                raise ValueError(f"{requirement.id} references unknown requirements: {sorted(unknown)}")
+                raise ValueError(f"{requirement.id} references unknown requirements: {sorted(unknown)}; affected_requirement_ids must be ids of items in functional_requirements")
         return self
 
 
@@ -355,14 +355,14 @@ class UserExperienceDocument(PlanningModel):
         _unique_values((view.id for view in self.views), "view")
         for journey in self.journeys:
             if journey.persona not in persona_names:
-                raise ValueError(f"{journey.name} references unknown persona {journey.persona}")
+                raise ValueError(f"{journey.name} references unknown persona {journey.persona}; a journey's persona must be the exact name of an item in personas")
             unknown = set(journey.requirement_ids) - functional_ids
             if unknown:
-                raise ValueError(f"{journey.name} references unknown requirements: {sorted(unknown)}")
+                raise ValueError(f"{journey.name} references unknown requirements: {sorted(unknown)}; requirement_ids must be ids of items in functional_requirements")
         for view in self.views:
             unknown = set(view.requirement_ids) - functional_ids
             if unknown:
-                raise ValueError(f"{view.id} references unknown requirements: {sorted(unknown)}")
+                raise ValueError(f"{view.id} references unknown requirements: {sorted(unknown)}; requirement_ids must be ids of items in functional_requirements")
             _unique_values((state.name for state in view.states), f"{view.id} state")
         return self
 
@@ -425,17 +425,17 @@ class BackendSpecification(PlanningModel):
             for item in group:
                 unknown = set(item.requirement_ids) - functional_ids
                 if unknown:
-                    raise ValueError(f"unknown requirement links: {sorted(unknown)}")
+                    raise ValueError(f"unknown requirement links: {sorted(unknown)}; requirement_ids must be ids of items in functional_requirements")
         traced: set[str] = set()
         for trace in self.requirement_traceability:
             if trace.requirement_id in traced:
                 raise ValueError(f"duplicate requirement traceability for {trace.requirement_id}")
             traced.add(trace.requirement_id)
             if trace.requirement_id not in functional_ids:
-                raise ValueError(f"unknown requirement link {trace.requirement_id}")
+                raise ValueError(f"unknown requirement link {trace.requirement_id}; requirement_traceability.requirement_id must be the id of an item in functional_requirements")
             unknown_components = set(trace.component_ids) - component_ids
             if unknown_components:
-                raise ValueError(f"unknown component links: {sorted(unknown_components)}")
+                raise ValueError(f"unknown component links: {sorted(unknown_components)}; component_ids must be ids of items in components")
         return self
 
 
@@ -718,7 +718,7 @@ class DatabaseEntity(PlanningModel):
         for key in self.keys:
             unknown = set(key.attributes) - attribute_names
             if unknown:
-                raise ValueError(f"{self.name} key references unknown attributes: {sorted(unknown)}")
+                raise ValueError(f"{self.name} key references unknown attributes: {sorted(unknown)}; a key's attributes must be names of attributes of this entity")
             if key.kind == "foreign":
                 for attribute_name, target in zip(key.attributes, _foreign_key_targets(key), strict=True):
                     attribute_target = attributes[attribute_name].references
@@ -866,32 +866,32 @@ class JiraPlan(PlanningModel):
         for epic in self.epics:
             unknown = set(epic.requirement_ids) - requirement_ids
             if unknown:
-                raise ValueError(f"{epic.id} references unknown requirements: {sorted(unknown)}")
+                raise ValueError(f"{epic.id} references unknown requirements: {sorted(unknown)}; requirement_ids must be ids of items in functional_requirements")
         for task in self.tasks:
             if task.epic_id not in epic_ids:
-                raise ValueError(f"{task.id} references unknown epic {task.epic_id}")
+                raise ValueError(f"{task.id} references unknown epic {task.epic_id}; epic_id must be the id of an item in epics")
             unknown = set(task.requirement_ids) - requirement_ids
             if unknown:
-                raise ValueError(f"{task.id} references unknown requirements: {sorted(unknown)}")
+                raise ValueError(f"{task.id} references unknown requirements: {sorted(unknown)}; requirement_ids must be ids of items in functional_requirements")
             unknown_dependencies = set(task.dependencies) - task_map.keys()
             if unknown_dependencies:
-                raise ValueError(f"{task.id} references unknown dependencies: {sorted(unknown_dependencies)}")
+                raise ValueError(f"{task.id} references unknown dependencies: {sorted(unknown_dependencies)}; dependencies must be ids of other items in tasks")
             if task.id in task.dependencies:
                 raise ValueError(f"{task.id} cannot depend on itself")
         _reject_cycles({task.id: task.dependencies for task in self.tasks}, "Jira task")
         assignments: dict[str, str] = {}
         for block in self.delivery_blocks:
             if block.epic_id not in epic_ids:
-                raise ValueError(f"{block.id} references unknown epic {block.epic_id}")
+                raise ValueError(f"{block.id} references unknown epic {block.epic_id}; epic_id must be the id of an item in epics")
             unknown_dependencies = set(block.dependencies) - block_map.keys()
             if unknown_dependencies:
-                raise ValueError(f"{block.id} references unknown dependencies: {sorted(unknown_dependencies)}")
+                raise ValueError(f"{block.id} references unknown dependencies: {sorted(unknown_dependencies)}; dependencies must be ids of other items in delivery_blocks")
             if block.id in block.dependencies:
                 raise ValueError(f"{block.id} cannot depend on itself")
             tasks = []
             for task_id in block.task_ids:
                 if task_id not in task_map:
-                    raise ValueError(f"{block.id} references unknown task {task_id}")
+                    raise ValueError(f"{block.id} references unknown task {task_id}; task_ids must be ids of items in tasks")
                 if task_id in assignments:
                     raise ValueError(f"{task_id} appears in both {assignments[task_id]} and {block.id}")
                 assignments[task_id] = block.id
@@ -1050,18 +1050,18 @@ def _validate_attribute_reference(entities: dict[str, DatabaseEntity], reference
     if not separator or entity_name not in entities or attribute_name not in {
         attribute.name for attribute in entities[entity_name].attributes
     }:
-        raise ValueError(f"unknown database attribute reference {reference}")
+        raise ValueError(f"unknown database attribute reference {reference}; a reference is written Entity.attribute and must name an entity in entities and one of its attributes")
 
 
 def _validate_relationship_end(
     entities: dict[str, DatabaseEntity], entity_name: str, attributes: list[str]
 ) -> None:
     if entity_name not in entities:
-        raise ValueError(f"unknown database entity {entity_name}")
+        raise ValueError(f"unknown database entity {entity_name}; it must be the exact name of an item in entities")
     known = {attribute.name for attribute in entities[entity_name].attributes}
     unknown = set(attributes) - known
     if unknown:
-        raise ValueError(f"{entity_name} references unknown attributes: {sorted(unknown)}")
+        raise ValueError(f"{entity_name} references unknown attributes: {sorted(unknown)}; attributes must be names of attributes of that entity")
 
 
 def _validate_json_value(value: Any) -> None:
@@ -1282,7 +1282,7 @@ def _resolve_local_reference(document: dict[str, Any], reference: str) -> Any:
             else:
                 raise TypeError
         except (KeyError, IndexError, TypeError) as exc:
-            raise ValueError(f"unresolved OpenAPI reference {reference}") from exc
+            raise ValueError(f"unresolved OpenAPI reference {reference}; a $ref must point to an object that exists in this document (for example under components)") from exc
     return current
 
 

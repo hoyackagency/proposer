@@ -6,6 +6,7 @@ stored and prices as a complete run."""
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import time
@@ -69,18 +70,22 @@ REAL = [
 ]
 
 
-def generate_plan(gateway, engine, replies, *, cap=100):  # noqa: F811
-    """Generate only the Jira plan from scripted replies; (run, stored content or None, the proposal)."""
+def generate_plan(gateway, engine, replies, *, cap=100, methodology="story_points", check=True):  # noqa: F811
+    """Generate only the Jira plan from scripted replies; (run, stored content or None, the proposal). ``check`` is the
+    unattended chain's request for the engine dry run (the manual route does not make it)."""
     proposal, snapshot = seed(engine)
     with Session(engine) as session:
         row = session.get(Proposal, proposal.id)
         row.max_block_hours = cap
+        row.bidding_methodology = methodology
         session.add(row)
         session.commit()
     answers = iter(replies)
     gateway["respond"] = lambda _system, _user: next(answers)
+    writer = functools.partial(generate.generate_documents, engine_check=check)
     with Session(engine) as session:
-        run = write_jobs.run_write(session, proposal.id, "planning_documents", request(snapshot, ["jira_plan"]))
+        run = write_jobs.run_write(session, proposal.id, "planning_documents", request(snapshot, ["jira_plan"]),
+                                   writer=writer)
         stored = None
         if run.status == "completed":
             stored = session.exec(select(PlanningDocumentVersion).join(
@@ -198,11 +203,12 @@ def test_engine_text_rules_the_prompt_states_are_enforced_by_the_dry_run(engine,
 
 # --- the prompt: derived from the code, and read on the message that is actually sent ---------------------------------
 
-def sent_system(gateway, engine, kind, reply, cap=100):  # noqa: F811
+def sent_system(gateway, engine, kind, reply, cap=100, methodology="story_points"):  # noqa: F811
     proposal, snapshot = seed(engine)
     with Session(engine) as session:
         row = session.get(Proposal, proposal.id)
         row.max_block_hours = cap
+        row.bidding_methodology = methodology
         session.add(row)
         session.commit()
     gateway["respond"] = lambda _system, _user: json.dumps(reply)

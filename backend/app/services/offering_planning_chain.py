@@ -214,7 +214,7 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
             definition = input_definition(own, proposal_id, include_smartform=True)
             request = PlanningGenerateRequest(definition_snapshot_id=definition.snapshot_id, kinds=kinds)
             return generate_documents(own, proposal_id, request, definition=definition, should_stop=over_budget,
-                                      optional_kinds=optional)
+                                      optional_kinds=optional, engine_check=methodology == "story_points")
 
         run = step("generate", generate)
         output = json.loads(run.output_json or "{}")
