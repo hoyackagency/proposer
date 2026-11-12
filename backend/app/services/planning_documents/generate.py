@@ -37,12 +37,12 @@ def _plain(number: Decimal) -> str:
 
 
 def _cap_in_story_points(max_block_hours, rate: Decimal | None) -> str:
-    """The cap sentence's tail: the cap in story points too, when the rate is known and the division is exact."""
+    """The cap sentence's tail: the cap in story points too, when the rate is known and the division comes out to at
+    most two decimals (a rounded figure would be a wrong cap)."""
     if rate is None:
         return ""
-    cap = Decimal(str(max_block_hours))
-    points = cap / rate
-    if points * rate != cap:
+    points = Decimal(str(max_block_hours)) / rate
+    if points != points.quantize(Decimal("0.01")):
         return ""
     return f", which is {_plain(points)} story points at {_plain(rate)} hours per point"
 
@@ -65,7 +65,7 @@ def _jira_rules(max_block_hours, engine: bool, rate: Decimal | None = None) -> s
         rules += (
             f" Every task's hours_per_story_point is exactly {_plain(rate)}: it is the owner's delivery rate, not an "
             "estimate to make. Express effort only through story_points, and state no other rate in the methodology "
-            "text."
+            "text or in any evidence note."
         )
     if not engine:
         return rules + "\n"

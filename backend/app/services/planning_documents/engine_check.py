@@ -81,6 +81,15 @@ def _text_problem(model, field: str, value: str) -> str | None:
     return None
 
 
+def _arithmetic(tasks) -> str:
+    """How the hours came about, in the model's own terms: the rate may be the owner's, written over the reply's."""
+    points = sum((task.story_points for task in tasks), Decimal(0))
+    rates = sorted({task.hours_per_story_point for task in tasks})
+    if len(rates) != 1:
+        return f" ({points} story points at the tasks' hours per point)"
+    return f" ({points} story points x {rates[0]} hours per point)"
+
+
 def plan_problems(plan: JiraPlan, max_block_hours) -> list[str]:
     """Everything the engine would refuse that can be read off the plan itself, in the order the model should fix it:
     the valid coverage keys and every task outside them, every requirement whose owning-block count is not one, every task
@@ -110,11 +119,13 @@ def plan_problems(plan: JiraPlan, max_block_hours) -> list[str]:
         cap = Decimal(str(max_block_hours))
         for task in plan.tasks:
             if task.hours > cap:
-                problems.append(f"task {task.id} has {task.hours} hours, exceeding the {cap}-hour cap")
+                problems.append(f"task {task.id} has {task.hours} hours, exceeding the {cap}-hour cap{_arithmetic([task])}")
         for block in blocks:
-            hours = sum((tasks[task_id].hours for task_id in block.task_ids), Decimal(0))
+            members = [tasks[task_id] for task_id in block.task_ids]
+            hours = sum((task.hours for task in members), Decimal(0))
             if hours > cap:
-                problems.append(f"block {block.label} has {hours} hours, exceeding the {cap}-hour cap")
+                problems.append(
+                    f"block {block.label} has {hours} hours, exceeding the {cap}-hour cap{_arithmetic(members)}")
 
     for task in plan.tasks:
         problem = _text_problem(Basis, "note", task.evidence_basis.note)

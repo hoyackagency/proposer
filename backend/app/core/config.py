@@ -49,8 +49,9 @@ class Settings(BaseSettings):
     # The unattended offering planning chain a write-from-input runs before writing: checked between its steps.
     offering_planning_budget_seconds: float = 1800
     # The owner's delivery rate for story-point proposals: generation states it and overwrites the model's
-    # hours_per_story_point (the model sizes relative effort only). Empty or 0 turns the rule off.
-    planning_hours_per_story_point: Decimal | None = Decimal("4")
+    # hours_per_story_point (the model sizes relative effort only). Empty or 0 turns the rule off; a negative value,
+    # one above 100 or a non-number stops startup with a validation error.
+    planning_hours_per_story_point: Decimal | None = Field(default=Decimal("4"), gt=0, le=100)
 
     @field_validator("planning_hours_per_story_point", mode="before")
     @classmethod
