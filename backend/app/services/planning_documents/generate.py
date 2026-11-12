@@ -60,6 +60,12 @@ def _system(kind: DocumentKind, max_block_hours=None) -> str:
         CONTENT_MODELS[kind].model_json_schema(), sort_keys=True)
 
 
+def _plan_options(max_block_hours) -> dict:
+    """What only the Jira plan needs: the engine's own packaging as a check (what is stored is what the engine will
+    accept: the hour cap, role ties, ...) and two correction requests (every other kind keeps one)."""
+    return {"check": lambda plan: build_delivery_blocks(plan, max_block_hours), "retries": 2}
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -197,11 +203,7 @@ def generate_documents(
                         CONTENT_MODELS[kind],
                         timeout=get_settings().hermes_timeout_seconds,
                         repair=lambda value, kind=kind: repair_content(kind, value),
-                        # The engine's own packaging, so what is stored is what the engine will accept; the plan is the
-                        # one kind with rules the model must be told exactly (two correction requests).
-                        check=(lambda plan: build_delivery_blocks(plan, proposal.max_block_hours))
-                        if kind == "jira_plan" else None,
-                        retries=2 if kind == "jira_plan" else 1,
+                        **_plan_options(proposal.max_block_hours) if kind == "jira_plan" else {},
                     )
                 replied = True
                 document = session.exec(select(PlanningDocument).where(
