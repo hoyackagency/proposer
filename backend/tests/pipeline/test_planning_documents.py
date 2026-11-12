@@ -17,6 +17,7 @@ import yaml
 
 import app.services.document_service as document_service
 from app.core import db
+from app.core.config import get_settings
 from app.models import AgentRun, ProposalDefinitionSnapshot
 from app.services.engine_pricing_render import money
 from app.services.planning_documents.catalog import DOCUMENT_CATALOG
@@ -247,7 +248,10 @@ def prepare_planning_offer(p: flow.Pipeline, proposal_id: str, scenario: flow.Sc
     }
 
 
-def test_planning_documents_run_through_priced_reviewed_exports(pipeline) -> None:
+def test_planning_documents_run_through_priced_reviewed_exports(pipeline, monkeypatch) -> None:
+    # The scripted plan carries a model-written rate of 6 on one task and the figures below follow it; the owner's rate
+    # (wave 4) would make every task 4, so this test is about the exports and keeps the model's rate.
+    monkeypatch.setattr(get_settings(), "planning_hours_per_story_point", None)
     pipeline.use_script(planning_script())
     state: dict = {}
     scenario = flow.Scenario(
