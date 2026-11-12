@@ -199,7 +199,7 @@ def dry_run(session: Session, proposal: Proposal, plan: JiraPlan) -> None:
     blocks = _blocks(plan)
     named = plan_problems(plan, proposal.max_block_hours)
     engine_lines = _without_what_is_named(failure.splitlines() or [failure], named)
-    raise ValueError(_annotated("\n".join([*named, *engine_lines]), blocks, package_blocks))
+    raise ValueError(_annotated("; ".join([*named, *engine_lines]), blocks, package_blocks))
 
 
 def plan_check(session: Session, proposal: Proposal) -> Callable[[JiraPlan], None]:

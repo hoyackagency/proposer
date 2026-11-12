@@ -252,7 +252,8 @@ def generate_documents(
                         prompt,
                         CONTENT_MODELS[kind],
                         timeout=get_settings().hermes_timeout_seconds,
-                        repair=lambda value, kind=kind: repair_content(kind, value),
+                        repair=lambda value, kind=kind: repair_content(
+                            kind, value, engine_roles=proposal.bidding_methodology == "story_points"),
                         **_call_options(session, proposal, kind, engine_check),
                     )
                 replied = True

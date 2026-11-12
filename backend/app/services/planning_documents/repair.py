@@ -87,9 +87,11 @@ def _single_primary_key(entity: dict) -> None:
         entity["keys"] = kept
 
 
-def repair_content(kind: str, value: Any) -> Any:
+def repair_content(kind: str, value: Any, *, engine_roles: bool = False) -> Any:
     """The reply with its unambiguous slips fixed, or the original value: a repair never raises (a reply it cannot make
-    sense of goes back to the model as an ordinary correction request)."""
+    sense of goes back to the model as an ordinary correction request). ``engine_roles`` maps a Jira plan's roles onto
+    the engine's four: for a story-point proposal only, whose prompt asks for them; any other plan keeps its roles as
+    written (the engine boundary maps a stored plan whenever one is priced)."""
     if not isinstance(value, dict) or kind not in ("jira_plan", "database", "frd"):
         return value
     try:
@@ -98,7 +100,8 @@ def repair_content(kind: str, value: Any) -> Any:
             _renumber_duplicate_acceptance_ids(fixed, ("requirements",))
         elif kind == "jira_plan":
             _renumber_duplicate_acceptance_ids(fixed, ("tasks", "delivery_blocks"))
-            fixed = with_engine_roles(fixed)
+            if engine_roles:
+                fixed = with_engine_roles(fixed)
             try:
                 _derive_block_totals(fixed)
             except Exception:  # unreadable numbers: the model gets the problems

@@ -82,10 +82,11 @@ def generate_plan(gateway, engine, replies, *, cap=100, methodology="story_point
         session.commit()
     answers = iter(replies)
     gateway["respond"] = lambda _system, _user: next(answers)
-    writer = functools.partial(generate.generate_documents, engine_check=check)
+    # The chain asks for the dry run; the manual route is the job's own writer, called exactly as the route calls it.
+    writer = {"writer": functools.partial(generate.generate_documents, engine_check=True)} if check else {}
     with Session(engine) as session:
         run = write_jobs.run_write(session, proposal.id, "planning_documents", request(snapshot, ["jira_plan"]),
-                                   writer=writer)
+                                   **writer)
         stored = None
         if run.status == "completed":
             stored = session.exec(select(PlanningDocumentVersion).join(
@@ -298,10 +299,12 @@ def test_block_dependencies_that_fail_the_schema_are_replaced_by_the_derived_one
 # --- the check is the unattended chain's: the manual route stores the reply as an editable draft --------------------------
 
 def test_manual_generation_on_a_bottom_up_proposal_stores_the_real_reply_in_one_send_without_engine_rules(gateway, engine):  # noqa: F811
-    run, stored, _ = generate_plan(gateway, engine, [json.dumps(real_plan("real_unknown_coverage_keys"))],
-                                   methodology="bottom_up", check=False)
+    reply = real_plan("real_unknown_coverage_keys")
+    reply["tasks"][0]["primary_role"] = "AWS Data Engineer"
+    run, stored, _ = generate_plan(gateway, engine, [json.dumps(reply)], methodology="bottom_up", check=False)
     assert run.status == "completed", run.error_message
     assert len(gateway["sent"]) == 1
+    assert stored["tasks"][0]["primary_role"] == "AWS Data Engineer"  # roles are mapped for story points only
     assert stored["tasks"][0]["coverage_key"] == real_plan("real_unknown_coverage_keys")["tasks"][0]["coverage_key"]
     system = gateway["sent"][0][0]["content"]
     assert "Plan rules" in system and "story_points and hours_per_story_point are always numbers" in system
@@ -315,11 +318,14 @@ def test_manual_generation_on_a_story_point_proposal_states_the_rules_but_runs_n
         raise AssertionError("the manual route must not run the engine dry run")
 
     monkeypatch.setattr(engine_check, "dry_run", never)
-    run, stored, _ = generate_plan(gateway, engine, [json.dumps(real_plan("real_unknown_coverage_keys"))], check=False)
+    reply = real_plan("real_unknown_coverage_keys")
+    reply["tasks"][0]["primary_role"] = "AWS Data Engineer"
+    run, stored, _ = generate_plan(gateway, engine, [json.dumps(reply)], check=False)
     assert run.status == "completed", run.error_message
     assert len(gateway["sent"]) == 1 and stored["tasks"]
     system = gateway["sent"][0][0]["content"]
     assert "coverage_key is exactly one of" in system and "Ownership:" in system
+    assert stored["tasks"][0]["primary_role"] == "engineer_qa"  # the prompt asked for the four roles, so the title is mapped
 
 
 def test_the_chain_still_corrects_with_the_dry_run(gateway, engine):  # noqa: F811
