@@ -336,11 +336,14 @@ def chat_json_raw(profile: str, system: str, user: str | list[dict], *, timeout:
 def chat_json(profile: str, system: str, user: str | list[dict], model_cls: type[M], *, timeout: float,
               transport: httpx.BaseTransport | None = None, retries: int = 1,
               reasoning_effort: str | None = None,
-              repair: Callable[[dict], dict] | None = None) -> M:
+              repair: Callable[[dict], dict] | None = None,
+              check: Callable[[M], None] | None = None) -> M:
     """Ask a Hermes profile for one JSON object that validates as model_cls.
 
     ``repair``, when given, maps the parsed reply to a corrected one before validation (a deterministic fix of an
-    unambiguous slip); what it cannot fix is sent back like any other validation problem.
+    unambiguous slip); what it cannot fix is sent back like any other validation problem. It must never raise: a repair
+    that cannot fix a reply returns it unchanged. ``check``, when given, is called on the validated model; a ValueError it
+    raises is sent back as the correction exactly like a validation problem (a rule the schema alone cannot state).
 
     By default one retry sends the validation problem back; a second invalid reply raises HermesError.
     retries=0 makes a single attempt: the first invalid reply raises (the review path must not resend a prompt).
@@ -363,14 +366,17 @@ def chat_json(profile: str, system: str, user: str | list[dict], model_cls: type
                 text = extract_json(raw)
                 if repair is not None:
                     text = json.dumps(repair(json.loads(text)))
-                return model_cls.model_validate_json(text)
+                model = model_cls.model_validate_json(text)
+                if check is not None:
+                    check(model)
+                return model
             except (ValueError, ValidationError) as exc:
                 problem = _brief(exc)
                 if attempt == attempts:
                     times = "twice" if attempts == 2 else "once" if attempts == 1 else f"{attempts} times"
                     raise HermesError(f"Hermes profile {profile} returned invalid JSON {times}: {problem}") from exc
                 messages = [*messages, {"role": "assistant", "content": raw},
-                            {"role": "user", "content": f"That reply was not valid: {problem}. Reply again with only the corrected JSON object."}]
+                            {"role": "user", "content": f"That reply was not valid: {_problems(exc)}. Reply again with only the corrected JSON object."}]
     raise AssertionError("unreachable")
 
 
@@ -574,3 +580,23 @@ def _post_and_record(http: httpx.Client, url: str, key: str, messages: list[dict
 
 def _brief(exc: Exception) -> str:
     return " ".join(str(exc).split())[:500]
+
+
+def _problems(exc: Exception, *, max_lines: int = 40, max_chars: int = 4000) -> str:
+    """Every problem a correction request must name: a validation error as compact `loc: msg` lines (the first
+    max_lines within max_chars, with a count of what was left out), anything else as its message."""
+    if not isinstance(exc, ValidationError):
+        return " ".join(str(exc).split())[:max_chars]
+    lines = [f"{'.'.join(str(part) for part in error['loc']) or '(reply)'}: {' '.join(str(error['msg']).split())}"
+             for error in exc.errors(include_url=False)]
+    shown: list[str] = []
+    size = 0
+    for line in (item[:max_chars] for item in lines[:max_lines]):
+        if shown and size + len(line) + 1 > max_chars:
+            break
+        shown.append(line)
+        size += len(line) + 1
+    text = "\n".join(shown)
+    if len(shown) < len(lines):
+        text += f"\n(and {len(lines) - len(shown)} more problems not shown)"
+    return text

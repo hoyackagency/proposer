@@ -44,13 +44,18 @@ def _single_primary_key(entity: dict) -> None:
 
 
 def repair_content(kind: str, value: Any) -> Any:
+    """The reply with its unambiguous slips fixed, or the original value: a repair never raises (a reply it cannot make
+    sense of goes back to the model as an ordinary correction request)."""
     if not isinstance(value, dict) or kind not in ("jira_plan", "database"):
         return value
-    value = deepcopy(value)
-    if kind == "jira_plan":
-        _renumber_duplicate_acceptance_ids(value)
-    else:
-        for entity in value.get("entities") or []:
-            if isinstance(entity, dict):
-                _single_primary_key(entity)
-    return value
+    try:
+        fixed = deepcopy(value)
+        if kind == "jira_plan":
+            _renumber_duplicate_acceptance_ids(fixed)
+        else:
+            for entity in fixed.get("entities") or []:
+                if isinstance(entity, dict):
+                    _single_primary_key(entity)
+        return fixed
+    except Exception:
+        return value

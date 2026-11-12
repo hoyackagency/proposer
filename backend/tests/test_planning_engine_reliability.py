@@ -7,7 +7,7 @@ import json
 from copy import deepcopy
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from sqlmodel import Session
 
 from app.services import hermes_client, write_jobs
@@ -166,3 +166,94 @@ def test_entity_model_still_rejects_conflicting_primary_keys():
     with pytest.raises(ValidationError, match="multiple primary keys"):
         DatabaseEntity(name="X", attributes=[{"name": "a", "data_type": "t"}, {"name": "b", "data_type": "t"}],
                        keys=[{"kind": "primary", "attributes": ["a"]}, {"kind": "primary", "attributes": ["b"]}])
+
+
+def _jira_with(mutate):
+    content = deepcopy(valid_contents()["jira_plan"])
+    mutate(content)
+    return content
+
+
+def _criterion_without_id(plan):
+    del plan["tasks"][0]["acceptance_criteria"][0]["id"]
+
+
+def _criterion_with_unhashable_id(plan):
+    plan["tasks"][0]["acceptance_criteria"][0]["id"] = ["AC-001"]
+
+
+@pytest.mark.parametrize("mutate", [_criterion_without_id, _criterion_with_unhashable_id])
+def test_a_reply_the_jira_repair_cannot_read_gets_the_normal_correction_request(gateway, engine, mutate):  # noqa: F811
+    run, _ = _generate(gateway, engine, "jira_plan",
+                       [json.dumps(_jira_with(mutate)), json.dumps(valid_contents()["jira_plan"])])
+    assert run.status == "completed", run.error_message
+    assert len(gateway["sent"]) == 2
+
+
+def test_database_keys_holding_dicts_get_the_normal_correction_request(gateway, engine):  # noqa: F811
+    def dict_attributes(entity):
+        entity["keys"] = [{"kind": "primary", "attributes": [{"name": "id"}]},
+                          {"kind": "primary", "attributes": [{"name": "id"}]}]
+    run, _ = _generate(gateway, engine, "database",
+                       [json.dumps(_database_with(dict_attributes)), json.dumps(valid_contents()["database"])])
+    assert run.status == "completed", run.error_message
+    assert len(gateway["sent"]) == 2
+
+
+@pytest.mark.parametrize("kind,mutate", [("jira_plan", _criterion_without_id),
+                                         ("jira_plan", _criterion_with_unhashable_id)])
+def test_repair_content_returns_the_original_when_it_cannot_repair(kind, mutate):
+    from app.services.planning_documents.repair import repair_content
+    value = _jira_with(mutate)
+    assert repair_content(kind, value) == value
+
+
+class _Number(BaseModel):
+    value: int
+
+
+def test_check_failure_is_sent_back_like_a_validation_problem(gateway):  # noqa: F811
+    replies = iter(['{"value": 1}', '{"value": 2}'])
+    gateway["respond"] = lambda _s, _u: next(replies)
+
+    def check(model):
+        if model.value < 2:
+            raise ValueError("value must be at least 2")
+
+    model = hermes_client.chat_json("p", "sys", "usr", _Number, timeout=5, check=check)
+    assert model.value == 2 and len(gateway["sent"]) == 2
+    assert "value must be at least 2" in gateway["sent"][1][-1]["content"]
+
+
+def test_check_failing_after_the_last_attempt_fails_the_call(gateway):  # noqa: F811
+    gateway["respond"] = lambda _s, _u: '{"value": 1}'
+
+    def check(model):
+        raise ValueError("never good enough")
+
+    with pytest.raises(hermes_client.HermesError, match="never good enough"):
+        hermes_client.chat_json("p", "sys", "usr", _Number, timeout=5, check=check, retries=2)
+    assert len(gateway["sent"]) == 3
+
+
+def test_correction_names_every_problem_not_the_first_500_characters(gateway, engine):  # noqa: F811
+    bad = deepcopy(valid_contents()["jira_plan"])
+    template = bad["tasks"][0]
+    bad["tasks"] = []
+    for number in range(1, 13):
+        task = deepcopy(template)
+        task["id"] = f"JIRA-{number}"
+        task["acceptance_criteria"][0]["id"] = f"AC-{number:03d}"
+        task["story_points"] = task["hours_per_story_point"] = "not_provided"
+        bad["tasks"].append(task)
+    run, _ = _generate(gateway, engine, "jira_plan", [json.dumps(bad), json.dumps(bad)])
+    correction = gateway["sent"][1][-1]["content"]
+    assert "tasks.11.hours_per_story_point" in correction and "tasks.11.story_points" in correction
+    assert run.status == "failed"
+
+
+def test_correction_text_is_capped_and_says_how_many_were_left_out():
+    exc = ValidationError.from_exception_data("M", [
+        {"type": "missing", "loc": ("tasks", index, "x"), "input": {}} for index in range(100)])
+    text = hermes_client._problems(exc)
+    assert text.count("tasks.") == 40 and "(and 60 more problems not shown)" in text and len(text) < 4200
