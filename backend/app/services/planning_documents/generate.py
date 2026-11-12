@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from datetime import datetime, timezone
+from decimal import Decimal
 from uuid import UUID
 
 from sqlmodel import Session, select
@@ -31,14 +32,41 @@ this document's schema; generated content is a draft synthesis and still require
 JSON schema:
 """
 
-def _jira_rules(max_block_hours, engine: bool) -> str:
+def _plain(number: Decimal) -> str:
+    return format(number.normalize(), "f")
+
+
+def _cap_in_story_points(max_block_hours, rate: Decimal | None) -> str:
+    """The cap sentence's tail: the cap in story points too, when the rate is known and the division is exact."""
+    if rate is None:
+        return ""
+    cap = Decimal(str(max_block_hours))
+    points = cap / rate
+    if points * rate != cap:
+        return ""
+    return f", which is {_plain(points)} story points at {_plain(rate)} hours per point"
+
+
+def _jira_rules(max_block_hours, engine: bool, rate: Decimal | None = None) -> str:
     """The Jira plan's rules. The reference and number rules are the schema's and always stated; the engine's rules (roles,
     coverage keys, ownership, text, the hour cap) only for a proposal bid by story points, the one the engine prices."""
+    rate = rate if engine else None  # the owner's rate is stated for the story-point rules only
+    numbers = (
+        "story_points are always numbers, never not_provided (estimate them and say so in evidence_basis)"
+        if rate is not None else
+        "story_points and hours_per_story_point are always numbers, never not_provided (estimate them "
+        "and say so in evidence_basis)"
+    )
     rules = (
-        "\nPlan rules: story_points and hours_per_story_point are always numbers, never not_provided (estimate them "
-        "and say so in evidence_basis); a delivery block's story_points and hours are numbers too. Every acceptance "
+        f"\nPlan rules: {numbers}; a delivery block's story_points and hours are numbers too. Every acceptance "
         "criterion id is unique across the whole plan (AC-001, AC-002, ...). " + REFERENCE_RULES["jira_plan"]
     )
+    if rate is not None:
+        rules += (
+            f" Every task's hours_per_story_point is exactly {_plain(rate)}: it is the owner's delivery rate, not an "
+            "estimate to make. Express effort only through story_points, and state no other rate in the methodology "
+            "text."
+        )
     if not engine:
         return rules + "\n"
     keys = ", ".join(load_catalog().keys)  # the engine's own list, read when the prompt is built
@@ -57,7 +85,7 @@ def _jira_rules(max_block_hours, engine: bool) -> str:
     )
     if max_block_hours is not None:
         rules += (
-            f" No task and no delivery block may exceed {max_block_hours} hours. A block's hours are the sum of "
+            f" No task and no delivery block may exceed {max_block_hours} hours{_cap_in_story_points(max_block_hours, rate)}. A block's hours are the sum of "
             "story_points x hours_per_story_point over its tasks (without delivery_blocks each epic is one block, so "
             "an epic's tasks together follow the cap). "
             "Split larger work into several coherent blocks."
@@ -92,11 +120,11 @@ KIND_RULES = {
 }
 
 
-def _system(kind: DocumentKind, max_block_hours=None, engine: bool = False) -> str:
+def _system(kind: DocumentKind, max_block_hours=None, engine: bool = False, rate: Decimal | None = None) -> str:
     """The system prompt: shared rules, this kind's rules, then the schema last (the scripted gateway reads its title)."""
     head, schema_label = SYSTEM.rsplit("JSON schema:", 1)
     if kind == "jira_plan":
-        rules = _jira_rules(max_block_hours, engine)
+        rules = _jira_rules(max_block_hours, engine, rate)
     else:
         rules = KIND_RULES.get(kind, "") + (f"\n{REFERENCE_RULES[kind]}\n" if kind in REFERENCE_RULES else "")
     return head + rules + "JSON schema:" + schema_label + json.dumps(
@@ -246,14 +274,16 @@ def generate_documents(
                         "frozen_source": definition.text,
                         "upstream_documents": upstream,
                     }, sort_keys=True)
+                    story_points = proposal.bidding_methodology == "story_points"
+                    rate = get_settings().planning_hours_per_story_point if story_points else None
                     content = hermes_client.chat_json(
                         str(config["hermes_profile"]),
-                        _system(kind, proposal.max_block_hours, proposal.bidding_methodology == "story_points"),
+                        _system(kind, proposal.max_block_hours, story_points, rate),
                         prompt,
                         CONTENT_MODELS[kind],
                         timeout=get_settings().hermes_timeout_seconds,
                         repair=lambda value, kind=kind: repair_content(
-                            kind, value, engine_roles=proposal.bidding_methodology == "story_points"),
+                            kind, value, engine_roles=story_points, hours_per_story_point=rate),
                         **_call_options(session, proposal, kind, engine_check),
                     )
                 replied = True

@@ -1,3 +1,4 @@
+from decimal import Decimal
 from functools import lru_cache
 import logging
 import os
@@ -47,6 +48,21 @@ class Settings(BaseSettings):
     hermes_timeout_seconds: float = 1800.0
     # The unattended offering planning chain a write-from-input runs before writing: checked between its steps.
     offering_planning_budget_seconds: float = 1800
+    # The owner's delivery rate for story-point proposals: generation states it and overwrites the model's
+    # hours_per_story_point (the model sizes relative effort only). Empty or 0 turns the rule off.
+    planning_hours_per_story_point: Decimal | None = Decimal("4")
+
+    @field_validator("planning_hours_per_story_point", mode="before")
+    @classmethod
+    def _empty_or_zero_rate_is_off(cls, value):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if isinstance(value, str):
+            value = value.strip()
+        try:
+            return None if Decimal(str(value)) == 0 else value
+        except ArithmeticError:
+            return value  # not a number: the field's own validation reports it
     # Gov proposals write their sections in parallel: how many run at once, and the reasoning effort each section asks
     # of the writer (empty keeps the profile's own default).
     gov_section_workers: int = Field(default=4, ge=1, le=8)

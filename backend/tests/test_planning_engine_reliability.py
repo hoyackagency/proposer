@@ -17,6 +17,7 @@ from app.estimation.methods.packages import Role
 from typing import get_args
 from test_planning_document_generation import request, seed  # noqa: F401
 from test_planning_document_generation import engine  # noqa: F401
+from test_planning_engine_dry_run import owner_rate_off  # noqa: F401
 from test_planning_document_schemas import valid_contents
 from tests.test_ledger_attribution import gateway  # noqa: F401
 from tests.test_mixed_pipeline import db  # noqa: F401
@@ -341,14 +342,14 @@ def _over_cap_block(plan):
     (_over_cap_task, "JIRA-1 has 120 hours, exceeding the 100-hour cap"),
     (_over_cap_block, "BLOCK-A has 120 hours, exceeding the 100-hour cap"),
 ])
-def test_an_over_cap_plan_gets_the_exact_message_as_a_correction(gateway, engine, mutate, message):  # noqa: F811
+def test_an_over_cap_plan_gets_the_exact_message_as_a_correction(gateway, engine, mutate, message, owner_rate_off):  # noqa: F811
     run, stored = _generate_capped(gateway, engine, [json.dumps(_sp_plan(mutate)), json.dumps(_sp_plan())])
     assert run.status == "completed", run.error_message
     assert len(gateway["sent"]) == 2
     assert message in gateway["sent"][1][-1]["content"]
 
 
-def test_the_jira_plan_gets_two_correction_requests(gateway, engine):  # noqa: F811
+def test_the_jira_plan_gets_two_correction_requests(gateway, engine, owner_rate_off):  # noqa: F811
     bad = json.dumps(_sp_plan(_over_cap_task))
     run, _ = _generate_capped(gateway, engine, [bad, bad, json.dumps(_sp_plan())])
     assert run.status == "completed", run.error_message

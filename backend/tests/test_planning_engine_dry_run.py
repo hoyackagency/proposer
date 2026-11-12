@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from sqlmodel import Session, select
 
+from app.core.config import get_settings
 from app.estimation.methods.catalog_loader import load_catalog
 from app.models import PlanningDocument, PlanningDocumentVersion, Proposal
 from app.services import hermes_client, write_jobs
@@ -26,6 +27,13 @@ from tests.test_ledger_attribution import gateway  # noqa: F401
 from tests.test_story_point_engine import jira_plan
 
 FIXTURES = Path(__file__).parent / "fixtures" / "jira_plans"
+
+
+@pytest.fixture
+def owner_rate_off(monkeypatch):
+    """The owner's hours-per-story-point rule off: for a test whose subject is the model's own rate (hours of a block it
+    wrote at another rate, a figure over the cap that only that rate produces)."""
+    monkeypatch.setattr(get_settings(), "planning_hours_per_story_point", None)
 
 
 def real_plan(name: str) -> dict:
@@ -96,7 +104,9 @@ def generate_plan(gateway, engine, replies, *, cap=100, methodology="story_point
 
 
 @pytest.mark.parametrize("name,fix,named", REAL, ids=[item[0] for item in REAL])
-def test_a_real_plan_the_engine_would_refuse_is_corrected_and_the_corrected_plan_prices(gateway, engine, name, fix, named):  # noqa: F811
+def test_a_real_plan_the_engine_would_refuse_is_corrected_and_the_corrected_plan_prices(gateway, engine, name, fix, named, monkeypatch):  # noqa: F811
+    if name == "real_block_over_cap":  # the 155 hours are the model's rate of 5; the owner's rate would make 124
+        monkeypatch.setattr(get_settings(), "planning_hours_per_story_point", None)
     corrected = real_plan(name)
     fix(corrected)
     run, stored, proposal = generate_plan(gateway, engine, [json.dumps(real_plan(name)), json.dumps(corrected)])
@@ -263,7 +273,7 @@ def test_the_database_rules_are_in_the_message_sent_for_that_kind_only(gateway, 
 
 # --- block totals and block dependencies are derived: repaired, not sent back ------------------------------------------
 
-def test_wrong_block_totals_are_replaced_by_the_task_sums_without_a_second_call(gateway, engine):  # noqa: F811
+def test_wrong_block_totals_are_replaced_by_the_task_sums_without_a_second_call(gateway, engine, owner_rate_off):  # noqa: F811
     plan = jira_plan()
     for block in plan["delivery_blocks"]:
         block["story_points"], block["hours"] = "1", "1"

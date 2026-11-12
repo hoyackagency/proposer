@@ -12,6 +12,7 @@ from copy import deepcopy
 import pytest
 from sqlmodel import Session
 
+from app.core.config import get_settings
 from app.estimation.methods.catalog_loader import load_catalog
 from app.models import Proposal
 from app.services import offering_planning_chain
@@ -20,7 +21,8 @@ from app.services.planning_documents.repair import repair_content
 from app.services.planning_documents.schemas import validate_content
 from test_planning_document_generation import engine, request, seed  # noqa: F401
 from test_planning_engine_dry_run import (  # noqa: F401
-    _fix_over_cap_block, _fix_unknown_keys, _fix_unowned_requirement, generate_plan, real_plan, sent_system)
+    _fix_over_cap_block, _fix_unknown_keys, _fix_unowned_requirement, generate_plan, owner_rate_off, real_plan,
+    sent_system)
 from tests.test_ledger_attribution import gateway  # noqa: F401
 from tests.test_mixed_pipeline import db  # noqa: F401
 from tests.test_story_point_engine import jira_plan, persist_jira_version
@@ -84,7 +86,9 @@ PROBLEMS = [
 
 
 @pytest.mark.parametrize("name,keys,more", PROBLEMS, ids=[item[0] for item in PROBLEMS])
-def test_the_first_correction_names_every_problem_of_the_real_plan_in_the_order_to_fix_them(gateway, engine, name, keys, more):  # noqa: F811
+def test_the_first_correction_names_every_problem_of_the_real_plan_in_the_order_to_fix_them(gateway, engine, name, keys, more, monkeypatch):  # noqa: F811
+    if name == "real_block_over_cap":  # the 155 hours are the model's rate of 5; the owner's rate would make 124
+        monkeypatch.setattr(get_settings(), "planning_hours_per_story_point", None)
     plan = real_plan(name)
     expected = [KEYS_HEADER, *[tasks_line(plan, task) for task in plan["tasks"]], *more]
     generate_plan(gateway, engine, [json.dumps(plan), json.dumps(plan), json.dumps(plan)])  # three refusals
@@ -96,7 +100,7 @@ def test_the_first_correction_names_every_problem_of_the_real_plan_in_the_order_
     assert correction.index(KEYS_HEADER) < correction.index("task ")  # valid keys first
 
 
-def test_the_engines_own_reason_comes_after_what_the_plan_itself_names(gateway, engine):  # noqa: F811
+def test_the_engines_own_reason_comes_after_what_the_plan_itself_names(gateway, engine, owner_rate_off):  # noqa: F811
     generate_plan(gateway, engine, [json.dumps(real_plan("real_block_over_cap"))] * 3)
     correction = " ".join(gateway["sent"][1][-1]["content"].split())
     assert correction.index("block DB-2 has 155 hours") < correction.index("provide an explicit coherent decomposition")

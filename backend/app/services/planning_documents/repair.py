@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 from copy import deepcopy
+from decimal import Decimal
 from typing import Any
 
 from app.services.planning_documents.schemas import with_engine_roles
@@ -87,11 +88,23 @@ def _single_primary_key(entity: dict) -> None:
         entity["keys"] = kept
 
 
-def repair_content(kind: str, value: Any, *, engine_roles: bool = False) -> Any:
+def _set_hours_per_story_point(plan: dict, rate: Decimal) -> None:
+    """Every task of a plan with a task list carries the owner's rate (a task that is not an object is left alone)."""
+    tasks = plan.get("tasks")
+    if not isinstance(tasks, list):
+        return
+    for task in tasks:
+        if isinstance(task, dict):
+            task["hours_per_story_point"] = format(rate.normalize(), "f")
+
+
+def repair_content(kind: str, value: Any, *, engine_roles: bool = False,
+                   hours_per_story_point: Decimal | None = None) -> Any:
     """The reply with its unambiguous slips fixed, or the original value: a repair never raises (a reply it cannot make
     sense of goes back to the model as an ordinary correction request). ``engine_roles`` maps a Jira plan's roles onto
     the engine's four: for a story-point proposal only, whose prompt asks for them; any other plan keeps its roles as
-    written (the engine boundary maps a stored plan whenever one is priced)."""
+    written (the engine boundary maps a stored plan whenever one is priced). ``hours_per_story_point`` is the owner's rate
+    for a story-point proposal: it replaces whatever rate the model wrote on every task, before block totals are derived."""
     if not isinstance(value, dict) or kind not in ("jira_plan", "database", "frd"):
         return value
     try:
@@ -102,6 +115,8 @@ def repair_content(kind: str, value: Any, *, engine_roles: bool = False) -> Any:
             _renumber_duplicate_acceptance_ids(fixed, ("tasks", "delivery_blocks"))
             if engine_roles:
                 fixed = with_engine_roles(fixed)
+            if hours_per_story_point is not None:
+                _set_hours_per_story_point(fixed, hours_per_story_point)
             try:
                 _derive_block_totals(fixed)
             except Exception:  # unreadable numbers: the model gets the problems
