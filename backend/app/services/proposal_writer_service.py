@@ -183,7 +183,9 @@ def letter_structure_instruction(request: ProposalWriterRequest) -> str:
     elif claim:
         rule = f"Past work: no sourced fact matches this job, so use only this capability statement: {claim}"
     else:
-        rule = "Past work: no sourced fact matches this job, so cite no prior project."
+        rule = ("Past work: no sourced fact matches this job, so say nothing about past work at all: no prior "
+                "project, no statement that there is no exact example, and no offer to share examples, even if the "
+                "client asks for them.")
     if not rule.endswith("."):
         rule += "."
     lines.append(rule + " Either way, never invent prior work, clients, numbers or outcomes, and never take facts "

@@ -894,3 +894,14 @@ def test_a_technology_count_never_reaches_the_prompt_as_a_bare_number(session, m
     assert "LS-Python (implemented in my own code repositories)" in block
     assert "(12)" not in block and "LS-Python (12" not in block
     assert "LS-Twilio (LS-DETAIL SMS reminders)" in block
+
+
+def test_with_no_sourced_fact_and_no_claim_the_letter_says_nothing_about_past_work():
+    # Owner 2026-11-12: no disclaimer, no offer to share examples, even when the client asks for them.
+    block = pws.letter_structure_instruction(
+        _ls_request(letter_structure=_letter_structure(sourced_experience=[], capability_fallback=None)))
+    assert ("Past work: no sourced fact matches this job, so say nothing about past work at all: no prior project, no "
+            "statement that there is no exact example, and no offer to share examples, even if the client asks for "
+            "them.") in block
+    assert "never invent prior work, clients, numbers or outcomes" in block
+    assert "capability statement" not in block and "LS-CLAIM" not in block
