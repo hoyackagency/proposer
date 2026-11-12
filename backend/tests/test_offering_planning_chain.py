@@ -506,3 +506,12 @@ def test_default_budget_fits_sequential_generation():
     from app.core.config import Settings
 
     assert Settings.model_fields["offering_planning_budget_seconds"].default == 1800
+
+
+def test_failed_database_document_does_not_stop_the_chain_before_the_engine(engine, scripted):
+    proposal = seed(engine, kinds=["lean_canvas", "brd", "frd", "database", "jira_plan", "jira_register"])
+    scripted["fail_kind"] = "database"
+    result = chain(engine, proposal)
+    assert result.status == "priced", result.reason
+    assert "database" not in result.documents and "jira_plan" in result.documents
+    assert "database" not in result.reviewed

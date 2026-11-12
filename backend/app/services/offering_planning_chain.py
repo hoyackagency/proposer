@@ -48,6 +48,9 @@ LOG = logging.getLogger(__name__)
 
 ChainStatus = Literal["skipped", "gated", "priced", "no_recommended_row", "fallback", "failed", "timeout"]
 CREATED_BY = "offering_chain"
+# Kinds only the Jira plan consumes (it reads a missing one as not_provided): a failure of one never stops the chain
+# before the engine, which is built from the plan. Every other kind feeds a later kind or is the plan itself.
+ENGINE_OPTIONAL_KINDS = frozenset({"ux", "openapi", "database"})
 
 
 class ChainResult(BaseModel):
@@ -205,7 +208,8 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
 
             definition = input_definition(own, proposal_id, include_smartform=True)
             request = PlanningGenerateRequest(definition_snapshot_id=definition.snapshot_id, kinds=kinds)
-            return generate_documents(own, proposal_id, request, definition=definition, should_stop=over_budget)
+            return generate_documents(own, proposal_id, request, definition=definition, should_stop=over_budget,
+                                      optional_kinds=ENGINE_OPTIONAL_KINDS if methodology == "story_points" else frozenset())
 
         run = step("generate", generate)
         output = json.loads(run.output_json or "{}")

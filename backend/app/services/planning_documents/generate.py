@@ -13,7 +13,8 @@ from app.schemas.planning_document import PlanningGenerateRequest
 from app.services import hermes_client, llm_ledger
 from app.services import proposal_writer_service as pws
 from app.services.planning_documents.catalog import DOCUMENT_CATALOG, DocumentKind
-from app.services.planning_documents.schemas import CONTENT_MODELS, NOT_PROVIDED
+from app.services.planning_documents.repair import repair_content
+from app.services.planning_documents.schemas import CONTENT_MODELS, ENGINE_ROLES, NOT_PROVIDED
 from app.services.planning_documents.service import (
     _required_current_version,
     _verify_register_link,
@@ -27,6 +28,23 @@ Use not_provided where the source or upstream documents do not support a value. 
 this document's schema; generated content is a draft synthesis and still requires human review.
 JSON schema:
 """
+
+# Appended to the system prompt per kind: rules the schema alone leaves to the model's judgment.
+KIND_RULES = {
+    "jira_plan": (
+        "\nPlan rules: story_points and hours_per_story_point are always numbers, never not_provided (estimate them "
+        "and say so in evidence_basis). Every acceptance criterion id is unique across the whole plan (AC-001, "
+        "AC-002, ...). primary_role is exactly one of: " + ", ".join(ENGINE_ROLES) + ".\n"
+    ),
+    "database": "\nDatabase rules: each entity has exactly one primary key (a composite key flags every member attribute with primary_key; do not also list it under keys).\n",
+}
+
+
+def _system(kind: DocumentKind) -> str:
+    """The system prompt: shared rules, this kind's rules, then the schema last (the scripted gateway reads its title)."""
+    head, schema_label = SYSTEM.rsplit("JSON schema:", 1)
+    return head + KIND_RULES.get(kind, "") + "JSON schema:" + schema_label + json.dumps(
+        CONTENT_MODELS[kind].model_json_schema(), sort_keys=True)
 
 
 def _now() -> datetime:
@@ -87,12 +105,15 @@ def generate_documents(
     definition: DefinitionInput,
     on_run_created: Callable[[AgentRun], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
+    optional_kinds: frozenset[str] = frozenset(),
 ) -> AgentRun:
     """Generate ``request.kinds`` in catalog order, one Hermes call per kind (the register is derived from the plan).
 
     ``should_stop`` (the unattended chain's budget) is asked before starting each kind after the first: once it says
     stop, generation ends there, the drafts already generated are kept, and the run fails with ``stopped_before``
     naming the kind it did not start. Without it (the manual planning route) every kind is generated.
+    A kind in ``optional_kinds`` that fails is recorded under ``failures`` and generation goes on without it (its
+    dependants see it as not_provided); any other failure ends the run as before.
     """
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
@@ -155,10 +176,11 @@ def generate_documents(
                     }, sort_keys=True)
                     content = hermes_client.chat_json(
                         str(config["hermes_profile"]),
-                        SYSTEM + json.dumps(CONTENT_MODELS[kind].model_json_schema(), sort_keys=True),
+                        _system(kind),
                         prompt,
                         CONTENT_MODELS[kind],
                         timeout=get_settings().hermes_timeout_seconds,
+                        repair=lambda value, kind=kind: repair_content(kind, value),
                     )
                 document = session.exec(select(PlanningDocument).where(
                     PlanningDocument.proposal_id == proposal_id,
@@ -199,7 +221,14 @@ def generate_documents(
                 run.output_json = json.dumps(output, sort_keys=True)
                 _save_run(session, run)
             except Exception as exc:
-                return _fail(session, run, exc, kind=kind)
+                if kind not in optional_kinds:
+                    return _fail(session, run, exc, kind=kind)
+                session.rollback()
+                run = session.get(AgentRun, run.id)
+                output = _output(run)
+                output["failures"][kind] = hermes_client.redact(f"{type(exc).__name__}: {exc}")
+                run.output_json = json.dumps(output, sort_keys=True)
+                _save_run(session, run)
 
     run.status = "completed"
     run.completed_at = _now()

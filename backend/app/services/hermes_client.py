@@ -12,7 +12,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
@@ -335,8 +335,12 @@ def chat_json_raw(profile: str, system: str, user: str | list[dict], *, timeout:
 
 def chat_json(profile: str, system: str, user: str | list[dict], model_cls: type[M], *, timeout: float,
               transport: httpx.BaseTransport | None = None, retries: int = 1,
-              reasoning_effort: str | None = None) -> M:
+              reasoning_effort: str | None = None,
+              repair: Callable[[dict], dict] | None = None) -> M:
     """Ask a Hermes profile for one JSON object that validates as model_cls.
+
+    ``repair``, when given, maps the parsed reply to a corrected one before validation (a deterministic fix of an
+    unambiguous slip); what it cannot fix is sent back like any other validation problem.
 
     By default one retry sends the validation problem back; a second invalid reply raises HermesError.
     retries=0 makes a single attempt: the first invalid reply raises (the review path must not resend a prompt).
@@ -356,7 +360,10 @@ def chat_json(profile: str, system: str, user: str | list[dict], model_cls: type
             raw = _complete(http, url, key, messages, profile, session_id=session_id,
                             reasoning_effort=reasoning_effort).content
             try:
-                return model_cls.model_validate_json(extract_json(raw))
+                text = extract_json(raw)
+                if repair is not None:
+                    text = json.dumps(repair(json.loads(text)))
+                return model_cls.model_validate_json(text)
             except (ValueError, ValidationError) as exc:
                 problem = _brief(exc)
                 if attempt == attempts:

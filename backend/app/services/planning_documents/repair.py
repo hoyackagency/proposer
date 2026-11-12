@@ -1,0 +1,56 @@
+"""Deterministic repairs of model JSON, applied before validation, where the intent is unambiguous and nothing is
+invented. Anything else stays invalid and goes back to the model as one correction request (hermes_client.chat_json)."""
+
+from __future__ import annotations
+
+import re
+from copy import deepcopy
+from typing import Any
+
+
+def _renumber_duplicate_acceptance_ids(plan: dict) -> None:
+    """Acceptance-criterion ids are unique across tasks and delivery blocks: a repeated id keeps its first holder, and
+    each later holder takes the next unused number."""
+    holders = [criterion for owner in [*(plan.get("tasks") or []), *(plan.get("delivery_blocks") or [])]
+               if isinstance(owner, dict) for criterion in owner.get("acceptance_criteria") or []
+               if isinstance(criterion, dict)]
+    numbers = [int(m.group(1)) for c in holders if (m := re.fullmatch(r"AC-(\d+)", str(c.get("id"))))]
+    next_number = max(numbers, default=0) + 1
+    seen: set[Any] = set()
+    for criterion in holders:
+        if criterion.get("id") in seen:
+            criterion["id"] = f"AC-{next_number:03d}"
+            next_number += 1
+        seen.add(criterion["id"])
+
+
+def _single_primary_key(entity: dict) -> None:
+    """One primary key per entity. A key entry that restates the attributes already flagged primary_key, or repeats an
+    earlier primary entry, is the same key declared twice; a different second key is a real conflict and is left."""
+    keys = [k for k in entity.get("keys") or [] if isinstance(k, dict)]
+    flagged = [a.get("name") for a in entity.get("attributes") or [] if isinstance(a, dict) and a.get("primary_key")]
+    kept: list[dict] = []
+    primary: list[dict] = []
+    for key in entity.get("keys") or []:
+        if isinstance(key, dict) and key.get("kind") == "primary":
+            if any(set(key.get("attributes") or []) == set(other.get("attributes") or []) for other in primary):
+                continue
+            primary.append(key)
+        kept.append(key)
+    if flagged and len(primary) == 1 and set(primary[0].get("attributes") or []) == set(flagged):
+        kept = [key for key in kept if key is not primary[0]]
+    if keys or "keys" in entity:
+        entity["keys"] = kept
+
+
+def repair_content(kind: str, value: Any) -> Any:
+    if not isinstance(value, dict) or kind not in ("jira_plan", "database"):
+        return value
+    value = deepcopy(value)
+    if kind == "jira_plan":
+        _renumber_duplicate_acceptance_ids(value)
+    else:
+        for entity in value.get("entities") or []:
+            if isinstance(entity, dict):
+                _single_primary_key(entity)
+    return value
