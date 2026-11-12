@@ -597,6 +597,14 @@ def fail_orphaned_writer_runs(engine) -> int:
     return len(runs)
 
 
+def jobs_for(session: Session, proposal_id: UUID, *, active: bool = False) -> list[WriteJob]:
+    """The proposal's write jobs, newest first; with ``active`` only the queued or running one (at most one exists)."""
+    query = select(WriteJob).where(WriteJob.proposal_id == proposal_id)
+    if active:
+        query = query.where(WriteJob.status.in_(ACTIVE))
+    return list(session.exec(query.order_by(WriteJob.created_at.desc())).all())
+
+
 def job_for(session: Session, proposal_id: UUID, job_id: UUID) -> WriteJob | None:
     job = session.get(WriteJob, job_id)
     return job if job is not None and job.proposal_id == proposal_id else None

@@ -165,6 +165,15 @@ def write_proposal_from_input(
         raise HTTPException(status_code=502, detail=f"Proposal writer failed: {redact(str(exc))}") from exc
 
 
+@router.get("/write-jobs", response_model=list[WriteJobRead])
+def list_write_jobs(proposal_id: UUID, session: SessionDep, active: bool = False) -> list[WriteJobRead]:
+    """The proposal's write jobs, newest first. ?active=true answers only the queued or running one, so a caller that
+    lost a job id after the 202 (or met a 409) can find the job again."""
+    if session.get(Proposal, proposal_id) is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    return [_job_read(job) for job in write_jobs.jobs_for(session, proposal_id, active=active)]
+
+
 @router.get("/write-jobs/{job_id}", response_model=WriteJobRead)
 def get_write_job(proposal_id: UUID, job_id: UUID, session: SessionDep) -> WriteJobRead:
     job = write_jobs.job_for(session, proposal_id, job_id)

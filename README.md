@@ -265,7 +265,8 @@ Gateway topology and history: [docs/hermes-single-gateway-operations.md](docs/he
 - By default the call waits and returns the draft run. The web UI writes this way.
 - With `?background=true` it answers 202 with a write job, and the write worker runs it. Poll
   `GET /proposals/{id}/agents/write-jobs/{job_id}` until `completed` or `failed`. The MCP write tools always use
-  this path, and only this path runs an offering's planning chain.
+  this path, and only this path runs an offering's planning chain. A caller that lost the job id finds the job again with
+  `GET /proposals/{id}/agents/write-jobs?active=true` (the queued or running job, if any).
 - One write per proposal: a second write while one is queued or running returns 409.
 - A queued job reports `held: "model rotation pending"` while a model rotation is waiting; neither worker starts new
   work until it is applied.
@@ -563,7 +564,7 @@ write, 7 a ledger row ran on a profile other than its caller's role profile. It 
 `docs/ops/live-smoke-log.md`; run it before any deploy that changes the writer, the review, the Hermes client,
 prompts or profiles.
 
-The backend suite (6,360 tests collected as of 2026-11-11, of which 25 are `pipeline` and 1 is `smoke`) uses SQLite
+The backend suite (6367 tests collected as of 2026-11-11, of which 25 are `pipeline` and 1 is `smoke`) uses SQLite
 fixtures and needs no Postgres, except `tests/pipeline/test_migrations.py`, which runs on Postgres only and needs
 `PIPELINE_DATABASE_URL` (it skips without it; `scripts/check.sh` supplies one). Some engine tests skip on a checkout
 without the gitignored LMI mechanics files under `docs/`. The MCP suite has 227 tests, and the frontend has 14

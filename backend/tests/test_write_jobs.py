@@ -1004,3 +1004,34 @@ def test_startup_fails_orphaned_planning_documents_run(engine, proposal):
         assert run.status == "failed" and run.error_message == INTERRUPTED
         assert run.completed_at is not None and run.tokens_used == 14
         assert not write_jobs.writer_running(session, proposal.id)
+
+
+# ---- a caller that lost the job id can find the job again (Updraft offerings alignment, P-6) ----
+
+def test_a_proposals_write_jobs_can_be_listed_and_filtered_to_the_active_one(api, engine, proposal, fake_writer):
+    from uuid import UUID
+
+    from app.services import write_jobs
+
+    url = f"/api/v1/proposals/{proposal.id}/agents/write-jobs"
+    assert api.get(url).json() == [] and api.get(url, params={"active": "true"}).json() == []
+
+    first = api.post(f"/api/v1/proposals/{proposal.id}/agents/write-proposal?background=true").json()
+    [queued] = api.get(url, params={"active": "true"}).json()
+    assert set(queued) == JOB_FIELDS and (queued["id"], queued["status"]) == (first["id"], "queued")
+
+    assert write_jobs.claim_next(engine, 1) == UUID(first["id"])
+    assert [job["status"] for job in api.get(url, params={"active": "true"}).json()] == ["running"]
+    write_jobs.execute(engine, UUID(first["id"]))
+    assert api.get(url, params={"active": "true"}).json() == []  # a finished job is not active
+
+    second = api.post(f"/api/v1/proposals/{proposal.id}/agents/write-proposal?background=true").json()
+    assert [job["id"] for job in api.get(url).json()] == [second["id"], first["id"]]  # newest first
+    assert [job["id"] for job in api.get(url, params={"active": "true"}).json()] == [second["id"]]
+
+
+def test_the_write_job_list_is_per_proposal_and_404_for_an_unknown_proposal(api, engine, proposal, fake_writer):
+    other = _proposal(engine, "Other")
+    api.post(f"/api/v1/proposals/{proposal.id}/agents/write-proposal?background=true")
+    assert api.get(f"/api/v1/proposals/{other.id}/agents/write-jobs").json() == []
+    assert api.get(f"/api/v1/proposals/{uuid4()}/agents/write-jobs").status_code == 404
