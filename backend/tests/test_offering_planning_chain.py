@@ -40,12 +40,15 @@ def engine(tmp_path, monkeypatch):
 
 @pytest.fixture
 def scripted(monkeypatch):
-    state = {"calls": [], "fail_kind": None}
+    state = {"calls": [], "fail_kind": None, "fail_with": "gateway"}  # fail_kind: a kind or a collection of kinds
 
     def chat_json(profile, system, user, model_cls, **options):
         kind = json.loads(user)["document_kind"]
         state["calls"].append(kind)
-        if state["fail_kind"] == kind:
+        failing = state["fail_kind"]
+        if kind == failing or (isinstance(failing, (set, list, tuple)) and kind in failing):
+            if state["fail_with"] == "invalid":
+                raise hermes_client.HermesInvalidReply("Hermes profile p returned invalid JSON twice: bad shape")
             raise RuntimeError("Error code: 500 - gateway down")
         content = jira_plan() if kind == "jira_plan" else valid_contents()[kind]
         return model_cls.model_validate(content)
@@ -508,10 +511,37 @@ def test_default_budget_fits_sequential_generation():
     assert Settings.model_fields["offering_planning_budget_seconds"].default == 1800
 
 
-def test_failed_database_document_does_not_stop_the_chain_before_the_engine(engine, scripted):
+def test_invalid_database_document_is_skipped_and_the_chain_still_prices(engine, scripted):
     proposal = seed(engine, kinds=["lean_canvas", "brd", "frd", "database", "jira_plan", "jira_register"])
-    scripted["fail_kind"] = "database"
+    scripted["fail_kind"], scripted["fail_with"] = "database", "invalid"
     result = chain(engine, proposal)
     assert result.status == "priced", result.reason
     assert "database" not in result.documents and "jira_plan" in result.documents
     assert "database" not in result.reviewed
+    assert result.skipped_documents == ["database"]
+
+
+def test_a_gateway_failure_on_an_optional_kind_still_stops_the_chain(engine, scripted):
+    proposal = seed(engine, kinds=["lean_canvas", "brd", "frd", "database", "jira_plan", "jira_register"])
+    scripted["fail_kind"] = "database"  # a call that failed, not a reply that stayed invalid
+    result = chain(engine, proposal)
+    assert result.status == "failed" and "generate:database" in result.reason
+    assert "jira_plan" not in scripted["calls"] and result.skipped_documents == []
+
+
+def test_the_reason_names_the_kind_that_stopped_the_run_not_a_skipped_one(engine, scripted):
+    proposal = seed(engine, kinds=["lean_canvas", "brd", "frd", "database", "jira_plan", "jira_register"])
+    scripted["fail_kind"], scripted["fail_with"] = {"database", "jira_plan"}, "invalid"
+    result = chain(engine, proposal)
+    assert result.status == "failed"
+    assert result.reason.startswith("generate:jira_plan"), result.reason
+    assert result.skipped_documents == ["database"]
+
+
+def test_a_chain_without_story_points_still_stops_on_a_database_failure(engine, scripted):
+    proposal = seed(engine, methodology="sfp",
+                    kinds=["lean_canvas", "brd", "frd", "database", "jira_plan", "jira_register"])
+    scripted["fail_kind"], scripted["fail_with"] = "database", "invalid"
+    result = chain(engine, proposal)
+    assert result.status == "failed" and "generate:database" in result.reason
+    assert result.skipped_documents == []

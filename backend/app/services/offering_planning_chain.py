@@ -48,8 +48,9 @@ LOG = logging.getLogger(__name__)
 
 ChainStatus = Literal["skipped", "gated", "priced", "no_recommended_row", "fallback", "failed", "timeout"]
 CREATED_BY = "offering_chain"
-# Kinds only the Jira plan consumes (it reads a missing one as not_provided): a failure of one never stops the chain
-# before the engine, which is built from the plan. Every other kind feeds a later kind or is the plan itself.
+# Kinds only the Jira plan consumes (it reads a missing one as not_provided): one whose reply stays invalid is skipped
+# and never stops the chain before the engine, which is built from the plan. A failed call (the gateway, a timeout)
+# still stops it. Every other kind feeds a later kind or is the plan itself; the register is derived from the plan.
 ENGINE_OPTIONAL_KINDS = frozenset({"ux", "openapi", "database"})
 
 
@@ -60,6 +61,7 @@ class ChainResult(BaseModel):
     offer_row_id: str | None = None
     documents: list[str] = []  # kinds generated, catalog order
     reviewed: list[str] = []  # kinds the chain reviewed (now proposal sources), catalog order
+    skipped_documents: list[str] = []  # optional kinds whose generation failed and was skipped, catalog order
 
 
 class _Timeout(Exception):
@@ -160,7 +162,7 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
     session of its own, so a failed step can't leave the caller's session in a failed transaction."""
     bind = session.get_bind()
     started = now()
-    state: dict = {"documents": [], "reviewed": [], "engine_run_id": None}
+    state: dict = {"documents": [], "reviewed": [], "skipped": [], "engine_run_id": None}
 
     def step(name: str, work: Callable[[Session], object]):
         with Session(bind, expire_on_commit=False) as own:
@@ -182,7 +184,8 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
 
     def result(status: ChainStatus, reason: str | None = None, offer_row_id: str | None = None) -> ChainResult:
         return ChainResult(status=status, reason=reason, engine_run_id=state["engine_run_id"], offer_row_id=offer_row_id,
-                           documents=list(state["documents"]), reviewed=list(state["reviewed"]))
+                           documents=list(state["documents"]), reviewed=list(state["reviewed"]),
+                           skipped_documents=list(state["skipped"]))
 
     try:
         def start(own: Session):
@@ -203,24 +206,27 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
         if not kinds:
             return result("skipped", "no_kinds")
 
+        optional = ENGINE_OPTIONAL_KINDS if methodology == "story_points" else frozenset()
+
         def generate(own: Session) -> AgentRun:
             from app.services.planning_documents.generate import generate_documents
 
             definition = input_definition(own, proposal_id, include_smartform=True)
             request = PlanningGenerateRequest(definition_snapshot_id=definition.snapshot_id, kinds=kinds)
             return generate_documents(own, proposal_id, request, definition=definition, should_stop=over_budget,
-                                      optional_kinds=ENGINE_OPTIONAL_KINDS if methodology == "story_points" else frozenset())
+                                      optional_kinds=optional)
 
         run = step("generate", generate)
         output = json.loads(run.output_json or "{}")
         versions = output.get("versions") or {}
         state["documents"] = [kind for kind in kinds if kind in versions]
+        failures = output.get("failures") or {}
+        state["skipped"] = [kind for kind in kinds if kind in failures and kind in optional and kind != output.get("failed_kind")]
         stopped_before = output.get("stopped_before")
         if stopped_before:
             raise _Timeout(f"budget of {budget_seconds:g}s exceeded during generate, before {stopped_before}")
         if run.status != "completed":
-            failures = output.get("failures") or {}
-            kind = next(iter(failures), None)
+            kind = output.get("failed_kind")
             detail = failures.get(kind) if kind else run.error_message
             raise _StepFailed(f"generate:{kind}: {detail}" if kind else f"generate: {detail}")
         check_budget("generate")

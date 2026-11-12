@@ -62,6 +62,11 @@ class HermesError(RuntimeError):
         self.outcome = outcome
 
 
+class HermesInvalidReply(HermesError):
+    """The gateway answered but the reply stayed invalid after every correction request (as opposed to a call that
+    failed: a timeout, a gateway error, a refusal)."""
+
+
 class HermesMessageTooLarge(HermesError):
     """A chat message longer than the gateway passes through whole. Raised before anything is sent."""
 
@@ -374,7 +379,7 @@ def chat_json(profile: str, system: str, user: str | list[dict], model_cls: type
                 problem = _brief(exc)
                 if attempt == attempts:
                     times = "twice" if attempts == 2 else "once" if attempts == 1 else f"{attempts} times"
-                    raise HermesError(f"Hermes profile {profile} returned invalid JSON {times}: {problem}") from exc
+                    raise HermesInvalidReply(f"Hermes profile {profile} returned invalid JSON {times}: {problem}") from exc
                 messages = [*messages, {"role": "assistant", "content": raw},
                             {"role": "user", "content": f"That reply was not valid: {_problems(exc)}. Reply again with only the corrected JSON object."}]
     raise AssertionError("unreachable")

@@ -88,6 +88,7 @@ def _fail(session: Session, run: AgentRun, exc: Exception, *, kind: DocumentKind
     message = hermes_client.redact(f"{type(exc).__name__}: {exc}")
     if kind is not None:
         output["failures"][kind] = message
+        output["failed_kind"] = kind  # the kind that ended the run (failures also lists skipped optional kinds)
     run.output_json = json.dumps(output, sort_keys=True)
     run.status = "failed"
     run.error_message = message
@@ -125,8 +126,9 @@ def generate_documents(
     ``should_stop`` (the unattended chain's budget) is asked before starting each kind after the first: once it says
     stop, generation ends there, the drafts already generated are kept, and the run fails with ``stopped_before``
     naming the kind it did not start. Without it (the manual planning route) every kind is generated.
-    A kind in ``optional_kinds`` that fails is recorded under ``failures`` and generation goes on without it (its
-    dependants see it as not_provided); any other failure ends the run as before.
+    A kind in ``optional_kinds`` whose reply stayed invalid is recorded under ``failures`` and generation goes on without
+    it (its dependants see it as not_provided); a failed call (the gateway, a timeout) and any other kind's failure end
+    the run as before.
     """
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
@@ -170,6 +172,7 @@ def generate_documents(
         for index, kind in enumerate(kinds):
             if should_stop is not None and index > 0 and should_stop():
                 return _stop(session, run, kind)
+            replied = False
             try:
                 entry = DOCUMENT_CATALOG[kind]
                 if kind == "jira_register":
@@ -200,6 +203,7 @@ def generate_documents(
                         if kind == "jira_plan" else None,
                         retries=2 if kind == "jira_plan" else 1,
                     )
+                replied = True
                 document = session.exec(select(PlanningDocument).where(
                     PlanningDocument.proposal_id == proposal_id,
                     PlanningDocument.kind == kind,
@@ -239,7 +243,7 @@ def generate_documents(
                 run.output_json = json.dumps(output, sort_keys=True)
                 _save_run(session, run)
             except Exception as exc:
-                if kind not in optional_kinds:
+                if kind not in optional_kinds or not (replied or isinstance(exc, hermes_client.HermesInvalidReply)):
                     return _fail(session, run, exc, kind=kind)
                 session.rollback()
                 run = session.get(AgentRun, run.id)
