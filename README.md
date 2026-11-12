@@ -108,6 +108,9 @@ planning documents to generate, the bidding methodology and the block-hour cap),
   `openapi` or `database` document that stays invalid is skipped and listed in `planning_chain.skipped_documents`,
   and any other failed kind stops the chain with its reason. The manual planning route makes no dry run: it stores
   the reply as an editable draft.
+  For `story_points` every generation route (this chain and the manual one) also states `PLANNING_HOURS_PER_STORY_POINT`
+  as the owner's rate and sets it on every task before block totals are derived; stored or hand-edited plans, and
+  other methodologies, are untouched.
 - **Review gate.** With the gate on (`review_gate` on the proposal, else the offering's default) the chain stops
   after generating the drafts, so a person reviews them; the bid is still written from the notes.
 - Seed the six Hoyack offerings (`greenfield`, `orphan_adoption`, `managed_devops`, `ai_governance`,
@@ -520,6 +523,7 @@ Other backend settings (`backend/app/core/config.py`, set as env vars; `backend/
 | `VISUALS_WORKER_ENABLED` | `true`: cover art generation and the cover judge |
 | `PIPELINE_CONCURRENCY` | `1` in code, `3` in compose: how many background writes, and how many review panels, run at once (each counted separately; an owner-answer pass counts as a panel). Neither worker starts new work while a model rotation request is queued. Each panel runs up to 8 reviewers at once, so the Hermes gateway's `gateway.api_server.max_concurrent_runs` (declared in `hermes/profiles.yaml`, 32) must cover 8 × this value plus writers; a reviewer that meets the cap's HTTP 429 waits up to 300 s before failing |
 | `OFFERING_PLANNING_BUDGET_SECONDS` | `1800`: the time budget of an offering's planning chain before a background write |
+| `PLANNING_HOURS_PER_STORY_POINT` | `4`: the owner's hours per story point for story-point proposals; generation states it in the Jira plan prompt and overwrites the model's `hours_per_story_point` on every task (empty or `0` keeps the model's rate) |
 | `PLANNING_EFFICIENCY_FACTOR`, `PLANNING_SPRINT_HOURS`, `PLANNING_POC_FLOOR_HOURS`, `PLANNING_MAX_HOURS` | `5.0`, `100`, `16`, `1000` |
 | `PLANNING_HISTORICAL_FEE_BAND_LOW`, `PLANNING_HISTORICAL_FEE_BAND_HIGH`, `PLANNING_CATALOG_VERSION` | `1000`, `100000`, `2026-10-09.1` |
 | `COMFY_CLOUD_API_KEY`, `COMFY_CLOUD_BASE_URL` | unset, `https://cloud.comfy.org` |
