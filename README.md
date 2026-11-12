@@ -267,7 +267,11 @@ Gateway topology and history: [docs/hermes-single-gateway-operations.md](docs/he
 `POST /proposals/{id}/agents/write-proposal` writes from the stored discovery record, and
 `POST /proposals/{id}/agents/write-from-input` from pasted input or a definition snapshot.
 
-- By default the call waits and returns the draft run. The web UI writes this way.
+- By default the call waits and returns the draft run. The web UI writes this way. A synchronous write never runs
+  an offering's planning chain, bound offering or not: it makes no planning documents, engine run or offer, and the
+  writer run's `input_json.planning_chain` is `{"status": "skipped", "reason": "sync_request"}` (a request with a
+  `definition_snapshot_id` skips it as `definition_snapshot_supplied`, on either path). A caller that wants no
+  planning, such as Updraft with `UPDRAFT_OFFERINGS=false`, can rely on this.
 - With `?background=true` it answers 202 with a write job, and the write worker runs it. Poll
   `GET /proposals/{id}/agents/write-jobs/{job_id}` until `completed` or `failed`. The MCP write tools always use
   this path, and only this path runs an offering's planning chain. A caller that lost the job id finds the job again with
