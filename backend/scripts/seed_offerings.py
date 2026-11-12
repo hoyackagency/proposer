@@ -21,16 +21,22 @@ LIVE_PORT = 8000
 
 
 def build_payloads(data: dict) -> list[dict]:
-    """One OfferingCreate body per seeded offering; the shared structure is attached to every profile."""
+    """One OfferingCreate body per seeded offering. What all six share is stated once in the seed and attached here:
+    the letter structure, the default billing rate (an offering may state its own) and the not_offered terms, which
+    are added to every offering's exclude signals."""
     payloads = []
     for o in data["offerings"]:
+        criteria = dict(o["match_criteria"])
+        criteria["exclude_signals"] = criteria["exclude_signals"] + [
+            term for term in data["not_offered"] if term not in criteria["exclude_signals"]]
         payloads.append({
             "name": o["name"],
             "description": o["description"],
             "philosophy": f"Family: {o['family']}",
+            "default_billing_rate": o.get("default_billing_rate", data["default_billing_rate"]),
             "profile": {
                 "key": o["key"],
-                "match_criteria": o["match_criteria"],
+                "match_criteria": criteria,
                 "planning": o["planning"],
                 "structure": data["structure"],
                 "review_gate_default": o.get("review_gate_default", False),

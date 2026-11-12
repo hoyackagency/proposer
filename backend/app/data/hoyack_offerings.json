@@ -9,6 +9,11 @@
     "ai_agents_automation": "ai_augmented_development",
     "integrations_data": "data_pipelines"
   },
+  "default_billing_rate": 150,
+  "not_offered": [
+    "data entry",
+    "copywriting"
+  ],
   "structure": {
     "version": 1,
     "can_do_mode": "scoped",
@@ -31,7 +36,7 @@
       }
     ],
     "capability_fallback": {
-      "claim": "I lead architecture, technical direction and delivery on AI systems and software projects."
+      "claim": "I have the experience necessary to do it, but I can't cite a specific example of me working with that exact thing."
     }
   },
   "offerings": [
@@ -61,8 +66,7 @@
           "legacy",
           "inherited",
           "take over",
-          "one-off script",
-          "data entry"
+          "one-off script"
         ],
         "example_titles": [
           "Full-stack developer to build our MVP",
@@ -172,9 +176,7 @@
         ],
         "exclude_signals": [
           "pure design",
-          "copywriting",
-          "UI mockups",
-          "data entry"
+          "UI mockups"
         ],
         "example_titles": [
           "DevOps engineer for CI/CD and deployments",
@@ -224,8 +226,7 @@
         "exclude_signals": [
           "build an app",
           "frontend",
-          "mobile app",
-          "data entry"
+          "mobile app"
         ],
         "example_titles": [
           "AI governance consultant for ISO 42001",
@@ -272,8 +273,7 @@
         ],
         "exclude_signals": [
           "no AI",
-          "manual only",
-          "data entry"
+          "manual only"
         ],
         "example_titles": [
           "Help our engineering team adopt AI coding tools",
@@ -323,8 +323,7 @@
         "exclude_signals": [
           "dashboard design",
           "frontend",
-          "mobile app",
-          "copywriting"
+          "mobile app"
         ],
         "example_titles": [
           "Data engineer to build ETL pipelines",

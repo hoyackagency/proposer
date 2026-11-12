@@ -50,3 +50,49 @@ def test_refuses_live_port_without_flag(api):
     with pytest.raises(SystemExit):
         seed_offerings.main(["--api-base", "http://localhost:8000/api/v1"], client=api)
     assert api.get("/api/v1/offerings").json() == []
+
+
+# ---- Updraft offerings alignment (docs/superpowers/plans/2026-11-11-updraft-offerings-alignment.md, P-1, P-2, P-4) ----
+
+OWNER_NO_EXAMPLE_CLAIM = ("I have the experience necessary to do it, but I can't cite a specific example of me working "
+                          "with that exact thing.")
+
+
+def _payloads():
+    return seed_offerings.build_payloads(json.loads(seed_offerings.SEED_PATH.read_text()))
+
+
+def test_every_offering_bills_at_the_shared_default_rate_inside_the_owners_band():
+    data = json.loads(seed_offerings.SEED_PATH.read_text())
+    assert data["default_billing_rate"] == 150  # the owner's rate for an average job; stated once for all six
+    assert {p["default_billing_rate"] for p in _payloads()} == {150}
+
+
+def test_an_offering_may_state_its_own_rate():
+    data = json.loads(seed_offerings.SEED_PATH.read_text())
+    data["offerings"][0]["default_billing_rate"] = 175
+    rates = [p["default_billing_rate"] for p in seed_offerings.build_payloads(data)]
+    assert rates[0] == 175 and set(rates[1:]) == {150}
+
+
+def test_every_offering_excludes_the_work_that_is_not_offered_without_repeating_it():
+    data = json.loads(seed_offerings.SEED_PATH.read_text())
+    assert data["not_offered"] == ["data entry", "copywriting"]  # stated once, as in Updraft's capability matrix
+    for o in data["offerings"]:
+        assert not set(o["match_criteria"]["exclude_signals"]) & set(data["not_offered"]), o["key"]
+    for payload in _payloads():
+        signals = payload["profile"]["match_criteria"]["exclude_signals"]
+        assert signals[-2:] == ["data entry", "copywriting"] and len(signals) == len(set(signals)), payload["profile"]["key"]
+
+
+def test_the_capability_fallback_is_the_owners_own_sentence():
+    assert {p["profile"]["structure"]["capability_fallback"]["claim"] for p in _payloads()} == {OWNER_NO_EXAMPLE_CLAIM}
+
+
+def test_a_reseed_brings_an_existing_offering_to_the_new_rate_and_signals(api):
+    seed_offerings.seed(api, "/api/v1")
+    api.patch("/api/v1/offerings/greenfield", json={"default_billing_rate": 125})
+    assert seed_offerings.seed(api, "/api/v1") == {"created": 0, "updated": 1, "unchanged": 5}
+    row = api.get("/api/v1/offerings/greenfield").json()
+    assert row["default_billing_rate"] == 150
+    assert {"data entry", "copywriting"} <= set(row["profile"]["match_criteria"]["exclude_signals"])
