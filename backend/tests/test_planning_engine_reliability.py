@@ -90,6 +90,15 @@ def test_jira_prompt_names_the_engine_roles_and_other_kinds_do_not():
     assert "primary_role is exactly one of" not in generate._system("brd")
 
 
+def _stored(engine, proposal, kind):
+    from sqlmodel import select
+    from app.models import PlanningDocument, PlanningDocumentVersion
+    with Session(engine) as session:
+        return session.exec(select(PlanningDocumentVersion).join(
+            PlanningDocument, PlanningDocument.id == PlanningDocumentVersion.document_id).where(
+            PlanningDocument.proposal_id == proposal.id, PlanningDocument.kind == kind)).one().content
+
+
 def _generate(gateway, engine, kind, replies):  # noqa: F811
     proposal, snapshot = seed(engine)
     answers = iter(replies)
@@ -104,9 +113,11 @@ def test_duplicate_acceptance_ids_are_renumbered_without_a_second_model_call(gat
     ids = [c for t in plan["tasks"] for c in t["acceptance_criteria"]]
     for criterion in ids:
         criterion["id"] = "AC-001"
-    run, _ = _generate(gateway, engine, "jira_plan", [json.dumps(plan)])
+    run, proposal = _generate(gateway, engine, "jira_plan", [json.dumps(plan)])
     assert run.status == "completed", run.error_message
     assert len(gateway["sent"]) == 1
+    stored = _stored(engine, proposal, "jira_plan")
+    assert [c["id"] for t in stored["tasks"] for c in t["acceptance_criteria"]] == ["AC-001", "AC-202"]  # the fixture's block holds AC-201
 
 
 def test_non_numeric_hours_get_one_correction_request_naming_the_field(gateway, engine):  # noqa: F811
@@ -146,11 +157,23 @@ def _composite_flags(entity):
     entity["attributes"][1]["primary_key"] = True  # id + email both flagged: one composite key
 
 
-@pytest.mark.parametrize("mutate", [_flag_and_key, _duplicate_key_entries, _composite_flags])
-def test_redundant_or_composite_primary_keys_are_accepted_without_a_second_call(gateway, engine, mutate):  # noqa: F811
-    run, _ = _generate(gateway, engine, "database", [json.dumps(_database_with(mutate))])
+@pytest.mark.parametrize("mutate", [_flag_and_key, _duplicate_key_entries])
+def test_a_primary_key_declared_twice_is_repaired_without_a_second_call(gateway, engine, mutate):  # noqa: F811
+    run, proposal = _generate(gateway, engine, "database", [json.dumps(_database_with(mutate))])
     assert run.status == "completed", run.error_message
     assert len(gateway["sent"]) == 1
+    entity = _stored(engine, proposal, "database")["entities"][0]
+    declared = [a["name"] for a in entity["attributes"] if a.get("primary_key")]
+    declared += [key["attributes"] for key in entity.get("keys") or [] if key["kind"] == "primary"]
+    assert len(declared) == 1  # one declaration of the key, not two
+
+
+def test_a_composite_key_of_flagged_attributes_needs_no_repair(gateway, engine):  # noqa: F811
+    run, proposal = _generate(gateway, engine, "database", [json.dumps(_database_with(_composite_flags))])
+    assert run.status == "completed", run.error_message
+    assert len(gateway["sent"]) == 1
+    entity = _stored(engine, proposal, "database")["entities"][0]
+    assert [a["name"] for a in entity["attributes"] if a.get("primary_key")] == ["id", "email"]
 
 
 def test_conflicting_primary_keys_get_one_correction_request(gateway, engine):  # noqa: F811
@@ -356,3 +379,40 @@ def test_the_jira_prompt_states_the_cap_only_when_one_is_set_and_other_kinds_get
     assert "Plan rules" not in generate._system("database") and "Plan rules" not in generate._system("brd")
     assert "exactly one primary key" in generate._system("database")
     assert "exactly one primary key" not in generate._system("jira_plan", 100)
+
+
+# --- the repair's own rules, asserted on the values it produces --------------------------------------------------
+
+def test_renumbering_gives_later_holders_the_next_unused_numbers_tasks_then_blocks():
+    from app.services.planning_documents.repair import repair_content
+    plan = _sp_plan()
+    for owner in [*plan["tasks"], *plan["delivery_blocks"]]:
+        owner["acceptance_criteria"][0]["id"] = "AC-007"
+    fixed = repair_content("jira_plan", plan)
+    task_ids = [c["id"] for t in fixed["tasks"] for c in t["acceptance_criteria"]]
+    block_ids = [c["id"] for b in fixed["delivery_blocks"] for c in b["acceptance_criteria"]]
+    assert task_ids == ["AC-007", "AC-008", "AC-009", "AC-010"]
+    assert block_ids == ["AC-011", "AC-012", "AC-013"]  # the block branch
+    assert plan["tasks"][1]["acceptance_criteria"][0]["id"] == "AC-007"  # the input is not changed
+
+
+def test_frd_duplicate_acceptance_ids_are_renumbered_without_a_second_call(gateway, engine):  # noqa: F811
+    frd = deepcopy(valid_contents()["frd"])
+    for requirement in frd["requirements"]:
+        requirement["acceptance_criteria"][0]["id"] = "AC-001"
+    run, proposal = _generate(gateway, engine, "frd", [json.dumps(frd)])
+    assert run.status == "completed", run.error_message
+    assert len(gateway["sent"]) == 1
+    stored = _stored(engine, proposal, "frd")
+    assert [c["id"] for r in stored["requirements"] for c in r["acceptance_criteria"]] == ["AC-001", "AC-002"]
+
+
+def test_only_a_true_primary_key_flag_counts_and_a_non_list_keys_is_left_alone():
+    from app.services.planning_documents.repair import repair_content
+    entity = _database_with(lambda e: e.update(keys=[{"kind": "primary", "attributes": ["email"]}]))["entities"][0]
+    entity["attributes"][0]["primary_key"] = "false"  # truthy text is not the flag
+    entity["attributes"][1]["primary_key"] = True
+    fixed = repair_content("database", {"entities": [entity]})["entities"][0]
+    assert fixed["keys"] == []  # email flagged True and listed as the primary key: the same key declared twice
+    odd = {"name": "X", "attributes": [], "keys": "primary"}
+    assert repair_content("database", {"entities": [odd]})["entities"][0]["keys"] == "primary"

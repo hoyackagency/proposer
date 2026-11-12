@@ -10,10 +10,10 @@ from typing import Any
 from app.services.planning_documents.schemas import with_engine_roles
 
 
-def _renumber_duplicate_acceptance_ids(plan: dict) -> None:
-    """Acceptance-criterion ids are unique across tasks and delivery blocks: a repeated id keeps its first holder, and
-    each later holder takes the next unused number."""
-    holders = [criterion for owner in [*(plan.get("tasks") or []), *(plan.get("delivery_blocks") or [])]
+def _renumber_duplicate_acceptance_ids(document: dict, owner_fields: tuple[str, ...]) -> None:
+    """Acceptance-criterion ids are unique across a document's owners (a Jira plan's tasks and delivery blocks, the FRD's
+    requirements): a repeated id keeps its first holder, and each later holder takes the next unused number."""
+    holders = [criterion for field in owner_fields for owner in document.get(field) or []
                if isinstance(owner, dict) for criterion in owner.get("acceptance_criteria") or []
                if isinstance(criterion, dict)]
     numbers = [int(m.group(1)) for c in holders if (m := re.fullmatch(r"AC-(\d+)", str(c.get("id"))))]
@@ -43,8 +43,11 @@ def _derive_block_dependencies(plan: dict) -> None:
 def _single_primary_key(entity: dict) -> None:
     """One primary key per entity. A key entry that restates the attributes already flagged primary_key, or repeats an
     earlier primary entry, is the same key declared twice; a different second key is a real conflict and is left."""
+    if "keys" in entity and not isinstance(entity["keys"], list):
+        return
     keys = [k for k in entity.get("keys") or [] if isinstance(k, dict)]
-    flagged = [a.get("name") for a in entity.get("attributes") or [] if isinstance(a, dict) and a.get("primary_key")]
+    flagged = [a.get("name") for a in entity.get("attributes") or []
+               if isinstance(a, dict) and a.get("primary_key") is True]
     kept: list[dict] = []
     primary: list[dict] = []
     for key in entity.get("keys") or []:
@@ -62,12 +65,14 @@ def _single_primary_key(entity: dict) -> None:
 def repair_content(kind: str, value: Any) -> Any:
     """The reply with its unambiguous slips fixed, or the original value: a repair never raises (a reply it cannot make
     sense of goes back to the model as an ordinary correction request)."""
-    if not isinstance(value, dict) or kind not in ("jira_plan", "database"):
+    if not isinstance(value, dict) or kind not in ("jira_plan", "database", "frd"):
         return value
     try:
         fixed = deepcopy(value)
-        if kind == "jira_plan":
-            _renumber_duplicate_acceptance_ids(fixed)
+        if kind == "frd":
+            _renumber_duplicate_acceptance_ids(fixed, ("requirements",))
+        elif kind == "jira_plan":
+            _renumber_duplicate_acceptance_ids(fixed, ("tasks", "delivery_blocks"))
             fixed = with_engine_roles(fixed)
             try:
                 _derive_block_dependencies(fixed)
