@@ -21,6 +21,7 @@ from app.services.engine_runs import mixed, pipeline
 from app.services.offering_planning_chain import ChainResult, run_planning_chain
 from app.services.planning_documents.catalog import DOCUMENT_CATALOG
 from test_planning_document_schemas import valid_contents
+from tests.test_ledger_attribution import gateway  # noqa: F401 (a fixture)
 from tests.test_story_point_engine import jira_plan
 
 STORY_KINDS = ["lean_canvas", "brd", "frd", "jira_plan", "jira_register"]
@@ -545,3 +546,71 @@ def test_a_chain_without_story_points_still_stops_on_a_database_failure(engine, 
     result = chain(engine, proposal)
     assert result.status == "failed" and "generate:database" in result.reason
     assert result.skipped_documents == []
+
+
+# --- through the in-process gateway and the real chat_json (no scripted replacement of the client) ---------------------
+
+DB_KINDS = ["lean_canvas", "brd", "frd", "database", "jira_plan", "jira_register"]
+
+
+def gateway_replies(gateway, *, database="valid", jira=None):
+    """Answer each call by document kind: ``database`` is "valid", "invalid" (every attempt) or "down" (the gateway fails
+    the call); ``jira`` is the list of replies for the Jira plan, in order."""
+    import re
+
+    import httpx
+
+    jira_replies = iter(jira) if jira is not None else None
+
+    def respond(_system, user):
+        kind = re.search(r'"document_kind": "(\w+)"', user).group(1)
+        gateway["kinds"].append(kind)
+        if kind == "database" and database == "down":
+            raise httpx.ConnectError("gateway down")
+        if kind == "database" and database == "invalid":
+            return "this is not JSON"
+        if kind == "jira_plan":
+            return json.dumps(next(jira_replies) if jira_replies is not None else jira_plan())
+        return json.dumps(valid_contents()[kind])
+
+    gateway["kinds"] = []
+    gateway["respond"] = respond
+
+
+def test_a_database_reply_that_stays_invalid_is_skipped_and_the_chain_prices(engine, gateway, target_date):
+    proposal = seed(engine, kinds=DB_KINDS)
+    gateway_replies(gateway, database="invalid")
+    result = chain(engine, proposal)
+
+    assert result.status == "priced", result
+    assert result.skipped_documents == ["database"]
+    assert "database" not in result.documents
+    assert gateway["kinds"].count("database") == 2  # the reply and its one correction, both invalid
+
+
+def test_a_database_call_the_gateway_fails_stops_the_chain(engine, gateway):
+    proposal = seed(engine, kinds=DB_KINDS)
+    gateway_replies(gateway, database="down")
+    result = chain(engine, proposal)
+
+    assert result.status == "failed" and "generate:database" in result.reason
+    assert result.skipped_documents == []
+    assert "jira_plan" not in gateway["kinds"]
+
+
+def test_a_real_model_plan_is_corrected_inside_generation_and_the_chain_prices_it(engine, gateway, target_date):
+    from pathlib import Path
+
+    fixtures = Path(__file__).parent / "fixtures" / "jira_plans"
+    refused = json.loads((fixtures / "real_unknown_coverage_keys.json").read_text())
+    accepted = json.loads((fixtures / "real_unknown_coverage_keys.json").read_text())
+    for task in accepted["tasks"]:
+        task["coverage_key"] = "functional.build"
+    proposal = seed(engine)
+    gateway_replies(gateway, jira=[refused, accepted])
+    result = chain(engine, proposal)
+
+    assert result.status == "priced", result
+    assert gateway["kinds"].count("jira_plan") == 2  # the engine's refusal reached the model before anything was stored
+    [run] = engine_runs(engine, proposal.id)
+    assert run.status == "complete" and run.adopted
