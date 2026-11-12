@@ -13,6 +13,7 @@ from app.schemas.planning_document import PlanningGenerateRequest
 from app.services import hermes_client, llm_ledger
 from app.services import proposal_writer_service as pws
 from app.services.planning_documents.catalog import DOCUMENT_CATALOG, DocumentKind
+from app.services.planning_documents.jira import build_delivery_blocks
 from app.services.planning_documents.repair import repair_content
 from app.services.planning_documents.schemas import CONTENT_MODELS, ENGINE_ROLES, NOT_PROVIDED
 from app.services.planning_documents.service import (
@@ -29,21 +30,33 @@ this document's schema; generated content is a draft synthesis and still require
 JSON schema:
 """
 
+def _jira_rules(max_block_hours) -> str:
+    rules = (
+        "\nPlan rules: story_points and hours_per_story_point are always numbers, never not_provided (estimate them "
+        "and say so in evidence_basis); a delivery block's story_points and hours are numbers too. Every acceptance "
+        "criterion id is unique across the whole plan (AC-001, AC-002, ...). primary_role is exactly one of: "
+        + ", ".join(ENGINE_ROLES) + "."
+    )
+    if max_block_hours is not None:
+        rules += (
+            f" No task and no delivery block may exceed {max_block_hours} hours. A block's hours are the sum of "
+            "story_points x hours_per_story_point over its tasks (without delivery_blocks each epic is one block). "
+            "Split larger work into several coherent blocks."
+        )
+    return rules + "\n"
+
+
 # Appended to the system prompt per kind: rules the schema alone leaves to the model's judgment.
 KIND_RULES = {
-    "jira_plan": (
-        "\nPlan rules: story_points and hours_per_story_point are always numbers, never not_provided (estimate them "
-        "and say so in evidence_basis). Every acceptance criterion id is unique across the whole plan (AC-001, "
-        "AC-002, ...). primary_role is exactly one of: " + ", ".join(ENGINE_ROLES) + ".\n"
-    ),
     "database": "\nDatabase rules: each entity has exactly one primary key (a composite key flags every member attribute with primary_key; do not also list it under keys).\n",
 }
 
 
-def _system(kind: DocumentKind) -> str:
+def _system(kind: DocumentKind, max_block_hours=None) -> str:
     """The system prompt: shared rules, this kind's rules, then the schema last (the scripted gateway reads its title)."""
     head, schema_label = SYSTEM.rsplit("JSON schema:", 1)
-    return head + KIND_RULES.get(kind, "") + "JSON schema:" + schema_label + json.dumps(
+    rules = _jira_rules(max_block_hours) if kind == "jira_plan" else KIND_RULES.get(kind, "")
+    return head + rules + "JSON schema:" + schema_label + json.dumps(
         CONTENT_MODELS[kind].model_json_schema(), sort_keys=True)
 
 
@@ -176,11 +189,16 @@ def generate_documents(
                     }, sort_keys=True)
                     content = hermes_client.chat_json(
                         str(config["hermes_profile"]),
-                        _system(kind),
+                        _system(kind, proposal.max_block_hours),
                         prompt,
                         CONTENT_MODELS[kind],
                         timeout=get_settings().hermes_timeout_seconds,
                         repair=lambda value, kind=kind: repair_content(kind, value),
+                        # The engine's own packaging, so what is stored is what the engine will accept; the plan is the
+                        # one kind with rules the model must be told exactly (two correction requests).
+                        check=(lambda plan: build_delivery_blocks(plan, proposal.max_block_hours))
+                        if kind == "jira_plan" else None,
+                        retries=2 if kind == "jira_plan" else 1,
                     )
                 document = session.exec(select(PlanningDocument).where(
                     PlanningDocument.proposal_id == proposal_id,

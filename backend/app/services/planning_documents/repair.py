@@ -7,6 +7,8 @@ import re
 from copy import deepcopy
 from typing import Any
 
+from app.services.planning_documents.schemas import with_engine_roles
+
 
 def _renumber_duplicate_acceptance_ids(plan: dict) -> None:
     """Acceptance-criterion ids are unique across tasks and delivery blocks: a repeated id keeps its first holder, and
@@ -22,6 +24,20 @@ def _renumber_duplicate_acceptance_ids(plan: dict) -> None:
             criterion["id"] = f"AC-{next_number:03d}"
             next_number += 1
         seen.add(criterion["id"])
+
+
+def _derive_block_dependencies(plan: dict) -> None:
+    """A delivery block's dependencies are fully derived from the task dependencies, so when the reply is otherwise a
+    valid plan its stated block dependencies are replaced by the derived ones; anything else is left as it is."""
+    from app.services.planning_documents.jira import derived_block_dependencies
+    from app.services.planning_documents.schemas import validate_content
+
+    model = validate_content("jira_plan", plan)
+    if not model.delivery_blocks:
+        return
+    derived = derived_block_dependencies(model)
+    for block in plan["delivery_blocks"]:
+        block["dependencies"] = derived[block["id"]]
 
 
 def _single_primary_key(entity: dict) -> None:
@@ -52,6 +68,11 @@ def repair_content(kind: str, value: Any) -> Any:
         fixed = deepcopy(value)
         if kind == "jira_plan":
             _renumber_duplicate_acceptance_ids(fixed)
+            fixed = with_engine_roles(fixed)
+            try:
+                _derive_block_dependencies(fixed)
+            except Exception:  # not a valid plan yet: the model gets the problems
+                pass
         else:
             for entity in fixed.get("entities") or []:
                 if isinstance(entity, dict):

@@ -122,8 +122,8 @@ def test_non_numeric_hours_get_one_correction_request_naming_the_field(gateway, 
 def test_non_numeric_hours_twice_fails_the_kind_with_a_reason(gateway, engine):  # noqa: F811
     bad = deepcopy(valid_contents()["jira_plan"])
     bad["tasks"][0]["hours_per_story_point"] = "not_provided"
-    run, _ = _generate(gateway, engine, "jira_plan", [json.dumps(bad), json.dumps(bad)])
-    assert run.status == "failed"
+    run, _ = _generate(gateway, engine, "jira_plan", [json.dumps(bad)] * 3)
+    assert run.status == "failed" and len(gateway["sent"]) == 3
     assert "hours_per_story_point" in run.error_message
 
 
@@ -257,3 +257,102 @@ def test_correction_text_is_capped_and_says_how_many_were_left_out():
         {"type": "missing", "loc": ("tasks", index, "x"), "input": {}} for index in range(100)])
     text = hermes_client._problems(exc)
     assert text.count("tasks.") == 40 and "(and 60 more problems not shown)" in text and len(text) < 4200
+
+
+# --- the Jira plan inside the correction loop: derived block dependencies, the hour cap, mapped roles -------------
+
+def _sp_plan(mutate=None):
+    plan = jira_plan()
+    if mutate:
+        mutate(plan)
+    return plan
+
+
+def _generate_capped(gateway, engine, replies, cap=100):  # noqa: F811
+    proposal, snapshot = seed(engine)
+    with Session(engine) as session:
+        row = session.get(type(proposal), proposal.id)
+        row.max_block_hours = cap
+        session.add(row)
+        session.commit()
+    answers = iter(replies)
+    gateway["respond"] = lambda _system, _user: next(answers)
+    with Session(engine) as session:
+        run = write_jobs.run_write(session, proposal.id, "planning_documents", request(snapshot, ["jira_plan"]))
+        stored = None
+        if run.status == "completed":
+            from sqlmodel import select
+            from app.models import PlanningDocument, PlanningDocumentVersion
+            stored = session.exec(select(PlanningDocumentVersion).join(
+                PlanningDocument, PlanningDocument.id == PlanningDocumentVersion.document_id).where(
+                PlanningDocument.proposal_id == proposal.id, PlanningDocument.kind == "jira_plan")).one().content
+    return run, stored
+
+
+def _wrong_block_dependencies(plan):
+    plan["delivery_blocks"][1]["dependencies"] = []  # BLOCK-B is derived to depend on BLOCK-A
+    plan["delivery_blocks"][2]["dependencies"] = ["BLOCK-A", "BLOCK-B"]  # BLOCK-C is derived to depend on BLOCK-B only
+
+
+def test_wrong_block_dependencies_are_replaced_by_the_derived_ones_without_a_second_call(gateway, engine):  # noqa: F811
+    run, stored = _generate_capped(gateway, engine, [json.dumps(_sp_plan(_wrong_block_dependencies))])
+    assert run.status == "completed", run.error_message
+    assert len(gateway["sent"]) == 1
+    assert {b["id"]: b["dependencies"] for b in stored["delivery_blocks"]} == {
+        "BLOCK-A": [], "BLOCK-B": ["BLOCK-A"], "BLOCK-C": ["BLOCK-B"]}
+
+
+def _over_cap_task(plan):
+    plan["tasks"][0]["hours_per_story_point"] = "12"  # JIRA-1: 10 x 12 = 120 hours
+    plan["delivery_blocks"][0]["hours"] = "140"  # with JIRA-2's 20: the block's totals still reconcile
+
+
+def _over_cap_block(plan):
+    for task in plan["tasks"][:2]:  # JIRA-1 and JIRA-2 are BLOCK-A: 60 + 60 = 120 hours, each task within the cap
+        task["story_points"], task["hours_per_story_point"] = "10", "6"
+    plan["delivery_blocks"][0].update(story_points="20", hours="120")
+
+
+@pytest.mark.parametrize("mutate,message", [
+    (_over_cap_task, "JIRA-1 has 120 hours, exceeding the 100-hour cap"),
+    (_over_cap_block, "BLOCK-A has 120 hours, exceeding the 100-hour cap"),
+])
+def test_an_over_cap_plan_gets_the_exact_message_as_a_correction(gateway, engine, mutate, message):  # noqa: F811
+    run, stored = _generate_capped(gateway, engine, [json.dumps(_sp_plan(mutate)), json.dumps(_sp_plan())])
+    assert run.status == "completed", run.error_message
+    assert len(gateway["sent"]) == 2
+    assert message in gateway["sent"][1][-1]["content"]
+
+
+def test_the_jira_plan_gets_two_correction_requests_and_other_kinds_one(gateway, engine):  # noqa: F811
+    bad = json.dumps(_sp_plan(_over_cap_task))
+    run, _ = _generate_capped(gateway, engine, [bad, bad, json.dumps(_sp_plan())])
+    assert run.status == "completed", run.error_message
+    assert len(gateway["sent"]) == 3
+    gateway["sent"].clear()
+    run, _ = _generate_capped(gateway, engine, [bad, bad, bad])
+    assert run.status == "failed" and len(gateway["sent"]) == 3 and "exceeding the 100-hour cap" in run.error_message
+
+
+def test_roles_are_mapped_before_the_tie_check_and_stored_as_engine_roles(gateway, engine):  # noqa: F811
+    def titles_in_one_epic(plan):
+        plan.pop("delivery_blocks")  # one derived block per epic
+        plan["tasks"][0]["primary_role"] = "Python Developer"
+        plan["tasks"][1]["primary_role"] = "Backend Engineer"  # both engineer_qa: no tie once mapped
+        plan["tasks"][0]["hours_per_story_point"] = plan["tasks"][1]["hours_per_story_point"] = "4"
+        plan["tasks"][0]["story_points"] = plan["tasks"][1]["story_points"] = "5"
+    run, stored = _generate_capped(gateway, engine, [json.dumps(_sp_plan(titles_in_one_epic))])
+    assert run.status == "completed", run.error_message
+    assert len(gateway["sent"]) == 1
+    assert {t["primary_role"] for t in stored["tasks"]} <= set(ENGINE_ROLES)
+
+
+def test_the_jira_prompt_states_the_cap_only_when_one_is_set_and_other_kinds_get_no_jira_rules():
+    from app.services.planning_documents import generate
+    capped = generate._system("jira_plan", 100)
+    assert "No task and no delivery block may exceed 100 hours" in capped
+    assert "story_points x hours_per_story_point" in capped and "numbers too" in capped
+    assert "may exceed" not in generate._system("jira_plan", None)
+    assert "Plan rules" not in generate._system("database") and "Plan rules" not in generate._system("brd")
+    assert "exactly one primary key" in generate._system("database")
+    assert "exactly one primary key" not in generate._system("jira_plan", 100)

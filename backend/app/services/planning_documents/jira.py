@@ -20,8 +20,7 @@ def validate_jira_plan(jira_plan: JiraPlan | dict[str, Any]) -> JiraPlan:
     if not isinstance(plan, JiraPlan):
         raise TypeError("Jira plan validation returned the wrong content type")
     if plan.delivery_blocks:
-        assignment = _task_block_assignment(plan.delivery_blocks)
-        expected = _block_dependencies(plan, assignment)
+        expected = derived_block_dependencies(plan)
         for block in plan.delivery_blocks:
             if set(block.dependencies) != set(expected[block.id]):
                 raise ValueError(
@@ -29,6 +28,11 @@ def validate_jira_plan(jira_plan: JiraPlan | dict[str, Any]) -> JiraPlan:
                     f"expected {expected[block.id]}, got {block.dependencies}"
                 )
     return plan
+
+
+def derived_block_dependencies(plan: JiraPlan) -> dict[str, list[str]]:
+    """Each authored delivery block's dependencies, fully derived from the task dependencies."""
+    return _block_dependencies(plan, _task_block_assignment(plan.delivery_blocks))
 
 
 def build_delivery_blocks(
@@ -202,4 +206,4 @@ def _cap_value(cap_hours: int | str | Decimal | None) -> Decimal | None:
     return cap
 
 
-__all__ = ["build_delivery_blocks", "jira_register", "validate_jira_plan"]
+__all__ = ["build_delivery_blocks", "derived_block_dependencies", "jira_register", "validate_jira_plan"]
