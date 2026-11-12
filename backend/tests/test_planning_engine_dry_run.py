@@ -293,3 +293,38 @@ def test_block_dependencies_that_fail_the_schema_are_replaced_by_the_derived_one
     assert len(gateway["sent"]) == 1
     assert {b["id"]: b["dependencies"] for b in stored["delivery_blocks"]} == {
         "BLOCK-A": [], "BLOCK-B": ["BLOCK-A"], "BLOCK-C": ["BLOCK-B"]}
+
+
+# --- the check is the unattended chain's: the manual route stores the reply as an editable draft --------------------------
+
+def test_manual_generation_on_a_bottom_up_proposal_stores_the_real_reply_in_one_send_without_engine_rules(gateway, engine):  # noqa: F811
+    run, stored, _ = generate_plan(gateway, engine, [json.dumps(real_plan("real_unknown_coverage_keys"))],
+                                   methodology="bottom_up", check=False)
+    assert run.status == "completed", run.error_message
+    assert len(gateway["sent"]) == 1
+    assert stored["tasks"][0]["coverage_key"] == real_plan("real_unknown_coverage_keys")["tasks"][0]["coverage_key"]
+    system = gateway["sent"][0][0]["content"]
+    assert "Plan rules" in system and "story_points and hours_per_story_point are always numbers" in system
+    for engine_rule in ("coverage_key is exactly one of", "primary_role is exactly one of", "Ownership:",
+                        "delivery block titles are at most 120", "may exceed"):
+        assert engine_rule not in system, engine_rule
+
+
+def test_manual_generation_on_a_story_point_proposal_states_the_rules_but_runs_no_dry_run(gateway, engine, monkeypatch):  # noqa: F811
+    def never(*_args, **_kwargs):
+        raise AssertionError("the manual route must not run the engine dry run")
+
+    monkeypatch.setattr(engine_check, "dry_run", never)
+    run, stored, _ = generate_plan(gateway, engine, [json.dumps(real_plan("real_unknown_coverage_keys"))], check=False)
+    assert run.status == "completed", run.error_message
+    assert len(gateway["sent"]) == 1 and stored["tasks"]
+    system = gateway["sent"][0][0]["content"]
+    assert "coverage_key is exactly one of" in system and "Ownership:" in system
+
+
+def test_the_chain_still_corrects_with_the_dry_run(gateway, engine):  # noqa: F811
+    corrected = real_plan("real_unknown_coverage_keys")
+    _fix_unknown_keys(corrected)
+    run, _, _ = generate_plan(gateway, engine, [json.dumps(real_plan("real_unknown_coverage_keys")),
+                                                json.dumps(corrected)])
+    assert run.status == "completed" and len(gateway["sent"]) == 2
