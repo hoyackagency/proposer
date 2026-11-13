@@ -18,6 +18,8 @@ PROPOSAL_STATUSES = {"draft", "sent", "pending", "accepted", "declined"}
 
 class ProposalCreate(BaseModel):
     client_id: UUID
+    account_id: UUID | None = None
+    opportunity_id: UUID | None = None
     title: str
     project_name: str | None = None
     input_mode: str = "interactive"
@@ -38,6 +40,8 @@ class ProposalCreate(BaseModel):
 
 
 class ProposalUpdate(BaseModel):
+    account_id: UUID | None = None
+    opportunity_id: UUID | None = None
     title: str | None = None
     project_name: str | None = None
     status: str | None = None
@@ -91,6 +95,8 @@ class ProposalRead(BaseModel):
 
     id: UUID
     client_id: UUID
+    account_id: UUID | None = None
+    opportunity_id: UUID | None = None
     title: str
     project_name: str | None
     status: str
@@ -137,6 +143,8 @@ class ProposalImportRequest(BaseModel):
     """
 
     client_id: UUID
+    account_id: UUID | None = None
+    opportunity_id: UUID | None = None
     report: dict
     title: str | None = None
     filename: str | None = None

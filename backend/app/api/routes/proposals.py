@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Query
 from sqlmodel import Session, select
 
 from app.api.deps import SessionDep
-from app.models import AgentRun, GeneratedDocument, Proposal, QARecord
+from app.models import AgentRun, Client, GeneratedDocument, Proposal, QARecord
 from app.schemas.proposal import ProposalCreate, ProposalImportRequest, ProposalRead, ProposalUpdate
 from app.schemas.qa import QARecordCreate, QARecordRead
 from app.services.document_storage import files_to_remove, remove
@@ -16,11 +16,19 @@ from app.services.proposal_service import proposal_detail
 router = APIRouter(prefix="/proposals", tags=["proposals"])
 
 
+def _inherit_account(session: Session, proposal: Proposal) -> None:
+    """A proposal created without an account takes its client's (core.accounts, NRST-17)."""
+    if proposal.account_id is None:
+        client = session.get(Client, proposal.client_id)
+        proposal.account_id = client.account_id if client else None
+
+
 @router.post("", response_model=ProposalRead)
 def create_proposal(payload: ProposalCreate, session: SessionDep) -> Proposal:
     _validate_msa_template(payload.msa_template)
     proposal = Proposal.model_validate(payload.model_dump(exclude={"bid_context"}))
     proposal.bid_context_json = payload.bid_context.model_dump_json()
+    _inherit_account(session, proposal)
     if "support_annual_percent" not in payload.model_fields_set:
         from app.services.company_profile import get_profile
 
@@ -44,6 +52,8 @@ def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Prop
     report = payload.report
     proposal = Proposal(
         client_id=payload.client_id,
+        account_id=payload.account_id,
+        opportunity_id=payload.opportunity_id,
         title=payload.title or report.get("title") or "Imported Proposal",
         msa_template=payload.msa_template,
         input_mode="imported",
@@ -52,6 +62,7 @@ def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Prop
         gov_attach_msa=payload.gov_attach_msa,
         notes=payload.notes,
     )
+    _inherit_account(session, proposal)
     session.add(proposal)
     session.commit()
     session.refresh(proposal)

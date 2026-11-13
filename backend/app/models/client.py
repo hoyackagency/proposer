@@ -5,7 +5,7 @@ from sqlmodel import Field, SQLModel
 
 
 # Deal-source bookkeeping that never goes to an LLM: the writer prompt and the review packet leave these out.
-CLIENT_INTERNAL_FIELDS = frozenset({"source", "source_id"})
+CLIENT_INTERNAL_FIELDS = frozenset({"source", "source_id", "account_id"})
 
 
 class Client(SQLModel, table=True):
@@ -23,6 +23,9 @@ class Client(SQLModel, table=True):
     # and the Upwork job number, HubSpot record id or campaign id.
     source: str | None = None
     source_id: str | None = None
+    # The company in the shared core.accounts table (NRST-17). The foreign key is in migration 0011 only: core belongs
+    # to northstar-spine and is not in this metadata.
+    account_id: UUID | None = Field(default=None, index=True)
     industry: str | None = None
     website: str | None = None
     location: str | None = None

@@ -10,6 +10,7 @@ from sqlmodel import select
 from app.api.deps import SessionDep
 from app.core.config import get_settings
 from app.models import Client, Proposal
+from app.services.core_accounts import resolve_account_id
 from app.schemas.client import ClientCreate, ClientRead, ClientUpdate
 
 router = APIRouter(prefix="/clients", tags=["clients"])
@@ -18,6 +19,8 @@ router = APIRouter(prefix="/clients", tags=["clients"])
 @router.post("", response_model=ClientRead)
 def create_client(payload: ClientCreate, session: SessionDep) -> Client:
     client = Client.model_validate(payload)
+    if client.account_id is None:
+        client.account_id = resolve_account_id(session, name=client.company_name, domain=client.website)
     session.add(client)
     session.commit()
     session.refresh(client)

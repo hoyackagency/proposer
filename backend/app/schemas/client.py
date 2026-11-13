@@ -17,6 +17,7 @@ class ClientCreate(BaseModel):
     formation_jurisdiction: str | None = None
     source: str | None = None
     source_id: str | None = None
+    account_id: UUID | None = None
     industry: str | None = None
     website: str | None = None
     location: str | None = None
@@ -36,6 +37,7 @@ class ClientUpdate(BaseModel):
     formation_jurisdiction: str | None = None
     source: str | None = None
     source_id: str | None = None
+    account_id: UUID | None = None
     industry: str | None = None
     website: str | None = None
     location: str | None = None

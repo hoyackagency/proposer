@@ -25,6 +25,10 @@ class Proposal(SQLModel, table=True):
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     # RESTRICT, and no Client.proposals: a client with proposals is never deleted, and the database is what refuses.
     client_id: UUID = Field(foreign_key="client.id", ondelete="RESTRICT", index=True)
+    # The company and the deal in the shared core schema (NRST-17). The foreign keys are in migration 0011 only: core
+    # belongs to northstar-spine and is not in this metadata.
+    account_id: UUID | None = Field(default=None, index=True)
+    opportunity_id: UUID | None = Field(default=None, index=True)
     title: str
     project_name: str | None = None
     status: str = Field(default="draft", index=True)
