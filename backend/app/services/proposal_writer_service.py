@@ -87,10 +87,10 @@ class ShortBidVoice:
 
 
 SHORT_BID_VOICE_STRUCTURES = (
-    "Open with the outcome the evidence supports, then name the pitfall and its control; use one small everyday analogy in a second short paragraph only if it makes the point clearer.",
-    "Lead with a measured assessment of what can be delivered, move from the delivery pitfall to the bounded scope, and make the technical point with a concrete observation rather than consulting language.",
-    "Start with the client's operational evidence, distinguish today's useful scope from later expansion, and connect the pitfall and component hints with one practical, unexpected comparison when it fits.",
-    "Use a direct confidence statement grounded in the discovery record, follow with the main delivery risk and its response, and let a dry observation carry the point when the facts support it.",
+    "Open with the outcome the evidence supports, then say how I would approach it; use one small everyday analogy in a second short paragraph only if it makes the point clearer.",
+    "Lead with a measured assessment of what can be delivered, move to the bounded scope, and make the technical point with a concrete observation rather than consulting language.",
+    "Start with the client's operational evidence, distinguish today's useful scope from later expansion, and connect the component hints with one practical, unexpected comparison when it fits.",
+    "Use a direct confidence statement grounded in the discovery record, follow with the first concrete step I would take, and let a dry observation carry the point when the facts support it.",
 )
 SHORT_BID_CTAS = (
     "Want to set up a quick video intro, or would you rather I send the detailed proposal?",
@@ -121,7 +121,8 @@ def short_bid_summary_instruction(proposal: Proposal, *, voice_structure: bool =
         "Short-bid executive_summary requirements (these replace the normal executive-summary requirements):\n"
         "- Write 2-4 sentences in one or two short paragraphs, roughly 50-90 words. Sound like a sharp, observant friend who is casual but knows when to be serious; use natural contractions and vary sentence lengths without adopting a persona.\n"
         "- Write in the first person singular (I, me, my), never we, us or our. Say directly that I can do this work, with evidence-backed confidence about the specific outcome, grounded only in the supplied discovery and scope. Do not invent or embellish facts.\n"
-        "- Name one real pitfall and the practical control for it. When it helps, use one clever, unexpected everyday analogy or a dry, deadpan observation that makes the technical point concrete; never force a joke or a metaphor.\n"
+        "- When it helps, use one clever, unexpected everyday analogy or a dry, deadpan observation that makes a technical point concrete; never force a joke or a metaphor.\n"
+        "- Do not name a pitfall, risk, gotcha or failure mode and its control or fix.\n"
         "- Give at most two restrained component hints from the supplied scope, not a full scope recap, a task-by-task walkthrough or a consulting-style list.\n"
         f"{structure_line}"
         "- Never mention price, fee, rate, budget or hours; the Upwork bid already carries those details. I am available to start immediately: never hedge on availability or suggest the work may be unsupported because of it.\n"

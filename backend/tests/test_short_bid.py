@@ -288,7 +288,7 @@ def test_short_prompt_rotates_structure_and_cta_across_identities_and_retries(se
         assert prompt == _capture_writer_prompt(session, monkeypatch, proposal, ProposalWriterRequest(short_bid=True))
         assert "2-4 sentences" in prompt and "roughly 50-90 words" in prompt
         assert "one or two short paragraphs" in prompt
-        assert "evidence-backed confidence" in prompt and "one real pitfall" in prompt
+        assert "evidence-backed confidence" in prompt and "one real pitfall" not in prompt
         assert "sharp, observant friend" in prompt and "everyday analogy" in prompt
         assert "Never mention price, fee, rate, budget or hours" in prompt
         assert "I am available to start immediately" in prompt
@@ -498,6 +498,25 @@ def test_short_summary_instruction_asks_for_first_person_and_no_task_walkthrough
     assert "first person singular (I, me, my), never we, us or our" in instruction
     assert "Say directly that I can do this work" in instruction
     assert "task-by-task walkthrough" in instruction
+
+
+@pytest.mark.parametrize("voice_structure", [True, False])
+def test_short_summary_instruction_never_asks_for_a_pitfall_callout(session, voice_structure):
+    # Owner 2026-11-13: the pitfall-and-control callout reads weak, so no short bid asks for one, with or
+    # without the Updraft letter structure (voice_structure=False).
+    proposal = seed(session)
+    for identity in ("a", "b", "c", "d", "e", "f", "g", "h"):
+        proposal.notes = identity
+        instruction = pws.short_bid_summary_instruction(proposal, voice_structure=voice_structure).lower()
+        assert "practical control" not in instruction
+        assert "pitfall" not in instruction.replace("do not name a pitfall", "")
+        assert "do not name a pitfall, risk, gotcha or failure mode and its control or fix." in instruction
+
+
+def test_no_voice_structure_mentions_a_pitfall_risk_or_control():
+    for structure in pws.SHORT_BID_VOICE_STRUCTURES:
+        lowered = structure.lower()
+        assert "pitfall" not in lowered and "risk" not in lowered and "control" not in lowered
 
 
 def test_first_person_voice_rule_names_the_rule_every_writer_pass_shares():
@@ -713,7 +732,7 @@ LS_SCOPED = "The scope is wide open but the stated requirements are narrow"
 
 
 def _pre_16_2_summary_instruction(proposal) -> str:
-    """short_bid_summary_instruction exactly as it was before Updraft 16.2, built from the same helpers."""
+    """short_bid_summary_instruction exactly as it was before Updraft 16.2 (with the 2026-11-13 pitfall rule change), built from the same helpers."""
     voice = pws._short_bid_voice(proposal)
     signature = "" if proposal.upwork_safe else (
         f" After the CTA, end with this exact signature block:\n{pws.EXECUTIVE_SIGNATURE_BLOCK}"
@@ -722,7 +741,8 @@ def _pre_16_2_summary_instruction(proposal) -> str:
         "Short-bid executive_summary requirements (these replace the normal executive-summary requirements):\n"
         "- Write 2-4 sentences in one or two short paragraphs, roughly 50-90 words. Sound like a sharp, observant friend who is casual but knows when to be serious; use natural contractions and vary sentence lengths without adopting a persona.\n"
         "- Write in the first person singular (I, me, my), never we, us or our. Say directly that I can do this work, with evidence-backed confidence about the specific outcome, grounded only in the supplied discovery and scope. Do not invent or embellish facts.\n"
-        "- Name one real pitfall and the practical control for it. When it helps, use one clever, unexpected everyday analogy or a dry, deadpan observation that makes the technical point concrete; never force a joke or a metaphor.\n"
+        "- When it helps, use one clever, unexpected everyday analogy or a dry, deadpan observation that makes a technical point concrete; never force a joke or a metaphor.\n"
+        "- Do not name a pitfall, risk, gotcha or failure mode and its control or fix.\n"
         "- Give at most two restrained component hints from the supplied scope, not a full scope recap, a task-by-task walkthrough or a consulting-style list.\n"
         f"- Use this deterministic voice structure: {voice.structure}\n"
         "- Never mention price, fee, rate, budget or hours; the Upwork bid already carries those details. I am available to start immediately: never hedge on availability or suggest the work may be unsupported because of it.\n"
