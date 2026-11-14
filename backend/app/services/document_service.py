@@ -1760,6 +1760,22 @@ def _band_logo_src(src: str, base_dir: Path) -> str | None:
     return None
 
 
+# The cover title is 40pt capitals: about 30 characters a line in the band. Past these lengths it steps down a size
+# (title-long 28pt, title-xlong 22pt) so the band, art, prepared-for block and foot stay on page 1.
+COVER_TITLE_LONG_CHARS = 52
+COVER_TITLE_XLONG_CHARS = 86
+
+
+def _cover_title_size(title_html: str) -> str:
+    """The extra class for a cover title of this length ("", "title-long" or "title-xlong")."""
+    text = html.unescape(re.sub(r"<[^>]+>", "", title_html)).strip()
+    if len(text) > COVER_TITLE_XLONG_CHARS:
+        return "title-xlong"
+    if len(text) > COVER_TITLE_LONG_CHARS:
+        return "title-long"
+    return ""
+
+
 def _cover_html(parts: list[str], version: str | None) -> str:
     """Re-arrange the cover's rendered lines (logo, art, title, "Proposal For:", brand line, prepared-by block, date)
     into the navy band, the prepared-for block and the foot. The Markdown lines themselves are unchanged."""
@@ -1784,6 +1800,9 @@ def _cover_html(parts: list[str], version: str | None) -> str:
                 url = re.sub(r"<[^>]+>", "", part)
             elif part.startswith('<p class="brand-line">'):
                 client = re.sub(r"<[^>]+>", "", part)
+    size = _cover_title_size(title)
+    if size:
+        title = title.replace('<h1 class="proposal-title">', f'<h1 class="proposal-title {size}">', 1)
     band_class = "cover-band with-art" if art else "cover-band"
     sub = f'<p class="cover-sub">Version {html.escape(version)}</p>' if version else ""
     band = (f'<div class="{band_class}">{logo}<p class="eyebrow">Proposal for</p><div class="accent"></div>'

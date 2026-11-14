@@ -635,6 +635,8 @@ section figure figcaption.numbered, figcaption.numbered {{
   {_type_css("title")}
   margin: 0.1in 0 0.08in;
 }}
+.cover-band h1.title-long {{ font-size: 28pt; }}
+.cover-band h1.title-xlong {{ font-size: 22pt; }}
 .cover-band img.logo {{
   display: block;
   width: 3.2in;
