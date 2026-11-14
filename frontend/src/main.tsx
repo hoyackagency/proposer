@@ -43,6 +43,7 @@ import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate, useParams
 // errorDetail: the request helper throws Error(<response body>), which FastAPI writes as {"detail": ...}.
 import { AgentConfig, AgentRun, api, Campaign, CheckReport, CheckSeverity, Client, DashboardBucket, errorDetail, CompanyProfile, ExportBlockedError, ExportCheckInfo, Exhibit, LlmStatus, GeneratedDocument, LayoutStatus, MSATemplate, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal, WriterSettings } from "./api/client";
 import "./styles.css";
+import { matchesProposalFilter } from "./proposalFilter";
 import { BlockedExportModal, CheckReportModal, DocumentChecks } from "./ExportCheck";
 import { GovSettings, GovEditor, GovDraft, DraftHistory } from "./GovProposal";
 
@@ -1577,7 +1578,8 @@ function ProposalList() {
   const proposals = useQuery({ queryKey: ["proposals"], queryFn: api.proposals });
   const clients = useQuery({ queryKey: ["clients"], queryFn: api.clients });
   const campaigns = useQuery({ queryKey: ["campaigns"], queryFn: api.campaigns });
-  const pagedProposals = usePagedItems(proposals.data ?? []);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
   const clientNames = useMemo(
     () => new Map((clients.data ?? []).map((client: Client) => [client.id, client.company_name])),
     [clients.data],
@@ -1590,6 +1592,27 @@ function ProposalList() {
     const names = parseJsonArray(proposal.campaign_ids_json).map((id) => campaignNames.get(id)).filter(Boolean);
     return names.length ? names.join(", ") : "None";
   };
+  const filteredProposals = useMemo(
+    () =>
+      (proposals.data ?? []).filter((proposal: Proposal) =>
+        matchesProposalFilter(
+          {
+            title: proposal.title,
+            project_name: proposal.project_name,
+            status: proposal.status,
+            clientName: clientNames.get(proposal.client_id) ?? "",
+            campaignNames: parseJsonArray(proposal.campaign_ids_json).map((id) => campaignNames.get(id) ?? "").join(" "),
+          },
+          { query: searchQuery, status: statusFilter },
+        ),
+      ),
+    [proposals.data, clientNames, campaignNames, searchQuery, statusFilter],
+  );
+  const pagedProposals = usePagedItems(filteredProposals);
+  const filtersActive = Boolean(searchQuery.trim() || statusFilter);
+  useEffect(() => {
+    pagedProposals.setPage(1);
+  }, [searchQuery, statusFilter]);
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.deleteProposal(id),
     onSuccess: (_, id) => {
@@ -1618,6 +1641,43 @@ function ProposalList() {
     <Panel title="Proposals">
       {(proposals.data ?? []).length ? (
         <Stack spacing={3}>
+          <HStack spacing={2}>
+            <Input
+              size="sm"
+              type="search"
+              placeholder="Search by title, client, campaign or project"
+              aria-label="Search proposals"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+            />
+            <select
+              className="select"
+              aria-label="Filter by status"
+              value={statusFilter}
+              onChange={(event) => setStatusFilter(event.target.value)}
+              style={{ maxWidth: 160 }}
+            >
+              <option value="">All statuses</option>
+              {PROPOSAL_STATUSES.map((status) => (
+                <option key={status} value={status}>
+                  {titleize(status)}
+                </option>
+              ))}
+            </select>
+            {filtersActive && (
+              <Button size="sm" variant="ghost" onClick={() => { setSearchQuery(""); setStatusFilter(""); }}>
+                Clear
+              </Button>
+            )}
+          </HStack>
+          {filtersActive && (
+            <Text fontSize="sm" color="gray.600">
+              {filteredProposals.length} of {(proposals.data ?? []).length} proposals match
+            </Text>
+          )}
+          {filteredProposals.length === 0 ? (
+            <Text color="gray.500">No proposals match this search.</Text>
+          ) : (
           <Box overflowX="auto">
             <Table variant="simple" size="sm">
               <Thead>
@@ -1669,6 +1729,7 @@ function ProposalList() {
               </Tbody>
             </Table>
           </Box>
+          )}
           <PaginationControls
             page={pagedProposals.page}
             pageCount={pagedProposals.pageCount}
