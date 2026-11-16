@@ -163,3 +163,21 @@ def test_0017_downgrade_then_upgrade_on_real_tables_sqlite(tmp_path):
     uniques = {u["name"] for u in inspect(engine).get_unique_constraints("quote_version")}
     assert "uq_quote_version_proposal_number" in uniques
     engine.dispose()
+
+
+@pytest.mark.parametrize("terms", [None, QuoteTerms(term_months=24).model_dump_json()])
+def test_quote_terms_never_reach_the_writer_prompt_or_packet(terms, monkeypatch, db_session):
+    """Quote content reaches the writer only through a dedicated fact block; the raw column is never dumped."""
+    import app.services.proposal_writer_service as pws
+    from app.schemas.proposal_writer import ProposalWriterRequest
+    from app.services.adversarial.packet import proposal_binding
+    from tests.test_golden_hoyack import FIXED_AGENT_SETTINGS
+
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _s, _k: FIXED_AGENT_SETTINGS)
+    client = Client(company_name="Acme")
+    proposal = Proposal(client_id=client.id, title="T", quote_terms_json=terms)
+    assert "quote_terms_json" not in proposal_binding(proposal)
+    for request in (ProposalWriterRequest(), ProposalWriterRequest(short_bid=True)):
+        prompt = pws._proposal_context(proposal, client, [], None, request, session=db_session)
+        assert "quote_terms_json" not in prompt
+        assert '"campaign_ids_json"' in prompt  # the proposal JSON is in the prompt, just without the quote column
