@@ -4,7 +4,11 @@ import threading
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 
-from fastapi import FastAPI
+import math
+
+from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import api_router
@@ -79,6 +83,20 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title=settings.project_name, lifespan=lifespan)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError):
+    """FastAPI echoes each failing input in the 422 body; JSON cannot carry Infinity or NaN, so that echo would be a 500.
+
+    A request that sends such a number (a rejected price of Infinity, say) gets the 422 it earned, with the input shown
+    as a string.
+    """
+    errors = [
+        {**error, "input": str(error["input"])} if isinstance(error.get("input"), float) and not math.isfinite(error["input"]) else error
+        for error in exc.errors()
+    ]
+    return await request_validation_exception_handler(request, RequestValidationError(errors))
 
 app.add_middleware(
     CORSMiddleware,

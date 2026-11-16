@@ -1,8 +1,12 @@
-from fastapi import APIRouter, HTTPException
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, Response
 
 from app.api.deps import SessionDep
 from app.models import Campaign
 from app.schemas.offering import OfferingCreate, OfferingRead, OfferingUpdate
+from app.schemas.quote import CatalogItemRead, OfferingItemDetail, OfferingItemWrite
+from app.services import catalog as catalog_service
 from app.services import offerings as service
 
 router = APIRouter(prefix="/offerings", tags=["offerings"])
@@ -48,3 +52,35 @@ def update_offering(key: str, payload: OfferingUpdate, session: SessionDep) -> O
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _detail(mapping, item) -> OfferingItemDetail:
+    return OfferingItemDetail.model_validate({**{f: getattr(mapping, f) for f in OfferingItemDetail.model_fields if f != "item"},
+                                              "item": CatalogItemRead.model_validate(item)})
+
+
+@router.get("/{key}/items", response_model=list[OfferingItemDetail])
+def list_offering_items(key: str, session: SessionDep) -> list[OfferingItemDetail]:
+    try:
+        return [_detail(m, i) for m, i in catalog_service.list_offering_items(session, key)]
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.put("/{key}/items/{item_id}", response_model=OfferingItemDetail)
+def put_offering_item(key: str, item_id: UUID, payload: OfferingItemWrite, session: SessionDep) -> OfferingItemDetail:
+    if payload.item_id != item_id:
+        raise HTTPException(status_code=422, detail="item_id in the body must match the path")
+    try:
+        return _detail(*catalog_service.upsert_offering_item(session, key, item_id, payload))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete("/{key}/items/{item_id}", status_code=204)
+def delete_offering_item(key: str, item_id: UUID, session: SessionDep) -> Response:
+    try:
+        catalog_service.delete_offering_item(session, key, item_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return Response(status_code=204)

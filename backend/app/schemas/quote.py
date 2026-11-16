@@ -4,7 +4,7 @@ Money and quantities are Decimal columns in the database and floats in JSON. The
 check_kind_billing, and every schema that carries both fields calls it.
 """
 from datetime import datetime
-from typing import Literal
+from typing import ClassVar, Literal
 from uuid import UUID
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
@@ -49,6 +49,14 @@ def _scope_ref(value: str | None) -> str | None:
     return value
 
 
+def _sku(value):
+    """Strip a SKU; blank means no SKU."""
+    if isinstance(value, str):
+        value = value.strip()
+        return value or None
+    return value
+
+
 class _ReadModel(StrictModel):
     model_config = ConfigDict(extra="forbid", from_attributes=True)
 
@@ -76,13 +84,15 @@ class CatalogItemCreate(StrictModel):
     kind: ItemKind
     unit: str = Field(default="each", max_length=40)
     billing: Billing
-    unit_price: float = Field(ge=0)
-    unit_cost: float | None = Field(default=None, ge=0)
+    unit_price: float = Field(ge=0, allow_inf_nan=False)
+    unit_cost: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     taxable: bool = False
     default_term_months: int | None = Field(default=None, ge=1, le=120)
     deposit_included: bool = True
     active: bool = True
     source: str = "manual"
+
+    _sku = field_validator("sku", mode="before")(_sku)
 
     @model_validator(mode="after")
     def _kind_billing(self):
@@ -91,23 +101,32 @@ class CatalogItemCreate(StrictModel):
 
 
 class CatalogItemUpdate(StrictModel):
+    NULLABLE: ClassVar[frozenset[str]] = frozenset({"sku", "unit_cost", "default_term_months"})
+
     sku: str | None = Field(default=None, min_length=1, max_length=80)
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = None
     kind: ItemKind | None = None
     unit: str | None = Field(default=None, max_length=40)
     billing: Billing | None = None
-    unit_price: float | None = Field(default=None, ge=0)
-    unit_cost: float | None = Field(default=None, ge=0)
+    unit_price: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    unit_cost: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     taxable: bool | None = None
     default_term_months: int | None = Field(default=None, ge=1, le=120)
     deposit_included: bool | None = None
     active: bool | None = None
     source: str | None = None
 
+    _sku = field_validator("sku", mode="before")(_sku)
+
     @model_validator(mode="after")
     def _kind_billing(self):
-        # A change to only one of the pair is checked against the stored row by the service that applies it.
+        # PATCH semantics: a field not sent is unchanged; sku, unit_cost and default_term_months sent as null are
+        # cleared, and every other field refuses null. A change to only one of kind/billing is checked against the
+        # stored row by the service that applies it.
+        for name in self.model_fields_set - self.NULLABLE:
+            if getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null")
         if self.kind is not None and self.billing is not None:
             check_kind_billing(self.kind, self.billing)
         return self
@@ -134,11 +153,11 @@ class CatalogItemRead(_ReadModel):
 
 class OfferingItemWrite(StrictModel):
     item_id: UUID
-    quantity: float = Field(default=1, gt=0)
+    quantity: float = Field(default=1, gt=0, allow_inf_nan=False)
     requirement: Requirement = "required"
     position: int = 0
     scope_note: str = ""
-    unit_price: float | None = Field(default=None, ge=0)
+    unit_price: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     term_months: int | None = Field(default=None, ge=1, le=120)
 
 
@@ -154,6 +173,12 @@ class OfferingItemRead(_ReadModel):
     term_months: int | None
 
 
+class OfferingItemDetail(OfferingItemRead):
+    """A mapping with its catalog item embedded."""
+
+    item: CatalogItemRead
+
+
 class QuoteLineCreate(StrictModel):
     """A line from a catalog item (item_id plus optional overrides) or from the full field set; scope_ref is
     required in both forms."""
@@ -164,9 +189,9 @@ class QuoteLineCreate(StrictModel):
     kind: ItemKind | None = None
     unit: str | None = Field(default=None, max_length=40)
     billing: Billing | None = None
-    quantity: float = Field(default=1, gt=0)
-    unit_price: float | None = Field(default=None, ge=0)
-    unit_cost: float | None = Field(default=None, ge=0)
+    quantity: float = Field(default=1, gt=0, allow_inf_nan=False)
+    unit_price: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    unit_cost: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     taxable: bool | None = None
     term_months: int | None = Field(default=None, ge=1, le=120)
     deposit_included: bool | None = None
@@ -195,9 +220,9 @@ class QuoteLineUpdate(StrictModel):
     kind: ItemKind | None = None
     unit: str | None = Field(default=None, max_length=40)
     billing: Billing | None = None
-    quantity: float | None = Field(default=None, gt=0)
-    unit_price: float | None = Field(default=None, ge=0)
-    unit_cost: float | None = Field(default=None, ge=0)
+    quantity: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    unit_price: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    unit_cost: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     taxable: bool | None = None
     term_months: int | None = Field(default=None, ge=1, le=120)
     deposit_included: bool | None = None

@@ -1,12 +1,13 @@
 from fastapi import APIRouter
 
-from app.api.routes import agent_configs, agents, assets, campaigns, clients, dashboard, documents, engine_runs, imports, integrations, interviews, llm, model_bindings, msa_templates, offerings, planning_documents, planning_pricing, pricing, proposals, transcripts
+from app.api.routes import agent_configs, agents, assets, campaigns, catalog, clients, dashboard, documents, engine_runs, imports, integrations, interviews, llm, model_bindings, msa_templates, offerings, planning_documents, planning_pricing, pricing, proposals, transcripts
 
 api_router = APIRouter()
 api_router.include_router(agent_configs.router)
 api_router.include_router(assets.router)
 api_router.include_router(campaigns.router)
 api_router.include_router(offerings.router)
+api_router.include_router(catalog.router)
 api_router.include_router(clients.router)
 api_router.include_router(dashboard.router)
 api_router.include_router(proposals.router)
