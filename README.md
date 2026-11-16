@@ -6,7 +6,7 @@ adversarial panel, lets the writer make one master revision, and exports the res
 optional Master Services Agreement. A stdio MCP server exposes the same workflow to AI agents, including the Hermes
 `ceo` profile.
 
-Last checked against the code on 2026-11-11 (main `7ae09db`, Alembic revision 0016).
+Last checked against the code on 2026-11-11 (main `7ae09db`, Alembic revision 0016; the quote-lines branch adds 0017).
 
 ## Architecture
 
@@ -16,7 +16,7 @@ Last checked against the code on 2026-11-11 (main `7ae09db`, Alembic revision 00
 | `frontend/` | React 18 + TypeScript + Chakra UI + TanStack Query + React Router, served by the Vite dev server on port 5175, which proxies `/api` to the backend. Pages: dashboard, proposals and the proposal workspace, clients, campaigns, contracts, agents, settings, company profile. |
 | `db` | Postgres 16 in Docker, named volume `postgres_data`. This is the live data; the `proposer.db` SQLite files in the repo are local leftovers. |
 | Workers | Daemon threads started in the FastAPI lifespan (`backend/app/main.py`) over database queues: the write worker, the adversarial review worker, the layout worker, the visuals worker and, when Conch is on, the Conch inbox worker. There is no Redis or Celery. |
-| `mcp-server/` | FastMCP stdio server with 106 tools, a thin HTTP proxy over the REST API. |
+| `mcp-server/` | FastMCP stdio server with 121 tools, a thin HTTP proxy over the REST API. |
 | Hermes gateway | On the host (`127.0.0.1:8642`). It is the only path to a language model. It serves Proposer's 26 profiles, declared in `hermes/profiles.yaml`: eight specialists (`proposal-writer` among them), `art-director`, `cover-judge` and the 16 reviewers. |
 
 Alembic owns the Postgres schema (`backend/alembic/`). On startup `init_db()` (`backend/app/core/db.py`) upgrades
@@ -262,6 +262,56 @@ The workspace panel is `frontend/src/PlanningDocuments.tsx`. Design notes: `docs
   scripted walk-throughs `backend/scripts/sandbox_smoke.py`, `sandbox_full_scope.py`, `sandbox_phase3.py` and
   `sandbox_planning_documents.py` run against it and refuse port 8000.
 
+## Quote lines and catalog
+
+A quote line is one priced thing sold with a standard proposal: a recurring service, a one-time fee, a physical or
+digital good, a license or a usage item. Lines are stored apart from the draft (`quote_line`, with the proposal's
+`quote_terms_json`), so the writer never rewrites them and editing a line does not restart the review. Each line
+carries its own name, price, quantity, billing, optional flag and a required `scope_ref` (the scope statement it
+covers); `unit_cost` is internal. Hour-based pricing is unchanged: it stays in the draft and is projected at read time
+as read-only labor lines in the quote, whose totals are one-time, monthly and annual recurring, first year and
+contract value.
+
+- **Catalog.** `catalog_item` is the reusable sellable item (SKU, name, kind, unit, billing, price, optional cost,
+  taxable, default term). Adding a line from an item snapshots its name and price; a later price change or deleting
+  the item leaves the line as it was (`item_id` becomes null).
+- **Offering items.** An offering maps catalog items with a default quantity, so `apply-offering` fills a proposal's
+  quote from its campaign's offering.
+- **Terms.** Contract term (1 to 120 months), `renew` or not, and a deposit basis: `labor_only` (the existing
+  advance on labor), `one_time_percent`, `contract_value_percent` or `recurring_periods` (the first month, quarter,
+  half or year of recurring services, set by `deposit_period`). An advance of 0 prints no due-at-signing row.
+- **Frozen versions.** `POST .../quote/versions` stores an immutable copy with a content hash; marking a proposal sent or accepted
+  freezes the quote, and a failed freeze is a 409 when the proposal has lines.
+- **Routes.** `/catalog/items` (`GET`, `POST`, `GET`, `PATCH`, `DELETE` by id); `/offerings/{key}/items` (`GET`,
+  `PUT`, `DELETE .../{item_id}`); `/proposals/{id}/quote` (`GET`), `.../quote/lines` (`POST`, `PATCH` and `DELETE` by
+  line id, `PUT .../lines/order`), `.../quote/terms` (`PUT`), `.../quote/apply-offering` (`POST`) and
+  `.../quote/versions` (`GET`, `POST`, `GET .../{number}`). Write routes return 409 on a Gov proposal.
+- **MCP tools (15).** `list_catalog_items`, `create_catalog_item`, `update_catalog_item`, `delete_catalog_item`,
+  `list_offering_items`, `set_offering_item`, `remove_offering_item`, `get_quote`, `add_quote_line`,
+  `update_quote_line`, `delete_quote_line`, `set_quote_terms`, `apply_offering_items`, `freeze_quote`,
+  `list_quote_versions`.
+- **UI.** The Catalog page (`frontend/src/CatalogPage.tsx`, nav link "Catalog"), and the Quote Lines panel in the
+  proposal workspace settings (`QuotePanel.tsx`) with the offering's item list on the Campaigns page.
+- **Migration** `0017` adds `catalog_item`, `offering_item`, `quote_line`, `quote_version` and `proposal.quote_terms_json`;
+  its downgrade drops them.
+- **Never client-facing:** `unit_cost` and any margin stay out of the Markdown, DOCX, PDF, SOW, writer prompt and
+  review packet. Standard proposals only.
+- **Nothing changes for an existing proposal until a line is added.** With no stored lines and no quote terms the
+  rendered Markdown, DOCX, PDF text, writer prompt and review packet are the same as before.
+
+Golden regression: `backend/scripts/golden_regression.py` proves that last point on real proposals. It is read-only
+(no migration, commit or export) and imports no quote code, so one copy runs under the old and the new code. From
+`backend/`, against the same database:
+
+```bash
+python -m scripts.golden_regression snapshot DIR --ids id1,id2        # or --ids-file ids.txt (one id per line, # comments)
+python -m scripts.golden_regression compare DIR                        # exit 0 same, 1 differs (unified diff), 2 bad id
+```
+
+Run `snapshot` with the code before the change and `compare` with the code after it. It writes each proposal's
+Markdown and `totals.json` (the pricing model's `total_budget` and milestone `estimate`s) and ignores only the
+"Prepared <date>" line.
+
 ## Models: Hermes only
 
 Proposer reaches a language model only through the single local Hermes gateway. It holds one gateway key and no
@@ -498,7 +548,7 @@ deleted while it has proposals (409).
 
 ## MCP server
 
-`mcp-server/` provides 106 tools over stdio. They cover clients, campaigns, offerings, agent configs and proposals;
+`mcp-server/` provides 121 tools over stdio. They cover clients, campaigns, offerings, agent configs and proposals;
 the interview, Fireflies, recordings and sources; authoring (`write_proposal_from_input`, `write_proposal`,
 `get_write_job`, `get_latest_draft`, `update_draft`, `update_gov_draft`, `regenerate_section`, cross-examination and
 pain chain); the review (`get_review_status`, `get_review_report`, `answer_review_cluster`, `apply_review_answers`);
