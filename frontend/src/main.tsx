@@ -1,4 +1,7 @@
 import { CommercialTerms } from "./CommercialTerms";
+import { QuotePanel } from "./QuotePanel";
+import { CatalogPage } from "./CatalogPage";
+import { OfferingItems } from "./OfferingItems";
 import { ModelsReview } from "./ModelsReview";
 import { ModelPresets } from "./ModelPresets";
 import { llmStatusView } from "./llmStatusChip";
@@ -100,6 +103,7 @@ function AppShell() {
         <NavLink to="/proposals" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Proposals</NavLink>
         <NavLink to="/clients" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Clients</NavLink>
         <NavLink to="/campaigns" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Campaigns</NavLink>
+        <NavLink to="/catalog" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Catalog</NavLink>
         <NavLink to="/contracts" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Contracts</NavLink>
         <NavLink to="/agents" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Agents</NavLink>
         <NavLink to="/settings" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Settings</NavLink>
@@ -112,6 +116,7 @@ function AppShell() {
         <Route path="/proposals/:proposalId" element={<ProposalRoute />} />
         <Route path="/clients" element={<ClientsView />} />
         <Route path="/campaigns" element={<CampaignsView />} />
+        <Route path="/catalog" element={<CatalogPage />} />
         <Route path="/contracts" element={<ContractsView />} />
         <Route path="/agents" element={<AgentsView />} />
         <Route path="/settings" element={<SettingsView />} />
@@ -1096,6 +1101,7 @@ function CampaignManager() {
           <StringListEditor label="Client-facing pricing columns" items={form.client_facing_columns} placeholder="Column header" onChange={(client_facing_columns) => patch({ client_facing_columns })} />
           <WorkflowAssumptionsEditor entries={form.workflow} onChange={(workflow) => patch({ workflow })} />
           <CampaignPricingTableEditor rows={form.pricing_table} onChange={(pricing_table) => patch({ pricing_table })} />
+          {selectedCampaign?.offering_key && <OfferingItems key={selectedCampaign.offering_key} offeringKey={selectedCampaign.offering_key} />}
 
           <FormControl display="flex" alignItems="center" gap={3}>
             <FormLabel mb={0}>Active</FormLabel>
@@ -2827,6 +2833,14 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
             meta={proposal.data?.payment_terms?.type || "from constraints"}
           >
             {proposal.data && <CommercialTerms proposal={proposal.data} onSaved={refresh} />}
+          </CollapsibleSection>
+          <CollapsibleSection
+            title="Quote Lines"
+            isOpen={openGeneratorPanels.settingsQuote ?? false}
+            onToggle={() => toggleGeneratorPanel("settingsQuote")}
+            meta={proposal.data && proposal.data.proposal_template !== "default" ? "standard proposals only" : undefined}
+          >
+            {proposal.data && <QuotePanel proposal={proposal.data} />}
           </CollapsibleSection>
           <CollapsibleSection
             title="Contract Selector"
