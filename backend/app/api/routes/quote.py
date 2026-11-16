@@ -19,8 +19,10 @@ from app.schemas.quote import (
     QuoteVersionSummary,
 )
 from app.services import quote_view as service
+from app.services.adversarial.service import review_in_progress
 
 router = APIRouter(prefix="/proposals/{proposal_id}/quote", tags=["quote"])
+REVIEW_IN_PROGRESS = "the automatic review is in progress; change quote lines or terms after it finishes"
 
 
 def _proposal(session, proposal_id: UUID) -> Proposal:
@@ -40,6 +42,15 @@ def _writable(session, proposal_id: UUID) -> Proposal:
     return proposal
 
 
+def _editable(session, proposal_id: UUID) -> Proposal:
+    """A writable proposal whose automatic review is not running. The review packet carries the quote, so a line or
+    terms change mid-review would end the one-time review without its master revision (the exports' same test)."""
+    proposal = _writable(session, proposal_id)
+    if review_in_progress(session, proposal_id):
+        raise HTTPException(status_code=409, detail=REVIEW_IN_PROGRESS)
+    return proposal
+
+
 @router.get("", response_model=QuoteRead)
 def get_quote(proposal_id: UUID, session: SessionDep):
     return service.read_quote(session, _proposal(session, proposal_id))
@@ -47,7 +58,7 @@ def get_quote(proposal_id: UUID, session: SessionDep):
 
 @router.post("/lines", response_model=QuoteLineRead, status_code=201)
 def add_line(proposal_id: UUID, payload: QuoteLineCreate, session: SessionDep):
-    proposal = _writable(session, proposal_id)
+    proposal = _editable(session, proposal_id)
     try:
         return service.add_line(session, proposal, payload)
     except LookupError as exc:
@@ -59,7 +70,7 @@ def add_line(proposal_id: UUID, payload: QuoteLineCreate, session: SessionDep):
 # Declared before /lines/{line_id} so "order" is never read as a line id.
 @router.put("/lines/order", response_model=QuoteRead)
 def reorder_lines(proposal_id: UUID, payload: QuoteOrder, session: SessionDep):
-    proposal = _writable(session, proposal_id)
+    proposal = _editable(session, proposal_id)
     try:
         service.reorder(session, proposal, payload.line_ids)
     except ValueError as exc:
@@ -70,7 +81,7 @@ def reorder_lines(proposal_id: UUID, payload: QuoteOrder, session: SessionDep):
 
 @router.patch("/lines/{line_id}", response_model=QuoteLineRead)
 def update_line(proposal_id: UUID, line_id: UUID, payload: QuoteLineUpdate, session: SessionDep):
-    proposal = _writable(session, proposal_id)
+    proposal = _editable(session, proposal_id)
     try:
         return service.update_line(session, proposal, line_id, payload)
     except LookupError as exc:
@@ -81,7 +92,7 @@ def update_line(proposal_id: UUID, line_id: UUID, payload: QuoteLineUpdate, sess
 
 @router.delete("/lines/{line_id}", status_code=204)
 def delete_line(proposal_id: UUID, line_id: UUID, session: SessionDep) -> Response:
-    proposal = _writable(session, proposal_id)
+    proposal = _editable(session, proposal_id)
     try:
         service.delete_line(session, proposal, line_id)
     except LookupError as exc:
@@ -91,14 +102,14 @@ def delete_line(proposal_id: UUID, line_id: UUID, session: SessionDep) -> Respon
 
 @router.put("/terms", response_model=QuoteRead)
 def put_terms(proposal_id: UUID, payload: QuoteTerms, session: SessionDep):
-    proposal = _writable(session, proposal_id)
+    proposal = _editable(session, proposal_id)
     service.set_terms(session, proposal, payload)
     return service.read_quote(session, proposal)
 
 
 @router.post("/apply-offering", response_model=QuoteRead)
 def apply_offering(proposal_id: UUID, session: SessionDep):
-    proposal = _writable(session, proposal_id)
+    proposal = _editable(session, proposal_id)
     try:
         service.apply_offering(session, proposal)
     except LookupError as exc:

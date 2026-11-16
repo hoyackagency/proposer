@@ -12,6 +12,8 @@ import { LineFormMode, QuoteLineForm } from "./QuoteLineForm";
 export const GOV_QUOTE_NOTE = "Quote lines are available on standard proposals.";
 
 // The quote is independent of the draft: these edits only refetch the quote, never save, write or review the draft.
+// Editing quote lines never starts another review; while the automatic review is running the API refuses line and
+// terms changes (409) and the panel shows that detail through its existing error display.
 export function QuotePanel({ proposal }: { proposal: Proposal }) {
   if (proposal.proposal_template !== "default") {
     return (

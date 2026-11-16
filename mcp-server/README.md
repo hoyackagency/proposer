@@ -163,8 +163,10 @@ Quote lines, catalog and offering items: `list_catalog_items`, `create_catalog_i
 `add_quote_line`, `update_quote_line`, `delete_quote_line`, `set_quote_terms`, `apply_offering_items`, `freeze_quote`,
 `list_quote_versions`. A quote line is one priced thing (recurring service, one-time fee, good, license, usage) stored
 apart from the draft; `scope_ref` (the scope statement the line covers) is required. Costs (`unit_cost`) are internal
-and never client-facing. Line edits do not restart the review; hours-based pricing stays in the draft and shows in
-`get_quote` as read-only labor lines. `set_quote_terms` deposit bases: `labor_only`, `one_time_percent`,
+and never client-facing. Editing quote lines never starts another review; while the automatic review is running, line
+and terms changes are refused (409), so wait until `get_review_status` is terminal. Hours-based pricing stays in the
+draft and shows in `get_quote` as read-only labor lines. `apply_offering_items` copies only an offering's required
+items; optional items are a pick list to add by hand. `set_quote_terms` deposit bases: `labor_only`, `one_time_percent`,
 `contract_value_percent`, `recurring_periods` (with `deposit_period`).
 
 Offerings (lines of business): `list_offerings` (active only; `include_inactive=true` for all), `get_offering`,

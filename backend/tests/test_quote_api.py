@@ -330,3 +330,58 @@ def test_apply_offering_route_is_idempotent(db_session):
     again = http.post(f"{url}/apply-offering")
     assert again.status_code == 200 and [ln["name"] for ln in again.json()["lines"]] == ["Monitoring"]
     assert len(http.post(f"{url}/apply-offering").json()["lines"]) == 1
+
+
+REVIEW_BUSY = "the automatic review is in progress; change quote lines or terms after it finishes"
+
+
+def _quote_writes(http, url, line_id):
+    return {
+        "add": lambda: http.post(f"{url}/lines", json=adhoc(name="Added")),
+        "patch": lambda: http.patch(f"{url}/lines/{line_id}", json={"quantity": 9}),
+        "delete": lambda: http.delete(f"{url}/lines/{line_id}"),
+        "order": lambda: http.put(f"{url}/lines/order", json={"line_ids": [line_id]}),
+        "terms": lambda: http.put(f"{url}/terms", json={"term_months": 24}),
+        "apply-offering": lambda: http.post(f"{url}/apply-offering"),
+    }
+
+
+def test_quote_writes_refused_while_the_review_runs(quote_api):
+    from app.models.adversarial import ReviewPanel
+    from app.services.adversarial.service import review_in_progress
+    from app.services.proposal_writer_service import _latest_writer_run
+
+    http, s, proposal, url = quote_api
+    seed_draft(s, proposal)
+    line_id = http.post(f"{url}/lines", json=adhoc()).json()["id"]
+    before = http.get(url).json()
+    panel = ReviewPanel(proposal_id=proposal.id, base_run_id=_latest_writer_run(s, proposal.id).id, status="running",
+                        config_json="{}", request_json="{}", baseline_hash="x")
+    s.add(panel)
+    s.commit()
+    assert review_in_progress(s, proposal.id)  # the test the document exports use for their 409
+    for name, write in _quote_writes(http, url, line_id).items():
+        resp = write()
+        assert resp.status_code == 409 and resp.json()["detail"] == REVIEW_BUSY, (name, resp.text)
+    assert http.get(url).json() == before  # nothing changed
+    frozen = http.post(f"{url}/versions", json={"reason": "manual"})
+    assert frozen.status_code == 201, frozen.text
+    assert http.get(f"{url}/versions").status_code == 200
+
+    panel.status = "completed"
+    s.add(panel)
+    s.commit()
+    results = {name: write() for name, write in _quote_writes(http, url, line_id).items()}
+    assert results["add"].status_code == 201 and results["patch"].status_code == 200
+    assert results["delete"].status_code == 204 and results["terms"].status_code == 200
+    assert results["order"].status_code == 422  # the deleted line is no longer this proposal's: refused on its merits
+    assert results["apply-offering"].json()["detail"] != REVIEW_BUSY
+
+
+def test_quote_writes_work_with_no_review(quote_api):
+    http, s, proposal, url = quote_api
+    seed_draft(s, proposal)
+    line_id = http.post(f"{url}/lines", json=adhoc()).json()["id"]
+    writes = _quote_writes(http, url, line_id)
+    assert writes["patch"]().status_code == 200 and writes["order"]().status_code == 200
+    assert writes["terms"]().status_code == 200 and writes["delete"]().status_code == 204

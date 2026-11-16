@@ -266,7 +266,8 @@ The workspace panel is `frontend/src/PlanningDocuments.tsx`. Design notes: `docs
 
 A quote line is one priced thing sold with a standard proposal: a recurring service, a one-time fee, a physical or
 digital good, a license or a usage item. Lines are stored apart from the draft (`quote_line`, with the proposal's
-`quote_terms_json`), so the writer never rewrites them and editing a line does not restart the review. Each line
+`quote_terms_json`), so the writer never rewrites them. Editing quote lines never starts another review; while the
+automatic review is running, line and terms changes are refused (409), so wait until the review is terminal. Each line
 carries its own name, price, quantity, billing, optional flag and a required `scope_ref` (the scope statement it
 covers); `unit_cost` is internal. Hour-based pricing is unchanged: it stays in the draft and is projected at read time
 as read-only labor lines in the quote, whose totals are one-time, monthly and annual recurring, first year and
@@ -285,7 +286,8 @@ contract value.
 - **Routes.** `/catalog/items` (`GET`, `POST`, `GET`, `PATCH`, `DELETE` by id); `/offerings/{key}/items` (`GET`,
   `PUT`, `DELETE .../{item_id}`); `/proposals/{id}/quote` (`GET`), `.../quote/lines` (`POST`, `PATCH` and `DELETE` by
   line id, `PUT .../lines/order`), `.../quote/terms` (`PUT`), `.../quote/apply-offering` (`POST`) and
-  `.../quote/versions` (`GET`, `POST`, `GET .../{number}`). Write routes return 409 on a Gov proposal.
+  `.../quote/versions` (`GET`, `POST`, `GET .../{number}`). Write routes return 409 on a Gov proposal, and line,
+  order, terms and apply-offering writes return 409 while the automatic review is in progress (freezing stays allowed).
 - **MCP tools (15).** `list_catalog_items`, `create_catalog_item`, `update_catalog_item`, `delete_catalog_item`,
   `list_offering_items`, `set_offering_item`, `remove_offering_item`, `get_quote`, `add_quote_line`,
   `update_quote_line`, `delete_quote_line`, `set_quote_terms`, `apply_offering_items`, `freeze_quote`,

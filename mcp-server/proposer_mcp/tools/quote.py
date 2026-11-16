@@ -1,8 +1,9 @@
 """Quote lines, the item catalog and offering items.
 
 A quote line is one priced thing on a proposal: a recurring service, a one-time fee, a physical or digital good, a
-license or a usage item. Lines are stored apart from the draft, so adding, changing or deleting one never restarts the
-review. Hours-based pricing stays in the draft; get_quote shows it as read-only labor lines.
+license or a usage item. Lines are stored apart from the draft. Editing quote lines never starts another review; while
+the automatic review is running, line and terms changes are refused (409), so wait until get_review_status is terminal.
+Hours-based pricing stays in the draft; get_quote shows it as read-only labor lines.
 
 Ids that go into a path are typed as UUIDs, and an offering key is limited to its own character set, so a tool argument
 cannot carry path text (such as "x?" or "../") to a different route.
@@ -125,8 +126,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         term_months: int | None = None,
     ) -> dict:
         """Attach a catalog item to an offering, or replace its mapping (this call writes the whole mapping).
-        requirement is required (always on the quote) or optional (shown as an optional line). scope_note becomes
-        the scope statement of the lines created from it. unit_price and term_months override the catalog values for
+        requirement is required (apply_offering_items copies it onto the quote as a line) or optional (a pick list
+        entry that apply_offering_items does not copy; a person or agent adds it by hand with add_quote_line).
+        scope_note becomes the scope statement of the lines created from it. unit_price and term_months override the catalog values for
         this offering only; leave them out to use the catalog's."""
         body = compact(
             item_id=str(item_id), quantity=quantity, requirement=requirement, scope_note=scope_note,
@@ -179,8 +181,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         semiannual or annual; one_time_fee and physical_good: one_time; digital_good: one_time or recurring; usage:
         usage). optional=true shows it as an optional line that is not in the totals. unit_cost is your own internal
         cost: it is never shown to the client or sent to the writer or the reviewers. The line keeps its own price and name afterward, even if the catalog item changes.
-        Standard proposals only; a Gov proposal returns 409. Quote lines are edited independently of the draft and do
-        not restart the review.
+        Standard proposals only; a Gov proposal returns 409. Editing quote lines never starts another review; while
+        the automatic review is running, line and terms changes are refused (409), so wait until get_review_status
+        is terminal.
         """
         body = compact(
             scope_ref=scope_ref, item_id=str(item_id) if item_id else None, quantity=quantity, name=name, kind=kind,
@@ -214,7 +217,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """Change a stored quote line. Only provided fields change (a field left out stays as it is). Changing kind
         or billing must leave a valid pair (see add_quote_line). scope_ref, when given, is the scope statement the
         line covers and cannot be blank. unit_cost is internal and never client-facing. Labor lines from get_quote
-        are not stored lines and cannot be edited here. Editing a line does not restart the review."""
+        are not stored lines and cannot be edited here. Editing quote lines never starts another review; while the
+        automatic review is running, this returns 409, so wait until get_review_status is terminal."""
         body = compact(
             scope_ref=scope_ref, name=name, kind=kind, billing=billing, quantity=quantity, unit_price=unit_price,
             description=description, unit=unit, unit_cost=unit_cost, taxable=taxable, term_months=term_months,
@@ -225,7 +229,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
     @mcp.tool()
     def delete_quote_line(proposal_id: UUID, line_id: UUID) -> Any:
-        """Delete a stored quote line (cannot be undone). Does not restart the review."""
+        """Delete a stored quote line (cannot be undone). Never starts another review; while the automatic review is
+        running, this returns 409, so wait until get_review_status is terminal."""
         return client.delete(f"/proposals/{proposal_id}/quote/lines/{line_id}")
 
     @mcp.tool()
@@ -243,7 +248,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         contract_value_percent: the advance percentage of the full contract value;
         recurring_periods: recurring fees up front for one month, quarter, half or year, set by deposit_period
         (month, quarter, half or year; required for this basis and refused for the others).
-        Returns the quote with its recomputed totals."""
+        Returns the quote with its recomputed totals. While the automatic review is running, this returns 409, so
+        wait until get_review_status is terminal."""
         body = compact(
             term_months=term_months, renewal=renewal, deposit_basis=deposit_basis, deposit_period=deposit_period,
         )
@@ -251,8 +257,10 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
     @mcp.tool()
     def apply_offering_items(proposal_id: UUID) -> dict:
-        """Copy the proposal's offering items (list_offering_items) onto its quote as lines. The proposal must be bound
-        to an offering. Lines already on the quote are kept; read the returned quote to see the result."""
+        """Copy the proposal's required offering items (list_offering_items) onto its quote as lines; optional items
+        are not copied (add them by hand with add_quote_line). The proposal must be bound to an offering. Lines already
+        on the quote are kept; read the returned quote to see the result. While the automatic review is running, this
+        returns 409, so wait until get_review_status is terminal."""
         return client.post(f"/proposals/{proposal_id}/quote/apply-offering")
 
     @mcp.tool()

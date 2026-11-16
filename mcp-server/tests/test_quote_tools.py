@@ -164,3 +164,12 @@ def test_docstrings_reach_the_agent():
         assert basis in tools["set_quote_terms"]
     assert "read-only labor lines" in tools["get_quote"]
     assert "review" in tools["update_quote_line"] and "internal" in tools["create_catalog_item"]
+
+
+def test_instructions_say_quote_edits_wait_for_the_review() -> None:
+    from proposer_mcp.server import INSTRUCTIONS
+
+    flat = " ".join(INSTRUCTIONS.split())
+    assert ("Editing quote lines never starts another review; while the automatic review is running, line and terms "
+            "changes are refused (409), so wait until get_review_status is terminal.") in flat
+    assert "do not restart the review" not in flat
