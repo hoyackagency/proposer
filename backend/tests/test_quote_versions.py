@@ -268,3 +268,45 @@ def test_racing_freeze_returns_the_winner(quote_api, monkeypatch):
     monkeypatch.setattr(quote_view, "_latest_version", stale)
     loser = quote_view.freeze(s, proposal, None, reason="loser")
     assert loser.id == winner.id and len(versions(s, proposal)) == 1
+
+
+def test_gov_status_change_never_reads_the_profile(quote_api, monkeypatch):
+    import app.api.routes.proposals as routes
+
+    http, s, proposal, url = quote_api
+    path = f"/api/v1/proposals/{proposal.id}"
+    assert http.patch(path, json={"proposal_template": "gov"}).status_code == 200
+    monkeypatch.setattr(routes, "get_profile", boom)  # a stored profile row that fails validation
+    resp = http.patch(path, json={"status": "sent"})
+    assert resp.status_code == 200, resp.text
+    assert status_of(s, proposal) == "sent" and versions(s, proposal) == []
+
+
+def test_profile_failure_is_best_effort_without_lines_and_409_with_lines(quote_api, monkeypatch, caplog):
+    import app.api.routes.proposals as routes
+
+    http, s, proposal, url = quote_api
+    path = f"/api/v1/proposals/{proposal.id}"
+    monkeypatch.setattr(routes, "get_profile", boom)
+    with caplog.at_level("WARNING"):
+        assert http.patch(path, json={"status": "sent"}).status_code == 200
+    assert status_of(s, proposal) == "sent" and versions(s, proposal) == []
+    assert any("quote freeze skipped" in r.getMessage() and str(proposal.id) in r.getMessage() for r in caplog.records)
+    assert http.patch(path, json={"status": "draft"}).status_code == 200
+    http.post(f"{url}/lines", json=adhoc())
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        resp = http.patch(path, json={"status": "sent"})
+    assert resp.status_code == 409 and status_of(s, proposal) == "draft"
+    assert any("quote freeze failed" in r.getMessage() and str(proposal.id) in r.getMessage() for r in caplog.records)
+
+
+def test_fail_closed_freeze_logs_a_warning(quote_api, monkeypatch, caplog):
+    http, s, proposal, url = quote_api
+    http.post(f"{url}/lines", json=adhoc())
+    monkeypatch.setattr(quote, "frozen_content", boom)
+    with caplog.at_level("WARNING"):
+        resp = http.patch(f"/api/v1/proposals/{proposal.id}", json={"status": "sent"})
+    assert resp.status_code == 409
+    assert any("quote freeze failed" in r.getMessage() and str(proposal.id) in r.getMessage()
+               and "freeze exploded" in r.getMessage() for r in caplog.records)

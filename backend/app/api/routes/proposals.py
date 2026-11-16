@@ -199,10 +199,17 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     if "msa_template" in data:
         _validate_msa_template(data["msa_template"])
     status_before = proposal.status
-    if data.get("status") in ("sent", "accepted") and data["status"] != status_before:
+    freeze_error = None
+    if (data.get("status") in ("sent", "accepted") and data["status"] != status_before
+            and data.get("proposal_template", proposal.proposal_template) == "default"):
         # Binding the draft seeds the company profile (and commits) the first time it is read; do that before the
-        # proposal is touched so the freeze below never commits the status change early.
-        get_profile(session)
+        # proposal is touched so the freeze below never commits the status change early. Only a proposal the hook can
+        # freeze reads it; a failure here is part of the freeze (409 with stored lines, otherwise skipped).
+        try:
+            get_profile(session)
+        except Exception as exc:
+            session.rollback()
+            freeze_error = exc
     for key, value in data.items():
         setattr(proposal, key, value)
     proposal.updated_at = datetime.now(timezone.utc)
@@ -211,24 +218,37 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
         # The quote is frozen in the same transaction as the status. With stored lines a failed freeze keeps the old
         # status (409); with none the freeze is best-effort and never blocks the owner's status change.
         has_lines = quote.has_quote(proposal)
-        savepoint = session.begin_nested()
-        try:
-            quote_view.freeze_for_status(session, proposal, proposal.status)
-            savepoint.commit()
-        except Exception as exc:
-            if savepoint.is_active:
-                savepoint.rollback()
-            if has_lines:
-                session.rollback()
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"the quote could not be frozen, so the status was not changed: {exc}") from exc
-            LOGGER.warning("quote freeze skipped for proposal %s on status %s: %s", proposal.id, proposal.status, exc)
+        if freeze_error is not None:
+            _freeze_failed(session, proposal, has_lines, freeze_error)
+        else:
+            _freeze_for_status(session, proposal, has_lines)
     session.commit()
     session.refresh(proposal)
     if offering_key is not None:
         proposal = bind_offering(session, proposal, offering_key, explicit=_explicit(payload.model_fields_set))
     return read_with_offering(session, proposal)
+
+
+def _freeze_failed(session, proposal, has_lines: bool, exc: Exception) -> None:
+    """A failed freeze: with stored lines the status change is refused (409); with none it is logged and skipped."""
+    if has_lines:
+        LOGGER.warning("quote freeze failed for proposal %s on status %s; status not changed: %s",
+                       proposal.id, proposal.status, exc)
+        session.rollback()
+        raise HTTPException(
+            status_code=409, detail=f"the quote could not be frozen, so the status was not changed: {exc}") from exc
+    LOGGER.warning("quote freeze skipped for proposal %s on status %s: %s", proposal.id, proposal.status, exc)
+
+
+def _freeze_for_status(session, proposal, has_lines: bool) -> None:
+    savepoint = session.begin_nested()
+    try:
+        quote_view.freeze_for_status(session, proposal, proposal.status)
+        savepoint.commit()
+    except Exception as exc:
+        if savepoint.is_active:
+            savepoint.rollback()
+        _freeze_failed(session, proposal, has_lines, exc)
 
 
 @router.delete("/{proposal_id}")
