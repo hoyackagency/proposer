@@ -401,8 +401,10 @@ def frozen_content(proposal, draft, draft_run_id) -> tuple[str, str]:
     hashes the same whatever its rows' ids; unit_cost is never read.
     """
     terms = effective_terms(proposal, draft)
-    position = {str(line.id): line.position for line in proposal.quote_lines}
-    stored = sorted(stored_lines(proposal, terms), key=lambda v: position[v.id])  # by position, not insertion order
+    # By position, not insertion order; ties fall back to created_at then id, so the order is total. With distinct
+    # positions the row ids never decide the order, so the hash does not depend on them.
+    order = {str(line.id): (line.position, line.created_at, str(line.id)) for line in proposal.quote_lines}
+    stored = sorted(stored_lines(proposal, terms), key=lambda v: order[v.id])
     views = labor_lines(draft) + stored
     content = {
         "lines": [_frozen_line(v) for v in views],

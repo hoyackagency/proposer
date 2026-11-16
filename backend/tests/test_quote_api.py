@@ -385,3 +385,20 @@ def test_quote_writes_work_with_no_review(quote_api):
     writes = _quote_writes(http, url, line_id)
     assert writes["patch"]().status_code == 200 and writes["order"]().status_code == 200
     assert writes["terms"]().status_code == 200 and writes["delete"]().status_code == 204
+
+
+def test_lines_sharing_a_position_keep_a_stable_order(quote_api):
+    from app.services import quote
+
+    http, s, proposal, url = quote_api
+    first = http.post(f"{url}/lines", json=adhoc(name="First", position=0)).json()
+    second = http.post(f"{url}/lines", json=adhoc(name="Second", position=0)).json()
+    assert first["position"] == second["position"] == 0
+    hashes = set()
+    for _ in range(3):
+        assert [ln["name"] for ln in http.get(url).json()["lines"]] == ["First", "Second"]
+        s.expire_all()
+        fresh = s.get(Proposal, proposal.id)
+        assert [str(ln.id) for ln in fresh.quote_lines] == [first["id"], second["id"]]
+        hashes.add(quote.frozen_content(fresh, None, None)[1])
+    assert len(hashes) == 1
