@@ -211,6 +211,12 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
             documents.append(
                 document(key.replace("_", "-"), "calculator", canonical(raw[key]))
             )
+    if raw.get("template_key") != "gov":
+        from app.services import quote
+        from app.services.quote_view import review_document
+
+        if quote.has_quote(proposal):
+            documents.append(document("quote-lines", "calculator", canonical(review_document(proposal, draft))))
     if view is not None:
         # The adopted engine offer is the authoritative price for an engine-priced draft (WS3c); the writer
         # stores no pricing_model on that path. Client-safe figures only.

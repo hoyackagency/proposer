@@ -2473,6 +2473,7 @@ def audit_offer(proposal, client, pricing, request) -> str:
     tools and workflow, the owner's constraints, the target budget and the pricing method and
     rate (never the client's notes, Q&A or transcripts)."""
     from app.services import proposal_writer_service as pws
+    from app.services import quote as quote_service
 
     campaigns = pws._proposal_campaigns(proposal) if proposal is not None else []
     method = pws._selected_pricing_method(request, proposal)
@@ -2486,6 +2487,7 @@ def audit_offer(proposal, client, pricing, request) -> str:
             request.adversarial_constraints or "none provided",
             f"Target client budget: {budget}",
             *pws._request_fact_lines(request),
+            *(quote_service.writer_fact_lines(proposal) if proposal is not None and not pws._is_planning_request(request) else []),
             f"Pricing method: {method or 'not set'}",
             f"Client blended billing rate: ${float(rate or 0):,.2f}/hour",
             "Internal pricing object: " + (pricing.model_dump_json() if pricing else "{}"),

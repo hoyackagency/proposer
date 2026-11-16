@@ -94,6 +94,20 @@ def read_quote(session: Session, proposal: Proposal) -> QuoteRead:
                      presets=list(QUOTE_PRESETS))
 
 
+def review_document(proposal: Proposal, draft) -> dict:
+    """The quote as the review packet's calculator document: lines (labor then stored), terms and totals, no unit_cost.
+
+    `draft` must be bound (bound_latest_draft, or the bound draft build_packet already holds).
+    """
+    terms = quote.effective_terms(proposal, draft)
+    views = quote.labor_lines(draft) + quote.stored_lines(proposal, terms)
+    return {
+        "lines": [_line_out(v, None).model_dump(mode="json", exclude={"unit_cost"}) for v in views],
+        "terms": terms.model_dump(mode="json"),
+        "totals": _totals_out(quote.totals(proposal, draft)).model_dump(mode="json"),
+    }
+
+
 def require_standard(proposal: Proposal) -> None:
     if proposal.proposal_template != "default":
         raise NotStandardProposal(STANDARD_ONLY)

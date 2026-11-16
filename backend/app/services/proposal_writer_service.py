@@ -46,6 +46,7 @@ from app.schemas.gov import GovDraftUpdate, GovProposalDraft
 from app.services.variants import registry as variant_registry
 from app.services import exhibits as exhibits_service
 from app.services import greeting
+from app.services import quote as quote_service
 from app.services.support_pricing import support_line
 from app.services.variants.hoyack import AGENT_KEY
 from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks
@@ -2368,7 +2369,8 @@ def _proposal_context(
             + (f"\n{planning_block.strip()}" if planning_block else "")
         )
         planning_rules = PLANNING_RULES_BLOCK
-    request_facts = "\n".join(_request_fact_lines(request))
+    request_facts = "\n".join(
+        _request_fact_lines(request) + (quote_service.writer_fact_lines(proposal) if standard_path else []))
     request_facts = f"\n{request_facts}" if request_facts else ""
     support_fact = f"{support_line(proposal)}\n" if standard_path else ""
     context = f"""

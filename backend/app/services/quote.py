@@ -68,6 +68,28 @@ def has_quote(proposal) -> bool:
     return len(proposal.quote_lines) > 0
 
 
+def _plain(value: Decimal) -> str:
+    return format(value.normalize(), "f")
+
+
+def writer_fact_lines(proposal) -> list[str]:
+    """The writer's view of the stored lines: names, quantities, billing and scope. Never a price, cost or total."""
+    if not has_quote(proposal):
+        return []
+    out = ["Quote lines priced by the app (do not restate their amounts, do not add them to the hours estimate, "
+           "do not invent others):"]
+    for v in stored_lines(proposal, effective_terms(proposal, None)):
+        name = f"{v.name} (optional)" if v.optional else v.name
+        if v.billing == "usage":
+            facts = f"estimated {_plain(v.quantity)} {v.unit}, billed on actual usage"
+        elif v.billing == "one_time":
+            facts = f"{_plain(v.quantity)} {v.unit}, one-time"
+        else:
+            facts = f"{_plain(v.quantity)} {v.unit}, {v.billing.lower()}, {v.term_months} months"
+        out.append(f"- {name}: {facts}. Scope: {v.scope_ref}")
+    return out
+
+
 def effective_terms(proposal, draft) -> QuoteTerms:
     stored = proposal.quote_terms
     if stored is not None:
