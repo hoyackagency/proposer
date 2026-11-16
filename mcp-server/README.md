@@ -3,7 +3,7 @@
 An [MCP](https://modelcontextprotocol.io) server that exposes the Hoyack proposal-writing app as
 tools, so an AI assistant (Claude Desktop, Claude Code, or the Hermes `ceo` profile) can drive the whole workflow:
 manage clients, campaigns, offerings and contracts, run discovery, generate and edit proposal drafts, price with the
-engines, and produce DOCX/PDF/Markdown deliverables. It registers 106 tools (as of 2026-11-11).
+engines, and produce DOCX/PDF/Markdown deliverables. It registers 121 tools (as of 2026-11-15).
 
 It is a thin layer over the app's REST API — it makes HTTP calls to the backend, so the backend
 must be running (locally or in Docker).
@@ -157,6 +157,15 @@ Planning pricing (fixed-price greenfield / brownfield / audit engagements): `get
 `write_proposal` to have Proposer size the scope and price it from the planning catalog;
 implementation is never priced in a planning proposal. Actual-hours billing (`planning_billing`) is an API option
 that these tools do not expose.
+
+Quote lines, catalog and offering items: `list_catalog_items`, `create_catalog_item`, `update_catalog_item`,
+`delete_catalog_item`, `list_offering_items`, `set_offering_item`, `remove_offering_item`, `get_quote`,
+`add_quote_line`, `update_quote_line`, `delete_quote_line`, `set_quote_terms`, `apply_offering_items`, `freeze_quote`,
+`list_quote_versions`. A quote line is one priced thing (recurring service, one-time fee, good, license, usage) stored
+apart from the draft; `scope_ref` (the scope statement the line covers) is required. Costs (`unit_cost`) are internal
+and never client-facing. Line edits do not restart the review; hours-based pricing stays in the draft and shows in
+`get_quote` as read-only labor lines. `set_quote_terms` deposit bases: `labor_only`, `one_time_percent`,
+`contract_value_percent`, `recurring_periods` (with `deposit_period`).
 
 Offerings (lines of business): `list_offerings` (active only; `include_inactive=true` for all), `get_offering`,
 `create_offering`, `update_offering`. An offering is a campaign of kind `offering` plus a validated profile:
