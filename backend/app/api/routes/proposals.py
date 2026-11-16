@@ -12,6 +12,7 @@ from app.schemas.qa import QARecordCreate, QARecordRead
 from app.services.document_storage import files_to_remove, remove
 from app.services.msa_template_service import resolve_msa_path
 from app.services.offering_binding import bind_offering, read_with_offering, resolve_offering
+from app.services import quote_view
 from app.services.proposal_service import proposal_detail
 
 router = APIRouter(prefix="/proposals", tags=["proposals"])
@@ -194,10 +195,18 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
         data["msa_fields_json"] = json.dumps(data.pop("msa_fields") or {})
     if "msa_template" in data:
         _validate_msa_template(data["msa_template"])
+    status_before = proposal.status
     for key, value in data.items():
         setattr(proposal, key, value)
     proposal.updated_at = datetime.now(timezone.utc)
     session.add(proposal)
+    if proposal.status != status_before and proposal.status in ("sent", "accepted"):
+        # The quote is frozen in the same transaction as the status: if the freeze fails, the status does not persist.
+        try:
+            quote_view.freeze_for_status(session, proposal, proposal.status)
+        except Exception:
+            session.rollback()
+            raise
     session.commit()
     session.refresh(proposal)
     if offering_key is not None:

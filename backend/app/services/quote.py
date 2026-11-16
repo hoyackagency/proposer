@@ -4,6 +4,8 @@ Pure functions: no session, no I/O. Every renderer, check and frozen version com
 rounded half-up to cents at each result (the rule of app/services/pricing/money.py, kept in Decimal here because that
 helper returns a float). Milestone estimates and the pricing model's total_budget are used as stored, never recomputed.
 """
+import hashlib
+import json
 import math
 import re
 from dataclasses import dataclass
@@ -348,3 +350,51 @@ def quote_markdown(proposal, draft) -> str:
     if t.has_taxable:
         sections.append("Amounts exclude applicable sales tax.")
     return "\n\n".join(sections)
+
+
+def _fixed(value: Decimal, places: int) -> str:
+    return format(value.quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP), "f")
+
+
+def _frozen_line(view: QuoteLineView) -> dict:
+    """One line as frozen: money as two-place strings, the quantity as a four-place string, no row id, no unit_cost."""
+    return {
+        "kind": view.kind, "name": view.name, "description": view.description, "unit": view.unit,
+        "billing": view.billing, "quantity": _fixed(view.quantity, 4), "unit_price": _fixed(view.unit_price, 2),
+        "amount": _fixed(view.amount, 2), "term_months": view.term_months, "periods": view.periods,
+        "contract_value": _fixed(view.contract_value, 2), "taxable": view.taxable,
+        "deposit_included": view.deposit_included, "optional": view.optional,
+        "quantity_basis": view.quantity_basis, "scope_ref": view.scope_ref, "clin": view.clin,
+    }
+
+
+def _frozen_totals(t: QuoteTotals) -> dict:
+    return {
+        "labor_total": _fixed(t.labor_total, 2), "one_time_lines": _fixed(t.one_time_lines, 2),
+        "one_time_total": _fixed(t.one_time_total, 2), "monthly_recurring": _fixed(t.monthly_recurring, 2),
+        "annual_recurring": _fixed(t.annual_recurring, 2), "first_year_total": _fixed(t.first_year_total, 2),
+        "contract_value": _fixed(t.contract_value, 2), "term_months": t.term_months,
+        "labor_deposit": _fixed(t.labor_deposit, 2), "lines_deposit": _fixed(t.lines_deposit, 2),
+        "due_at_signing": _fixed(t.due_at_signing, 2), "advance_percent": _fixed(t.advance_percent, 2),
+        "has_taxable": t.has_taxable,
+    }
+
+
+def frozen_content(proposal, draft, draft_run_id) -> tuple[str, str]:
+    """The canonical text of a quote version and its sha256 hex: labor lines then stored lines, the terms and the totals.
+
+    `draft` must be bound (rule R10) or None. Canonical JSON (sorted keys, no spaces); no row ids, so the same quote
+    hashes the same whatever its rows' ids; unit_cost is never read.
+    """
+    terms = effective_terms(proposal, draft)
+    position = {str(line.id): line.position for line in proposal.quote_lines}
+    stored = sorted(stored_lines(proposal, terms), key=lambda v: position[v.id])  # by position, not insertion order
+    views = labor_lines(draft) + stored
+    content = {
+        "lines": [_frozen_line(v) for v in views],
+        "terms": terms.model_dump(mode="json"),
+        "totals": _frozen_totals(totals(proposal, draft)),
+        "draft_run_id": str(draft_run_id) if draft_run_id is not None else None,
+    }
+    text = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return text, hashlib.sha256(text.encode("utf-8")).hexdigest()

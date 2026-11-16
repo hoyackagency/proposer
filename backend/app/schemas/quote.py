@@ -284,6 +284,21 @@ class QuoteVersionRead(_ReadModel):
     created_at: datetime
 
 
+class QuoteVersionSummary(_ReadModel):
+    """A version without its content, for the list."""
+    id: UUID
+    proposal_id: UUID
+    number: int
+    reason: str
+    draft_run_id: UUID | None
+    content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    created_at: datetime
+
+
+class QuoteVersionCreate(StrictModel):
+    reason: str = Field(default="manual", min_length=1, max_length=200)
+
+
 class QuoteOrder(StrictModel):
     line_ids: list[UUID]
 

@@ -10,11 +10,12 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import UUID
 
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, func, select
 
 from app.models import Campaign
 from app.models.proposal import Proposal
-from app.models.quote import QuoteLine
+from app.models.quote import QuoteLine, QuoteVersion
 from app.schemas.quote import (
     QUOTE_PRESETS,
     QuoteLineCreate,
@@ -200,3 +201,71 @@ def apply_offering(session: Session, proposal: Proposal) -> None:
         raise LookupError("This proposal has no offering")
     catalog.apply_offering_items(session, proposal, offering)
     session.commit()
+
+
+def _latest_version(session: Session, proposal_id: UUID) -> QuoteVersion | None:
+    return session.exec(select(QuoteVersion).where(QuoteVersion.proposal_id == proposal_id)
+                        .order_by(QuoteVersion.number.desc())).first()
+
+
+def _draft_run_id(session: Session, proposal: Proposal) -> UUID | None:
+    """The id of the writer run the latest draft comes from (the run latest_proposal_draft reads)."""
+    from app.services.proposal_writer_service import _latest_writer_run
+
+    run = _latest_writer_run(session, proposal.id)
+    return run.id if run is not None else None
+
+
+def freeze(session: Session, proposal: Proposal, draft, *, reason: str, commit: bool = True) -> QuoteVersion:
+    """Snapshot the quote (lines, terms, totals) into the next immutable version, or return the latest one when its
+    content hash is the same. `draft` is already bound (bound_latest_draft) or None.
+
+    commit=False leaves the transaction to the caller (the status change commits status and version together). Two
+    freezes racing on a proposal: the loser's insert hits the unique (proposal_id, number); it re-reads, returns the
+    winner's row when the hash matches, otherwise retries once with the next number.
+    """
+    run_id = _draft_run_id(session, proposal) if draft is not None else None
+    text, digest = quote.frozen_content(proposal, draft, run_id)
+    for attempt in (1, 2):
+        latest = _latest_version(session, proposal.id)
+        if latest is not None and latest.content_hash == digest:
+            return latest
+        row = QuoteVersion(proposal_id=proposal.id, number=1 if latest is None else latest.number + 1,
+                           reason=reason, draft_run_id=run_id, content_json=text, content_hash=digest)
+        try:
+            with session.begin_nested():
+                session.add(row)
+        except IntegrityError:
+            if attempt == 2:
+                raise
+            continue
+        if commit:
+            session.commit()
+            session.refresh(row)
+        else:
+            session.flush()
+        return row
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def list_versions(session: Session, proposal: Proposal) -> list[QuoteVersion]:
+    return list(session.exec(select(QuoteVersion).where(QuoteVersion.proposal_id == proposal.id)
+                             .order_by(QuoteVersion.number.desc())))
+
+
+def get_version(session: Session, proposal: Proposal, number: int) -> QuoteVersion:
+    row = session.exec(select(QuoteVersion).where(QuoteVersion.proposal_id == proposal.id,
+                                                  QuoteVersion.number == number)).first()
+    if row is None:
+        raise LookupError(f"Quote version {number} not found")
+    return row
+
+
+def freeze_for_status(session: Session, proposal: Proposal, status: str) -> QuoteVersion | None:
+    """Called by the status change before its commit: freeze for a standard proposal that has stored lines or a draft."""
+    if proposal.proposal_template != "default":
+        return None
+    draft = bound_latest_draft(session, proposal)
+    if draft is None and not quote.has_quote(proposal):
+        return None
+    return freeze(session, proposal, draft, reason=f"status:{status}", commit=False)

@@ -7,7 +7,17 @@ from fastapi import APIRouter, HTTPException, Response
 
 from app.api.deps import SessionDep
 from app.models.proposal import Proposal
-from app.schemas.quote import QuoteLineCreate, QuoteLineRead, QuoteLineUpdate, QuoteOrder, QuoteRead, QuoteTerms
+from app.schemas.quote import (
+    QuoteLineCreate,
+    QuoteLineRead,
+    QuoteLineUpdate,
+    QuoteOrder,
+    QuoteRead,
+    QuoteTerms,
+    QuoteVersionCreate,
+    QuoteVersionRead,
+    QuoteVersionSummary,
+)
 from app.services import quote_view as service
 
 router = APIRouter(prefix="/proposals/{proposal_id}/quote", tags=["quote"])
@@ -95,3 +105,27 @@ def apply_offering(proposal_id: UUID, session: SessionDep):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     session.refresh(proposal)
     return service.read_quote(session, proposal)
+
+
+@router.post("/versions", response_model=QuoteVersionRead, status_code=201)
+def freeze_quote(proposal_id: UUID, session: SessionDep, payload: QuoteVersionCreate | None = None):
+    proposal = _writable(session, proposal_id)
+    reason = payload.reason if payload is not None else "manual"
+    return service.freeze(session, proposal, service.bound_latest_draft(session, proposal), reason=reason)
+
+
+@router.get("/versions", response_model=list[QuoteVersionSummary])
+def list_versions(proposal_id: UUID, session: SessionDep):
+    proposal = _proposal(session, proposal_id)
+    if proposal.proposal_template != "default":
+        return []
+    return service.list_versions(session, proposal)
+
+
+@router.get("/versions/{number}", response_model=QuoteVersionRead)
+def get_version(proposal_id: UUID, number: int, session: SessionDep):
+    proposal = _proposal(session, proposal_id)
+    try:
+        return service.get_version(session, proposal, number)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
