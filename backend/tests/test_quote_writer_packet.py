@@ -6,7 +6,7 @@ from app.schemas.proposal_writer import ProposalWriterRequest
 from app.services import quote
 from app.services.adversarial.packet import build_packet
 from app.services.proposal_writer_service import _request_fact_lines
-from tests.quote_fixtures import mixed_quote, quote_line
+from tests.quote_fixtures import MONEY_FIELDS, all_keys, mixed_quote, quote_line
 from tests.test_engagement_binding import STANDARD, standard_bound  # noqa: F401
 from tests.visual_fixtures import visual_db  # noqa: F401
 
@@ -68,7 +68,10 @@ def test_packet_has_quote_document(standard_bound):  # noqa: F811
     body = json.loads(docs_["quote-lines"]["text"])
     assert [l["name"] for l in body["lines"]][-1] == "Managed DevOps"
     assert body["terms"]["term_months"] and body["totals"]["monthly_recurring"] == 2500.0
-    assert "unit_cost" not in json.dumps(after) and "1900" not in docs_["quote-lines"]["text"]
+    # The cost (1900) never reaches the packet: no unit_cost key anywhere, no line amount equal to it. The parsed
+    # document is checked, not its text, which also holds the stored lines' random ids.
+    assert "unit_cost" not in all_keys(after) and "unit_cost" not in all_keys(body)
+    assert all(ln[field] != 1900 for ln in body["lines"] for field in MONEY_FIELDS)
     assert after["packet_sha256"] != before["packet_sha256"]
     line = proposal.quote_lines[0]
     line.quantity = 2

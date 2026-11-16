@@ -9,7 +9,7 @@ from app.models import AgentRun
 from app.models.proposal import Proposal
 from app.models.quote import QuoteLine, QuoteVersion
 from app.services import quote, quote_view
-from tests.quote_fixtures import draft_with, mixed_quote, pricing_model, quote_line
+from tests.quote_fixtures import MONEY_FIELDS, all_keys, draft_with, mixed_quote, pricing_model, quote_line
 from tests.test_msa_2026 import api  # noqa: F401
 from tests.test_quote_api import adhoc, catalog_item, quote_api, seed_draft  # noqa: F401
 
@@ -35,7 +35,10 @@ def test_freeze_creates_version_1_with_hash(quote_api):
     assert content["totals"]["labor_total"] == "1950.00"
     assert content["lines"][2]["unit_price"] == "499.99" and content["lines"][2]["quantity"] == "3.0000"
     assert content["lines"][2]["amount"] == "1499.97"
-    assert "unit_cost" not in body["content_json"] and "300" not in body["content_json"].replace("1950", "")
+    # The cost (300) never reaches the frozen content: no unit_cost key anywhere, no line amount equal to it. The parsed
+    # content is checked, not the text, which also holds a random draft_run_id.
+    assert "unit_cost" not in all_keys(content)
+    assert all(Decimal(ln[field]) != Decimal(300) for ln in content["lines"] for field in MONEY_FIELDS)
     assert all("id" not in ln for ln in content["lines"])
     run = s.exec(select(AgentRun).where(AgentRun.proposal_id == proposal.id)).one()
     assert content["draft_run_id"] == str(run.id) and body["draft_run_id"] == str(run.id)

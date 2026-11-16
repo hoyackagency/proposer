@@ -17,6 +17,18 @@ def quote_line(position: int, name: str, kind: str, billing: str, quantity: str,
                      scope_ref=fields.pop("scope_ref", f"Scope of {name}"), **fields)
 
 
+def all_keys(value) -> set[str]:
+    """Every dict key anywhere in a parsed JSON structure (for "this key never appears" checks)."""
+    if isinstance(value, dict):
+        return set(value) | set().union(*(all_keys(v) for v in value.values()))
+    if isinstance(value, list):
+        return set().union(*(all_keys(v) for v in value))
+    return set()
+
+
+MONEY_FIELDS = ("quantity", "unit_price", "amount", "contract_value")
+
+
 def pricing_model(**fields) -> PricingCostModel:
     base = dict(
         billing_rate=125, recommended_weekly_hours=15, weekly_burn=1875, timeline_weeks=2, total_hours=15.5, total_budget=1950,
