@@ -4,9 +4,11 @@
     python -m scripts.golden_regression compare <dir>
 
 `snapshot` is run with the application code from BEFORE the change and writes, per proposal, `<dir>/<id>.md` (the Markdown
-`generate_markdown` builds: latest draft, `bind_standard`, `engagement_binding.bind`, `_render_markdown`) and
+`_render_markdown` produces from the bound draft: latest draft, `bind_standard`, `engagement_binding.bind`) and
 `<dir>/totals.json` (the pricing model's `total_budget` and each milestone's `estimate` from the bound draft). `compare` is
-run with the code AFTER the change against the same database and the same ids (the ones `totals.json` lists).
+run with the code AFTER the change against the same database and the same ids (the ones `totals.json` lists). Only that
+Markdown and those totals are compared: the export-only post-processing `generate_markdown` applies afterwards (chart
+image links and visual placement lines) is not, nor are DOCX or PDF files.
 
 It is read-only: nothing is migrated, committed or exported (no GeneratedDocument row, no export file), and the session is
 rolled back at the end. It imports only application modules that exist on both sides of the change and no quote module, so

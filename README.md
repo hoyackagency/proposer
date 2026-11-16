@@ -310,9 +310,10 @@ python -m scripts.golden_regression snapshot DIR --ids id1,id2        # or --ids
 python -m scripts.golden_regression compare DIR                        # exit 0 same, 1 differs (unified diff), 2 bad id
 ```
 
-Run `snapshot` with the code before the change and `compare` with the code after it. It writes each proposal's
-Markdown and `totals.json` (the pricing model's `total_budget` and milestone `estimate`s) and ignores only the
-"Prepared <date>" line.
+Run `snapshot` with the code before the change and `compare` with the code after it. It compares the Markdown
+`_render_markdown` produces from the bound draft and `totals.json` (the pricing model's `total_budget` and milestone
+`estimate`s), ignoring only the "Prepared <date>" line. The export-only post-processing (chart image links and visual
+placement lines) is not compared.
 
 ## Models: Hermes only
 
