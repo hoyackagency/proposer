@@ -5,14 +5,17 @@ to an organization, or one of this app's keys. Reading (GET, HEAD, OPTIONS) take
 takes member. With SUPABASE_URL unset the dependency lets every request through and gives None: the unit suite, a
 host dev server and the office host, none of which has the shared ``core`` schema the check reads.
 
-What this does not do yet: Proposer's own tables carry no organization, so every signed-in member of any organization
-sees the same clients and proposals. Until they do, keep the Supabase project invitation-only.
+A signed-in caller works in one organization: app/core/tenancy.py holds the request's session to it, and a
+``proposal_id`` or ``client_id`` that is another organization's is a 404 here, before the route runs. The tables that
+belong to no proposal (campaigns, offerings, agent configs, the company profile, MSA templates, model settings) are
+shared by every organization, so keep the Supabase project invitation-only.
 """
 
 import logging
 from functools import lru_cache
+from uuid import UUID
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from northstar_auth import ROLE_RANK, AuthError, AuthSettings, InsufficientRole, NorthstarAuth, Principal
 from sqlalchemy import Engine
@@ -51,8 +54,34 @@ def require_caller(request: Request) -> Principal | None:
     needed = "viewer" if request.method in READ_METHODS else "member"
     if ROLE_RANK.get(principal.role, 0) < ROLE_RANK[needed]:
         raise InsufficientRole()
+    _refuse_another_organizations(request, principal)
     request.state.principal = principal
     return principal
+
+
+def _refuse_another_organizations(request: Request, principal: Principal) -> None:
+    """404 for a proposal_id or client_id, in the path or the query, that is another organization's: the same answer
+    as for one that does not exist. Every route under /proposals/{proposal_id} is covered here, whatever it reads or
+    writes; an id that is not a UUID, or that names nothing, is left to the route."""
+    from sqlmodel import Session
+
+    from app.core import tenancy
+    from app.models import Client, Proposal
+
+    named = [(model, request.path_params.get(name) or request.query_params.get(name))
+             for name, model in (("proposal_id", Proposal), ("client_id", Client))]
+    named = [(model, value) for model, value in named if value]
+    if not named:
+        return
+    with Session(db.engine) as session:
+        for model, value in named:
+            try:
+                row_id = UUID(str(value))
+            except ValueError:
+                continue
+            exists, organization_id = tenancy.owner_of(session, model, row_id)
+            if exists and organization_id != principal.organization_id:
+                raise HTTPException(status_code=404, detail=f"{model.__name__} not found")
 
 
 Caller = Depends(require_caller)

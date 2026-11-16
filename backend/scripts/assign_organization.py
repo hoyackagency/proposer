@@ -1,0 +1,48 @@
+"""Give the clients and proposals that have no organization one (NRST-17). Run in backend/ with the app's
+DATABASE_URL, once, after a database from before sign-in is brought to revision 0018:
+
+    python -m scripts.assign_organization <organization id> [--dry-run]
+
+A signed-in caller sees only their organization's rows, so rows left without one are seen by nobody. Rows that
+already have an organization are not touched. Clients go first: a proposal's organization has to be its client's.
+"""
+
+import argparse
+from uuid import UUID
+
+from sqlalchemy import update
+from sqlmodel import Session
+
+from app.core import db
+from app.models import Client, Proposal
+
+
+def assign(session: Session, organization_id: UUID) -> dict[str, int]:
+    """Set organization_id where it is null; how many rows of each table were given it. The caller commits."""
+    counts = {}
+    for model in (Client, Proposal):
+        result = session.execute(update(model).where(model.organization_id.is_(None))  # type: ignore[union-attr]
+                                 .values(organization_id=organization_id))
+        counts[model.__tablename__] = result.rowcount
+    return counts
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m scripts.assign_organization", description=__doc__.splitlines()[0])
+    parser.add_argument("organization", type=UUID, help="the core.organizations id the rows are given")
+    parser.add_argument("--dry-run", action="store_true", help="count the rows and change nothing")
+    args = parser.parse_args(argv)
+    with Session(db.engine) as session:
+        counts = assign(session, args.organization)
+        if args.dry_run:
+            session.rollback()
+        else:
+            session.commit()
+    verb = "would be given" if args.dry_run else "given"
+    for table, count in counts.items():
+        print(f"{table}: {count} {verb} {args.organization}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

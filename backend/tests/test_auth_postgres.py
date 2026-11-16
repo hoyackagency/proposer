@@ -233,6 +233,69 @@ def test_a_key_whose_organization_is_gone_is_refused(client, world, app_engine):
     assert (refused.status_code, refused.json()["code"]) == (401, "invalid_api_key")
 
 
+def _work(client, headers, title: str) -> tuple[str, str]:
+    """A client and a proposal made by this caller: their ids."""
+    made = client.post("/api/v1/clients", headers=headers, json={"company_name": f"{title} Co"})
+    assert made.status_code < 300, made.text
+    proposal = client.post("/api/v1/proposals", headers=headers, json={"client_id": made.json()["id"], "title": title, "msa_template": "none"})
+    assert proposal.status_code < 300, proposal.text
+    return made.json()["id"], proposal.json()["id"]
+
+
+def test_two_organizations_do_not_see_each_others_work(client, world, superuser):
+    acme, globex = world.organization("acme"), world.organization("globex")
+    ana = _bearer(world.member(acme, "ana@acme.test", "member"))
+    gil = _bearer(world.member(globex, "gil@globex.test", "member"))
+    acme_client, acme_proposal = _work(client, ana, "Acme site")
+    globex_client, globex_proposal = _work(client, gil, "Globex app")
+
+    with superuser.connect() as conn:  # each row was given its maker's organization
+        owners = dict(conn.execute(text("select title, organization_id from proposer.proposal")).all())
+    assert owners == {"Acme site": acme, "Globex app": globex}
+
+    assert [each["title"] for each in client.get("/api/v1/proposals", headers=ana).json()] == ["Acme site"]
+    assert [each["company_name"] for each in client.get("/api/v1/clients", headers=gil).json()] == ["Globex app Co"]
+    assert client.get("/api/v1/dashboard/summary", headers=ana).json()["totals"]["proposal_count"] == 1
+
+    # Another organization's ids answer as ids that do not exist: read, write, nested, in the query, in the body.
+    for method, path in (
+        ("GET", f"/api/v1/proposals/{globex_proposal}"),
+        ("PATCH", f"/api/v1/proposals/{globex_proposal}"),
+        ("DELETE", f"/api/v1/proposals/{globex_proposal}"),
+        ("GET", f"/api/v1/proposals/{globex_proposal}/documents"),
+        ("POST", f"/api/v1/proposals/{globex_proposal}/qa"),
+        ("GET", f"/api/v1/clients/{globex_client}"),
+        ("DELETE", f"/api/v1/clients/{globex_client}"),
+        ("GET", f"/api/v1/llm/usage?proposal_id={globex_proposal}"),
+        ("GET", f"/api/v1/proposals?client_id={globex_client}"),
+    ):
+        refused = client.request(method, path, headers=ana, json={})
+        assert refused.status_code == 404, (method, path, refused.status_code, refused.text)
+    borrowed = client.post("/api/v1/proposals", headers=ana, json={"client_id": globex_client, "title": "Borrowed", "msa_template": "none"})
+    assert (borrowed.status_code, borrowed.json()["detail"]) == (404, "Client not found")
+
+    # Nothing of Globex's was touched, and Globex still reads it.
+    assert client.get(f"/api/v1/proposals/{globex_proposal}", headers=gil).status_code == 200
+    assert client.get(f"/api/v1/proposals/{acme_proposal}", headers=ana).status_code == 200
+
+
+def test_a_machine_key_works_in_its_own_organization_only(client, world, app_engine):
+    from app.services import api_credentials
+
+    acme, globex = world.organization("acme"), world.organization("globex")
+    gil = _bearer(world.member(globex, "gil@globex.test", "member"))
+    _, globex_proposal = _work(client, gil, "Globex app")
+    with Session(app_engine) as session:
+        _, key = api_credentials.create(session, acme, "updraft", "member")
+        session.commit()
+    updraft = {"Authorization": f"Bearer {key}"}
+    assert client.get("/api/v1/proposals", headers=updraft).json() == []
+    assert client.get(f"/api/v1/proposals/{globex_proposal}", headers=updraft).status_code == 404
+    _, made = _work(client, updraft, "Bid")
+    assert client.get(f"/api/v1/proposals/{made}", headers=updraft).status_code == 200
+    assert client.get(f"/api/v1/proposals/{made}", headers=gil).status_code == 404
+
+
 def test_keys_to_tenant_tables_carry_the_organization(app_engine):
     """The spine's rule for an app schema (northstar-auth README, "Checking the app's foreign keys")."""
     from northstar_auth.testing import single_column_references_to_tenant_tables

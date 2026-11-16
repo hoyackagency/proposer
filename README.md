@@ -6,7 +6,8 @@ adversarial panel, lets the writer make one master revision, and exports the res
 optional Master Services Agreement. A stdio MCP server exposes the same workflow to AI agents, including the Hermes
 `ceo` profile.
 
-Last checked against the code on 2026-11-11 (main `7ae09db`, Alembic revision 0016).
+Last checked against the code on 2026-11-11 (main `7ae09db`, Alembic revision 0016); sign-in and revisions 0017
+and 0018 added 2026-11-16.
 
 ## Architecture
 
@@ -507,8 +508,19 @@ needs a caller, checked by [northstar-auth](https://github.com/hoyackagency/nort
   header) and Conch's signed callback. `tests/test_auth_routes.py` fails on any other route that takes none.
 - `GET /api/v1/session` says who the API takes the caller for (`{"auth": "off"}` when sign-in is off).
 
-**What it does not do yet.** Proposer's tables carry no organization, so every signed-in member of any organization
-sees the same clients and proposals. Until they do, keep the Supabase project invitation-only.
+**One organization per caller** (`backend/app/core/tenancy.py`). `client` and `proposal` carry `organization_id`
+(revision 0018); every other proposal table is reached through `proposal_id`. A signed-in caller's database session
+is held to their organization: every query returns only its clients and proposals and the rows that hang off its
+proposals, a new client or proposal is given the organization, and another organization's `proposal_id` or
+`client_id` answers 404, as an id that does not exist. The database also refuses a proposal whose client belongs to
+another organization. With sign-in off nothing is filtered and the column stays null.
+
+- Rows from before sign-in have no organization and are seen by no signed-in caller until
+  `python -m scripts.assign_organization <organization id>` (in `backend/`; `--dry-run` counts first) gives them one.
+- **Shared by every organization, still:** campaigns, offerings, agent configs, the company profile, MSA templates
+  and the model settings belong to no proposal, so any member of any organization reads and changes them. Keep the
+  Supabase project invitation-only until they are split.
+- The workers, the seeders and the scripts use sessions that see everything.
 
 Requirements when it is on: `DATABASE_URL` is the shared Postgres at `core` revision 0008 or later, connected as
 `proposer_app` (the spine's `scripts/app_roles.sql`); the Supabase project signs with asymmetric keys, or
