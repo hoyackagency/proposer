@@ -5,6 +5,7 @@ rounded half-up to cents at each result (the rule of app/services/pricing/money.
 helper returns a float). Milestone estimates and the pricing model's total_budget are used as stored, never recomputed.
 """
 import math
+import re
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -13,6 +14,7 @@ from app.schemas.quote import DEPOSIT_MONTHS, MONTHS_PER_PERIOD, QuoteTerms
 
 ZERO = Decimal("0.00")
 _CENT = Decimal("0.01")
+QUOTE_MAX_TERM_MONTHS = 120  # the upper bound of QuoteTerms.term_months
 
 
 @dataclass(frozen=True)
@@ -71,7 +73,7 @@ def effective_terms(proposal, draft) -> QuoteTerms:
     if stored is not None:
         return stored
     term = draft.pricing_model.engagement_term if draft is not None and draft.pricing_model is not None else None
-    if term is not None and term.initial_months:
+    if term is not None and term.initial_months and term.initial_months <= QUOTE_MAX_TERM_MONTHS:
         return QuoteTerms(term_months=term.initial_months, renewal=term.then)
     return QuoteTerms()
 
@@ -114,8 +116,14 @@ def stored_lines(proposal, terms: QuoteTerms) -> list[QuoteLineView]:
     return views
 
 
-def _advance_percent(proposal, draft) -> Decimal:
+def _bound_schedule(draft):
+    """The draft's EngagementSchedule, or None when the draft is unbound (no schedule, or one still a plain dict)."""
     schedule = (draft.engagement or {}).get("schedule") if draft is not None else None
+    return schedule if hasattr(schedule, "invoices") else None
+
+
+def _advance_percent(proposal, draft) -> Decimal:
+    schedule = _bound_schedule(draft)
     terms: PaymentTerms | None = schedule.terms if schedule is not None else None
     if terms is None and draft is not None and draft.pricing_model is not None:
         terms = draft.pricing_model.payment_terms
@@ -125,7 +133,7 @@ def _advance_percent(proposal, draft) -> Decimal:
 
 
 def _labor_deposit(draft) -> Decimal:
-    schedule = (draft.engagement or {}).get("schedule") if draft is not None else None
+    schedule = _bound_schedule(draft)
     for invoice in (schedule.invoices if schedule is not None else []):
         if invoice.label == "Deposit":
             return _cents(_dec(invoice.amount))
@@ -136,7 +144,8 @@ def totals(proposal, draft) -> QuoteTotals:
     terms = effective_terms(proposal, draft)
     model = draft.pricing_model if draft is not None else None
     labor_total = _cents(_dec(model.total_budget)) if model is not None else ZERO
-    counted = [v for v in stored_lines(proposal, terms) if not v.optional and v.billing != "usage"]
+    stored = stored_lines(proposal, terms)
+    counted = [v for v in stored if not v.optional and v.billing != "usage"]
     one_time = [v for v in counted if v.billing == "one_time"]
     recurring = [v for v in counted if v.billing in MONTHS_PER_PERIOD]
 
@@ -157,7 +166,7 @@ def totals(proposal, draft) -> QuoteTotals:
         monthly_recurring=_cents(annual / 12), annual_recurring=annual, first_year_total=first_year,
         contract_value=contract_value, term_months=term_months, labor_deposit=labor_deposit,
         lines_deposit=lines_deposit, due_at_signing=labor_deposit + lines_deposit, advance_percent=advance,
-        has_taxable=any(v.taxable for v in counted))
+        has_taxable=any(v.taxable for v in stored if not v.optional))
 
 
 def _lines_deposit(terms: QuoteTerms, advance: Decimal, one_time: list[QuoteLineView],
@@ -176,3 +185,144 @@ def _lines_deposit(terms: QuoteTerms, advance: Decimal, one_time: list[QuoteLine
     periodic = sum(
         (min(_cents(v.amount / MONTHS_PER_PERIOD[v.billing] * months), v.contract_value) for v in recurring), ZERO)
     return percent(one_time_sum) + periodic
+
+
+_BILLING_LABELS = {"one_time": "One time", "monthly": "Monthly", "quarterly": "Quarterly", "semiannual": "Every 6 months",
+                   "annual": "Annual", "usage": "Monthly, on actual usage"}
+_DEPOSIT_PERIOD_WORDS = {"month": "month", "quarter": "quarter", "half": "six months", "year": "year"}
+_ITEM_DESCRIPTION_LIMIT = 120
+
+
+def _money(value: Decimal) -> str:
+    return f"${value:,.2f}"
+
+
+def _number(value: Decimal) -> str:
+    return format(value.normalize(), "f")
+
+
+def _cell(text: str) -> str:
+    return re.sub(r"\s+", " ", text.replace("|", " ")).strip()
+
+
+def _item_cell(view: QuoteLineView) -> str:
+    name, description = _cell(view.name), _cell(view.description)
+    return f"{name} — {description}" if description and len(description) <= _ITEM_DESCRIPTION_LIMIT else name
+
+
+def _table(headers: list[str], aligns: list[str], rows: list[list[str]]) -> str:
+    lines = ["| " + " | ".join(headers) + " |", "| " + " | ".join(aligns) + " |"]
+    lines += ["| " + " | ".join(row) + " |" for row in rows]
+    return "\n".join(lines)
+
+
+def _unit_price(view: QuoteLineView) -> str:
+    return f"{_money(view.unit_price)} per {_cell(view.unit)}" if view.billing == "usage" else _money(view.unit_price)
+
+
+def _quantity(view: QuoteLineView) -> str:
+    return f"{_number(view.quantity)} {_cell(view.unit)}" if view.kind == "usage" else _number(view.quantity)
+
+
+def _join_phrases(parts: list[str]) -> str:
+    if len(parts) <= 2:
+        return " and ".join(parts)
+    return ", ".join(parts[:-1]) + ", and " + parts[-1]
+
+
+def _term_sentence(terms: QuoteTerms, recurring: list[QuoteLineView]) -> str:
+    months = {v.term_months for v in recurring}
+    if len(months) == 1:
+        initial = months.pop()
+        run = f"Recurring services run for an initial term of {initial} months"
+        renew = f"renew for successive {initial}-month terms"
+    else:
+        run = "Recurring services run for the initial term shown for each item"
+        renew = "renew for successive terms of the same length"
+    if terms.renewal == "renew":
+        return f"{run} and then {renew} unless either party gives notice."
+    if terms.renewal == "month_to_month":
+        return f"{run} and then continue month to month until either party gives notice."
+    return f"{run} and then end unless renewed in writing."
+
+
+def _deposit_sentence(terms: QuoteTerms, t: QuoteTotals, one_time: list[QuoteLineView],
+                      recurring: list[QuoteLineView]) -> str:
+    parts = []
+    if t.labor_deposit > 0:
+        parts.append("the project deposit")
+    percent = _number(t.advance_percent)
+    one_time_part = terms.deposit_basis != "labor_only" and t.advance_percent > 0 and any(
+        v.deposit_included and v.amount > 0 for v in one_time)
+    if one_time_part:
+        parts.append(f"{percent}% of products and one-time fees")
+    recurring_part = any(v.deposit_included and v.amount > 0 for v in recurring)
+    if recurring_part and terms.deposit_basis == "contract_value_percent" and t.advance_percent > 0:
+        parts.append(f"{percent}% of the recurring contract value")
+    elif recurring_part and terms.deposit_basis == "recurring_periods":
+        parts.append(f"the first {_DEPOSIT_PERIOD_WORDS[terms.deposit_period]} of recurring services")
+    return f"Due at signing covers {_join_phrases(parts)}." if parts else ""
+
+
+def quote_markdown(proposal, draft) -> str:
+    """The client-facing quote block (tables, summary, term and deposit sentences); empty when there are no lines.
+
+    The draft must be the one the export path already bound (rule R10); nothing here loads or binds a draft.
+    unit_cost is never read.
+    """
+    if proposal is None or not has_quote(proposal):
+        return ""
+    terms = effective_terms(proposal, draft)
+    t = totals(proposal, draft)
+    views = stored_lines(proposal, terms)
+    counted = [v for v in views if not v.optional]
+    recurring = [v for v in counted if v.billing in MONTHS_PER_PERIOD]
+    one_time = [v for v in counted if v.billing == "one_time"]
+    usage = [v for v in counted if v.billing == "usage"]
+    options = [v for v in views if v.optional]
+
+    sections = []
+    if recurring:
+        rows = [[_item_cell(v), _number(v.quantity), _money(v.unit_price), _BILLING_LABELS[v.billing],
+                 f"{v.term_months} months", _money(v.amount)] for v in recurring]
+        sections.append("**Recurring services**\n\n" + _table(
+            ["Item", "Qty", "Unit price", "Billing", "Term", "Amount per period"],
+            ["---", "---:", "---:", "---", "---", "---:"], rows))
+    if one_time:
+        rows = [[_item_cell(v), _number(v.quantity), _money(v.unit_price), _money(v.amount)] for v in one_time]
+        sections.append("**Products and one-time fees**\n\n" + _table(
+            ["Item", "Qty", "Unit price", "Amount"], ["---", "---:", "---:", "---:"], rows))
+    if usage:
+        rows = [[_item_cell(v), _quantity(v), _unit_price(v), _BILLING_LABELS["usage"]] for v in usage]
+        sections.append("**Usage-based services**\n\n" + _table(
+            ["Item", "Estimated qty", "Unit price", "Billing"], ["---", "---:", "---:", "---"], rows))
+    if options:
+        rows = [[_item_cell(v), _quantity(v), _unit_price(v), _BILLING_LABELS[v.billing]] for v in options]
+        sections.append("**Options (not included in the amounts below)**\n\n" + _table(
+            ["Item", "Qty", "Unit price", "Billing"], ["---", "---:", "---:", "---"], rows))
+
+    summary = []
+    if t.labor_total > 0:
+        summary.append(["Services (hours-based, above)", _money(t.labor_total)])
+    if t.one_time_lines > 0:
+        summary.append(["Products and one-time fees", _money(t.one_time_lines)])
+    if recurring:
+        summary += [["Monthly recurring", _money(t.monthly_recurring)], ["Annual recurring", _money(t.annual_recurring)],
+                    ["First-year amount", _money(t.first_year_total)],
+                    [f"Contract value over {t.term_months} months", _money(t.contract_value)]]
+    if t.due_at_signing > 0:
+        summary.append(["Due at signing", _money(t.due_at_signing)])
+    if summary:
+        sections.append(_table(["Quote Summary", "Amount"], ["---", "---:"], summary))
+
+    sentences = []
+    if recurring:
+        sentences.append(_term_sentence(terms, recurring))
+    if t.due_at_signing > 0:
+        sentences.append(_deposit_sentence(terms, t, one_time, recurring))
+    sentence = " ".join(s for s in sentences if s)
+    if sentence:
+        sections.append(sentence)
+    if t.has_taxable:
+        sections.append("Amounts exclude applicable sales tax.")
+    return "\n\n".join(sections)

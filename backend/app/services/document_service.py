@@ -2072,10 +2072,16 @@ def _experience_markdown(draft) -> str:
 
 def _pricing_text(proposal: Proposal | None, draft: ProposalDraft) -> str:
     """The draft's Pricing section plus the optional ongoing-support offer, computed from its total."""
+    from app.services.quote import quote_markdown
     from app.services.support_pricing import pricing_paragraph, support_terms
 
     terms = support_terms(proposal, draft)
-    return f"{draft.pricing.rstrip()}\n\n{pricing_paragraph(terms)}" if terms and "Ongoing support (optional):" not in draft.pricing else draft.pricing
+    support = bool(terms) and "Ongoing support (optional):" not in draft.pricing
+    block = quote_markdown(proposal, draft)
+    if block:
+        parts = [draft.pricing.rstrip(), block] + ([pricing_paragraph(terms)] if support else [])
+        return "\n\n".join(parts)
+    return f"{draft.pricing.rstrip()}\n\n{pricing_paragraph(terms)}" if support else draft.pricing
 
 
 def _fill_msa_template(text: str, proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None) -> str:
