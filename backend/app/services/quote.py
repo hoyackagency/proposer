@@ -80,14 +80,18 @@ def writer_fact_lines(proposal) -> list[str]:
         return []
     out = ["Quote lines priced by the app (do not restate their amounts, do not add them to the hours estimate, "
            "do not invent others):"]
-    for v in stored_lines(proposal, effective_terms(proposal, None)):
+    stored_terms = proposal.quote_terms is not None
+    # Without stored terms the rendered term comes from the draft, which is not known here: name months only when the
+    # proposal's terms or the line itself set them.
+    for line, v in zip(proposal.quote_lines, stored_lines(proposal, effective_terms(proposal, None))):
         name = f"{v.name} (optional)" if v.optional else v.name
         if v.billing == "usage":
             facts = f"estimated {_plain(v.quantity)} {v.unit}, billed on actual usage"
         elif v.billing == "one_time":
             facts = f"{_plain(v.quantity)} {v.unit}, one-time"
         else:
-            facts = f"{_plain(v.quantity)} {v.unit}, {v.billing.lower()}, {v.term_months} months"
+            months = f", {v.term_months} months" if stored_terms or line.term_months else ""
+            facts = f"{_plain(v.quantity)} {v.unit}, {v.billing.lower()}{months}"
         out.append(f"- {name}: {facts}. Scope: {v.scope_ref}")
     return out
 

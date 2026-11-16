@@ -76,3 +76,14 @@ def test_packet_has_quote_document(standard_bound):  # noqa: F811
     s.commit()
     s.refresh(proposal)
     assert _packet(s, proposal)["packet_sha256"] != after["packet_sha256"]
+
+
+def test_term_months_only_when_stored_terms_or_the_line_sets_them():
+    proposal, _ = mixed_quote()
+    proposal.quote_terms_json = None  # the rendered table would use the draft's term, which the writer cannot see here
+    proposal.quote_lines = [quote_line(0, "Managed DevOps", "recurring_service", "monthly", "1", "2500"),
+                            quote_line(1, "Seats", "recurring_service", "annual", "5", "10", unit="seat", term_months=24)]
+    assert quote.writer_fact_lines(proposal)[1:] == [
+        "- Managed DevOps: 1 each, monthly. Scope: Scope of Managed DevOps",
+        "- Seats: 5 seat, annual, 24 months. Scope: Scope of Seats",
+    ]
