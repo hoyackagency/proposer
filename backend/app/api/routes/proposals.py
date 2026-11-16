@@ -1,4 +1,5 @@
 import json
+import logging
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -9,12 +10,14 @@ from app.api.deps import SessionDep
 from app.models import AgentRun, GeneratedDocument, Proposal, QARecord
 from app.schemas.proposal import ProposalCreate, ProposalImportRequest, ProposalRead, ProposalUpdate
 from app.schemas.qa import QARecordCreate, QARecordRead
+from app.services.company_profile import get_profile
 from app.services.document_storage import files_to_remove, remove
 from app.services.msa_template_service import resolve_msa_path
 from app.services.offering_binding import bind_offering, read_with_offering, resolve_offering
-from app.services import quote_view
+from app.services import quote, quote_view
 from app.services.proposal_service import proposal_detail
 
+LOGGER = logging.getLogger(__name__)
 router = APIRouter(prefix="/proposals", tags=["proposals"])
 
 
@@ -196,17 +199,31 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     if "msa_template" in data:
         _validate_msa_template(data["msa_template"])
     status_before = proposal.status
+    if data.get("status") in ("sent", "accepted") and data["status"] != status_before:
+        # Binding the draft seeds the company profile (and commits) the first time it is read; do that before the
+        # proposal is touched so the freeze below never commits the status change early.
+        get_profile(session)
     for key, value in data.items():
         setattr(proposal, key, value)
     proposal.updated_at = datetime.now(timezone.utc)
     session.add(proposal)
     if proposal.status != status_before and proposal.status in ("sent", "accepted"):
-        # The quote is frozen in the same transaction as the status: if the freeze fails, the status does not persist.
+        # The quote is frozen in the same transaction as the status. With stored lines a failed freeze keeps the old
+        # status (409); with none the freeze is best-effort and never blocks the owner's status change.
+        has_lines = quote.has_quote(proposal)
+        savepoint = session.begin_nested()
         try:
             quote_view.freeze_for_status(session, proposal, proposal.status)
-        except Exception:
-            session.rollback()
-            raise
+            savepoint.commit()
+        except Exception as exc:
+            if savepoint.is_active:
+                savepoint.rollback()
+            if has_lines:
+                session.rollback()
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"the quote could not be frozen, so the status was not changed: {exc}") from exc
+            LOGGER.warning("quote freeze skipped for proposal %s on status %s: %s", proposal.id, proposal.status, exc)
     session.commit()
     session.refresh(proposal)
     if offering_key is not None:

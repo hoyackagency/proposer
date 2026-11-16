@@ -105,7 +105,8 @@ def test_status_sent_freezes(quote_api):
     seed_draft(s, proposal)
     http.post(f"{url}/lines", json=adhoc())
     path = f"/api/v1/proposals/{proposal.id}"
-    assert http.patch(path, json={"status": "sent"}).status_code == 200
+    first = http.patch(path, json={"status": "sent"})
+    assert first.status_code == 200, first.text
     rows = versions(s, proposal)
     assert [(v.number, v.reason) for v in rows] == [(1, "status:sent")]
     # the same status again, and other fields, never freeze
@@ -142,20 +143,69 @@ def test_status_sent_on_gov_proposal_does_not_freeze(quote_api):
     assert versions(s, proposal) == []
 
 
-def test_status_freeze_failure_keeps_the_old_status(quote_api, monkeypatch):
-    http, s, proposal, url = quote_api
-    http.post(f"{url}/lines", json=adhoc())
+def boom(*a, **k):
+    raise RuntimeError("freeze exploded")
 
-    def boom(*a, **k):
-        raise RuntimeError("freeze failed")
 
-    monkeypatch.setattr(quote_view, "freeze", boom)
-    try:
-        http.patch(f"/api/v1/proposals/{proposal.id}", json={"status": "sent"})
-    except RuntimeError:
-        pass
+def status_of(s, proposal):
     s.expire_all()
-    assert s.get(Proposal, proposal.id).status == "draft"
+    return s.get(Proposal, proposal.id).status
+
+
+def best_effort_case(quote_api, monkeypatch, caplog, target, name):
+    http, s, proposal, url = quote_api
+    seed_draft(s, proposal)
+    monkeypatch.setattr(target, name, boom)
+    with caplog.at_level("WARNING"):
+        resp = http.patch(f"/api/v1/proposals/{proposal.id}", json={"status": "sent"})
+    assert resp.status_code == 200 and resp.json()["status"] == "sent"
+    assert status_of(s, proposal) == "sent" and versions(s, proposal) == []
+    assert any("quote freeze skipped" in r.getMessage() and str(proposal.id) in r.getMessage() for r in caplog.records)
+    return http, s, proposal
+
+
+def test_no_lines_bind_failure_never_blocks_status(quote_api, monkeypatch, caplog):
+    best_effort_case(quote_api, monkeypatch, caplog, quote_view, "bound_latest_draft")
+
+
+def test_no_lines_totals_failure_never_blocks_status(quote_api, monkeypatch, caplog):
+    best_effort_case(quote_api, monkeypatch, caplog, quote, "totals")
+
+
+def test_no_lines_hash_failure_never_blocks_status(quote_api, monkeypatch, caplog):
+    best_effort_case(quote_api, monkeypatch, caplog, quote, "frozen_content")
+
+
+def test_no_lines_malformed_writer_output_never_blocks_status(quote_api):
+    http, s, proposal, url = quote_api
+    s.add(AgentRun(proposal_id=proposal.id, agent_name="proposal_writer", input_json="{}", output_json="", status="running"))
+    s.commit()
+    resp = http.patch(f"/api/v1/proposals/{proposal.id}", json={"status": "sent"})
+    assert resp.status_code == 200 and status_of(s, proposal) == "sent" and versions(s, proposal) == []
+
+
+def test_session_is_usable_after_a_best_effort_failure(quote_api, monkeypatch, caplog):
+    http, s, proposal = best_effort_case(quote_api, monkeypatch, caplog, quote, "totals")
+    monkeypatch.undo()
+    assert http.patch(f"/api/v1/proposals/{proposal.id}", json={"status": "accepted"}).status_code == 200
+    assert status_of(s, proposal) == "accepted"
+    assert [v.reason for v in versions(s, proposal)] == ["status:accepted"]
+
+
+def test_with_lines_freeze_failure_is_409_and_status_unchanged(quote_api, monkeypatch):
+    http, s, proposal, url = quote_api
+    seed_draft(s, proposal)
+    http.post(f"{url}/lines", json=adhoc())
+    path = f"/api/v1/proposals/{proposal.id}"
+    for target, name in ((quote_view, "bound_latest_draft"), (quote, "totals"), (quote, "frozen_content"),
+                         (quote_view, "freeze")):
+        with monkeypatch.context() as m:
+            m.setattr(target, name, boom)
+            resp = http.patch(path, json={"status": "sent"})
+        assert resp.status_code == 409, name
+        assert resp.json()["detail"] == "the quote could not be frozen, so the status was not changed: freeze exploded"
+        assert status_of(s, proposal) == "draft" and versions(s, proposal) == []
+    assert http.patch(path, json={"status": "sent"}).status_code == 200  # and a later healthy PATCH works
 
 
 def test_catalog_change_does_not_change_frozen_content(quote_api):
