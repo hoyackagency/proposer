@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import api_router
+from app.core import auth
 from app.core.config import get_settings
 from app.core.db import init_db
 from app.core.logging import configure as configure_logging
@@ -36,6 +37,8 @@ def _log_llm_status() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     configure_logging()
+    from app.core import db
+    auth.check_configuration(db.engine)
     init_db()
     threading.Thread(target=_log_llm_status, daemon=True, name="llm-status-log").start()
     from app.core.db import engine
@@ -79,6 +82,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title=settings.project_name, lifespan=lifespan)
+auth.install_error_handler(app)
 
 app.add_middleware(
     CORSMiddleware,

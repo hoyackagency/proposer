@@ -1,0 +1,26 @@
+"""GET /session: who the API takes this caller for (NRST-26). The UI asks it once signed in."""
+
+from fastapi import APIRouter
+from northstar_auth import Principal
+
+from app.core.auth import Caller
+
+router = APIRouter(tags=["session"])
+
+
+@router.get("/session")
+def read_session(principal: Principal | None = Caller) -> dict:
+    """`auth` is "off" when sign-in is not configured. Otherwise the organization this request is for, the caller's
+    role in it, and the person (none for a machine key)."""
+    if principal is None:
+        return {"auth": "off"}
+    person = principal.person
+    return {
+        "auth": "on",
+        "via": principal.via,
+        "role": principal.role,
+        "organization": {"id": str(principal.organization_id), "slug": principal.organization_slug},
+        "person": None if person is None else {
+            "id": str(person.person_id), "email": person.email, "display_name": person.display_name,
+        },
+    }

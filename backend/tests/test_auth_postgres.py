@@ -1,0 +1,242 @@
+"""Sign-in against the real thing (NRST-26): a scratch Postgres built the way the shared database is, with the
+spine's `core` migrations and roles, then this app's migrations run as `proposer_app`, which the app connects as.
+
+Needs a Postgres server and a northstar-spine checkout, and skips without them:
+
+    AUTH_TEST_POSTGRES_URL   a superuser URL of the server, e.g. postgresql://postgres:postgres@127.0.0.1:5432
+    SPINE_PATH               the checkout (default ../northstar-spine, beside this repo)
+    AUTH_TEST_DATABASE       the scratch database's name (default proposer_auth_test); the suite drops and creates it
+    AUTH_TEST_APP_PASSWORD   proposer_app's password on that server (default proposer_app_test; given only where the
+                             role has none)
+"""
+
+import os
+import re
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, make_url, text
+from sqlmodel import Session
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SPINE_PATH = (REPO_ROOT / os.environ.get("SPINE_PATH", "../northstar-spine")).resolve()
+SERVER = os.environ.get("AUTH_TEST_POSTGRES_URL")
+
+pytestmark = pytest.mark.skipif(
+    not SERVER or not (SPINE_PATH / "alembic.ini").is_file(),
+    reason="needs AUTH_TEST_POSTGRES_URL and a northstar-spine checkout (SPINE_PATH)",
+)
+
+DATABASE = os.environ.get("AUTH_TEST_DATABASE", "proposer_auth_test")
+if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", DATABASE):  # it is written into DROP and CREATE DATABASE as it is
+    raise RuntimeError("AUTH_TEST_DATABASE has to be a plain lower-case database name")
+APP_ROLE = "proposer_app"
+APP_PASSWORD = os.environ.get("AUTH_TEST_APP_PASSWORD", "proposer_app_test")
+
+
+def _urls():
+    server = make_url(SERVER).set(drivername="postgresql+psycopg")
+    superuser = server.set(database=DATABASE)
+    return server.set(database="template1"), superuser, superuser.set(username=APP_ROLE, password=APP_PASSWORD)
+
+
+def _maintenance(statement: str) -> None:
+    engine = create_engine(_urls()[0], isolation_level="AUTOCOMMIT")
+    with engine.connect() as conn:
+        conn.execute(text(statement))
+    engine.dispose()
+
+
+@pytest.fixture(scope="module")
+def superuser():
+    """The scratch database as the server's superuser: how the tests set identities up and clean up."""
+    _, superuser_url, _ = _urls()
+    _maintenance(f"DROP DATABASE IF EXISTS {DATABASE} WITH (FORCE)")
+    _maintenance(f"CREATE DATABASE {DATABASE} TEMPLATE template0")
+    engine = create_engine(superuser_url)
+    with engine.begin() as conn:
+        conn.execute(text((SPINE_PATH / "scripts" / "supabase_stub.sql").read_text()))
+    spine = subprocess.run(  # in its own process: the spine's alembic.ini reconfigures logging
+        [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=SPINE_PATH, capture_output=True, text=True,
+        env={**os.environ, "SPINE_DATABASE_URL": superuser_url.render_as_string(hide_password=False),
+             "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    assert spine.returncode == 0, f"the spine migrations failed:\n{spine.stdout}\n{spine.stderr}"
+    with engine.begin() as conn:
+        conn.execute(text((SPINE_PATH / "scripts" / "app_schemas.sql").read_text()))
+        conn.execute(text((SPINE_PATH / "scripts" / "app_roles.sql").read_text()))
+        # Roles belong to the whole server: one that has a password keeps it.
+        if not conn.scalar(text("select rolpassword is not null from pg_authid where rolname = :r"), {"r": APP_ROLE}):
+            conn.execute(text(f"ALTER ROLE {APP_ROLE} PASSWORD '{APP_PASSWORD.replace(chr(39), chr(39) * 2)}'"))
+    yield engine
+    engine.dispose()
+    _maintenance(f"DROP DATABASE IF EXISTS {DATABASE} WITH (FORCE)")
+
+
+@pytest.fixture(scope="module")
+def app_engine(superuser):
+    """The app's engine: `proposer_app`, whose search_path is its own schema, with this app's migrations applied."""
+    from app.core import db
+
+    engine = db.make_engine(_urls()[2].render_as_string(hide_password=False))
+    db.run_migrations(engine)
+    yield engine
+    engine.dispose()
+
+
+class World:
+    """Identity rows, set up as the superuser through the `core` functions, the way the spine's own suite does."""
+
+    def __init__(self, superuser) -> None:
+        self._superuser = superuser
+        self._admin = None
+
+    def run(self, sql: str, **params) -> list[dict]:
+        with self._superuser.begin() as conn:
+            result = conn.execute(text(sql), params)
+            return [dict(row) for row in result.mappings()] if result.returns_rows else []
+
+    def person(self, email: str) -> uuid.UUID:
+        user_id = self.run("INSERT INTO auth.users (email, email_confirmed_at) VALUES (:email, now()) RETURNING id",
+                           email=email)[0]["id"]
+        self.run("SELECT core.ensure_person(:id)", id=user_id)
+        return user_id
+
+    def organization(self, slug: str) -> uuid.UUID:
+        """A new organization; its only member so far is the platform admin who made it, as owner."""
+        if self._admin is None:
+            self._admin = self.person("platform-admin@hoyack.test")
+            self.run("UPDATE core.people SET platform_role = 'admin' WHERE id = :id", id=self._admin)
+        return self.run("SELECT o.id FROM core.create_organization(:admin, :slug, :name, 'client', false) o",
+                        admin=self._admin, slug=slug, name=slug.title())[0]["id"]
+
+    def member(self, organization_id: uuid.UUID, email: str, role: str) -> uuid.UUID:
+        person_id = self.person(email)
+        self.run("SELECT core.invite_member(:admin, :org, :email, :role)", admin=self._admin, org=organization_id,
+                 email=email, role=role)
+        return person_id
+
+
+@pytest.fixture
+def world(superuser, app_engine):
+    yield World(superuser)
+    with superuser.begin() as conn:
+        conn.execute(text("TRUNCATE auth.users, core.people, core.organizations CASCADE"))
+        conn.execute(text("TRUNCATE proposer.api_credential, proposer.client CASCADE"))
+
+
+@pytest.fixture
+def client(app_engine, monkeypatch, world):
+    """The app with sign-in on, on the scratch database, checking tokens against tests/auth_tokens.py."""
+    from northstar_auth import AuthSettings, NorthstarAuth
+
+    from app.core import auth, db
+    from app.core.config import get_settings
+    from app.main import app
+    from app.services.api_credentials import KEY_PREFIX, resolve_key
+    from tests import auth_tokens
+
+    monkeypatch.setattr(db, "engine", app_engine)
+    monkeypatch.setattr(get_settings(), "supabase_url", auth_tokens.SUPABASE_URL)
+    northstar = NorthstarAuth(AuthSettings(supabase_url=auth_tokens.SUPABASE_URL), connect=app_engine.connect,
+                              verifier=auth_tokens.verifier(), key_resolvers={KEY_PREFIX: resolve_key})
+    monkeypatch.setattr(auth, "get_auth", lambda: northstar)
+    return TestClient(app)  # not entered: no lifespan, so no seeding and no workers
+
+
+def _bearer(user_id, organization_id=None) -> dict[str, str]:
+    from tests import auth_tokens
+
+    headers = {"Authorization": f"Bearer {auth_tokens.mint(user_id)}"}
+    if organization_id is not None:
+        headers["X-Organization-Id"] = str(organization_id)
+    return headers
+
+
+def test_a_member_is_known_by_name_and_reads_and_writes(client, world):
+    acme = world.organization("acme")
+    ana = world.member(acme, "ana@acme.test", "member")
+    session = client.get("/api/v1/session", headers=_bearer(ana)).json()
+    assert session == {"auth": "on", "via": "user", "role": "member",
+                       "organization": {"id": str(acme), "slug": "acme"},
+                       "person": {"id": str(ana), "email": "ana@acme.test", "display_name": session["person"]["display_name"]}}
+    assert client.get("/api/v1/clients", headers=_bearer(ana)).json() == []
+    made = client.post("/api/v1/clients", headers=_bearer(ana), json={"company_name": "Globex"})
+    assert made.status_code < 300, made.text
+    assert [each["company_name"] for each in client.get("/api/v1/clients", headers=_bearer(ana)).json()] == ["Globex"]
+
+
+def test_a_viewer_reads_and_cannot_write(client, world):
+    acme = world.organization("acme")
+    vera = world.member(acme, "vera@acme.test", "viewer")
+    assert client.get("/api/v1/clients", headers=_bearer(vera)).status_code == 200
+    refused = client.post("/api/v1/clients", headers=_bearer(vera), json={"company_name": "Globex"})
+    assert (refused.status_code, refused.json()["code"]) == (403, "insufficient_role")
+
+
+def test_someone_in_no_organization_is_refused(client, world):
+    nobody = world.person("nobody@nowhere.test")
+    refused = client.get("/api/v1/clients", headers=_bearer(nobody))
+    assert (refused.status_code, refused.json()["code"]) == (403, "no_organization")
+
+
+def test_a_token_that_is_not_ours_is_a_401(client, world):
+    refused = client.get("/api/v1/clients", headers={"Authorization": "Bearer not-a-token"})
+    assert (refused.status_code, refused.json()["code"]) == (401, "invalid_token")
+
+
+def test_someone_in_two_organizations_says_which(client, world):
+    acme, globex = world.organization("acme"), world.organization("globex")
+    ana = world.member(acme, "ana@acme.test", "member")
+    world.run("SELECT core.invite_member(:admin, :org, 'ana@acme.test', 'viewer')", admin=world._admin, org=globex)
+    asked = client.get("/api/v1/session", headers=_bearer(ana))
+    assert (asked.status_code, asked.json()["code"]) == (409, "organization_required")
+    assert {each["slug"]: each["role"] for each in asked.json()["organizations"]} == {"acme": "member", "globex": "viewer"}
+    assert client.get("/api/v1/session", headers=_bearer(ana, globex)).json()["role"] == "viewer"
+    other = world.organization("initech")
+    refused = client.get("/api/v1/session", headers=_bearer(ana, other))
+    assert (refused.status_code, refused.json()["code"]) == (403, "not_a_member")
+
+
+def test_a_machine_key_acts_for_its_organization_until_revoked(client, world, app_engine):
+    from app.services import api_credentials
+
+    acme = world.organization("acme")
+    with Session(app_engine) as session:
+        credential, key = api_credentials.create(session, acme, "updraft", "member")
+        session.commit()
+        credential_id = credential.id
+    headers = {"Authorization": f"Bearer {key}"}
+    session_body = client.get("/api/v1/session", headers=headers).json()
+    assert (session_body["via"], session_body["role"], session_body["person"]) == ("api_key", "member", None)
+    assert session_body["organization"]["id"] == str(acme)
+    assert client.post("/api/v1/clients", headers=headers, json={"company_name": "Globex"}).status_code < 300
+
+    with Session(app_engine) as session:
+        api_credentials.revoke(session, credential_id)
+        session.commit()
+    refused = client.get("/api/v1/session", headers=headers)
+    assert (refused.status_code, refused.json()["code"]) == (401, "invalid_api_key")
+
+
+def test_a_key_whose_organization_is_gone_is_refused(client, world, app_engine):
+    from app.services import api_credentials
+
+    with Session(app_engine) as session:
+        _, key = api_credentials.create(session, uuid.uuid4(), "orphan", "viewer")
+        session.commit()
+    refused = client.get("/api/v1/session", headers={"Authorization": f"Bearer {key}"})
+    assert (refused.status_code, refused.json()["code"]) == (401, "invalid_api_key")
+
+
+def test_keys_to_tenant_tables_carry_the_organization(app_engine):
+    """The spine's rule for an app schema (northstar-auth README, "Checking the app's foreign keys")."""
+    from northstar_auth.testing import single_column_references_to_tenant_tables
+
+    with app_engine.connect() as conn:
+        assert conn.scalar(text("select to_regclass('proposer.api_credential') is not null"))
+        assert single_column_references_to_tenant_tables(conn, "proposer") == []

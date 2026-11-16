@@ -28,8 +28,9 @@ campaigns, agent configs and company profile. To change the schema, change the m
 `alembic -c backend/alembic.ini revision --autogenerate -m "..."` from the repository root with `DATABASE_URL`
 naming a Postgres at head, and read the revision it writes before committing it.
 
-API routes live under `/api/v1` (`backend/app/api/routes/`); `GET /health` returns `{"status": "ok"}`. The app has
-no login or user accounts: protect it with the deployment's access boundary.
+API routes live under `/api/v1` (`backend/app/api/routes/`); `GET /health` returns `{"status": "ok"}`. Sign-in is
+optional and off unless `SUPABASE_URL` is set ([Sign-in](#sign-in)): without it the app has no login, so protect it
+with the deployment's access boundary.
 
 ## Proposal templates
 
@@ -488,6 +489,46 @@ returns a background job: poll `get_write_job`, then poll `get_review_status` un
 new wording when `authored_count > 0`. A blocked export lists its findings. The Hermes `ceo` profile drives Proposer
 through this server: Proposer prices and `ceo` writes narrative.
 
+## Sign-in
+
+Off by default: with `SUPABASE_URL` unset the API is open, as on the office host. With it set, every `/api/v1` route
+needs a caller, checked by [northstar-auth](https://github.com/hoyackagency/northstar-spine/tree/main/packages/northstar-auth)
+(`backend/app/core/auth.py`) against the shared `core` schema:
+
+- **A person** sends `Authorization: Bearer <Supabase access token>` and must belong to an organization in `core`.
+  Someone in several also sends `X-Organization-Id`; without it the API answers 409 with the list.
+- **A machine** (Updraft, the MCP server) sends one of Proposer's own keys, `prop_...`, as the bearer. A key belongs
+  to one organization and is a `member` or a `viewer`. In `backend/`, with the app's `DATABASE_URL`:
+  `python -m scripts.api_key create --organization <organization id> --name updraft` prints the key once (only its
+  hash is kept); `list` and `revoke <id>` do the rest. The MCP server reads its key from `PROPOSER_API_KEY`.
+- Reading (GET) takes the role `viewer`; anything else takes `member`. A refusal is `{"detail", "code"}` with 401,
+  403 or 409; the codes are northstar-auth's.
+- Three routes take no caller: `GET /health`, the fonts under `/api/v1/assets/fonts` (a stylesheet cannot send a
+  header) and Conch's signed callback. `tests/test_auth_routes.py` fails on any other route that takes none.
+- `GET /api/v1/session` says who the API takes the caller for (`{"auth": "off"}` when sign-in is off).
+
+**What it does not do yet.** Proposer's tables carry no organization, so every signed-in member of any organization
+sees the same clients and proposals. Until they do, keep the Supabase project invitation-only.
+
+Requirements when it is on: `DATABASE_URL` is the shared Postgres at `core` revision 0008 or later, connected as
+`proposer_app` (the spine's `scripts/app_roles.sql`); the Supabase project signs with asymmetric keys, or
+`SUPABASE_JWT_SECRET` is set while it still signs with HS256. Set `AUTH_REQUIRED=true` on every hosted deploy: the
+app then refuses to start without `SUPABASE_URL`, instead of coming up open.
+
+The frontend shows a sign-in screen when built or served with `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`
+(`frontend/src/auth/`): email and password, a password-reset link, and a choose-a-password screen for someone who
+arrives on an invitation or reset link. Without the two variables it renders as before and sends no credentials.
+
+northstar-auth is on no package index; it comes from a tag of the private `northstar-spine` repo, so installing the
+backend needs read access to it:
+
+- **Docker**: `SPINE_READ_TOKEN=$(gh auth token) docker compose build backend` (also for `scripts/check.sh`, and as
+  the repository secret `SPINE_READ_TOKEN` in CI). `backend/Dockerfile` explains the two ways the token is taken.
+- **uv**: `uv sync` in `backend/` fetches it with your git credentials.
+- **pip on a host**: install it first, then the backend as before:
+  `pip install "northstar-auth @ git+https://github.com/hoyackagency/northstar-spine@auth-v0.1.0#subdirectory=packages/northstar-auth"`.
+  It needs Python 3.12.
+
 ## Running and deploying
 
 Run Docker only from **this checkout** (`/home/hoyack/work/proposer`, compose project `proposer`). It
@@ -511,6 +552,7 @@ Other backend settings (`backend/app/core/config.py`, set as env vars; `backend/
 | Variable | Default |
 |---|---|
 | `DATABASE_URL` | `sqlite:///./proposer.db`; compose sets Postgres |
+| `SUPABASE_URL`, `SUPABASE_JWT_SECRET`, `AUTH_REQUIRED` | unset, unset, `false`: [Sign-in](#sign-in) |
 | `HERMES_API_KEY_FILE`, `HERMES_MODEL_ALIAS`, `HERMES_TIMEOUT_SECONDS` | `/run/secrets/hermes.env`, `hermes-agent`, `1800` |
 | `HERMES_WRITER_PROFILES` | `proposal-writer`: extra profiles a write may name, comma-separated; the role profiles are always allowed |
 | `HERMES_REQUIRE_ATTESTATION` | `false` in code; compose sets `true` |
@@ -587,7 +629,10 @@ prompts or profiles.
 The backend suite (6,418 tests collected as of 2026-11-11, of which 25 are `pipeline` and 1 is `smoke`) uses SQLite
 fixtures and needs no Postgres, except `tests/pipeline/test_migrations.py`, which runs on Postgres only and needs
 `PIPELINE_DATABASE_URL` (it skips without it; `scripts/check.sh` supplies one). Some engine tests skip on a checkout
-without the gitignored LMI mechanics files under `docs/`. The MCP suite has 227 tests, and the frontend has 14
+without the gitignored LMI mechanics files under `docs/`. `tests/test_auth_postgres.py` checks sign-in against a
+scratch database built from the spine's migrations; it needs `AUTH_TEST_POSTGRES_URL` (a superuser URL of any
+Postgres server) and a `northstar-spine` checkout beside this repo (or `SPINE_PATH`), and skips without them, as it
+does inside the Docker gate. The MCP suite has 227 tests, and the frontend has 14
 Vitest files. `scripts/check.sh --host` deselects
 `tests/test_gov.py::test_pdf_toc_tracks_headings_not_matrix_cross_references` when `chromium` resolves to the snap
 build: snap Chromium's `/tmp` is private, so the PDF never appears where pytest expects it. With `/snap/bin` off

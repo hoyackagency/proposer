@@ -2,7 +2,7 @@
 name = "hoyack-proposer-backend"
 version = "0.1.0"
 description = "FastAPI backend for the Hoyack proposal writing system"
-requires-python = ">=3.11"
+requires-python = ">=3.12"  # northstar-auth needs 3.12; the image has run 3.12 all along
 dependencies = [
   # Exact pins: the set the merge gate tests (scripts/check.sh) is the set that runs. The schema's timestamp columns
   # depend on it: sqlmodel 0.0.48 maps every datetime field to a timezone-aware UTCDateTime, an older sqlmodel to a
@@ -25,7 +25,15 @@ dependencies = [
   "pyyaml>=6.0",
   # hermes_client, the Comfy client and the Fireflies client call out over HTTP at runtime.
   "httpx>=0.27.0",
+  # Who is calling (app/core/auth.py): Supabase sign-in checked against the shared `core` schema. It is on no package
+  # index: it comes from a tag of the private northstar-spine repo. uv fetches it from there ([tool.uv.sources]
+  # below); the image build makes a wheel of it for pip (backend/Dockerfile, stage `spine`); README "Sign-in" has
+  # the one-line install for a host pip. The pin, the tag below and NORTHSTAR_AUTH_REF in the Dockerfile move together.
+  "northstar-auth==0.1.0",
 ]
+
+[tool.uv.sources]
+northstar-auth = { git = "https://github.com/hoyackagency/northstar-spine", tag = "auth-v0.1.0", subdirectory = "packages/northstar-auth" }
 
 [project.optional-dependencies]
 dev = ["pytest>=8.3.0", "playwright>=1.47,<2"]

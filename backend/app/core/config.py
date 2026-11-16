@@ -118,6 +118,13 @@ class Settings(BaseSettings):
     conch_max_transcript_chars: int = 2_000_000
     conch_inbox_worker_enabled: bool = False
 
+    # Sign-in (app/core/auth.py). With SUPABASE_URL set, every /api/v1 route but the public ones needs a Supabase
+    # access token or one of this app's `prop_` keys; unset, the API is open, as it always was on the office host.
+    # AUTH_REQUIRED=true makes an unset SUPABASE_URL a startup error, so a hosted deploy cannot come up open.
+    supabase_url: str | None = None
+    supabase_jwt_secret: str | None = None  # only while the Supabase project still signs with HS256
+    auth_required: bool = False
+
     adversarial_worker_enabled: bool = True
 
     # Background writes (spec B1): the write worker runs queued writes, at most pipeline_concurrency at a time.

@@ -32,6 +32,7 @@ Environment variables (all optional):
 | --- | --- | --- |
 | `PROPOSER_API_BASE` | `http://localhost:8000/api/v1` | Base URL of the Proposer REST API |
 | `PROPOSER_API_TIMEOUT` | `600` | Per-request timeout (seconds); large because proposal writing calls an LLM |
+| `PROPOSER_API_KEY` | unset | A `prop_` machine key, sent as `Authorization: Bearer`. Needed when Proposer has sign-in on; make one with `python -m scripts.api_key create` in `backend/` |
 
 ## Register with Claude
 

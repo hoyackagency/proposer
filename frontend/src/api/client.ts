@@ -1,4 +1,5 @@
 import type { BidContext, GovUpdate } from "../GovProposal";
+import { authHeaders, UNAUTHORIZED_EVENT } from "../auth/supabase";
 const API_BASE = import.meta.env.VITE_API_BASE ?? "/api/v1";
 const REQUEST_TIMEOUT_MS = 600_000;
 // A write is up to three sequential Hermes calls at the writer profile's reasoning level.
@@ -16,16 +17,19 @@ export async function request<T>(path: string, options: RequestInit = {}, timeou
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
+    const credentials = await authHeaders();
     const response = await fetch(`${API_BASE}${path}`, {
+      ...options,
       headers: {
         "Content-Type": "application/json",
+        ...credentials,
         ...(options.headers ?? {}),
       },
-      ...options,
       signal: controller.signal,
     });
     if (!response.ok) {
       const detail = await response.text();
+      if (response.status === 401 && credentials.Authorization) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
       if (response.status === 422) {
         let parsed: { check_report?: CheckReport } | null = null;
         try {
@@ -82,6 +86,15 @@ export function errorDetail(error: unknown): string {
 export function visualImageUrl(path: string): string {
   return `${API_BASE}${path}`;
 }
+
+/** GET /session: who the API takes this caller for. `auth` is "off" when the API asks for no sign-in. */
+export type SessionInfo = {
+  auth: "on" | "off";
+  via?: "user" | "api_key";
+  role?: string;
+  organization?: { id: string; slug: string };
+  person?: { id: string; email: string | null; display_name: string } | null;
+};
 
 export type VisualCandidate = {
   id: string;
@@ -147,6 +160,7 @@ async function uploadRequest<T>(path: string, body: FormData): Promise<T> {
     const response = await fetch(`${API_BASE}${path}`, {
       method: "POST",
       body,
+      headers: await authHeaders(),
       signal: controller.signal,
     });
     if (!response.ok) {
@@ -1744,6 +1758,7 @@ export const api = {
   listEstimateComparisons: (proposalId: string) =>
     request<EstimateComparison[]>(`/proposals/${proposalId}/estimate-comparisons`),
   clearEngineOffer: (proposalId: string) => request<{ offer: null }>(`/proposals/${proposalId}/engine-offer`, { method: "DELETE" }),
+  session: () => request<SessionInfo>("/session"),
   previewUrl: (proposalId: string, revision = "") =>
     `${API_BASE}/proposals/${proposalId}/documents/preview${revision ? `?revision=${encodeURIComponent(revision)}` : ""}`,
   downloadUrl: (proposalId: string, documentId: string) => `${API_BASE}/proposals/${proposalId}/documents/${documentId}`,

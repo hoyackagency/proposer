@@ -1,53 +1,59 @@
 from fastapi import APIRouter
 
-from app.api.routes import agent_configs, agents, assets, campaigns, clients, dashboard, documents, engine_runs, imports, integrations, interviews, llm, model_bindings, msa_templates, offerings, planning_documents, planning_pricing, pricing, proposals, transcripts
+from app.api.routes import agent_configs, agents, assets, campaigns, clients, dashboard, documents, engine_runs, imports, integrations, interviews, llm, model_bindings, msa_templates, offerings, planning_documents, planning_pricing, pricing, proposals, session, transcripts
+from app.core.auth import Caller
 
+# Every router takes `dependencies=[Caller]` (app/core/auth.py): its routes need a signed-in caller or a machine key
+# when sign-in is on. Two do not: assets (the fonts a rendered page loads; a stylesheet cannot send a header) and
+# conch, which puts the caller on its own routes because its callback is signed by Conch and carries no sign-in.
+# tests/test_auth_routes.py fails on a route that has no caller and is not listed there as public.
 api_router = APIRouter()
-api_router.include_router(agent_configs.router)
+api_router.include_router(session.router, dependencies=[Caller])
+api_router.include_router(agent_configs.router, dependencies=[Caller])
 api_router.include_router(assets.router)
-api_router.include_router(campaigns.router)
-api_router.include_router(offerings.router)
-api_router.include_router(clients.router)
-api_router.include_router(dashboard.router)
-api_router.include_router(proposals.router)
-api_router.include_router(interviews.router)
-api_router.include_router(transcripts.router)
-api_router.include_router(agents.router)
-api_router.include_router(pricing.router)
-api_router.include_router(planning_pricing.router)
-api_router.include_router(planning_documents.router)
-api_router.include_router(documents.router)
-api_router.include_router(msa_templates.router)
-api_router.include_router(integrations.router)
-api_router.include_router(imports.router)
-api_router.include_router(llm.router)
-api_router.include_router(model_bindings.router)
+api_router.include_router(campaigns.router, dependencies=[Caller])
+api_router.include_router(offerings.router, dependencies=[Caller])
+api_router.include_router(clients.router, dependencies=[Caller])
+api_router.include_router(dashboard.router, dependencies=[Caller])
+api_router.include_router(proposals.router, dependencies=[Caller])
+api_router.include_router(interviews.router, dependencies=[Caller])
+api_router.include_router(transcripts.router, dependencies=[Caller])
+api_router.include_router(agents.router, dependencies=[Caller])
+api_router.include_router(pricing.router, dependencies=[Caller])
+api_router.include_router(planning_pricing.router, dependencies=[Caller])
+api_router.include_router(planning_documents.router, dependencies=[Caller])
+api_router.include_router(documents.router, dependencies=[Caller])
+api_router.include_router(msa_templates.router, dependencies=[Caller])
+api_router.include_router(integrations.router, dependencies=[Caller])
+api_router.include_router(imports.router, dependencies=[Caller])
+api_router.include_router(llm.router, dependencies=[Caller])
+api_router.include_router(model_bindings.router, dependencies=[Caller])
 
 from app.api.routes import adversarial
-api_router.include_router(adversarial.router)
+api_router.include_router(adversarial.router, dependencies=[Caller])
 
 from app.api.routes import company_profile
-api_router.include_router(company_profile.router)
-api_router.include_router(engine_runs.router)
+api_router.include_router(company_profile.router, dependencies=[Caller])
+api_router.include_router(engine_runs.router, dependencies=[Caller])
 
 from app.api.routes import estimate_baselines
-api_router.include_router(estimate_baselines.router)
+api_router.include_router(estimate_baselines.router, dependencies=[Caller])
 from app.api.routes import estimate_checks
-api_router.include_router(estimate_checks.router)
+api_router.include_router(estimate_checks.router, dependencies=[Caller])
 from app.api.routes import estimate_comparisons
-api_router.include_router(estimate_comparisons.router)
+api_router.include_router(estimate_comparisons.router, dependencies=[Caller])
 
 from app.api.routes import visuals
-api_router.include_router(visuals.router)
+api_router.include_router(visuals.router, dependencies=[Caller])
 
 from app.api.routes import layout
-api_router.include_router(layout.router)
+api_router.include_router(layout.router, dependencies=[Caller])
 
 from app.api.routes import conch
 api_router.include_router(conch.router)
 
 from app.api.routes import proposal_sources
-api_router.include_router(proposal_sources.router)
+api_router.include_router(proposal_sources.router, dependencies=[Caller])
 
 from app.api.routes import recordings
-api_router.include_router(recordings.router)
+api_router.include_router(recordings.router, dependencies=[Caller])

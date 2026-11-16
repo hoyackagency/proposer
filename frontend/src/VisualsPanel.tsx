@@ -2,6 +2,7 @@
 import { AlertDialog, AlertDialogBody, AlertDialogContent, AlertDialogFooter, AlertDialogHeader, AlertDialogOverlay, Badge, Box, Button, HStack, Image, Input, Link, SimpleGrid, Spinner, Stack, Switch, Text, Textarea, useToast } from "@chakra-ui/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { fileLink, useFileUrl } from "./auth/files";
 import { api, errorDetail, visualImageUrl, type VisualCandidate, type VisualSlot, type VisualState } from "./api/client";
 
 const STATUS_COLOR: Record<VisualSlot["status"], string> = {
@@ -285,14 +286,15 @@ function CandidateTile({ candidate, ratio, onPick, picking, small = false, readO
   small?: boolean;
   readOnly?: boolean; // a retired slot's tiles: the pick can be seen but not changed ("Use this" is hidden)
 }) {
+  const previewSrc = useFileUrl(candidate.preview_url ? visualImageUrl(candidate.preview_url) : null);
   return (
     <Stack spacing={1} width={small ? "160px" : "100%"} flexShrink={0}>
       <Box width="100%" style={{ aspectRatio: String(ratio) }} borderWidth={candidate.approved ? "3px" : "1px"}
         borderColor={candidate.approved ? "green.400" : "gray.200"} borderRadius="md" overflow="hidden"
         display="flex" alignItems="center" justifyContent="center" bg="gray.50">
         {candidate.status === "ready" && candidate.preview_url ? (
-          <Link href={visualImageUrl(candidate.print_url ?? candidate.preview_url)} isExternal width="100%" height="100%">
-            <Image src={visualImageUrl(candidate.preview_url)} alt="" width="100%" height="100%" objectFit="cover" />
+          <Link {...fileLink(visualImageUrl(candidate.print_url ?? candidate.preview_url))} isExternal width="100%" height="100%">
+            <Image src={previewSrc} alt="" width="100%" height="100%" objectFit="cover" />
           </Link>
         ) : candidate.status === "failed" ? (
           <Text fontSize="xs" color="red.600" p={2}>{candidate.error ?? "Failed"}</Text>
