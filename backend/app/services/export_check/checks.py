@@ -3,6 +3,7 @@
 
 import re
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from typing import Callable, Literal
 
 from app.services.document_profiles import GOV_SECTIONS
@@ -105,24 +106,138 @@ def _amount(value: str) -> float:
     return float(value.replace(",", ""))
 
 
+QUOTE_SUMMARY_HEADER = ["Quote Summary", "Amount"]
+QUOTE_LINE_TABLE_FIRST_CELL = "Item"
+
+
+def _pipe_cells(line: str) -> list[str] | None:
+    """The cells of a table row from any export (markdown with outer pipes, Word or print HTML joined with " | "); None for a non-row."""
+    if "|" not in line:
+        return None
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _is_separator(cells: list[str]) -> bool:
+    return all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells)
+
+
+def _quote_tables(text: str) -> list[tuple[list[str], list[list[str]], tuple[int, int]]]:
+    """The quote block's tables in `text`: (header cells, body rows, (first line, last line + 1)).
+
+    A table is the Quote Summary or one of the three line tables (and the options table), which all open with an
+    "Item" header cell and a "Unit price" cell; it runs until the first line that is not a row.
+    """
+    lines = text.split("\n")
+    tables, index = [], 0
+    while index < len(lines):
+        header = _pipe_cells(lines[index])
+        is_quote = header is not None and (header == QUOTE_SUMMARY_HEADER or (header[0] == QUOTE_LINE_TABLE_FIRST_CELL and "Unit price" in header))
+        if not is_quote:
+            index += 1
+            continue
+        end, rows = index + 1, []
+        while end < len(lines):
+            cells = _pipe_cells(lines[end])
+            if cells is None:
+                break
+            if not _is_separator(cells):
+                rows.append(cells)
+            end += 1
+        tables.append((header, rows, (index, end)))
+        index = end
+    return tables
+
+
+def _without_quote_tables(text: str) -> str:
+    """`text` with the quote block's tables blanked: their amounts are line, period and contract figures, never the hours total."""
+    tables = _quote_tables(text)
+    if not tables:
+        return text
+    lines = text.split("\n")
+    for _header, _rows, (start, end) in tables:
+        lines[start:end] = [""] * (end - start)
+    return "\n".join(lines)
+
+
 def check_total_mismatch(text: ExportText, facts: ExportFacts) -> list[Hit]:
     if facts.pricing_total is None:
         return []
     hits = []
     for section in _pricing_sections(text):
-        for match in TOTAL_RE.finditer(section.text):
-            line_start = section.text.rfind("\n", 0, match.start()) + 1
-            prefix = section.text[line_start:match.start()]
+        body = _without_quote_tables(section.text) if facts.quote_totals is not None else section.text
+        for match in TOTAL_RE.finditer(body):
+            line_start = body.rfind("\n", 0, match.start()) + 1
+            prefix = body[line_start:match.start()]
             if RECURRING_RE.search(match.group(2)) or LINE_ITEM_RE.search(prefix) or LINE_ITEM_RE.search(match.group(2)):
                 continue
             if abs(_amount(match.group(3)) - facts.pricing_total) > 1:
                 hits.append(Hit(section.heading, f"Total ${match.group(3)} differs from the priced total ${facts.pricing_total:,.0f}",
-                                excerpt(section.text, match.start(), match.end())))
+                                excerpt(body, match.start(), match.end())))
     for section in text.sections:
         if GLANCE_HEADING_RE.search(section.heading):
             for label, value, snippet in _glance_totals(section.text):
                 if abs(_amount(value) - facts.pricing_total) > 1:
                     hits.append(Hit(section.heading, f"Glance {label} ${value} differs from the priced total ${facts.pricing_total:,.0f}", snippet))
+    return hits
+
+
+QUOTE_TOLERANCE = Decimal("0.01")
+QUOTE_CONTRACT_ROW_RE = re.compile(r"^Contract value over (\d+) months$")
+QUOTE_AMOUNT_RE = re.compile(r"^\$\s?(\d[\d,]*(?:\.\d{1,2})?)$")
+
+
+def _quote_expected(totals) -> dict[str, Decimal]:
+    return {"Services (hours-based, above)": totals.labor_total, "Products and one-time fees": totals.one_time_lines,
+            "Monthly recurring": totals.monthly_recurring, "Annual recurring": totals.annual_recurring,
+            "First-year amount": totals.first_year_total, "Due at signing": totals.due_at_signing}
+
+
+def _summary_hits(section: Section, rows: list[list[str]], totals, where: str) -> list[Hit]:
+    expected = _quote_expected(totals)
+    hits = []
+    for cells in rows:
+        if len(cells) != 2:
+            continue
+        label, shown = cells
+        contract = QUOTE_CONTRACT_ROW_RE.match(label)
+        if contract:
+            if int(contract.group(1)) != totals.term_months:
+                hits.append(Hit(section.heading, f"Quote Summary row '{label}' in {where} shows a {contract.group(1)}-month term; the quote lines compute {totals.term_months} months", label))
+                continue
+            want = totals.contract_value
+        elif label in expected:
+            want = expected[label]
+        else:
+            continue
+        amount = QUOTE_AMOUNT_RE.match(shown)
+        if amount is None or abs(Decimal(amount.group(1).replace(",", "")) - want) > QUOTE_TOLERANCE:
+            hits.append(Hit(section.heading, f"Quote Summary row '{label}' in {where} shows {shown}; the quote lines compute ${want:,.2f}", f"{label} | {shown}"))
+    return hits
+
+
+def _where_summary(sections: list[Section], totals, where: str, missing: str) -> list[Hit]:
+    """Check the Quote Summary found in `sections`; one finding when there is none."""
+    found = [(section, rows) for section in sections for header, rows, _span in _quote_tables(section.text) if header == QUOTE_SUMMARY_HEADER]
+    if not found:
+        return [Hit(sections[0].heading if sections else where, missing)]
+    return [hit for section, rows in found for hit in _summary_hits(section, rows, totals, where)]
+
+
+def check_quote_total_mismatch(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    """The Quote Summary rows must equal the computed quote totals (within a cent), in Pricing and, when the Statement of Work is part of the export, there too."""
+    totals = facts.quote_totals
+    if totals is None:
+        return []
+    shown = any((totals.labor_total, totals.one_time_lines, totals.annual_recurring, totals.due_at_signing))
+    if not shown:  # nothing but usage lines or options: the block prints no summary
+        return []
+    authored = _authored(text)
+    pricing = [s for s in authored if not s.in_contract]
+    sow = [s for s in authored if s.in_sow]
+    hits = _where_summary(pricing, totals, "Pricing", "Quote lines are not shown in Pricing: the Quote Summary table is missing")
+    if sow:
+        hits += _where_summary(sow, totals, "the Statement of Work",
+                               "Quote lines are not shown in the Statement of Work: the Quote Summary table is missing")
     return hits
 
 
@@ -433,6 +548,7 @@ REGISTRY: dict[str, Check] = {
     "upwork_leak": Check(check_upwork_leak, "block", "Hoyack or client address, email, phone, URL or Calendly link in an Upwork-safe export"),
     "raw_markdown": Check(check_raw_markdown, "block", "Unrendered markdown in the PDF or Word file", RENDERED_FORMATS),
     "total_mismatch": Check(check_total_mismatch, "block", "A stated total that differs from the priced total"),
+    "quote_total_mismatch": Check(check_quote_total_mismatch, "block", "Quote Summary amounts that differ from the totals computed from the quote lines, or quote lines not shown in Pricing"),
     "payment_conflict": Check(check_payment_conflict, "block", "Payment wording that contradicts the structured payment terms or Upwork escrow"),
     "warranty_language": Check(check_warranty_language, "warn", "Warranty or guarantee language (Hoyack gives no warranty)"),
     "stray_dollars": Check(check_stray_dollars, "warn", "Dollar amounts outside Pricing, the schedules and the contract"),

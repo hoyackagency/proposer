@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.schemas.payment_terms import PaymentTerms
 from app.services.layout.report import LayoutReport
+from app.services.quote import QuoteTotals
 
 Severity = Literal["block", "warn", "off"]
 
@@ -62,6 +63,7 @@ class ExportFacts:
     delivery_blocks: list[dict] = field(default_factory=list)
     visual_pending: list[str] = field(default_factory=list)
     visual_ready: dict[str, int] = field(default_factory=dict)
+    quote_totals: QuoteTotals | None = None  # computed from the bound export draft; None when the proposal has no stored lines
 
 
 class Finding(BaseModel):
