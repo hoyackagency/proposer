@@ -164,15 +164,17 @@ def _labor_deposit(draft) -> Decimal:
     """The total of the bound schedule's invoices due at signing, as the schedule itself states them (never recomputed).
 
     Model basis: the "Deposit" row, which engagement places at week 0 only for terms that invoice a project deposit.
-    Engine basis: the advance row(s) dated on the schedule's start date (the first milestone's advance); later
-    milestones' advances fall on their own start dates and are not due at signing. Upwork escrow and Upwork hourly
-    terms invoice no advance at signing, so the deposit is 0 there.
+    Engine basis: the first phase's advance row only. Invoices carry no phase reference, so the link is the label
+    `from_offer_view` builds from the phase id (f"{phase.id} advance"); dates are not used, because a first milestone
+    of one working day or less ends on the start date, which also dates its balance and the next advance there.
+    Upwork escrow and Upwork hourly terms invoice no advance at signing, so the deposit is 0 there.
     """
     schedule = _bound_schedule(draft)
     if schedule is None or (schedule.terms is not None and schedule.terms.type in UPWORK_TYPES):
         return ZERO
     if schedule.basis == "engine":
-        due = [i for i in schedule.invoices if i.date is not None and i.date == schedule.start_date]
+        first = f"{schedule.phases[0].id} advance" if schedule.phases else None
+        due = [i for i in schedule.invoices if i.label == first]
     else:
         due = [i for i in schedule.invoices if i.label == "Deposit"]
     return _cents(sum((_dec(i.amount) for i in due), ZERO))

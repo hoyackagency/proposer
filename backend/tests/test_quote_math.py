@@ -151,12 +151,13 @@ def _engine_draft(terms):
     """A draft bound to an engine-basis schedule: M1's advance at the start date, M2's advance three weeks later."""
     from datetime import date
 
-    from app.services.engagement import EngagementSchedule, Invoice
+    from app.services.engagement import EngagementSchedule, Invoice, Phase
 
     start, mid, end = date(2026, 1, 5), date(2026, 1, 26), date(2026, 2, 16)
+    phases = [Phase("M1", "M1", 16.0, 2000.0, 0.0, 3.0, start, mid), Phase("M2", "M2", 12.0, 1500.0, 3.0, 6.0, mid, end)]
     invoices = [Invoice("M1 advance", 0.0, start, 400.0, 400.0), Invoice("M1 balance", 3.0, mid, 1600.0, 2000.0),
                 Invoice("M2 advance", 3.0, mid, 300.0, 2300.0), Invoice("M2 balance", 6.0, end, 1200.0, 3500.0)]
-    schedule = EngagementSchedule("engine", start, 28.0, 3500.0, 4.7, 583.3, 6.0, [], invoices, terms, None)
+    schedule = EngagementSchedule("engine", start, 28.0, 3500.0, 4.7, 583.3, 6.0, phases, invoices, terms, None)
     draft = draft_with(pricing_model(total_budget=3500, payment_terms=None))
     return draft.model_copy(update={"engagement": {"schedule": schedule, "terms_text": ""}})
 
@@ -173,3 +174,32 @@ def test_engine_labor_deposit_is_zero_on_upwork_terms():
     proposal = _proposal(quote_line(0, "Box", "physical_good", "one_time", "1", "100"), terms=QuoteTerms())
     for terms in (PaymentTerms(type="upwork_escrow", advance_percent=20), PaymentTerms(type="upwork_hourly")):
         assert quote.totals(proposal, _engine_draft(terms)).labor_deposit == D(0), terms.type
+
+
+def test_engine_labor_deposit_ignores_other_rows_dated_the_start():
+    """A one-working-day kickoff milestone ends on the start date, so its balance and M2's advance are dated there too
+    (real builders: engine_pricing._milestone_dates and engagement.from_offer_view). Only M1's advance is due at signing."""
+    from datetime import date
+    from decimal import Decimal
+
+    from app.services import engagement
+    from app.services.engine_pricing import OfferView, _milestone_dates
+    from app.services.engine_runs.calendar import end_date
+
+    start = date(2026, 1, 5)
+    milestones = [{"id": "M1", "hours": "2"}, {"id": "M2", "hours": "98"}]  # M1: 2% of a 10-week plan, one day
+    final = end_date(start, Decimal(10))
+    view = OfferView(
+        run_id="r", start_date=start.isoformat(), hours={"P70": "100"}, milestones=milestones,
+        milestone_dates=_milestone_dates(start, Decimal(10), milestones, frozenset(), final),
+        row={"fee": "10000.00", "end_date": final.isoformat(), "resources": 1, "pace": "30",
+             "milestone_amounts": {"M1": "500.00", "M2": "9500.00"},
+             "invoices": [{"milestone": "M1", "advance": "100.00", "balance": "400.00"},
+                          {"milestone": "M2", "advance": "1900.00", "balance": "7600.00"}]})
+    schedule = engagement.from_offer_view(view, PaymentTerms(type="deposit_monthly", advance_percent=20))
+    at_start = sorted(i.label for i in schedule.invoices if i.date == start)
+    assert at_start == ["M1 advance", "M1 balance", "M2 advance"]  # the case: three rows dated the start
+    draft = draft_with(pricing_model(total_budget=10000, payment_terms=None))
+    draft = draft.model_copy(update={"engagement": {"schedule": schedule, "terms_text": ""}})
+    proposal = _proposal(quote_line(0, "Box", "physical_good", "one_time", "1", "100"), terms=QuoteTerms())
+    assert quote.totals(proposal, draft).labor_deposit == D("100.00")

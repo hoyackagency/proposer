@@ -158,11 +158,11 @@ def test_engine_priced_proposal_lines_still_editable(offered):
 
 def _engine_start_advance(s, proposal):
     schedule = quote_view.bound_latest_draft(s, proposal).engagement["schedule"]
-    assert schedule.basis == "engine"
-    start = [i for i in schedule.invoices if i.date == schedule.start_date]
-    later = [i for i in schedule.invoices if i.date != schedule.start_date and i.label.endswith("advance")]
-    assert len(start) == 1 and later, [(i.label, i.date) for i in schedule.invoices]  # later advances exist, not counted
-    return start[0].amount
+    assert schedule.basis == "engine" and len(schedule.phases) > 1
+    advances = {i.label: i.amount for i in schedule.invoices if i.label.endswith(" advance")}
+    later = [p.id for p in schedule.phases[1:] if advances.get(f"{p.id} advance")]
+    assert later, [(i.label, i.date) for i in schedule.invoices]  # later advances exist and are not counted
+    return advances[f"{schedule.phases[0].id} advance"]
 
 
 def test_engine_priced_due_at_signing_includes_the_start_advance(offered):
@@ -332,7 +332,7 @@ def test_apply_offering_route_is_idempotent(db_session):
     assert len(http.post(f"{url}/apply-offering").json()["lines"]) == 1
 
 
-REVIEW_BUSY = "the automatic review is in progress; change quote lines or terms after it finishes"
+REVIEW_BUSY = "a review is in progress; change quote lines or terms after it finishes"
 
 
 def _quote_writes(http, url, line_id):

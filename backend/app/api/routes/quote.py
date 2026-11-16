@@ -22,7 +22,7 @@ from app.services import quote_view as service
 from app.services.adversarial.service import review_in_progress
 
 router = APIRouter(prefix="/proposals/{proposal_id}/quote", tags=["quote"])
-REVIEW_IN_PROGRESS = "the automatic review is in progress; change quote lines or terms after it finishes"
+REVIEW_IN_PROGRESS = "a review is in progress; change quote lines or terms after it finishes"
 
 
 def _proposal(session, proposal_id: UUID) -> Proposal:
@@ -43,8 +43,9 @@ def _writable(session, proposal_id: UUID) -> Proposal:
 
 
 def _editable(session, proposal_id: UUID) -> Proposal:
-    """A writable proposal whose automatic review is not running. The review packet carries the quote, so a line or
-    terms change mid-review would end the one-time review without its master revision (the exports' same test)."""
+    """A writable proposal with no review in progress (the automatic review or an owner-answer pass; the exports'
+    same test). The review packet carries the quote, so a line or terms change mid-review would end the one-time review
+    without its master revision."""
     proposal = _writable(session, proposal_id)
     if review_in_progress(session, proposal_id):
         raise HTTPException(status_code=409, detail=REVIEW_IN_PROGRESS)
