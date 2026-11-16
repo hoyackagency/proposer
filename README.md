@@ -31,6 +31,35 @@ naming a Postgres at head, and read the revision it writes before committing it.
 API routes live under `/api/v1` (`backend/app/api/routes/`); `GET /health` returns `{"status": "ok"}`. The app has
 no login or user accounts: protect it with the deployment's access boundary.
 
+## Sales-Funnel-Hub integration
+
+`POST /api/v1/integrations/sales-funnel-hub/handoffs` accepts a submitted discovery brief from
+Sales-Funnel-Hub. Set `SALES_FUNNEL_HUB_SIGNING_SECRET` to the same random value as that workspace's
+`proposerSigningSecret`; with no secret the integration routes are closed. One Proposer instance has one
+integration secret, so every workspace sending to it must use that value. This is an instance-wide trust
+boundary: a configured workspace can authenticate requests, while the signed organization id and
+organization-scoped database lookups isolate records. Apply migrations `0017` and `0018`, and keep
+the write worker enabled.
+
+The request is authenticated by `X-Sales-Funnel-Organization-Id`, `X-Sales-Funnel-Timestamp` and
+`X-Sales-Funnel-Signature`. The HMAC-SHA256 input is
+`v1\n<timestamp>\n<METHOD>\n<exact path and query>\n<organization UUID>\n<idempotency key>\n<body>`;
+GET has an empty key and body. This prevents replay across POST, status, document and redirected paths.
+Requests are limited to five minutes old and POST bodies to 300 kB. Proposer also checks the brief's
+`contentHash`; `Idempotency-Key` must be 1–255 visible ASCII characters and is authenticated before any
+write. A valid handoff creates or reuses the intake's client,
+creates a proposal, and queues the ordinary `write_from_input` background writer. The 202 response names
+the handoff, proposal, job and status path. Retrying the identical body and idempotency key returns the
+original receipt without another proposal; reusing a key for a different brief is a 409.
+
+Sales-Funnel-Hub polls `GET /integrations/sales-funnel-hub/handoffs/{id}` with that method/path-bound
+signature. The response stays `generating` while the write or its export review is active, becomes
+`ready` with Markdown, preview HTML and the live generated-document manifest, or becomes `failed` with a
+prospect-safe message. The first ready read creates the normal Markdown export if none exists. Generated
+proposals and associated files, including contract exports, are downloaded through
+`GET .../handoffs/{id}/documents/{document_id}`, signed for that exact document path. These integration routes
+never expose the writer's internal error or accept a proposal id that belongs to another handoff.
+
 ## Proposal templates
 
 - **Default (Hoyack consultative).** Overview and objectives, issues you face, solutions that define
@@ -621,7 +650,7 @@ is a Playwright UI smoke test of that draft against an isolated test server (`GO
 
 ## Migrations
 
-Alembic owns the Postgres schema (revisions `0001` to `0016` in `backend/alembic/versions/`); `docs/schema.md`
+Alembic owns the Postgres schema (revisions `0001` to `0018` in `backend/alembic/versions/`); `docs/schema.md`
 (local, not committed) describes the tables, delete semantics and the workflow. From the repository root, with
 `DATABASE_URL` naming a Postgres:
 

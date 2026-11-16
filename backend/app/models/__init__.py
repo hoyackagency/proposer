@@ -16,6 +16,7 @@ from app.models.pricing_model import PricingModel
 from app.models.proposal import Proposal
 from app.models.proposal_source import ProposalDefinitionSnapshot, ProposalSource
 from app.models.qa_record import QARecord
+from app.models.sales_funnel import SalesFunnelHandoff
 from app.models.transcript import Transcript
 from app.models.write_job import WriteJob
 from app.models.visual import (CoverJudgeState, ProposalVisualCandidate, ProposalVisualJudgement, ProposalVisualRequest,
@@ -53,6 +54,7 @@ __all__ = [
     "ProposalVisualRequest",
     "ProposalVisualSlot",
     "QARecord",
+    "SalesFunnelHandoff",
     "Transcript",
     "WriteJob",
 ]

@@ -67,6 +67,8 @@ SET_NULL_FKS_0015 = ("planning_document_version_definition_snapshot_id_fkey",
                      "planning_document_version_agent_run_id_fkey")
 # 0016_offerings: deleting an offering leaves its proposals, unowned.
 SET_NULL_FKS_0016 = ("proposal_offering_id_fkey",)
+# 0017_sales_funnel_handoffs: a handoff goes with its proposal and its one write job.
+CASCADE_FKS_0017 = ("sales_funnel_handoff_proposal_id_fkey", "sales_funnel_handoff_write_job_id_fkey")
 # 0009_conch_sources: the submission outlives its proposal as a tombstone; the rest of these links just go null.
 SET_NULL_FKS = (
     "conchsubmission_proposal_id_fkey", "concheventinbox_submission_id_fkey", "proposalsource_supersedes_id_fkey",
@@ -233,9 +235,9 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
     assert _documents(postgres) == documents  # a second run changes nothing
 
     actions = _delete_actions(postgres)
-    assert len(actions) == 47
+    assert len(actions) == 49
     cascades = (CASCADE_FKS + CASCADE_FKS_0009 + CASCADE_FKS_0010 + CASCADE_FKS_0011 + CASCADE_FKS_0012 +
-                CASCADE_FKS_0013 + CASCADE_FKS_0014 + CASCADE_FKS_0015)
+                CASCADE_FKS_0013 + CASCADE_FKS_0014 + CASCADE_FKS_0015 + CASCADE_FKS_0017)
     set_null = SET_NULL_FKS + SET_NULL_FKS_0011 + SET_NULL_FKS_0015 + SET_NULL_FKS_0016
     assert actions == {**{name: "c" for name in cascades}, **{name: "n" for name in set_null}, RESTRICT_FK: "r"}
     with postgres.begin() as connection:  # the live rows cascade: proposal_a's agentrun, panel and round go with it
@@ -510,7 +512,7 @@ def test_0016_offerings_up_down(postgres) -> None:
             "VALUES (gen_random_uuid(), 'Old', 'hoyack_consultative', true, 'auto', 125, '[]', '{}', '{}', '[]', '[]', "
             "'[]', '[]', '{}', now(), now())"))
     _alembic(postgres, "upgrade", "0016")
-    assert _head() == _revision(postgres) == "0016"
+    assert _revision(postgres) == "0016"
     with postgres.connect() as connection:
         row = connection.execute(text(
             "SELECT kind, offering_key, planning_json, review_gate_default FROM campaign")).one()
@@ -527,3 +529,53 @@ def test_0016_offerings_up_down(postgres) -> None:
     inspector = inspect(postgres)
     assert "offering_key" not in {c["name"] for c in inspector.get_columns("campaign")}
     assert "offering_id" not in {c["name"] for c in inspector.get_columns("proposal")}
+
+
+def test_0017_sales_funnel_handoffs_up_down(postgres) -> None:
+    """0017 stores idempotent source revisions and cascades with the proposal and write job."""
+    _alembic(postgres, "upgrade", "0016")
+    assert "sales_funnel_handoff" not in inspect(postgres).get_table_names()
+    _alembic(postgres, "upgrade", "0017")
+    assert _revision(postgres) == "0017"
+    inspector = inspect(postgres)
+    assert {c["name"] for c in inspector.get_columns("sales_funnel_handoff")} == {
+        c.name for c in SQLModel.metadata.tables["sales_funnel_handoff"].columns}
+    assert {actions for actions in [_delete_actions(postgres)[n] for n in CASCADE_FKS_0017]} == {"c"}
+    indexes = {i["name"]: i for i in inspector.get_indexes("sales_funnel_handoff")}
+    assert indexes["ix_sales_funnel_handoff_idempotency_key"]["unique"]
+    assert "ix_sales_funnel_handoff_source_id" in indexes
+    assert any(constraint["column_names"] == ["source_id", "submission_revision"]
+               for constraint in inspector.get_unique_constraints("sales_funnel_handoff"))
+
+    _alembic(postgres, "downgrade", "0016")
+    assert "sales_funnel_handoff" not in inspect(postgres).get_table_names()
+
+
+def test_0018_scopes_sales_funnel_handoffs_up_down(postgres) -> None:
+    _alembic(postgres, "upgrade", "0017")
+    _alembic(postgres, "upgrade", "0018")
+    assert _head() == _revision(postgres) == "0018"
+    inspector = inspect(postgres)
+    idempotency = next(
+        column
+        for column in inspector.get_columns("sales_funnel_handoff")
+        if column["name"] == "idempotency_key"
+    )
+    assert idempotency["type"].length == 255
+    unique = {
+        tuple(constraint["column_names"])
+        for constraint in inspector.get_unique_constraints("sales_funnel_handoff")
+    }
+    assert ("organization_id", "idempotency_key") in unique
+    assert ("organization_id", "source_id", "submission_revision") in unique
+    indexes = {index["name"] for index in inspector.get_indexes("sales_funnel_handoff")}
+    assert "ix_sales_funnel_handoff_organization_source" in indexes
+    assert "ix_sales_funnel_handoff_idempotency_key" not in indexes
+    assert "ix_sales_funnel_handoff_source_id" not in indexes
+
+    _alembic(postgres, "downgrade", "0017")
+    inspector = inspect(postgres)
+    indexes = {index["name"] for index in inspector.get_indexes("sales_funnel_handoff")}
+    assert "ix_sales_funnel_handoff_idempotency_key" in indexes
+    assert "ix_sales_funnel_handoff_source_id" in indexes
+    assert "ix_sales_funnel_handoff_organization_source" not in indexes
