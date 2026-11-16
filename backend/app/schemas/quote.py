@@ -215,6 +215,8 @@ class QuoteLineCreate(StrictModel):
 
 
 class QuoteLineUpdate(StrictModel):
+    NULLABLE: ClassVar[frozenset[str]] = frozenset({"unit_cost", "term_months", "clin"})
+
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = None
     kind: ItemKind | None = None
@@ -236,6 +238,12 @@ class QuoteLineUpdate(StrictModel):
 
     @model_validator(mode="after")
     def _kind_billing(self):
+        # PATCH semantics: a field not sent is unchanged; unit_cost, term_months and clin sent as null are cleared, and
+        # every other field refuses null. A change to only one of kind/billing is checked against the stored row by
+        # the service that applies it.
+        for name in self.model_fields_set - self.NULLABLE:
+            if getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null")
         if self.kind is not None and self.billing is not None:
             check_kind_billing(self.kind, self.billing)
         return self
@@ -274,3 +282,70 @@ class QuoteVersionRead(_ReadModel):
     content_json: str
     content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     created_at: datetime
+
+
+class QuoteOrder(StrictModel):
+    line_ids: list[UUID]
+
+
+class QuoteLineOut(_ReadModel):
+    """One line of GET /quote: a stored line (id and unit_cost set) or a projected labor line (both null).
+
+    Amounts are floats in JSON. unit_cost is internal and never reaches a client-facing document."""
+
+    id: UUID | None
+    kind: str
+    name: str
+    description: str
+    unit: str
+    billing: str
+    quantity: float
+    unit_price: float
+    unit_cost: float | None
+    amount: float
+    term_months: int | None
+    periods: int | None
+    contract_value: float
+    taxable: bool
+    deposit_included: bool
+    optional: bool
+    quantity_basis: str
+    scope_ref: str
+    clin: str | None
+
+
+class QuoteTotalsOut(_ReadModel):
+    labor_total: float
+    one_time_lines: float
+    one_time_total: float
+    monthly_recurring: float
+    annual_recurring: float
+    first_year_total: float
+    contract_value: float
+    term_months: int
+    labor_deposit: float
+    lines_deposit: float
+    due_at_signing: float
+    advance_percent: float
+    has_taxable: bool
+
+
+class QuotePresetOut(_ReadModel):
+    label: str
+    terms: QuoteTerms
+
+
+class QuoteRead(_ReadModel):
+    lines: list[QuoteLineOut]
+    terms: QuoteTerms
+    totals: QuoteTotalsOut
+    presets: list[QuotePresetOut]
+
+
+QUOTE_PRESETS: tuple[QuotePresetOut, ...] = (
+    QuotePresetOut(label="Project only", terms=QuoteTerms(deposit_basis="labor_only")),
+    QuotePresetOut(label="Managed service, first month up front",
+                   terms=QuoteTerms(term_months=12, renewal="renew", deposit_basis="recurring_periods",
+                                    deposit_period="month")),
+    QuotePresetOut(label="Hardware and install, deposit on goods", terms=QuoteTerms(deposit_basis="one_time_percent")),
+)

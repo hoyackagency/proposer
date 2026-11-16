@@ -33,6 +33,11 @@ def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRea
     session.commit()
     session.refresh(proposal)
     if payload.offering_key is not None:
+        if proposal.proposal_template == "default":
+            # Added to the session and committed by bind_offering's own commit: one transaction with the binding.
+            from app.services.catalog import apply_offering_items
+
+            apply_offering_items(session, proposal, resolve_offering(session, payload.offering_key))
         proposal = bind_offering(session, proposal, payload.offering_key, explicit=_explicit(payload.model_fields_set))
     return read_with_offering(session, proposal)
 
