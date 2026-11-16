@@ -9,6 +9,10 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.models import AgentRun, Client
 from app.models.proposal import Proposal
+from app.schemas.payment_terms import PaymentTerms
+from app.services import quote_view
+from app.services.engine_runs import service
+from tests.engine_run_fixtures import synthetic_input
 from tests.quote_fixtures import draft_with, pricing_model
 from tests.test_engine_pricing_standard import fee, offered  # noqa: F401
 from tests.test_msa_2026 import api, bound  # noqa: F401
@@ -150,6 +154,57 @@ def test_engine_priced_proposal_lines_still_editable(offered):
     row = next(r for r in run.outputs["client"]["menu"] if r["row_id"] == "R2@30")
     assert body["totals"]["labor_total"] == pytest.approx(float(row["fee"]))
     assert body["lines"][-1]["quantity"] == 2
+
+
+def _engine_start_advance(s, proposal):
+    schedule = quote_view.bound_latest_draft(s, proposal).engagement["schedule"]
+    assert schedule.basis == "engine"
+    start = [i for i in schedule.invoices if i.date == schedule.start_date]
+    later = [i for i in schedule.invoices if i.date != schedule.start_date and i.label.endswith("advance")]
+    assert len(start) == 1 and later, [(i.label, i.date) for i in schedule.invoices]  # later advances exist, not counted
+    return start[0].amount
+
+
+def test_engine_priced_due_at_signing_includes_the_start_advance(offered):
+    import app.services.document_service as docs
+
+    s, proposal, run, tmp_path = offered
+    http = TestClient(app)
+    url = f"/api/v1/proposals/{proposal.id}/quote"
+    assert http.post(f"{url}/lines", json=adhoc()).status_code == 201
+    assert http.put(f"{url}/terms", json={"deposit_basis": "one_time_percent"}).status_code == 200
+    advance = _engine_start_advance(s, proposal)
+    totals = http.get(url).json()["totals"]
+    assert totals["labor_deposit"] > 0 and totals["labor_deposit"] == pytest.approx(advance)
+    assert totals["due_at_signing"] == pytest.approx(advance + round(3 * 499.99 * totals["advance_percent"] / 100, 2))
+    record = docs.generate_markdown(s, proposal.id, output_dir=tmp_path / "out")  # no force: the export check passes
+    assert "quote_total_mismatch" not in record.check_report_json
+    text = open(tmp_path / "out" / record.storage_key, encoding="utf-8").read()
+    body, contract = text.split("# **Master Services Agreement**", 1)
+    fees = contract.split("## **Fees and Payment**")[1].split("## **Support and Maintenance**")[0]
+    row = f"| Due at signing | ${totals['due_at_signing']:,.2f} |"
+    for part in (body, fees):
+        assert row in part
+        assert "Due at signing covers the project deposit" in part
+
+
+def test_engine_priced_upwork_terms_have_no_labor_deposit(offered):
+    s, proposal, run, tmp_path = offered
+    proposal.upwork_safe = True
+    proposal.payment_terms_json = PaymentTerms(type="upwork_escrow", advance_percent=20).model_dump_json()
+    s.add(proposal)
+    s.commit()
+    rerun = service.create_run(s, proposal.id, synthetic_input(resources_max=3))  # as the Upwork-safe engine test does
+    service.adopt(s, proposal.id, rerun.id)
+    service.set_offer(s, proposal.id, rerun.id, "R2@30")
+    s.refresh(proposal)
+    http = TestClient(app)
+    url = f"/api/v1/proposals/{proposal.id}/quote"
+    assert http.post(f"{url}/lines", json=adhoc()).status_code == 201
+    schedule = quote_view.bound_latest_draft(s, proposal).engagement["schedule"]
+    assert schedule.terms.type == "upwork_escrow"
+    assert _engine_start_advance(s, proposal) > 0  # the schedule has a start advance; Upwork escrow does not bill it at signing
+    assert http.get(url).json()["totals"]["labor_deposit"] == 0
 
 
 def test_patch_semantics(quote_api):

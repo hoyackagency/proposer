@@ -145,3 +145,31 @@ def test_effective_terms_precedence():
     assert quote.effective_terms(unstored, draft) == QuoteTerms(term_months=6, renewal="end")
     assert quote.effective_terms(unstored, None) == QuoteTerms()
     assert quote.effective_terms(unstored, draft_with(pricing_model())) == QuoteTerms()
+
+
+def _engine_draft(terms):
+    """A draft bound to an engine-basis schedule: M1's advance at the start date, M2's advance three weeks later."""
+    from datetime import date
+
+    from app.services.engagement import EngagementSchedule, Invoice
+
+    start, mid, end = date(2026, 1, 5), date(2026, 1, 26), date(2026, 2, 16)
+    invoices = [Invoice("M1 advance", 0.0, start, 400.0, 400.0), Invoice("M1 balance", 3.0, mid, 1600.0, 2000.0),
+                Invoice("M2 advance", 3.0, mid, 300.0, 2300.0), Invoice("M2 balance", 6.0, end, 1200.0, 3500.0)]
+    schedule = EngagementSchedule("engine", start, 28.0, 3500.0, 4.7, 583.3, 6.0, [], invoices, terms, None)
+    draft = draft_with(pricing_model(total_budget=3500, payment_terms=None))
+    return draft.model_copy(update={"engagement": {"schedule": schedule, "terms_text": ""}})
+
+
+def test_engine_labor_deposit_is_the_start_advance_only():
+    proposal = _proposal(quote_line(0, "Box", "physical_good", "one_time", "1", "100"), terms=QuoteTerms())
+    t = quote.totals(proposal, _engine_draft(PaymentTerms(type="deposit_monthly", advance_percent=20)))
+    assert t.labor_deposit == D("400.00")  # M2's advance (week 3) is not due at signing
+    assert t.due_at_signing == D("400.00")
+    assert quote.totals(proposal, _engine_draft(None)).labor_deposit == D("400.00")
+
+
+def test_engine_labor_deposit_is_zero_on_upwork_terms():
+    proposal = _proposal(quote_line(0, "Box", "physical_good", "one_time", "1", "100"), terms=QuoteTerms())
+    for terms in (PaymentTerms(type="upwork_escrow", advance_percent=20), PaymentTerms(type="upwork_hourly")):
+        assert quote.totals(proposal, _engine_draft(terms)).labor_deposit == D(0), terms.type

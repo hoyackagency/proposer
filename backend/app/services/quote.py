@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
-from app.schemas.payment_terms import PaymentTerms
+from app.schemas.payment_terms import UPWORK_TYPES, PaymentTerms
 from app.schemas.quote import DEPOSIT_MONTHS, MONTHS_PER_PERIOD, QuoteTerms
 
 ZERO = Decimal("0.00")
@@ -157,11 +157,21 @@ def _advance_percent(proposal, draft) -> Decimal:
 
 
 def _labor_deposit(draft) -> Decimal:
+    """The total of the bound schedule's invoices due at signing, as the schedule itself states them (never recomputed).
+
+    Model basis: the "Deposit" row, which engagement places at week 0 only for terms that invoice a project deposit.
+    Engine basis: the advance row(s) dated on the schedule's start date (the first milestone's advance); later
+    milestones' advances fall on their own start dates and are not due at signing. Upwork escrow and Upwork hourly
+    terms invoice no advance at signing, so the deposit is 0 there.
+    """
     schedule = _bound_schedule(draft)
-    for invoice in (schedule.invoices if schedule is not None else []):
-        if invoice.label == "Deposit":
-            return _cents(_dec(invoice.amount))
-    return ZERO
+    if schedule is None or (schedule.terms is not None and schedule.terms.type in UPWORK_TYPES):
+        return ZERO
+    if schedule.basis == "engine":
+        due = [i for i in schedule.invoices if i.date is not None and i.date == schedule.start_date]
+    else:
+        due = [i for i in schedule.invoices if i.label == "Deposit"]
+    return _cents(sum((_dec(i.amount) for i in due), ZERO))
 
 
 def totals(proposal, draft) -> QuoteTotals:
