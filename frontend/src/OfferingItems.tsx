@@ -27,6 +27,7 @@ export function OfferingItems({ offeringKey }: { offeringKey: string }) {
   const mappings = useQuery({ queryKey: ["offering-items", offeringKey], queryFn: () => api.offeringItems(offeringKey) });
   const catalog = useQuery({ queryKey: ["catalog-items", "picker", ""], queryFn: () => api.catalogItems({ active: true }) });
   const [form, setForm] = useState<MappingForm>(BLANK);
+  const [editing, setEditing] = useState(false); // editing an existing mapping: its item cannot change
   const [showMore, setShowMore] = useState(false);
   const patch = (changes: Partial<MappingForm>) => setForm((current) => ({ ...current, ...changes }));
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["offering-items", offeringKey] });
@@ -47,6 +48,7 @@ export function OfferingItems({ offeringKey }: { offeringKey: string }) {
     },
     onSuccess: () => {
       setForm(BLANK);
+      setEditing(false);
       refresh();
     },
   });
@@ -73,7 +75,7 @@ export function OfferingItems({ offeringKey }: { offeringKey: string }) {
             </Text>
           </Box>
           <HStack>
-            <Button size="xs" variant="ghost" onClick={() => { setForm(toForm(row)); setShowMore(row.unit_price != null || row.term_months != null); }}>Edit</Button>
+            <Button size="xs" variant="ghost" onClick={() => { setForm(toForm(row)); setEditing(true); setShowMore(row.unit_price != null || row.term_months != null); }}>Edit</Button>
             <Button size="xs" variant="ghost" colorScheme="red" isDisabled={remove.isPending} onClick={() => remove.mutate(row.item_id)}>Remove</Button>
           </HStack>
         </HStack>
@@ -82,7 +84,7 @@ export function OfferingItems({ offeringKey }: { offeringKey: string }) {
       <HStack align="end" flexWrap="wrap">
         <FormControl maxW="280px">
           <FormLabel htmlFor={`${id}-item`}>Catalog item</FormLabel>
-          <select id={`${id}-item`} className="select" value={form.item_id} onChange={(event) => patch({ item_id: event.target.value })}>
+          <select id={`${id}-item`} className="select" value={form.item_id} disabled={editing} onChange={(event) => patch({ item_id: event.target.value })}>
             <option value="">Choose an item...</option>
             {(catalog.data ?? []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
@@ -123,7 +125,7 @@ export function OfferingItems({ offeringKey }: { offeringKey: string }) {
         <Button size="sm" colorScheme="blue" variant="outline" onClick={() => save.mutate()} isDisabled={!form.item_id} isLoading={save.isPending}>
           Save item
         </Button>
-        {form !== BLANK && <Button size="sm" variant="ghost" onClick={() => setForm(BLANK)}>Clear</Button>}
+        {form !== BLANK && <Button size="sm" variant="ghost" onClick={() => { setForm(BLANK); setEditing(false); }}>Clear</Button>}
       </HStack>
     </Stack>
   );

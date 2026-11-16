@@ -48,8 +48,8 @@ export function CatalogPage() {
             </select>
           </FormControl>
           <FormControl display="flex" alignItems="center" gap={3} w="auto">
-            <FormLabel mb={0}>Show inactive</FormLabel>
-            <Switch isChecked={showInactive} onChange={(event) => setShowInactive(event.target.checked)} />
+            <FormLabel mb={0} htmlFor={`${id}-inactive`}>Inactive only</FormLabel>
+            <Switch id={`${id}-inactive`} isChecked={showInactive} onChange={(event) => setShowInactive(event.target.checked)} />
           </FormControl>
         </HStack>
         <Box overflowX="auto">

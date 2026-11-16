@@ -2003,6 +2003,8 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     queryClient.invalidateQueries({ queryKey: ["llm-calls", proposalId] });
     // An owner edit, a review or an answer pass queues a new layout kit.
     queryClient.invalidateQueries({ queryKey: ["layout", proposalId] });
+    // Commercial Terms (payment terms, Upwork-safe) change the advance, so the quote's Due at signing.
+    queryClient.invalidateQueries({ queryKey: ["quote", proposalId] });
   };
   const prepareLayout = useMutation({
     mutationFn: () => api.prepareLayout(proposalId),

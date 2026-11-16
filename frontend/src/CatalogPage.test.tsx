@@ -58,3 +58,12 @@ it("saves only the changed fields and clears a cleared cost with null", async ()
   await user.click(within(drawer).getByRole("button", { name: "Save Changes" }));
   await waitFor(() => expect(update).toHaveBeenCalledWith("i1", { unit_price: 30, unit_cost: null }));
 });
+
+it("the inactive switch is labelled for what it shows: inactive items only", async () => {
+  const list = vi.spyOn(api, "catalogItems").mockResolvedValue([]);
+  mount();
+  const user = userEvent.setup();
+  expect(screen.queryByText("Show inactive")).toBeNull();
+  await user.click(screen.getByLabelText("Inactive only"));
+  await waitFor(() => expect(list).toHaveBeenLastCalledWith({ kind: undefined, q: "", active: false }));
+});
