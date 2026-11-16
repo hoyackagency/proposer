@@ -1,0 +1,220 @@
+"""The bucket behind the files on disk (NRST-33).
+
+Proposer works on local files: an export is rendered into a directory, a cover is written beside its siblings, a
+logo is embedded by path. That stays. With a bucket configured (STORAGE_BUCKET and the STORAGE_S3_* settings; any
+S3-compatible store, Supabase Storage among them) the disk becomes a working copy and the bucket holds the files:
+
+* ``publish(path)`` after a file is written puts it in the bucket;
+* ``materialize(path)`` before a file is read fetches it when the disk does not have it, so a container that starts
+  with an empty disk serves what an earlier one wrote;
+* ``discard(path)`` / ``discard_tree(directory)`` where a file is deleted removes it from the bucket too.
+
+With no bucket configured every function is a no-op and the disk is all there is, as before.
+
+An object's key is where its file sits under one of three roots: ``documents/`` (generated_documents_dir),
+``client-assets/`` (client_assets_dir: logos, and ``visuals/<proposal id>/``) and ``msa-templates/`` (the MSA
+directory). A path under none of them has no key and is left alone. Keys carry no organization: the bucket is
+private and only this app reads it, on behalf of a caller app.core.tenancy has already held to their organization.
+
+Not in the bucket: the chart cache (rebuilt on demand), an export's intermediate files, and the Conch spool
+(recordings on their way to Conch, up to gigabytes each).
+"""
+
+import logging
+import os
+import threading
+from functools import lru_cache
+from pathlib import Path
+from uuid import uuid4
+
+from app.core.config import get_settings
+
+LOGGER = logging.getLogger(__name__)
+_SETTINGS = ("storage_bucket", "storage_s3_endpoint", "storage_s3_access_key_id", "storage_s3_secret_access_key")
+_client_lock = threading.Lock()
+_client = None
+
+
+class StorageError(RuntimeError):
+    """The bucket could not be written to or read from."""
+
+
+def enabled() -> bool:
+    return bool(get_settings().storage_bucket)
+
+
+def check_configuration() -> None:
+    """Refuse to start half-configured or with a bucket that cannot be reached. The lifespan calls it."""
+    settings = get_settings()
+    given = [name for name in _SETTINGS if getattr(settings, name)]
+    if not given:
+        LOGGER.info("storage.off files are kept on this machine's disk only")
+        return
+    if len(given) != len(_SETTINGS):
+        missing = ", ".join(name.upper() for name in _SETTINGS if name not in given)
+        raise RuntimeError(f"File storage is half-configured: {missing} not set")
+    try:
+        client().head_bucket(Bucket=settings.storage_bucket)
+    except Exception as error:
+        raise RuntimeError(f"The storage bucket {settings.storage_bucket!r} cannot be reached: {error}") from error
+    LOGGER.info("storage.on bucket=%s endpoint=%s", settings.storage_bucket, settings.storage_s3_endpoint)
+
+
+def client():
+    """The S3 client, made on first use (boto3 clients are safe to share between threads)."""
+    global _client
+    with _client_lock:
+        if _client is None:
+            import boto3
+            from botocore.config import Config
+
+            settings = get_settings()
+            _client = boto3.client(
+                "s3",
+                endpoint_url=settings.storage_s3_endpoint,
+                region_name=settings.storage_s3_region,
+                aws_access_key_id=settings.storage_s3_access_key_id,
+                aws_secret_access_key=settings.storage_s3_secret_access_key,
+                # Path-style addresses: what Supabase Storage and MinIO serve.
+                config=Config(s3={"addressing_style": "path"}, retries={"max_attempts": 3, "mode": "standard"},
+                              connect_timeout=10, read_timeout=60),
+            )
+        return _client
+
+
+@lru_cache
+def _msa_dir() -> Path:
+    from app.services.msa_template_service import DOCS_DIR
+
+    return DOCS_DIR
+
+
+def _roots() -> tuple[tuple[str, Path], ...]:
+    settings = get_settings()
+    return (
+        ("documents", Path(settings.generated_documents_dir).resolve()),
+        ("client-assets", Path(settings.client_assets_dir).resolve()),
+        ("msa-templates", _msa_dir().resolve()),
+    )
+
+
+def key_of(path: Path | str) -> str | None:
+    """The object key of a local file, or None for a path under none of the roots."""
+    resolved = Path(path).resolve()
+    for area, root in _roots():
+        if resolved.is_relative_to(root) and resolved != root:
+            return f"{area}/{resolved.relative_to(root).as_posix()}"
+    return None
+
+
+def _prefix_of(directory: Path | str) -> str | None:
+    """The key prefix of a directory: a root itself, or a directory under one."""
+    resolved = Path(directory).resolve()
+    for area, root in _roots():
+        if resolved == root:
+            return area
+    return key_of(resolved)
+
+
+def _missing(error: Exception) -> bool:
+    code = str(getattr(error, "response", {}).get("Error", {}).get("Code", ""))
+    return code in {"404", "NoSuchKey", "NotFound"}
+
+
+def publish(path: Path | str) -> None:
+    """Put the file in the bucket under its key. Raises StorageError when the bucket refuses: the caller's write
+    has then not happened as far as the next container is concerned."""
+    key = key_of(path) if enabled() else None
+    if key is None:
+        return
+    try:
+        client().upload_file(str(path), get_settings().storage_bucket, key)
+    except Exception as error:
+        raise StorageError(f"Could not store {key}: {error}") from error
+
+
+def materialize(path: Path | str) -> bool:
+    """Make sure the file is on disk, fetching it from the bucket when it is not. True when it is there afterwards."""
+    path = Path(path)
+    if path.is_file():
+        return True
+    key = key_of(path) if enabled() else None
+    if key is None:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")  # two requests may fetch the same file at once
+    try:
+        client().download_file(get_settings().storage_bucket, key, str(temporary))
+        os.replace(temporary, path)
+    except Exception as error:
+        temporary.unlink(missing_ok=True)
+        if _missing(error):
+            return False
+        raise StorageError(f"Could not fetch {key}: {error}") from error
+    return True
+
+
+def stored(path: Path | str) -> bool:
+    """Whether the bucket holds the file (False with no bucket, or for a path with no key)."""
+    key = key_of(path) if enabled() else None
+    if key is None:
+        return False
+    try:
+        client().head_object(Bucket=get_settings().storage_bucket, Key=key)
+    except Exception as error:
+        if _missing(error):
+            return False
+        raise StorageError(f"Could not look for {key}: {error}") from error
+    return True
+
+
+def discard(path: Path | str) -> None:
+    """Remove the file from the bucket. Best effort: a file that stays is an orphan, and the row that named it is
+    already gone, so a failure is logged and not raised."""
+    key = key_of(path) if enabled() else None
+    if key is None:
+        return
+    try:
+        client().delete_object(Bucket=get_settings().storage_bucket, Key=key)
+    except Exception:
+        LOGGER.warning("storage.discard_failed key=%s", key, exc_info=True)
+
+
+def _keys_under(prefix: str) -> list[str]:
+    bucket, keys, token = get_settings().storage_bucket, [], None
+    while True:
+        page = client().list_objects_v2(Bucket=bucket, Prefix=prefix, **({"ContinuationToken": token} if token else {}))
+        keys += [item["Key"] for item in page.get("Contents", [])]
+        token = page.get("NextContinuationToken")
+        if not token:
+            return keys
+
+
+def discard_tree(directory: Path | str) -> None:
+    """Remove everything the bucket holds under a directory (a proposal's visuals). Best effort, like discard."""
+    prefix = _prefix_of(directory) if enabled() else None
+    if prefix is None:
+        return
+    try:
+        for key in _keys_under(prefix + "/"):
+            client().delete_object(Bucket=get_settings().storage_bucket, Key=key)
+    except Exception:
+        LOGGER.warning("storage.discard_failed prefix=%s", prefix, exc_info=True)
+
+
+def pull_tree(directory: Path | str) -> int:
+    """Fetch everything the bucket holds under a directory, replacing local copies; how many files. For the small
+    directories that are listed from disk (the MSA templates), at startup."""
+    directory = Path(directory)
+    prefix = _prefix_of(directory) if enabled() else None
+    if prefix is None:
+        return 0
+    try:
+        keys = _keys_under(prefix + "/")
+        for key in keys:
+            target = directory / key[len(prefix) + 1:]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            client().download_file(get_settings().storage_bucket, key, str(target))
+    except Exception as error:
+        raise StorageError(f"Could not fetch {prefix}/: {error}") from error
+    return len(keys)

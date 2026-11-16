@@ -8,6 +8,7 @@ from uuid import UUID
 
 from sqlmodel import Session
 
+from app.services import file_store
 from app.models import GeneratedDocument
 from app.services.export_check.model import ExportBlocked, ExportFacts, ExportText
 from app.services.export_check.runner import run
@@ -48,8 +49,13 @@ def finish(session: Session, *, proposal_id, document_id: UUID, fmt: str, path: 
         if blocking:
             report = report.model_copy(update={"forced": True, "overridden": sorted({finding.id for finding in blocking})})
         record = GeneratedDocument(**fields, check_report_json=report.model_dump_json())
+        file_store.publish(path)  # before the row is saved: a row never names a file the bucket does not hold
         session.add(record)
-        session.commit()
+        try:
+            session.commit()
+        except BaseException:
+            file_store.discard(path)
+            raise
         saved = True
         session.refresh(record)
         return record

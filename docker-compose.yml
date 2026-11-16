@@ -37,6 +37,12 @@ services:
       SUPABASE_URL: ${SUPABASE_URL:-}
       SUPABASE_JWT_SECRET: ${SUPABASE_JWT_SECRET:-}
       AUTH_REQUIRED: ${AUTH_REQUIRED:-false}
+      # File storage (README "File storage"). Unset, as on the office host, files stay in the mounted directories.
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-}
+      STORAGE_S3_ENDPOINT: ${STORAGE_S3_ENDPOINT:-}
+      STORAGE_S3_REGION: ${STORAGE_S3_REGION:-us-east-1}
+      STORAGE_S3_ACCESS_KEY_ID: ${STORAGE_S3_ACCESS_KEY_ID:-}
+      STORAGE_S3_SECRET_ACCESS_KEY: ${STORAGE_S3_SECRET_ACCESS_KEY:-}
       # Hermes gateway: the only LLM path (docs/superpowers/specs/2026-10-17-ws8-hermes-only-llm-design.md). On Docker
       # Desktop host.docker.internal reaches the host's loopback-only gateway directly;
       # on a plain Linux engine point this at a forwarder on the bridge (see the doc).

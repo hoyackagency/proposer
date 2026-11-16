@@ -13,6 +13,7 @@ from sqlmodel import select
 from app.api.deps import SessionDep
 from app.models import GeneratedDocument, Proposal
 from app.schemas.document import GeneratedDocumentRead
+from app.services import file_store
 from app.services.document_service import generate_docx, generate_markdown, generate_pdf, render_preview_html
 
 from app.services import document_storage
@@ -120,7 +121,7 @@ def download_document(proposal_id: UUID, document_id: UUID, session: SessionDep)
         return JSONResponse(status_code=410,
                             content={"detail": SUPERSEDED, "superseded_by": str(document.superseded_by)})
     path = document_storage.resolve(document.storage_key)
-    if not path.is_file():
+    if not file_store.materialize(path):
         raise HTTPException(status_code=404, detail="Document file not found")
     if document.format == "pdf":
         return FileResponse(

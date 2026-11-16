@@ -541,6 +541,26 @@ backend needs read access to it:
   `pip install "northstar-auth @ git+https://github.com/hoyackagency/northstar-spine@auth-v0.1.0#subdirectory=packages/northstar-auth"`.
   It needs Python 3.12.
 
+## File storage
+
+Proposer works on local files: exports under `GENERATED_DOCUMENTS_DIR`, client logos and cover images under
+`CLIENT_ASSETS_DIR`, MSA templates in the MSA directory. With no bucket configured that disk is all there is, as on
+the office host. With `STORAGE_BUCKET`, `STORAGE_S3_ENDPOINT`, `STORAGE_S3_ACCESS_KEY_ID` and
+`STORAGE_S3_SECRET_ACCESS_KEY` set (and `STORAGE_S3_REGION`), the disk is a working copy and an S3-compatible bucket
+holds the files (`backend/app/services/file_store.py`): a file is put in the bucket when it is written, fetched from
+it when the disk lacks it, and removed from it when it is deleted. A container that starts with an empty disk
+serves what an earlier one wrote. An export is in the bucket before its row is saved; if the bucket refuses, the
+export fails and leaves nothing (HTTP 502). MSA templates are fetched once at startup, because they are listed from
+disk. The app refuses to start with half the settings, or with a bucket it cannot reach.
+
+Object keys are `documents/<file>`, `client-assets/<client id>.<ext>`, `client-assets/visuals/<proposal id>/<file>`
+and `msa-templates/<file>`. They carry no organization: the bucket is private and only the app reads it, for a
+caller already held to their organization. Not in the bucket: the chart cache (rebuilt on demand) and the Conch
+spool (recordings on their way to Conch), so a recording whose upload is interrupted by a restart is uploaded again.
+
+For Supabase Storage the endpoint is `https://<project-ref>.storage.supabase.co/storage/v1/s3` and the keys come
+from the dashboard (Storage, S3 connection). Files that exist before the bucket is configured are not copied in.
+
 ## Running and deploying
 
 Run Docker only from **this checkout** (`/home/hoyack/work/proposer`, compose project `proposer`). It
@@ -565,6 +585,7 @@ Other backend settings (`backend/app/core/config.py`, set as env vars; `backend/
 |---|---|
 | `DATABASE_URL` | `sqlite:///./proposer.db`; compose sets Postgres |
 | `SUPABASE_URL`, `SUPABASE_JWT_SECRET`, `AUTH_REQUIRED` | unset, unset, `false`: [Sign-in](#sign-in) |
+| `STORAGE_BUCKET`, `STORAGE_S3_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY` | unset (`us-east-1` for the region): [File storage](#file-storage) |
 | `HERMES_API_KEY_FILE`, `HERMES_MODEL_ALIAS`, `HERMES_TIMEOUT_SECONDS` | `/run/secrets/hermes.env`, `hermes-agent`, `1800` |
 | `HERMES_WRITER_PROFILES` | `proposal-writer`: extra profiles a write may name, comma-separated; the role profiles are always allowed |
 | `HERMES_REQUIRE_ATTESTATION` | `false` in code; compose sets `true` |

@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 
 from app.schemas.msa_template import MSATemplateRead
+from app.services import file_store
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -37,6 +38,7 @@ def save_msa_template(filename: str, content: str) -> MSATemplateRead:
     safe_name = sanitize_msa_filename(filename)
     path = resolve_msa_path(safe_name)
     path.write_text(content.strip() + "\n", encoding="utf-8")
+    file_store.publish(path)
     return MSATemplateRead(filename=safe_name, label=_label_from_filename(safe_name), is_default=safe_name == DEFAULT_MSA_FILENAME)
 
 
@@ -48,6 +50,7 @@ def delete_msa_template(filename: str) -> None:
     if not path.exists():
         raise FileNotFoundError(safe_name)
     path.unlink()
+    file_store.discard(path)
 
 
 def rename_msa_template(filename: str, new_filename: str) -> MSATemplateRead:
@@ -66,6 +69,8 @@ def rename_msa_template(filename: str, new_filename: str) -> MSATemplateRead:
     if destination.exists():
         raise ValueError(f"An MSA named {safe_new_name} already exists.")
     source.rename(destination)
+    file_store.publish(destination)
+    file_store.discard(source)
     return MSATemplateRead(filename=safe_new_name, label=_label_from_filename(safe_new_name), is_default=False)
 
 
