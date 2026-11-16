@@ -6,7 +6,7 @@ import pytest
 
 import app.services.document_service as docs
 from app.models import Client
-from app.services import quote
+from app.services import docx_theme, quote
 from app.services.export_check import extract
 from app.services.export_check.checks import REGISTRY, check_quote_total_mismatch, check_total_mismatch
 from app.services.export_check.facts import pricing_total, standard_facts
@@ -154,3 +154,53 @@ def test_rendered_table_forms_are_read(block_text) -> None:
     tampered = rendered.replace("Due at signing | $", "Due at signing | $1")
     hits = check_quote_total_mismatch(_doc(tampered, None), facts)
     assert len(hits) == 1 and "Due at signing" in hits[0].message
+
+
+def test_missing_summary_names_pricing_when_it_is_not_the_first_section(block_text) -> None:
+    facts, _block = block_text
+    text = ExportText(sections=[Section("Executive Summary", "Executive Summary", "We will help."), Section("Pricing", "Pricing", "Fees are fixed.")])
+    hits = check_quote_total_mismatch(text, facts)
+    assert [h.section for h in hits] == ["Pricing"]
+
+
+def _real_extractions(proposal, draft, tmp_path: Path) -> dict[str, ExportText]:
+    """The Pricing text through the real Word writer and extractor, and the whole markdown through the real print HTML and extractor."""
+    from docx import Document
+
+    docx_path = tmp_path / "pricing.docx"
+    doc = Document()
+    docx_theme.apply_styles(doc, docs.HOYACK)
+    doc.add_paragraph("Pricing", style="Heading 1")
+    docs._add_multiline_text(doc, docs._pricing_text(proposal, draft))
+    doc.save(docx_path)
+    markdown = _markdown(proposal, draft, tmp_path)
+    html = docs._markdown_text_to_print_html(markdown, tmp_path, "t", header=("A", "B"))
+    return {"docx": extract.from_docx(docx_path), "pdf": extract.from_print_html(html)}
+
+
+@pytest.mark.parametrize("fmt", ["docx", "pdf"])
+def test_real_word_and_print_text_pass_and_tampering_is_caught(fmt, tmp_path) -> None:
+    proposal, draft = mixed_quote("recurring_periods", "quarter")
+    text = _real_extractions(proposal, draft, tmp_path)[fmt]
+    pricing = next(s for s in text.sections if s.heading == "Pricing")
+    lines = pricing.text.split("\n")
+    before = lines[lines.index("Quote Summary | Amount") - 1]
+    if fmt == "pdf":  # the Word writer leaves an empty paragraph between tables; the print HTML has no break at all
+        assert "|" in before, "the summary must directly follow the previous table's last row in the extracted print text"
+    facts = ExportFacts(format=fmt, pricing_total=1950, quote_totals=quote.totals(proposal, draft))
+    report = run(text, facts)
+    assert not [f for f in report.findings if f.id in {"total_mismatch", "quote_total_mismatch"}], report.findings
+    good = f"{quote.totals(proposal, draft).contract_value:,.2f}"
+    tampered = ExportText(sections=[Section(s.heading, s.top, s.text.replace(f"Contract value over 12 months | ${good}", "Contract value over 12 months | $1.00"), s.in_contract, s.in_sow) for s in text.sections])
+    hits = [f for f in run(tampered, facts).findings if f.id == "quote_total_mismatch"]
+    assert len(hits) == 1 and "Contract value over 12 months" in hits[0].message and hits[0].section == "Pricing"
+
+
+def test_contiguous_tables_are_split_and_a_neighbour_table_is_not_masked() -> None:
+    from app.services.export_check.checks import _quote_tables, _without_quote_tables
+
+    contiguous = "\n".join(["Item | Qty | Unit price | Billing", "Log | 5 | $1.00 per GB | Monthly", "Quote Summary | Amount",
+                            "Monthly recurring | $5.00", "Milestone | Hours | Estimate", "Build | 5 | $700.00"])
+    tables = _quote_tables(contiguous)
+    assert [t[0][0] for t in tables] == ["Item", "Quote Summary"] and [len(t[1]) for t in tables] == [1, 1]
+    assert _without_quote_tables(contiguous).split("\n")[-2:] == ["Milestone | Hours | Estimate", "Build | 5 | $700.00"]

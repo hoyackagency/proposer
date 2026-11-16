@@ -121,24 +121,28 @@ def _is_separator(cells: list[str]) -> bool:
     return all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells)
 
 
+def _is_quote_header(cells: list[str] | None) -> bool:
+    return cells is not None and (cells == QUOTE_SUMMARY_HEADER or (cells[0] == QUOTE_LINE_TABLE_FIRST_CELL and "Unit price" in cells))
+
+
 def _quote_tables(text: str) -> list[tuple[list[str], list[list[str]], tuple[int, int]]]:
     """The quote block's tables in `text`: (header cells, body rows, (first line, last line + 1)).
 
     A table is the Quote Summary or one of the three line tables (and the options table), which all open with an
-    "Item" header cell and a "Unit price" cell; it runs until the first line that is not a row.
+    "Item" header cell and a "Unit price" cell; it runs until the first line that is not a row of the same width, or the next quote table's header.
     """
     lines = text.split("\n")
     tables, index = [], 0
     while index < len(lines):
         header = _pipe_cells(lines[index])
-        is_quote = header is not None and (header == QUOTE_SUMMARY_HEADER or (header[0] == QUOTE_LINE_TABLE_FIRST_CELL and "Unit price" in header))
-        if not is_quote:
+        if not _is_quote_header(header):
             index += 1
             continue
         end, rows = index + 1, []
         while end < len(lines):
             cells = _pipe_cells(lines[end])
-            if cells is None:
+            # Word and print-HTML text has no blank line between tables: a new header, or a row of another width, ends this one.
+            if cells is None or _is_quote_header(cells) or (not _is_separator(cells) and len(cells) != len(header)):
                 break
             if not _is_separator(cells):
                 rows.append(cells)
@@ -219,7 +223,9 @@ def _where_summary(sections: list[Section], totals, where: str, missing: str) ->
     """Check the Quote Summary found in `sections`; one finding when there is none."""
     found = [(section, rows) for section in sections for header, rows, _span in _quote_tables(section.text) if header == QUOTE_SUMMARY_HEADER]
     if not found:
-        return [Hit(sections[0].heading if sections else where, missing)]
+        if where == "Pricing":  # the first authored section is usually the Executive Summary; the gap belongs to Pricing
+            return [Hit(next((s.heading for s in sections if PRICING_SECTION_RE.search(s.heading)), "Pricing"), missing)]
+        return [Hit(sections[0].heading, missing)]
     return [hit for section, rows in found for hit in _summary_hits(section, rows, totals, where)]
 
 
