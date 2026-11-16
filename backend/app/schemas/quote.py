@@ -1,0 +1,251 @@
+"""Request and response models for quote lines, the item catalog and quote terms.
+
+Money and quantities are Decimal columns in the database and floats in JSON. The kind/billing rule lives once, in
+check_kind_billing, and every schema that carries both fields calls it.
+"""
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
+from pydantic import ConfigDict, Field, field_validator, model_validator
+
+from app.schemas.gov import StrictModel
+
+ItemKind = Literal["recurring_service", "one_time_fee", "physical_good", "digital_good", "usage"]
+Billing = Literal["one_time", "monthly", "quarterly", "semiannual", "annual", "usage"]
+Renewal = Literal["renew", "month_to_month", "end"]
+DepositBasis = Literal["labor_only", "one_time_percent", "contract_value_percent", "recurring_periods"]
+DepositPeriod = Literal["month", "quarter", "half", "year"]
+Requirement = Literal["required", "optional"]
+
+MONTHS_PER_PERIOD = {"monthly": 1, "quarterly": 3, "semiannual": 6, "annual": 12}
+DEPOSIT_MONTHS = {"month": 1, "quarter": 3, "half": 6, "year": 12}
+
+_RECURRING = tuple(MONTHS_PER_PERIOD)
+
+
+def check_kind_billing(kind: str, billing: str) -> None:
+    """Raise ValueError unless this kind of item can be billed this way."""
+    if kind == "recurring_service":
+        allowed: tuple[str, ...] = _RECURRING
+    elif kind in ("one_time_fee", "physical_good"):
+        allowed = ("one_time",)
+    elif kind == "digital_good":
+        allowed = ("one_time", *_RECURRING)
+    elif kind == "usage":
+        allowed = ("usage",)
+    else:
+        raise ValueError(f"unknown item kind: {kind}")
+    if billing not in allowed:
+        raise ValueError(f"{kind} cannot be billed {billing}; allowed: {', '.join(allowed)}")
+
+
+def _scope_ref(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        raise ValueError("scope_ref must not be blank")
+    return value
+
+
+class _ReadModel(StrictModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+
+class QuoteTerms(StrictModel):
+    term_months: int = Field(default=12, ge=1, le=120)
+    renewal: Renewal = "renew"
+    deposit_basis: DepositBasis = "labor_only"
+    # Required when deposit_basis is "recurring_periods", and must be None otherwise.
+    deposit_period: DepositPeriod | None = None
+
+    @model_validator(mode="after")
+    def _deposit_period_rule(self):
+        if self.deposit_basis == "recurring_periods" and self.deposit_period is None:
+            raise ValueError("deposit_period is required when deposit_basis is recurring_periods")
+        if self.deposit_basis != "recurring_periods" and self.deposit_period is not None:
+            raise ValueError("deposit_period is only allowed when deposit_basis is recurring_periods")
+        return self
+
+
+class CatalogItemCreate(StrictModel):
+    sku: str | None = Field(default=None, min_length=1, max_length=80)
+    name: str = Field(min_length=1, max_length=200)
+    description: str = ""
+    kind: ItemKind
+    unit: str = Field(default="each", max_length=40)
+    billing: Billing
+    unit_price: float = Field(ge=0)
+    unit_cost: float | None = Field(default=None, ge=0)
+    taxable: bool = False
+    default_term_months: int | None = Field(default=None, ge=1, le=120)
+    deposit_included: bool = True
+    active: bool = True
+    source: str = "manual"
+
+    @model_validator(mode="after")
+    def _kind_billing(self):
+        check_kind_billing(self.kind, self.billing)
+        return self
+
+
+class CatalogItemUpdate(StrictModel):
+    sku: str | None = Field(default=None, min_length=1, max_length=80)
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    kind: ItemKind | None = None
+    unit: str | None = Field(default=None, max_length=40)
+    billing: Billing | None = None
+    unit_price: float | None = Field(default=None, ge=0)
+    unit_cost: float | None = Field(default=None, ge=0)
+    taxable: bool | None = None
+    default_term_months: int | None = Field(default=None, ge=1, le=120)
+    deposit_included: bool | None = None
+    active: bool | None = None
+    source: str | None = None
+
+    @model_validator(mode="after")
+    def _kind_billing(self):
+        # A change to only one of the pair is checked against the stored row by the service that applies it.
+        if self.kind is not None and self.billing is not None:
+            check_kind_billing(self.kind, self.billing)
+        return self
+
+
+class CatalogItemRead(_ReadModel):
+    id: UUID
+    sku: str | None
+    name: str
+    description: str
+    kind: ItemKind
+    unit: str
+    billing: Billing
+    unit_price: float
+    unit_cost: float | None
+    taxable: bool
+    default_term_months: int | None
+    deposit_included: bool
+    active: bool
+    source: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class OfferingItemWrite(StrictModel):
+    item_id: UUID
+    quantity: float = Field(default=1, gt=0)
+    requirement: Requirement = "required"
+    position: int = 0
+    scope_note: str = ""
+    unit_price: float | None = Field(default=None, ge=0)
+    term_months: int | None = Field(default=None, ge=1, le=120)
+
+
+class OfferingItemRead(_ReadModel):
+    id: UUID
+    offering_id: UUID
+    item_id: UUID
+    quantity: float
+    requirement: Requirement
+    position: int
+    scope_note: str
+    unit_price: float | None
+    term_months: int | None
+
+
+class QuoteLineCreate(StrictModel):
+    """A line from a catalog item (item_id plus optional overrides) or from the full field set; scope_ref is
+    required in both forms."""
+
+    item_id: UUID | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    kind: ItemKind | None = None
+    unit: str | None = Field(default=None, max_length=40)
+    billing: Billing | None = None
+    quantity: float = Field(default=1, gt=0)
+    unit_price: float | None = Field(default=None, ge=0)
+    unit_cost: float | None = Field(default=None, ge=0)
+    taxable: bool | None = None
+    term_months: int | None = Field(default=None, ge=1, le=120)
+    deposit_included: bool | None = None
+    optional: bool = False
+    quantity_basis: str = "manual"
+    scope_ref: str = Field(min_length=1, max_length=500)
+    clin: str | None = None
+    position: int | None = None
+
+    _scope_ref = field_validator("scope_ref")(_scope_ref)
+
+    @model_validator(mode="after")
+    def _form(self):
+        if self.item_id is None:
+            missing = [f for f in ("name", "kind", "billing", "unit_price") if getattr(self, f) is None]
+            if missing:
+                raise ValueError(f"without item_id a line needs: {', '.join(missing)}")
+        if self.kind is not None and self.billing is not None:
+            check_kind_billing(self.kind, self.billing)
+        return self
+
+
+class QuoteLineUpdate(StrictModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    kind: ItemKind | None = None
+    unit: str | None = Field(default=None, max_length=40)
+    billing: Billing | None = None
+    quantity: float | None = Field(default=None, gt=0)
+    unit_price: float | None = Field(default=None, ge=0)
+    unit_cost: float | None = Field(default=None, ge=0)
+    taxable: bool | None = None
+    term_months: int | None = Field(default=None, ge=1, le=120)
+    deposit_included: bool | None = None
+    optional: bool | None = None
+    quantity_basis: str | None = None
+    scope_ref: str | None = Field(default=None, min_length=1, max_length=500)
+    clin: str | None = None
+    position: int | None = None
+
+    _scope_ref = field_validator("scope_ref")(_scope_ref)
+
+    @model_validator(mode="after")
+    def _kind_billing(self):
+        if self.kind is not None and self.billing is not None:
+            check_kind_billing(self.kind, self.billing)
+        return self
+
+
+class QuoteLineRead(_ReadModel):
+    """The internal view: includes unit_cost, which never reaches a client-facing document."""
+
+    id: UUID
+    proposal_id: UUID
+    item_id: UUID | None
+    position: int
+    name: str
+    description: str
+    kind: ItemKind
+    unit: str
+    billing: Billing
+    quantity: float
+    unit_price: float
+    unit_cost: float | None
+    taxable: bool
+    term_months: int | None
+    deposit_included: bool
+    optional: bool
+    quantity_basis: str
+    scope_ref: str
+    clin: str | None
+
+
+class QuoteVersionRead(_ReadModel):
+    id: UUID
+    proposal_id: UUID
+    number: int
+    reason: str
+    draft_run_id: UUID | None
+    content_json: str
+    content_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    created_at: datetime

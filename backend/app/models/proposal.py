@@ -13,7 +13,9 @@ if TYPE_CHECKING:
     from app.models.engine_run import EngineRun
     from app.models.pricing_model import PricingModel
     from app.models.qa_record import QARecord
+    from app.models.quote import QuoteLine
     from app.models.transcript import Transcript
+    from app.schemas.quote import QuoteTerms
     from app.models.visual import ProposalVisualCandidate, ProposalVisualRequest, ProposalVisualSlot
 
 # Every child row goes with the proposal: ON DELETE CASCADE in the database does the deleting (passive_deletes: the ORM
@@ -72,6 +74,11 @@ class Proposal(SQLModel, table=True):
         return json.loads(self.engine_offer_json) if self.engine_offer_json else None
 
     @property
+    def quote_terms(self) -> "QuoteTerms | None":
+        from app.schemas.quote import QuoteTerms
+        return QuoteTerms.model_validate_json(self.quote_terms_json) if self.quote_terms_json else None
+
+    @property
     def msa_fields(self) -> dict:
         import json
         return json.loads(self.msa_fields_json or "{}")
@@ -84,6 +91,8 @@ class Proposal(SQLModel, table=True):
     # Structured PaymentTerms JSON; None keeps parsing the constraint text.
     payment_terms_json: str | None = Field(default=None, sa_type=Text)
     engine_offer_json: str | None = Field(default=None, sa_type=Text)
+    # Quote terms (term, renewal, deposit basis) for a standard proposal's priced lines; null follows the defaults.
+    quote_terms_json: str | None = Field(default=None, sa_type=Text)
     # {"pinned": [...], "excluded": [...]} past performance ids (WS1).
     experience_json: str = Field(default="{}", sa_type=Text)
     campaign_ids_json: str = "[]"
@@ -106,6 +115,8 @@ class Proposal(SQLModel, table=True):
     transcripts: list["Transcript"] = Relationship(**CHILDREN)
     qa_records: list["QARecord"] = Relationship(**CHILDREN)
     pricing_models: list["PricingModel"] = Relationship(**CHILDREN)
+    quote_lines: list["QuoteLine"] = Relationship(
+        **CHILDREN, sa_relationship_kwargs={"order_by": "QuoteLine.position"})
     engine_runs: list["EngineRun"] = Relationship(**CHILDREN)
     visual_slots: list["ProposalVisualSlot"] = Relationship(**CHILDREN)
     visual_candidates: list["ProposalVisualCandidate"] = Relationship(**CHILDREN)

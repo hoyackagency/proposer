@@ -16,6 +16,7 @@ from app.models.pricing_model import PricingModel
 from app.models.proposal import Proposal
 from app.models.proposal_source import ProposalDefinitionSnapshot, ProposalSource
 from app.models.qa_record import QARecord
+from app.models.quote import CatalogItem, OfferingItem, QuoteLine, QuoteVersion
 from app.models.sales_funnel import SalesFunnelHandoff
 from app.models.transcript import Transcript
 from app.models.write_job import WriteJob
@@ -26,6 +27,7 @@ __all__ = [
     "AgentRun",
     "AgentConfig",
     "Campaign",
+    "CatalogItem",
     "Client",
     "ConchEventInbox",
     "ConchSubmission",
@@ -42,6 +44,7 @@ __all__ = [
     "ImmutablePayloadError",
     "GeneratedDocument",
     "LlmCall",
+    "OfferingItem",
     "PainChainAnalysis",
     "PlanningDocument",
     "PlanningDocumentVersion",
@@ -54,6 +57,8 @@ __all__ = [
     "ProposalVisualRequest",
     "ProposalVisualSlot",
     "QARecord",
+    "QuoteLine",
+    "QuoteVersion",
     "SalesFunnelHandoff",
     "Transcript",
     "WriteJob",
