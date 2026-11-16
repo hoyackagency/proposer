@@ -136,10 +136,11 @@ def get_msa_fields(proposal_id: UUID, session: SessionDep) -> dict:
     """How the attached MSA will be filled: values for every placeholder and the ones still missing."""
     from app.models import Client
     from app.schemas.proposal_writer import ProposalDraft
-    from app.services import document_service
+    from app.services import document_service, engagement_binding
     from app.services.engine_pricing import bind_standard
     from app.services.msa_fields import binds_schedules, drop_unknown_address, fill_msa, msa_values_and_gaps, used_keys
     from app.services.msa_template_service import read_msa_template
+    from app.services.quote import has_quote
 
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
@@ -149,6 +150,9 @@ def get_msa_fields(proposal_id: UUID, session: SessionDep) -> dict:
     text = read_msa_template(proposal.msa_template)
     draft = document_service.latest_proposal_draft(session, proposal_id) if proposal.proposal_template != "gov" else None
     draft = bind_standard(session, proposal, draft)
+    if isinstance(draft, ProposalDraft) and has_quote(proposal):
+        # The quote block's deposit reads the bound schedule, as the export does; without lines nothing changes.
+        draft = engagement_binding.bind(session, proposal, draft, charts=False)
     values, gaps = msa_values_and_gaps(proposal, session.get(Client, proposal.client_id), draft if isinstance(draft, ProposalDraft) else None)
     used = used_keys(text)
     _, missing = fill_msa(drop_unknown_address(text, gaps), values)
