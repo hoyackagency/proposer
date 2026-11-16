@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     client_assets_dir: str = "client_assets"
     fireflies_api_key: str | None = None
     fireflies_graphql_url: str = "https://api.fireflies.ai/graphql"
+    # Shared with the Sales-Funnel-Hub workspace whose signed handoffs this instance accepts.
+    # Unset leaves the integration routes closed; no proposal is created without a valid signature.
+    sales_funnel_hub_signing_secret: str | None = None
 
     # Planning-engagement pricing (docs/planning-audit-pricing.md 3.10). Catalog
     # hours are stated at factor 5; the factor is applied as 5.0 / this value.

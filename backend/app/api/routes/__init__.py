@@ -51,3 +51,6 @@ api_router.include_router(proposal_sources.router)
 
 from app.api.routes import recordings
 api_router.include_router(recordings.router)
+
+from app.api.routes import sales_funnel
+api_router.include_router(sales_funnel.router)
