@@ -132,6 +132,34 @@ def test_markdown_uses_selected_msa_template(monkeypatch, msa_docs) -> None:
         assert "shall remain the exclusive property of Hoyack" in text
 
 
+def test_markdown_uses_proposal_prepared_by_for_cover_and_history(monkeypatch, msa_docs) -> None:
+    monkeypatch.setattr(proposal_writer_service, "_prepare_hermes", _no_gateway)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        client = Client(company_name="Acme")
+        session.add(client)
+        session.commit()
+        session.refresh(client)
+
+        proposal = Proposal(
+            client_id=client.id,
+            title="Candidate Proposal",
+            prepared_by="James Rutland",
+            msa_template="",
+        )
+        session.add(proposal)
+        session.commit()
+        session.refresh(proposal)
+
+        document = generate_markdown(session, proposal.id, force=True)
+        text = open(document_storage.resolve(document.storage_key), encoding="utf-8").read()
+
+        assert "Prepared by: James Rutland" in text
+        assert f"| {proposal.version} | James Rutland | Initial Draft |" in text
+        assert "Prepared by: Brandon Cross" not in text
+
+
 def test_docx_cover_and_footer_follow_document_rules(monkeypatch, msa_docs) -> None:
     monkeypatch.setattr(proposal_writer_service, "_prepare_hermes", _no_gateway)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})

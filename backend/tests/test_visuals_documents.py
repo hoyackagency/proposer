@@ -10,9 +10,10 @@ from pypdf import PdfReader
 
 import app.services.document_service as docs
 from app.core.config import get_settings
+from app.models import Client
 from app.services.charts import render as chart_render
 from app.services.visuals import placement, service, storage
-from tests.visual_fixtures import add_candidate, place_all, place_legacy, visual_db  # noqa: F401
+from tests.visual_fixtures import add_candidate, gradient_png, place_all, place_legacy, visual_db  # noqa: F401
 
 needs_chromium = pytest.mark.skipif(chart_render.find_chromium() is None, reason="no Chromium")
 
@@ -120,6 +121,29 @@ def test_cover_stays_on_one_page(visual_db, monkeypatch) -> None:
         # The whole cover (title through "Prepared by") is page 1, and the Table of Contents starts page 2.
         assert "LMI AUTOMATION" in pages[0].upper() and "Prepared by" in pages[0]  # the band sets the title in capitals
         assert "Prepared by" not in pages[1] and "Table of Contents" not in pages[0]
+        assert "Table of Contents" in pages[1]
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+
+
+@needs_chromium
+def test_long_candidate_title_with_cover_art_does_not_create_blank_page_two(visual_db) -> None:
+    s, p = visual_db.session, visual_db.proposal
+    p.title = "James Rutland — NetSuite Developer II Software Developer Proposal"
+    p.prepared_by = "James Rutland"
+    client_logo = visual_db.tmp_path / "client-logo.png"
+    client_logo.write_bytes(gradient_png(400, 400))
+    client = s.get(Client, p.client_id)
+    client.logo_path = str(client_logo)
+    s.add(client)
+    s.add(p)
+    s.commit()
+    place_all(s, p)
+    out = Path(tempfile.mkdtemp(prefix=".cover-spill-pdf-", dir=Path(__file__).resolve().parents[1]))
+    try:
+        record = docs.generate_pdf(s, p.id, force=True, output_dir=out)
+        pages = [page.extract_text() or "" for page in PdfReader(out / record.storage_key).pages]
+        assert "Prepared by: James Rutland" in pages[0]
         assert "Table of Contents" in pages[1]
     finally:
         shutil.rmtree(out, ignore_errors=True)

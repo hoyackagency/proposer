@@ -664,7 +664,9 @@ section figure figcaption.numbered, figcaption.numbered {{
   display: flex;
   font-size: {TYPE["small"].size_pt}pt;
   justify-content: space-between;
-  margin-top: 0.3in;
+  /* Keep the cover footer in the remaining first-page space when a long title, cover art and client logo are all present.
+     At 0.3in Chromium moved this whole unbreakable flex row to an otherwise blank page 2. */
+  margin-top: 0.08in;
   padding-top: 4pt;
 }}
 .cover {{

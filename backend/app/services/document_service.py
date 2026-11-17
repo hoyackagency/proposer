@@ -680,7 +680,7 @@ def _render_markdown(
         "",
         *([f'<p class="cover-contact">Attention: {html.escape(client.contact_name)}</p>']
           if client and client.contact_name else []),
-        '<p class="cover-prepared"><strong>Prepared by: Brandon Cross</strong></p>',
+        f'<p class="cover-prepared"><strong>Prepared by: {html.escape(proposal.prepared_by)}</strong></p>',
         '<p class="cover-contact">Hoyack, LLC</p>',
         *([] if proposal.upwork_safe else [
             '<p class="cover-contact">118 Broadway</p>',
@@ -698,7 +698,7 @@ def _render_markdown(
         "",
         "| Date | Version | Author | Description |",
         "| --- | --- | --- | --- |",
-        f"| {stamp.strftime('%-m/%-d/%Y')} | {proposal.version} | Brandon Cross | Initial Draft |",
+        f"| {stamp.strftime('%-m/%-d/%Y')} | {proposal.version} | {proposal.prepared_by} | Initial Draft |",
         "",
         *_glance_lines(proposal, draft, always=glance_always),
         "# Overview & Objectives",
