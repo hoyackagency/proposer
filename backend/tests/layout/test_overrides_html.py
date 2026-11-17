@@ -348,6 +348,26 @@ def test_replace_closes_the_keep_unit_after_its_first_block() -> None:
         assert _section(html, "Overview & Objectives") == _section(as_body, "Overview & Objectives")
 
 
+def test_a_greeting_line_shares_the_headings_unit_with_the_block_after_it() -> None:
+    """The Executive Summary opens with the recipient's name on a line of its own (owner 2026-11-17). That line is not the
+    block that completes the heading's keep-with-next unit: the letter's first paragraph joins it, so a page never ends on
+    the heading and a bare "James,". The same holds when the layout pass replaces the prose."""
+    md = "# T\n\n# Executive Summary\n\nJames,\n\nBody one.\n\nBody two.\n"
+    head = ('<section class="section density-body">\n<div class="keep-with-next">\n'
+            '<h1><span class="num">1</span> Executive Summary</h1>\n')
+    as_body = docs._markdown_text_to_print_html(md, TMP, "t")
+    assert _section(as_body, "Executive Summary") == head + "<p>James,</p>\n<p>Body one.</p>\n</div>\n<p>Body two.</p>\n</section>"
+    text = "James,\n\nShorter one.\n\nShorter two."
+    replaced = docs._markdown_text_to_print_html(md, TMP, "t", layout=LayoutOverrides(
+        replaces=[SectionReplace("Executive Summary", prose_html(text), text)]))
+    assert _section(replaced, "Executive Summary") == head + "<p>James,</p>\n<p>Shorter one.</p>\n</div>\n<p>Shorter two.</p>\n</section>"
+    # A greeting with nothing after it still closes its unit, and an ordinary short first paragraph is a block as before.
+    alone = docs._markdown_text_to_print_html("# T\n\n# Executive Summary\n\nJames,\n", TMP, "t")
+    assert _section(alone, "Executive Summary") == head + "<p>James,</p>\n</div>\n</section>"
+    plain = docs._markdown_text_to_print_html("# T\n\n# Executive Summary\n\nShort line.\n\nBody.\n", TMP, "t")
+    assert _section(plain, "Executive Summary") == head + "<p>Short line.</p>\n</div>\n<p>Body.</p>\n</section>"
+
+
 def test_replaced_executive_summary_orders_prose_insert_and_signature() -> None:
     """A multi-block replacement, an insert and the signature block together: the unit, the rest of the prose, the insert, then
     the signature block and the closing rule."""

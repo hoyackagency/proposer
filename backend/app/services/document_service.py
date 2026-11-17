@@ -29,7 +29,7 @@ from app.schemas.proposal_writer import ProposalDraft
 from app.services import charts as chart_service
 from app.services import design_tokens, docx_theme, engagement_binding
 from app.services.design_tokens import HOYACK, PLAIN, Theme
-from app.services import engagement
+from app.services import engagement, greeting
 from app.services.engagement import GLANCE_HEADING, OUT_OF_SCOPE_POINTER, glance_markdown
 from app.services import exhibits as exhibits_service
 from app.services.company_profile import get_profile, prepared_by
@@ -1171,6 +1171,7 @@ def _apply_remove_spans(markdown: str, remove_spans: dict[str, list[str]]) -> st
 
 
 _FIRST_BLOCK = re.compile(r"\s*(<p[\s>].*?</p>|<(ul|ol)[\s>].*?</\2>)", re.S)
+_PLAIN_PARAGRAPH = re.compile(r"<p>([^<]*)</p>")
 
 
 def _split_first_block(markup: str) -> tuple[str, str]:
@@ -1338,6 +1339,10 @@ def _parse_markdown(
             open_keep("next")
         # otherwise a "next" wrapper or a kept block is open: a sub-heading stays inside its parent's unit
 
+    def opens_letter(text: str) -> bool:
+        """True for the greeting line of the Executive Summary's letter (greeting.py), as plain text."""
+        return section_heading == "Executive Summary" and greeting.is_greeting_line(text)
+
     def flush_paragraph() -> None:
         nonlocal paragraph, pointer_written
         if paragraph:
@@ -1347,7 +1352,9 @@ def _parse_markdown(
             callout = None if in_msa else design_tokens.classify_paragraph(text)  # the contract stays plain (R7)
             output.append(_callout_html(callout, base_dir) if callout else f"<p>{_inline_markdown(text, base_dir)}</p>")
             paragraph = []
-            if list_type is None:  # a line after list items with no blank line is emitted inside the open list: the list lands the block
+            # A line after list items with no blank line is emitted inside the open list: the list lands the block. Nor does
+            # the letter's greeting line ("James,") right under its heading: the paragraph after it joins the unit.
+            if list_type is None and not (keep_open == "next" and opens_letter(text)):
                 block_landed()
 
     def flush_list() -> None:
@@ -1446,6 +1453,10 @@ def _parse_markdown(
         block joins the heading in the unit, which closes after it, and the rest flows after the unit (spec §5.2)."""
         first, rest = _split_first_block(markup)
         if first:
+            output.append(first)
+        plain = _PLAIN_PARAGRAPH.fullmatch(first)
+        if rest and plain and opens_letter(html.unescape(plain.group(1))):
+            first, rest = _split_first_block(rest)  # the greeting line is not the unit's block: the one after it is
             output.append(first)
         block_landed()
         if rest:
@@ -2545,6 +2556,9 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
     # body, and the signature from "-Brandon Cross" to its last line. Each start is the paragraph count at that point.
     tail_start: int | None = None
     signature_start: int | None = None
+    # A letter's greeting line ("James,") that opens the text stays on the page of the paragraph under it (HOYACK).
+    lines = text.splitlines()
+    opening = next((index for index, line in enumerate(lines) if line.strip()), None)
 
     def flush_table() -> None:
         nonlocal pending_table
@@ -2570,7 +2584,7 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
         if theme == HOYACK:
             docx_theme.gap(doc)
 
-    for line in text.splitlines():
+    for index, line in enumerate(lines):
         stripped = line.strip()
         if in_signature:
             if stripped:
@@ -2617,7 +2631,9 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
             paragraph = doc.add_paragraph(style=docx_theme.DENSE_STYLE if dense else None)
             paragraph.add_run(_clean_markdown(stripped)).bold = True
         elif stripped:
-            doc.add_paragraph(_clean_markdown(stripped), style=docx_theme.DENSE_STYLE if dense else None)
+            paragraph = doc.add_paragraph(_clean_markdown(stripped), style=docx_theme.DENSE_STYLE if dense else None)
+            if theme == HOYACK and index == opening and greeting.is_greeting_line(stripped):
+                paragraph.paragraph_format.keep_with_next = True
     flush_table()
     for start in (tail_start, signature_start):
         if start is not None:

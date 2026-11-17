@@ -2769,6 +2769,19 @@ def _restore_short_bid_cta(prepared: RevisionInput, candidate: dict) -> None:
     )
 
 
+def _restore_recipient_greeting(prepared: RevisionInput, candidate: dict) -> None:
+    """A reviewed summary that greets its recipient on a line of their own (greeting.py) opens the same way after the
+    revision, whether the revision kept that line, folded it into its first sentence or dropped it. A summary reviewed
+    without the line, and a short bid, stay as the revision wrote them."""
+    if prepared.request.short_bid or prepared.request.short_upwork_summary or "executive_summary" not in candidate:
+        return
+    from app.services import greeting
+
+    name = greeting.leading_name(str(prepared.raw.get("executive_summary") or ""))
+    if name:
+        candidate["executive_summary"] = greeting.on_own_line(str(candidate["executive_summary"]), name)
+
+
 def conclude(prepared: RevisionInput, screened: Screened, request, audit) -> SimpleNamespace:
     """Remove what the auditor flagged and build the record. Raises AuditUnavailable when an
     audit was needed but is missing or invalid, ProtectedChange on a protected change."""
@@ -2841,6 +2854,7 @@ def conclude(prepared: RevisionInput, screened: Screened, request, audit) -> Sim
     revision = screened.revision
     _restore_budget_statement(raw, candidate)
     _restore_short_bid_cta(prepared, candidate)
+    _restore_recipient_greeting(prepared, candidate)
     changed = canonical(candidate) != canonical(raw)
     decisions, counts = normalise_decisions(prepared, revision, dropped, applied)
     status, error, fields = resting_status(candidate, prepared)

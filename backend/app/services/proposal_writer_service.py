@@ -45,6 +45,7 @@ from app.schemas.proposal_writer import (
 from app.schemas.gov import GovDraftUpdate, GovProposalDraft
 from app.services.variants import registry as variant_registry
 from app.services import exhibits as exhibits_service
+from app.services import greeting
 from app.services.support_pricing import support_line
 from app.services.variants.hoyack import AGENT_KEY
 from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks
@@ -2513,10 +2514,16 @@ def _strengthen_executive_summary(
         return ProposalDraft.model_validate(data)
     contact = _contact_first_name(client)
     company = client.company_name if client and client.company_name else "your team"
+    # A named recipient is greeted on a line of their own (owner 2026-11-17): the checks below read the letter under that
+    # line, and the line goes back on top at the end. A client with no contact name keeps the summary as it was.
+    named = bool(client and client.contact_name)
+    if named:
+        summary = greeting.body(summary, contact)
 
     if not re.search(r"(?i)\b(thank|appreciate|grateful)\b", summary[:450]):
+        thanks = "Thank you" if named else f"{contact}, thank you"
         summary = (
-            f"{contact}, thank you for the opportunity to put this proposal together for {company}. "
+            f"{thanks} for the opportunity to put this proposal together for {company}. "
             "I appreciate the chance to help turn the workflow you described into a practical first automation win.\n\n"
             f"{summary}"
         )
@@ -2534,7 +2541,7 @@ def _strengthen_executive_summary(
         )
 
     summary = _ensure_executive_signature(summary)
-    data["executive_summary"] = summary
+    data["executive_summary"] = greeting.on_own_line(summary, contact) if named else summary
     return ProposalDraft.model_validate(data)
 
 
