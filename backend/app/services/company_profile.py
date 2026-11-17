@@ -2,6 +2,7 @@
 
 import json
 
+from sqlalchemy import inspect
 from sqlmodel import Session, select
 
 from app.models import AgentConfig
@@ -47,15 +48,28 @@ DEFAULT_PROFILE = CompanyProfile(
 )
 
 
+def _stored(session: Session) -> AgentConfig | None:
+    return session.exec(select(AgentConfig).where(AgentConfig.agent_key == AGENT_KEY)).first()
+
+
 def get_profile(session: Session) -> CompanyProfile:
-    row = session.exec(select(AgentConfig).where(AgentConfig.agent_key == AGENT_KEY)).first()
+    row = _stored(session)
     if row is None:
         return save_profile(session, DEFAULT_PROFILE)
     return CompanyProfile.model_validate_json(row.settings_json)
 
 
+def prepared_by(source) -> str:
+    """The name printed as "Prepared by" on every cover and as the version history's Author: the profile's, the one place it
+    is stated (owner 2026-11-17). `source` is a session, or a stored row of the export (its proposal) whose session is used.
+    A render never writes, so a missing profile is not seeded here: it, a row in no session and None read the default."""
+    session = source if isinstance(source, Session) else getattr(inspect(source, raiseerr=False), "session", None)
+    row = _stored(session) if session is not None else None
+    return (CompanyProfile.model_validate_json(row.settings_json) if row is not None else DEFAULT_PROFILE).prepared_by
+
+
 def save_profile(session: Session, profile: CompanyProfile) -> CompanyProfile:
-    row = session.exec(select(AgentConfig).where(AgentConfig.agent_key == AGENT_KEY)).first()
+    row = _stored(session)
     if row is None:
         row = AgentConfig(name="Hoyack company profile", agent_key=AGENT_KEY, description="Policies, past performance and defaults.")
     row.settings_json = json.dumps(profile.model_dump(mode="json"), indent=2)

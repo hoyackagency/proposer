@@ -794,3 +794,25 @@ def test_gov_cost_asks_for_effort_high(session, monkeypatch):
     gov._price(session, proposal, session.get(Client, proposal.client_id), [], [], None,
                ProposalWriterRequest(pricing_method="fixed_price", billing_rate_override=160), {})
     assert seen["role"] == "pricing" and seen["reasoning_effort"] == "high"
+
+
+def test_gov_cover_prints_the_company_profile_author(session):
+    """Owner ruling 2026-11-17: "Prepared by" is the vendor's own name, stated once in the company profile. A new Gov draft
+    stores no copy of it, and a draft saved earlier with a name frozen into its cover (here the client's contact, as one live
+    proposal row held) still exports the profile's name."""
+    from app.services import company_profile
+
+    proposal = seed(session)
+    proposal.prepared_by = "Alex Example"  # the legacy column
+    session.add(proposal); session.commit()
+    company_profile.save_profile(session, company_profile.DEFAULT_PROFILE.model_copy(update={"prepared_by": "Hoyack Bid Desk"}))
+    run, draft = generate(session, proposal)
+    assert "prepared_by" not in draft.cover
+    raw = json.loads(run.output_json)
+    raw["cover"]["prepared_by"] = "Alex Example"
+    run.output_json = json.dumps(raw)
+    session.add(run); session.commit()
+    markdown = document_storage.resolve(docs.generate_markdown(session, proposal.id, force=True).storage_key).read_text()
+    word = Document(document_storage.resolve(docs.generate_docx(session, proposal.id, force=True).storage_key))
+    for output in [markdown, docs.render_preview_html(session, proposal.id), "\n".join(p.text for p in word.paragraphs)]:
+        assert "Prepared by: Hoyack Bid Desk" in output and "Prepared by: Alex Example" not in output

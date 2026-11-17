@@ -2296,6 +2296,18 @@ def _excerpt_json(model, fields: set[str], limit: int, exclude: set[str] | None 
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
+def _proposal_json(proposal: Proposal, exclude: set[str], session: Session, excerpt_chars: int | None) -> str:
+    """The proposal row as the writer reads it, its notes cut to excerpt_chars when given. prepared_by is the company
+    profile's name: the row's own column is legacy and its value is never passed on."""
+    from app.services import company_profile
+
+    data = proposal.model_dump(mode="json", exclude=exclude)
+    data["prepared_by"] = company_profile.prepared_by(session)
+    if excerpt_chars is not None:
+        data["notes"] = context_excerpt(data.get("notes"), excerpt_chars)
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
 def _proposal_context(
     proposal: Proposal,
     client: Client | None,
@@ -2318,12 +2330,11 @@ def _proposal_context(
     proposal_exclude = {"proposal_template", "bid_context_json", "gov_attach_msa", "document_profile", "planning_document_kinds_json", "bidding_methodology", "max_block_hours", "msa_fields_json", "support_annual_percent", "payment_terms_json", "experience_json", "engine_offer_json", "include_charts", "include_glance", "include_visuals", "source_backed", "offering_id", "review_gate"}
     if excerpt_chars is None:
         client_text = client.model_dump_json(exclude={"legal_name", "entity_type", "formation_jurisdiction"} | CLIENT_INTERNAL_FIELDS) if client else "{}"
-        proposal_text = proposal.model_dump_json(exclude=proposal_exclude)
     else:
         client_text = (
             _excerpt_json(client, {"known_context"}, excerpt_chars, set(CLIENT_INTERNAL_FIELDS)) if client else "{}"
         )
-        proposal_text = _excerpt_json(proposal, {"notes"}, excerpt_chars, proposal_exclude)
+    proposal_text = _proposal_json(proposal, proposal_exclude, session, excerpt_chars)
     pricing_text = pricing.model_dump_json() if pricing else "{}"
     billing_rate = _effective_billing_rate(client, request, proposal)
     campaigns = _proposal_campaigns(proposal)

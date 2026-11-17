@@ -130,7 +130,7 @@ def test_cover_stays_on_one_page(visual_db, monkeypatch) -> None:
 def test_long_candidate_title_with_cover_art_does_not_create_blank_page_two(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
     p.title = "James Rutland — NetSuite Developer II Software Developer Proposal"
-    p.prepared_by = "James Rutland"
+    p.prepared_by = "James Rutland"  # the legacy column: the cover prints the company profile's name, never this one
     client_logo = visual_db.tmp_path / "client-logo.png"
     client_logo.write_bytes(gradient_png(400, 400))
     client = s.get(Client, p.client_id)
@@ -143,7 +143,7 @@ def test_long_candidate_title_with_cover_art_does_not_create_blank_page_two(visu
     try:
         record = docs.generate_pdf(s, p.id, force=True, output_dir=out)
         pages = [page.extract_text() or "" for page in PdfReader(out / record.storage_key).pages]
-        assert "Prepared by: James Rutland" in pages[0]
+        assert "Prepared by: Brandon Cross" in pages[0] and "Prepared by: James Rutland" not in pages[0]
         assert "Table of Contents" in pages[1]
     finally:
         shutil.rmtree(out, ignore_errors=True)

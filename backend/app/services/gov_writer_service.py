@@ -557,8 +557,7 @@ def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, r
             bid_context=context, pricing_snapshot={**snapshot, "section": price.model_dump()}, pricing_source=source,
             commercial_variant=variant, engagement_kind=request.engagement_kind or "implementation",
             cover={"title": proposal.title, "buyer": context.buyer_name or (client.company_name if client else ""),
-                   "prepared_by": proposal.prepared_by, "version": proposal.version,
-                   "date": datetime.now(timezone.utc).date().isoformat()},
+                   "version": proposal.version, "date": datetime.now(timezone.utc).date().isoformat()},
             attach_msa=proposal.gov_attach_msa, msa_template=proposal.msa_template, msa_text=msa_text,
             msa_placeholders=msa_placeholders,
         )

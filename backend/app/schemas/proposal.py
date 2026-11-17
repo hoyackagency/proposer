@@ -108,7 +108,6 @@ class ProposalRead(BaseModel):
     project_name: str | None
     status: str
     version: str
-    prepared_by: str
     input_mode: str
     notes: str | None
     proposal_template: Literal["default", "gov"] = "default"

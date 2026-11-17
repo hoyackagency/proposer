@@ -32,7 +32,7 @@ from app.services.design_tokens import HOYACK, PLAIN, Theme
 from app.services import engagement
 from app.services.engagement import GLANCE_HEADING, OUT_OF_SCOPE_POINTER, glance_markdown
 from app.services import exhibits as exhibits_service
-from app.services.company_profile import get_profile
+from app.services.company_profile import get_profile, prepared_by
 from app.services.export_check import extract
 from app.services.engine_pricing import bind_standard, draft_run_mismatch, stale_reason
 from app.services.engine_pricing_render import MARKER_RE as CHART_MARKER_RE
@@ -667,6 +667,7 @@ def _render_markdown(
     # prepared_at pins the cover and version-history date (the review packet uses the draft's
     # creation time so its content hash never changes when the calendar day changes).
     stamp = prepared_at or datetime.now()
+    author = prepared_by(proposal)
     client_name = client.company_name if client else "Client"
     logo_ref = _markdown_asset_ref(LOGO_PATH, output_dir)
     client_logo_ref = _markdown_asset_ref(client.logo_path, output_dir) if client and client.logo_path else None
@@ -684,7 +685,7 @@ def _render_markdown(
         "",
         *([f'<p class="cover-contact">Attention: {html.escape(client.contact_name)}</p>']
           if client and client.contact_name else []),
-        f'<p class="cover-prepared"><strong>Prepared by: {html.escape(proposal.prepared_by)}</strong></p>',
+        f'<p class="cover-prepared"><strong>Prepared by: {html.escape(author)}</strong></p>',
         '<p class="cover-contact">Hoyack, LLC</p>',
         *([] if proposal.upwork_safe else [
             '<p class="cover-contact">118 Broadway</p>',
@@ -702,7 +703,7 @@ def _render_markdown(
         "",
         "| Date | Version | Author | Description |",
         "| --- | --- | --- | --- |",
-        f"| {stamp.strftime('%-m/%-d/%Y')} | {proposal.version} | {proposal.prepared_by} | Initial Draft |",
+        f"| {stamp.strftime('%-m/%-d/%Y')} | {proposal.version} | {author} | Initial Draft |",
         "",
         *_glance_lines(proposal, draft, always=glance_always),
         "# Overview & Objectives",
@@ -2287,7 +2288,7 @@ def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None, co
     address = [] if proposal.upwork_safe else ["118 Broadway", "Suite 221", "San Antonio, Texas 78205"]
     docx_theme.add_cover_body(doc, client_name=client_name,
                               client_logo=_docx_safe_image(client_logo) if client_logo and client_logo.exists() else None,
-                              lines=["Prepared by: Brandon Cross", "Hoyack, LLC", *address], url_line=url,
+                              lines=[f"Prepared by: {prepared_by(proposal)}", "Hoyack, LLC", *address], url_line=url,
                               date_line=f"Prepared {datetime.now().strftime('%B %-d, %Y')}",
                               attention=client.contact_name if client else None)
     docx_theme.add_cover_foot(doc, left=url, right=f"Confidential · Prepared for {client_name}")
@@ -2318,7 +2319,7 @@ def _add_version_history(doc: Document, proposal: Proposal) -> None:
     row = table.add_row().cells
     row[0].text = datetime.now().strftime("%-m/%-d/%Y")
     row[1].text = proposal.version
-    row[2].text = "Brandon Cross"
+    row[2].text = prepared_by(proposal)
     row[3].text = "Initial Draft"
     _format_docx_table(table)
     doc.add_paragraph()
