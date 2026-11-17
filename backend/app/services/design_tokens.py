@@ -637,6 +637,9 @@ section figure figcaption.numbered, figcaption.numbered {{
 }}
 .cover-band h1.title-long {{ font-size: 28pt; }}
 .cover-band h1.title-xlong {{ font-size: 22pt; }}
+.cover-band h1.title-fit-24 {{ font-size: 24pt; }}
+.cover-band h1.title-fit-20 {{ font-size: 20pt; }}
+.cover-band h1.title-fit-18 {{ font-size: 18pt; }}
 .cover-band img.logo {{
   display: block;
   width: 3.2in;

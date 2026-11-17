@@ -459,6 +459,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
         # prints the ones read from the measuring render; the check below compares the final's own with what it printed.
         toc_cache: dict[str, dict[str, int]] = {}
         printed: dict[str, dict[str, int]] = {}
+        cover_fit = CoverFit()
 
         def render(overrides: LayoutOverrides) -> tuple[Path, LayoutMeasure]:
             """Print the document with these overrides, answering the PDF and its measure. A measuring render (sentinels)
@@ -466,10 +467,10 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
             target = draft_pdf_path if overrides.sentinels else pdf_path
             key = _layout_key(overrides)
             printed[key] = toc_cache.get(key, {})
-            html_path.write_text(_markdown_to_print_html(
+            # The cover fit pass prints the HTML, stepping the cover title down until the cover stays on page 1.
+            cover_fit.render(_markdown_to_print_html(
                 markdown_path, toc_pages=printed[key], charts=_glance_fit_charts(charts, draft, overrides.glance_fit_level, mask=mask),
-                visuals=visuals, title=title, header=header, fonts=fonts, tiles=tiles, layout=overrides), encoding="utf-8")
-            _render_html_to_pdf(html_path, target)
+                visuals=visuals, title=title, header=header, fonts=fonts, tiles=tiles, layout=overrides), html_path, target)
             digits = _extract_pdf_toc_pages(target)
             if not overrides.sentinels:
                 toc_cache[key] = digits
@@ -523,6 +524,9 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
                 else:
                     LOGGER.warning("export %s: the table of contents prints page numbers that differ from the final render's, and the render cap is spent", document_id)
             layout_report = result.report
+            if cover_fit.size:
+                # Recorded only when the cover title printed below the display size (the length ladder's or the fit pass's).
+                layout_report.cover_title, layout_report.cover_overflow = cover_fit.size, cover_fit.overflow
         draft_pdf_path.unlink(missing_ok=True)
         print_html = html_path.read_text(encoding="utf-8")  # the last HTML written: the one the shipped PDF was printed from
 
@@ -1774,6 +1778,76 @@ def _cover_title_size(title_html: str) -> str:
     if len(text) > COVER_TITLE_LONG_CHARS:
         return "title-long"
     return ""
+
+
+# The rungs a PDF cover title can print at, largest first: "" is the 40pt display size, title-long 28pt, title-fit-24 24pt,
+# title-xlong 22pt, title-fit-20 20pt, title-fit-18 18pt. The length ladder above picks the first rung; the fit pass
+# (CoverFit) measures the printed PDF and steps down from there only while the cover's foot is not on page 1. The length
+# guess alone failed on covers with art and a client logo, which leave the band almost no spare height.
+COVER_TITLE_LADDER = ("", "title-long", "title-fit-24", "title-xlong", "title-fit-20", "title-fit-18")
+_COVER_TITLE_TAG = re.compile(r'<h1 class="proposal-title(?: (title-[\w-]+))?">')
+_COVER_FOOT = re.compile(r'<div class="cover-foot"><div>.*?</div><div>(.*?)</div></div>', re.S)
+
+
+def _with_cover_title_size(print_html: str, size: str) -> str:
+    """The print HTML with the cover title (the first proposal-title heading) at this rung of COVER_TITLE_LADDER."""
+    tag = f'<h1 class="proposal-title {size}">' if size else '<h1 class="proposal-title">'
+    return _COVER_TITLE_TAG.sub(tag, print_html, count=1)
+
+
+def _cover_foot_text(print_html: str) -> str | None:
+    """The cover foot's last line ("Confidential · Prepared for ..."), or None when the HTML has no cover."""
+    if '<section class="cover">' not in print_html:
+        return None
+    match = _COVER_FOOT.search(print_html)
+    return html.unescape(re.sub(r"<[^>]+>", "", match.group(1))) if match else None
+
+
+def _cover_fits(pdf_path: Path, foot: str) -> bool:
+    """True when the cover's foot (its last element) printed on page 1. Page 1 carries no running header or footer, so
+    the foot's line on it can only be the cover's own."""
+    pages = PdfReader(str(pdf_path)).pages
+    if not pages:
+        return False
+    squash = lambda text: "".join(_normalize_pdf_text(text).split())  # noqa: E731
+    first = squash(pages[0].extract_text() or "")
+    # A page 1 with no text layer cannot be measured: it is not read as a spill (no smaller title would change it).
+    # The foot is not looked for on page 2, whose running header prints the same "Prepared for" line.
+    return not first or squash(foot) in first
+
+
+@dataclass
+class CoverFit:
+    """Prints the PDF so its cover stays on page 1: a render whose cover foot is not on page 1 is printed again with the
+    title one rung down COVER_TITLE_LADDER, stopping at the first rung that fits. The settled rung carries to the next
+    render of the same export (the layout pass changes the body, never the cover). If even the smallest rung spills,
+    the smallest stays and overflow records it; nothing loops."""
+    size: str | None = None
+    overflow: bool = False
+
+    def render(self, print_html: str, html_path: Path, pdf_path: Path) -> None:
+        foot = _cover_foot_text(print_html)
+        match = _COVER_TITLE_TAG.search(print_html)
+        if foot is None or match is None:
+            html_path.write_text(print_html, encoding="utf-8")
+            _render_html_to_pdf(html_path, pdf_path)
+            return
+        rungs = COVER_TITLE_LADDER[COVER_TITLE_LADDER.index(match.group(1) or ""):]
+        if self.size in rungs:
+            rungs = rungs[rungs.index(self.size):]
+        for size in rungs:
+            html_path.write_text(print_html if size == (match.group(1) or "") else _with_cover_title_size(print_html, size),
+                                 encoding="utf-8")
+            _render_html_to_pdf(html_path, pdf_path)
+            if _cover_fits(pdf_path, foot):
+                self.size, self.overflow = size, False
+                return
+        self.size, self.overflow = rungs[-1], True
+        LOGGER.warning("cover spills onto page 2 even with the title at its smallest size (%s)", rungs[-1])
+
+    def report(self) -> dict:
+        """The layout report's cover fields."""
+        return {"cover_title": self.size, "cover_overflow": self.overflow}
 
 
 def _cover_html(parts: list[str], version: str | None) -> str:
