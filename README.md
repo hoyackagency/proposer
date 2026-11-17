@@ -6,7 +6,7 @@ adversarial panel, lets the writer make one master revision, and exports the res
 optional Master Services Agreement. A stdio MCP server exposes the same workflow to AI agents, including the Hermes
 `ceo` profile.
 
-Last checked against the code on 2026-11-11 (main `7ae09db`, Alembic revision 0016; the quote-lines branch adds 0017).
+Last checked against the code on 2026-11-11 (main `7ae09db`, Alembic revision 0016; the Sales-Funnel-Hub handoffs add 0017 and 0018, and the quote-lines branch adds 0019).
 
 ## Architecture
 
@@ -294,7 +294,7 @@ contract value.
   `list_quote_versions`.
 - **UI.** The Catalog page (`frontend/src/CatalogPage.tsx`, nav link "Catalog"), and the Quote Lines panel in the
   proposal workspace settings (`QuotePanel.tsx`) with the offering's item list on the Campaigns page.
-- **Migration** `0017` adds `catalog_item`, `offering_item`, `quote_line`, `quote_version` and `proposal.quote_terms_json`;
+- **Migration** `0019` adds `catalog_item`, `offering_item`, `quote_line`, `quote_version` and `proposal.quote_terms_json`;
   its downgrade drops them.
 - **Never client-facing:** `unit_cost` and any margin stay out of the Markdown, DOCX, PDF, SOW, writer prompt and
   review packet. Standard proposals only.
@@ -703,7 +703,7 @@ is a Playwright UI smoke test of that draft against an isolated test server (`GO
 
 ## Migrations
 
-Alembic owns the Postgres schema (revisions `0001` to `0018` in `backend/alembic/versions/`); `docs/schema.md`
+Alembic owns the Postgres schema (revisions `0001` to `0019` in `backend/alembic/versions/`); `docs/schema.md`
 (local, not committed) describes the tables, delete semantics and the workflow. From the repository root, with
 `DATABASE_URL` naming a Postgres:
 

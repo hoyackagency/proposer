@@ -1,7 +1,7 @@
 """Quote lines: item catalog, offering items, proposal quote lines and versions, proposal quote terms
 
-Revision ID: 0017
-Revises: 0016
+Revision ID: 0019
+Revises: 0018
 Create Date: 2026-11-15
 """
 from typing import Sequence, Union
@@ -10,8 +10,8 @@ import sqlalchemy as sa
 from alembic import op
 
 
-revision: str = "0017"
-down_revision: Union[str, Sequence[str], None] = "0016"
+revision: str = "0019"
+down_revision: Union[str, Sequence[str], None] = "0018"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

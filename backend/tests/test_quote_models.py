@@ -128,16 +128,16 @@ def test_line_and_item_schema_rules():
 
 
 def _migration():
-    path = Path(__file__).parents[1] / "alembic" / "versions" / "0017_quote_lines.py"
-    spec = importlib.util.spec_from_file_location("m0017", path)
+    path = Path(__file__).parents[1] / "alembic" / "versions" / "0019_quote_lines.py"
+    spec = importlib.util.spec_from_file_location("m0019", path)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
     return migration
 
 
-def test_0017_downgrade_then_upgrade_on_real_tables_sqlite(tmp_path):
+def test_0019_downgrade_then_upgrade_on_real_tables_sqlite(tmp_path):
     migration = _migration()
-    assert migration.revision == "0017" and migration.down_revision == "0016"
+    assert migration.revision == "0019" and migration.down_revision == "0018"
     engine = db.make_engine(f"sqlite:///{tmp_path / 't.db'}")
     SQLModel.metadata.create_all(engine)
 

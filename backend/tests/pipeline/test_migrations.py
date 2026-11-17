@@ -69,11 +69,11 @@ SET_NULL_FKS_0015 = ("planning_document_version_definition_snapshot_id_fkey",
 SET_NULL_FKS_0016 = ("proposal_offering_id_fkey",)
 # 0017_sales_funnel_handoffs: a handoff goes with its proposal and its one write job.
 CASCADE_FKS_0017 = ("sales_funnel_handoff_proposal_id_fkey", "sales_funnel_handoff_write_job_id_fkey")
-# 0017_quote_lines: an offering's items, a proposal's lines and versions go with their parent; a line outlives its
+# 0019_quote_lines: an offering's items, a proposal's lines and versions go with their parent; a line outlives its
 # catalog item with item_id null.
-CASCADE_FKS_0017_QUOTE = ("offering_item_offering_id_fkey", "offering_item_item_id_fkey", "quote_line_proposal_id_fkey",
-                          "quote_version_proposal_id_fkey")
-SET_NULL_FKS_0017_QUOTE = ("quote_line_item_id_fkey",)
+CASCADE_FKS_0019 = ("offering_item_offering_id_fkey", "offering_item_item_id_fkey", "quote_line_proposal_id_fkey",
+                    "quote_version_proposal_id_fkey")
+SET_NULL_FKS_0019 = ("quote_line_item_id_fkey",)
 # 0009_conch_sources: the submission outlives its proposal as a tombstone; the rest of these links just go null.
 SET_NULL_FKS = (
     "conchsubmission_proposal_id_fkey", "concheventinbox_submission_id_fkey", "proposalsource_supersedes_id_fkey",
@@ -242,8 +242,8 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
     actions = _delete_actions(postgres)
     assert len(actions) == 54
     cascades = (CASCADE_FKS + CASCADE_FKS_0009 + CASCADE_FKS_0010 + CASCADE_FKS_0011 + CASCADE_FKS_0012 +
-                CASCADE_FKS_0013 + CASCADE_FKS_0014 + CASCADE_FKS_0015 + CASCADE_FKS_0017 + CASCADE_FKS_0017_QUOTE)
-    set_null = SET_NULL_FKS + SET_NULL_FKS_0011 + SET_NULL_FKS_0015 + SET_NULL_FKS_0016 + SET_NULL_FKS_0017_QUOTE
+                CASCADE_FKS_0013 + CASCADE_FKS_0014 + CASCADE_FKS_0015 + CASCADE_FKS_0017 + CASCADE_FKS_0019)
+    set_null = SET_NULL_FKS + SET_NULL_FKS_0011 + SET_NULL_FKS_0015 + SET_NULL_FKS_0016 + SET_NULL_FKS_0019
     assert actions == {**{name: "c" for name in cascades}, **{name: "n" for name in set_null}, RESTRICT_FK: "r"}
     with postgres.begin() as connection:  # the live rows cascade: proposal_a's agentrun, panel and round go with it
         connection.execute(text("DELETE FROM proposal WHERE id = :id"), {"id": ids["proposal_a"]})
@@ -559,7 +559,7 @@ def test_0017_sales_funnel_handoffs_up_down(postgres) -> None:
 def test_0018_scopes_sales_funnel_handoffs_up_down(postgres) -> None:
     _alembic(postgres, "upgrade", "0017")
     _alembic(postgres, "upgrade", "0018")
-    assert _head() == _revision(postgres) == "0018"
+    assert _revision(postgres) == "0018"
     inspector = inspect(postgres)
     idempotency = next(
         column
@@ -586,20 +586,21 @@ def test_0018_scopes_sales_funnel_handoffs_up_down(postgres) -> None:
     assert "ix_sales_funnel_handoff_organization_source" not in indexes
 
 
-def test_0017_quote_lines_up_down(postgres) -> None:
-    """0017 adds proposal.quote_terms_json and the four quote tables, and downgrade removes them."""
-    _alembic(postgres, "upgrade", "0016")
-    _alembic(postgres, "upgrade", "0017")
-    assert _head() == _revision(postgres) == "0017"
+def test_0019_quote_lines_up_down(postgres) -> None:
+    """0019 adds proposal.quote_terms_json and the four quote tables, and downgrade removes them."""
+    _alembic(postgres, "upgrade", "0018")
+    _alembic(postgres, "upgrade", "0019")
+    assert _head() == _revision(postgres) == "0019"
     inspector = inspect(postgres)
     for name in ("catalog_item", "offering_item", "quote_line", "quote_version"):
         assert {c["name"] for c in inspector.get_columns(name)} == {
             c.name for c in SQLModel.metadata.tables[name].columns}
     assert "quote_terms_json" in {c["name"] for c in inspector.get_columns("proposal")}
     actions = _delete_actions(postgres)
-    assert {actions[n] for n in CASCADE_FKS_0017_QUOTE} == {"c"} and {actions[n] for n in SET_NULL_FKS_0017_QUOTE} == {"n"}
+    assert {actions[n] for n in CASCADE_FKS_0019} == {"c"} and {actions[n] for n in SET_NULL_FKS_0019} == {"n"}
 
-    _alembic(postgres, "downgrade", "0016")
+    _alembic(postgres, "downgrade", "0018")
     inspector = inspect(postgres)
+    assert "sales_funnel_handoff" in inspector.get_table_names()
     assert not {"catalog_item", "offering_item", "quote_line", "quote_version"} & set(inspector.get_table_names())
     assert "quote_terms_json" not in {c["name"] for c in inspector.get_columns("proposal")}
