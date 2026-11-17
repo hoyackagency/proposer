@@ -18,6 +18,7 @@ import {
   Container,
   Divider,
   FormControl,
+  FormHelperText,
   FormLabel,
   Grid,
   Heading,
@@ -3500,6 +3501,7 @@ function CompanyProfileView() {
   const [policies, setPolicies] = useState("");
   const [library, setLibrary] = useState("");
   const [support, setSupport] = useState("");
+  const [preparedBy, setPreparedBy] = useState("");
   const checks = useQuery({ queryKey: ["export-checks"], queryFn: api.exportChecks });
   const [severities, setSeverities] = useState<Record<string, CheckSeverity>>({});
   useEffect(() => {
@@ -3507,6 +3509,7 @@ function CompanyProfileView() {
     setPolicies(profile.data.policies.join("\n"));
     setLibrary(JSON.stringify(profile.data.past_performance, null, 2));
     setSupport(profile.data.default_support_annual_percent == null ? "" : String(profile.data.default_support_annual_percent));
+    setPreparedBy(profile.data.prepared_by);
     setSeverities(profile.data.check_severities ?? {});
   }, [profile.data]);
   const save = useMutation({
@@ -3516,6 +3519,8 @@ function CompanyProfileView() {
         ...profile.data,
         policies: policies.split("\n").map((line) => line.trim()).filter(Boolean),
         past_performance: JSON.parse(library),
+        // PUT is a full replace: an omitted prepared_by would reset to the default.
+        prepared_by: preparedBy.trim(),
         default_support_annual_percent: support === "" ? null : Number(support),
         default_payment_terms: profile.data?.default_payment_terms ?? null,
         check_severities: Object.fromEntries(
@@ -3537,6 +3542,11 @@ function CompanyProfileView() {
     <Panel title="Company Profile">
       <Stack spacing={4}>
         <Text color="gray.600">Policies the writer always follows, the past performance library it picks relevant experience from, and defaults for new proposals.</Text>
+        <FormControl isRequired>
+          <FormLabel>Prepared by</FormLabel>
+          <Input maxLength={120} value={preparedBy} onChange={(event) => setPreparedBy(event.target.value)} />
+          <FormHelperText>Your own name. Every proposal prints it as "Prepared by" on the cover and as the author in the version history.</FormHelperText>
+        </FormControl>
         <FormControl>
           <FormLabel>Policies (one per line)</FormLabel>
           <Textarea rows={8} value={policies} onChange={(event) => setPolicies(event.target.value)} />
@@ -3571,7 +3581,7 @@ function CompanyProfileView() {
             ))}
           </Stack>
         </FormControl>
-        <Button colorScheme="blue" onClick={() => save.mutate()} isLoading={save.isPending}>Save Company Profile</Button>
+        <Button colorScheme="blue" onClick={() => save.mutate()} isLoading={save.isPending} isDisabled={!profile.data || !preparedBy.trim()}>Save Company Profile</Button>
       </Stack>
     </Panel>
   );

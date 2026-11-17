@@ -193,7 +193,6 @@ export type Proposal = {
   project_name?: string;
   status: string;
   version: string;
-  prepared_by: string;
   input_mode: string;
   notes?: string;
   proposal_template: "default" | "gov";
@@ -250,6 +249,8 @@ export type ExperienceEntry = {
 export type CompanyProfile = {
   policies: string[];
   past_performance: ExperienceEntry[];
+  /** The vendor's own name: "Prepared by" on every cover and the version history's Author. */
+  prepared_by: string;
   default_support_annual_percent: number | null;
   default_payment_terms: PaymentTerms | null;
   check_severities?: Record<string, CheckSeverity>;
