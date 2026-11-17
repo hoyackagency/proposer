@@ -20,6 +20,10 @@ from app.services import api_credentials
 PUBLIC = {
     ("GET", "/api/v1/assets/fonts/{filename}"),   # a stylesheet cannot send a header
     ("POST", "/api/v1/integrations/conch/events"),  # signed by Conch (app/services/conch_signature.py)
+    # Signed by Sales-Funnel-Hub, with the organization id in the signature (app/services/sales_funnel.py).
+    ("POST", "/api/v1/integrations/sales-funnel-hub/handoffs"),
+    ("GET", "/api/v1/integrations/sales-funnel-hub/handoffs/{handoff_id}"),
+    ("GET", "/api/v1/integrations/sales-funnel-hub/handoffs/{handoff_id}/documents/{document_id}"),
 }
 
 

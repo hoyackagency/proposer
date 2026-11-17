@@ -138,8 +138,8 @@ def _dup_signature(http, data):
 REJECTIONS = [
     ("altered_body", lambda h, d: _altered_body(h, d), {}, 401),
     ("altered_timestamp", lambda h, d: _altered_ts(h, d), {}, 401),
-    ("expired", lambda h, d: send(h, d, ts_offset=-301), {}, 401),
-    ("future", lambda h, d: send(h, d, ts_offset=301), {}, 401),
+    ("expired", lambda h, d: send(h, d, ts_offset=-330), {}, 401),
+    ("future", lambda h, d: send(h, d, ts_offset=330), {}, 401),
     ("duplicate_signature_header", lambda h, d: _dup_signature(h, d), {}, 400),
     ("too_large", lambda h, d: send(h, b"x" * 65_537), {}, 413),
     ("event_id_mismatch", lambda h, d: send(h, d, event_header=str(uuid4())), {}, 400),

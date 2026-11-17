@@ -4,6 +4,7 @@ import re
 
 from app.models import Client, Proposal
 from app.schemas.proposal_writer import EngagementTerm, Exhibit, ProposalDraft
+from app.services.quote import quote_markdown
 
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_\\]+)\s*\}\}")
 BLANK = "\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_"
@@ -186,6 +187,9 @@ def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> di
     fees = _without_chart_markers(contract.get("fees") or draft.pricing).strip()
     if contract.get("schedule"):
         schedule = f"{schedule}\n\n{contract['schedule']}"
+    block = quote_markdown(proposal, draft)
+    if block:
+        fees = f"{fees}\n\n{block}"
     if proposal.upwork_safe:
         fees = f"{fees}\n\n{UPWORK_PAYMENT_CLAUSE}"
     additional = ""

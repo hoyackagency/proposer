@@ -1,6 +1,6 @@
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 from app.schemas.payment_terms import PaymentTerms
 
@@ -24,6 +24,8 @@ class CompanyProfile(BaseModel):
 
     policies: list[str] = []
     past_performance: list[ExperienceEntry] = []
+    # The vendor's own name, stated once (owner 2026-11-17): "Prepared by" on every cover and the version history's Author.
+    prepared_by: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] = "Brandon Cross"
     default_support_annual_percent: float | None = Field(default=15.0, ge=0, le=100)
     default_payment_terms: PaymentTerms | None = None
     check_severities: dict[str, Literal["block", "warn", "off"]] = {}

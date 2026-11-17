@@ -19,7 +19,7 @@ def ids(report) -> list[str]:
 
 
 def test_registry_ids_and_defaults() -> None:
-    assert list(REGISTRY) == ["placeholder", "msa_missing", "msa_placeholder", "upwork_leak", "raw_markdown", "total_mismatch",
+    assert list(REGISTRY) == ["placeholder", "msa_missing", "msa_placeholder", "upwork_leak", "raw_markdown", "total_mismatch", "quote_total_mismatch",
                               "payment_conflict", "warranty_language", "stray_dollars", "internal_leak", "layout_overflow", "engine_stale", "delivery_block_too_large", "budget_unstated", "internal_wording", "engine_run_changed", "chart_missing",
                               "visual_unapproved"]
     warn = {k for k, c in REGISTRY.items() if c.default == "warn"}

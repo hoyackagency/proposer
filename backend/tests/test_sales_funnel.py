@@ -1,0 +1,384 @@
+"""Signed Sales-Funnel-Hub handoffs create one queued proposal and publish its status."""
+
+import hashlib
+import hmac
+import json
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlmodel import Session, SQLModel, select
+
+from app.core.config import get_settings
+from app.models import Client, GeneratedDocument, Proposal, SalesFunnelHandoff, WriteJob
+from app.services import sales_funnel
+
+SECRET = "sales-funnel-test-secret"
+SOURCE_ID = uuid.uuid4()
+ORGANIZATION_ID = uuid.uuid4()
+
+
+@pytest.fixture
+def engine(tmp_path, monkeypatch):
+    import app.core.db as db
+
+    item = db.make_engine(f"sqlite:///{tmp_path / 'sales-funnel.db'}")
+    SQLModel.metadata.create_all(item)
+    monkeypatch.setattr(db, "engine", item)
+    monkeypatch.setattr(get_settings(), "sales_funnel_hub_signing_secret", SECRET)
+    yield item
+    item.dispose()
+
+
+@pytest.fixture
+def api(engine):
+    from app.api.deps import get_session
+    from app.main import app
+
+    def session():
+        with Session(engine) as item:
+            yield item
+
+    app.dependency_overrides[get_session] = session
+    yield TestClient(app)
+    app.dependency_overrides.pop(get_session, None)
+
+
+def brief(*, name="Acme Homes", revision=1, source_id=SOURCE_ID, organization_id=ORGANIZATION_ID) -> bytes:
+    value = {
+        "briefVersion": 1,
+        "sourceSystem": "sales-funnel-hub",
+        "sourceId": str(source_id),
+        "organizationId": str(organization_id),
+        "presentationVersionId": str(uuid.uuid4()),
+        "presentationVersion": "1",
+        "submissionRevision": revision,
+        "status": "submitted",
+        "prospectName": name,
+        "label": "New website",
+        "submittedAt": "2031-06-01T12:00:00.000Z",
+        "updatedAt": "2031-06-01T12:00:00.000Z",
+        "sections": [
+            {
+                "key": "big_picture",
+                "title": "The big picture",
+                "answers": [
+                    {
+                        "key": "goal",
+                        "question": "What do you need to accomplish?",
+                        "answer": "Replace duplicate spreadsheet entry with one workflow.",
+                        "selectedLabel": None,
+                    }
+                ],
+            }
+        ],
+        "discovery": {},
+        "qualificationFlags": [],
+        "contentHash": "",
+    }
+    hashed = {key: item for key, item in value.items() if key not in {"contentHash", "updatedAt"}}
+    value["contentHash"] = hashlib.sha256(
+        json.dumps(hashed, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def headers(
+    body: bytes,
+    *,
+    method="POST",
+    path="/api/v1/integrations/sales-funnel-hub/handoffs",
+    idempotency=True,
+    idempotency_key=None,
+    organization_id=ORGANIZATION_ID,
+    secret=SECRET,
+) -> dict:
+    timestamp = str(int(time.time()))
+    key = (
+        (f"sales-funnel-hub:{SOURCE_ID}:1:abc" if idempotency_key is None else idempotency_key)
+        if idempotency
+        else ""
+    )
+    material = f"v1\n{timestamp}\n{method}\n{path}\n{organization_id}\n{key}\n".encode() + body
+    signature = hmac.new(secret.encode(), material, hashlib.sha256).hexdigest()
+    return {
+        "content-type": "application/json",
+        "x-sales-funnel-organization-id": str(organization_id),
+        "x-sales-funnel-timestamp": timestamp,
+        "x-sales-funnel-signature": f"sha256={signature}",
+        **({"idempotency-key": key} if idempotency else {}),
+    }
+
+
+def receive(api, body: bytes, **kwargs):
+    return api.post(
+        "/api/v1/integrations/sales-funnel-hub/handoffs",
+        content=body,
+        headers=headers(body, **kwargs),
+    )
+
+
+def status(api, handoff_id: str):
+    path = f"/api/v1/integrations/sales-funnel-hub/handoffs/{handoff_id}"
+    return api.get(
+        path,
+        headers=headers(b"", method="GET", path=path, idempotency=False),
+    )
+
+
+def test_signed_handoff_creates_one_client_proposal_and_job(api, engine):
+    body = brief()
+    created = receive(api, body)
+    assert created.status_code == 202, created.text
+    first = created.json()
+    assert first["handoffId"] and first["proposalId"] and first["writeJobId"]
+    assert first["statusPath"].endswith(f"/handoffs/{first['handoffId']}")
+
+    repeated = receive(api, body)
+    assert repeated.status_code == 202
+    assert repeated.json() == first
+    with Session(engine) as session:
+        assert len(session.exec(select(SalesFunnelHandoff)).all()) == 1
+        assert len(session.exec(select(Proposal)).all()) == 1
+        assert len(session.exec(select(Client)).all()) == 1
+        job = session.get(WriteJob, uuid.UUID(first["writeJobId"]))
+        assert job.status == "queued"
+        assert "Replace duplicate spreadsheet entry" in job.payload_json
+        proposal = session.get(Proposal, uuid.UUID(first["proposalId"]))
+        assert proposal.input_mode == "sales-funnel-hub"
+        client = session.get(Client, proposal.client_id)
+        assert (client.company_name, client.source_id) == ("Acme Homes", str(SOURCE_ID))
+        # The signed organization owns what the handoff made (app/core/tenancy.py).
+        assert proposal.organization_id == client.organization_id == ORGANIZATION_ID
+
+    changed = receive(api, brief(name="A different brief"))
+    assert changed.status_code == 409
+    with Session(engine) as session:
+        assert len(session.exec(select(Proposal)).all()) == 1
+
+
+def test_signature_content_hash_and_configuration_are_checked_before_writes(api, engine, monkeypatch):
+    body = brief()
+    assert receive(api, body, secret="wrong").status_code == 401
+    value = json.loads(body)
+    value["contentHash"] = "0" * 64
+    bad_hash = json.dumps(value, separators=(",", ":")).encode()
+    assert receive(api, bad_hash).status_code == 400
+    assert api.post(
+        "/api/v1/integrations/sales-funnel-hub/handoffs",
+        content=body,
+        headers=headers(body, idempotency=False),
+    ).status_code == 400
+    with Session(engine) as session:
+        assert session.exec(select(SalesFunnelHandoff)).all() == []
+
+    monkeypatch.setattr(get_settings(), "sales_funnel_hub_signing_secret", None)
+    assert receive(api, body).status_code == 503
+
+
+def test_signature_contract_matches_the_sender_vector():
+    sales_funnel.verify_signature(
+        b'{"x":1}',
+        "1700000000",
+        "sha256=73f23b07c5e4f9ddffdcf974b19172172350cc06a94f31c93c39e37e8f598b2c",
+        "shared-secret",
+        method="POST",
+        target="/api/v1/integrations/sales-funnel-hub/handoffs",
+        organization_id=uuid.UUID("11111111-1111-1111-1111-111111111111"),
+        idempotency_key="key-1",
+        now=1700000000,
+    )
+
+
+def test_signature_cannot_replay_across_method_path_body_or_idempotency_key(api):
+    body = brief()
+    signed = headers(body)
+    status_path = f"/api/v1/integrations/sales-funnel-hub/handoffs/{uuid.uuid4()}"
+    wrong_method = headers(body, path=status_path)
+    assert api.get(status_path, headers=wrong_method).status_code == 401
+    assert api.post(
+        "/api/v1/integrations/sales-funnel-hub/handoffs?replay=1",
+        content=body,
+        headers=signed,
+    ).status_code == 401
+    assert api.post(
+        "/api/v1/integrations/sales-funnel-hub/handoffs",
+        content=brief(name="changed"),
+        headers=signed,
+    ).status_code == 401
+    assert api.post(
+        "/api/v1/integrations/sales-funnel-hub/handoffs",
+        content=body,
+        headers={**signed, "idempotency-key": "different"},
+    ).status_code == 401
+
+
+def test_idempotency_key_is_nonblank_ascii_and_bounded(api, engine):
+    body = brief()
+    for key in ("", "has space", "x" * 256):
+        response = api.post(
+            "/api/v1/integrations/sales-funnel-hub/handoffs",
+            content=body,
+            headers=headers(body, idempotency_key=key),
+        )
+        assert response.status_code == 400, (key, response.text)
+    accepted = api.post(
+        "/api/v1/integrations/sales-funnel-hub/handoffs",
+        content=body,
+        headers=headers(body, idempotency_key="x" * 255),
+    )
+    assert accepted.status_code == 202, accepted.text
+    with Session(engine) as session:
+        assert len(session.exec(select(SalesFunnelHandoff)).all()) == 1
+
+
+def test_organization_scopes_keys_sources_and_resource_reads(api, engine):
+    first = receive(api, brief())
+    assert first.status_code == 202
+    other_organization = uuid.uuid4()
+    same_key = f"sales-funnel-hub:{SOURCE_ID}:1:abc"
+    other_body = brief(organization_id=other_organization)
+    second = api.post(
+        "/api/v1/integrations/sales-funnel-hub/handoffs",
+        content=other_body,
+        headers=headers(
+            other_body,
+            idempotency_key=same_key,
+            organization_id=other_organization,
+        ),
+    )
+    assert second.status_code == 202, second.text
+    handoff_id = first.json()["handoffId"]
+    path = f"/api/v1/integrations/sales-funnel-hub/handoffs/{handoff_id}"
+    hidden = api.get(
+        path,
+        headers=headers(
+            b"", method="GET", path=path, idempotency=False, organization_id=other_organization
+        ),
+    )
+    assert hidden.status_code == 404
+    with Session(engine) as session:
+        assert len(session.exec(select(SalesFunnelHandoff)).all()) == 2
+        assert len(session.exec(select(Client)).all()) == 2
+
+
+def test_concurrent_duplicate_delivery_is_atomic(api, engine, monkeypatch):
+    body = brief()
+    rendezvous = Barrier(2)
+    receive_original = sales_funnel.receive
+
+    def together(*args, **kwargs):
+        rendezvous.wait(timeout=5)
+        return receive_original(*args, **kwargs)
+
+    monkeypatch.setattr(sales_funnel, "receive", together)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda _: receive(api, body), range(2)))
+
+    assert [response.status_code for response in responses] == [202, 202]
+    assert responses[0].json() == responses[1].json()
+    with Session(engine) as session:
+        assert len(session.exec(select(Client)).all()) == 1
+        assert len(session.exec(select(Proposal)).all()) == 1
+        assert len(session.exec(select(WriteJob)).all()) == 1
+        assert len(session.exec(select(SalesFunnelHandoff)).all()) == 1
+
+
+def test_concurrent_conflicting_revision_returns_202_and_409(api, engine, monkeypatch):
+    bodies = [brief(), brief(name="conflicting delivery")]
+    rendezvous = Barrier(2)
+    receive_original = sales_funnel.receive
+
+    def together(*args, **kwargs):
+        rendezvous.wait(timeout=5)
+        return receive_original(*args, **kwargs)
+
+    monkeypatch.setattr(sales_funnel, "receive", together)
+
+    def post(position):
+        body = bodies[position]
+        return api.post(
+            "/api/v1/integrations/sales-funnel-hub/handoffs",
+            content=body,
+            headers=headers(body, idempotency_key=f"conflict-{position}"),
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(post, range(2)))
+    assert sorted(response.status_code for response in responses) == [202, 409]
+    with Session(engine) as session:
+        assert len(session.exec(select(Client)).all()) == 1
+        assert len(session.exec(select(Proposal)).all()) == 1
+        assert len(session.exec(select(WriteJob)).all()) == 1
+        assert len(session.exec(select(SalesFunnelHandoff)).all()) == 1
+
+
+def test_status_moves_from_generating_to_ready_and_serves_the_document(
+    api, engine, monkeypatch, tmp_path
+):
+    created = receive(api, brief()).json()
+    generating = status(api, created["handoffId"])
+    assert generating.status_code == 200
+    assert generating.json()["status"] == "generating"
+
+    markdown = Path(get_settings().generated_documents_dir) / "proposal.md"
+    markdown.parent.mkdir(parents=True, exist_ok=True)
+    markdown.write_text("# Acme proposal\n\nOne workflow.", encoding="utf-8")
+
+    def generate(session, proposal_id):
+        document = GeneratedDocument(
+            proposal_id=proposal_id,
+            format="md",
+            storage_key="proposal.md",
+            filename="acme-proposal.md",
+        )
+        session.add(document)
+        session.commit()
+        session.refresh(document)
+        return document
+
+    monkeypatch.setattr(sales_funnel, "generate_markdown", generate)
+    monkeypatch.setattr(sales_funnel, "render_preview_html", lambda session, proposal_id: "<html><h1>Acme proposal</h1></html>")
+    monkeypatch.setattr(sales_funnel, "resolve", lambda key: markdown)
+    with Session(engine) as session:
+        job = session.get(WriteJob, uuid.UUID(created["writeJobId"]))
+        job.status = "completed"
+        session.add(job)
+        session.commit()
+
+    published = status(api, created["handoffId"])
+    assert published.status_code == 200, published.text
+    assert published.json()["status"] == "ready"
+    assert published.json()["title"] == "Acme Homes — Sales Proposal"
+    assert "One workflow" in published.json()["markdown"]
+    assert published.json()["html"] == "<html><h1>Acme proposal</h1></html>"
+    document = published.json()["documents"][0]
+    assert document["format"] == "md"
+
+    document_url = f"/api/v1/integrations/sales-funnel-hub/handoffs/{created['handoffId']}/documents/{document['id']}"
+    assert api.get(document_url).status_code == 400
+    downloaded = api.get(
+        document_url,
+        headers=headers(b"", method="GET", path=document_url, idempotency=False),
+    )
+    assert downloaded.status_code == 200
+    assert downloaded.content == markdown.read_bytes()
+
+
+def test_failed_generation_does_not_publish_the_writer_error(api, engine):
+    created = receive(api, brief()).json()
+    with Session(engine) as session:
+        job = session.get(WriteJob, uuid.UUID(created["writeJobId"]))
+        job.status = "failed"
+        job.error = "an internal writer error"
+        session.add(job)
+        session.commit()
+
+    response = status(api, created["handoffId"])
+    assert response.json()["status"] == "failed"
+    assert response.json()["error"] == sales_funnel.ROOM_ERROR
+    assert "internal writer error" not in response.text

@@ -328,15 +328,20 @@ def refuse_sync_write(session: Session, proposal_id: UUID) -> None:
         raise WriteBusy()
 
 
-def enqueue(session: Session, proposal_id: UUID, kind: str, payload: dict) -> WriteJob:
+def enqueue(
+    session: Session, proposal_id: UUID, kind: str, payload: dict, *, commit: bool = True
+) -> WriteJob:
     """Queue one write. WriteBusy when the proposal already has one queued or running (the unique index backs this), or
-    while a synchronous write for it is running."""
+    while a synchronous write for it is running. With ``commit=False``, add the job to the caller's transaction without
+    flushing; the caller owns commit and rollback."""
     if kind not in WRITE_KINDS:
         raise ValueError(f"unknown write kind {kind!r}")
     if job_active(session, proposal_id) or writer_running(session, proposal_id):
         raise WriteBusy()
     job = WriteJob(proposal_id=proposal_id, kind=kind, payload_json=json.dumps(payload), status="queued")
     session.add(job)
+    if not commit:
+        return job
     try:
         session.commit()
     except IntegrityError as exc:  # another request queued one between the check and this insert

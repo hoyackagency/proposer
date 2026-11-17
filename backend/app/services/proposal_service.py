@@ -29,7 +29,8 @@ def proposal_detail(session: Session, proposal: Proposal) -> dict:
     return {
         **proposal.model_dump(exclude={
             "bid_context_json", "msa_fields_json", "payment_terms_json", "experience_json", "engine_offer_json",
-            "planning_document_kinds_json",
+            "planning_document_kinds_json", "quote_terms_json",
+            "prepared_by",  # the legacy column: the name is the company profile's
         }),
         "planning_document_kinds": proposal.planning_document_kinds,
         "experience": proposal.experience,

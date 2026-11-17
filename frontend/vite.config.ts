@@ -9,6 +9,8 @@ export default defineConfig({
   plugins: [react()],
   server: {
     host: true,
+    // Hostnames other than localhost that may reach the dev server (the owner's Tailscale name).
+    allowedHosts: ["desktop-e0opgjf.taila70f0b.ts.net"],
     port: 5175,
     proxy: {
       "/api": {

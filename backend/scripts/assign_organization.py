@@ -1,5 +1,5 @@
 """Give the clients and proposals that have no organization one (NRST-17). Run in backend/ with the app's
-DATABASE_URL, once, after a database from before sign-in is brought to revision 0018:
+DATABASE_URL, once, after a database from before sign-in is brought to revision 0021:
 
     python -m scripts.assign_organization <organization id> [--dry-run]
 

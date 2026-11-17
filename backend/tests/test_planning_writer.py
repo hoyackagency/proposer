@@ -214,6 +214,8 @@ def test_executive_summary_is_strengthened_and_signed(session, fake_llm) -> None
     summary = json.loads(run.output_json)["executive_summary"]
     assert summary.endswith("https://calendly.com/hoyack")
     assert "thank you" in summary.lower()
+    # A planning proposal's summary is the same letter to the named contact: the greeting is on a line of its own.
+    assert summary.startswith("Pat,\n\nThank you. Hoyack is the right partner.")
 
 
 def test_extra_dollar_figure_marks_the_run_needs_review(session, fake_llm) -> None:

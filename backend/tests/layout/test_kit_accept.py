@@ -196,6 +196,24 @@ def test_accept_kit_tightened_is_prose_only_and_declines_the_template_block() ->
         assert accepted.tightened == [] and declined == [Declined(item=f"tightened {EXEC}", reason="tightened text repeats the section's template block")]
 
 
+def test_accept_kit_tightened_summary_keeps_the_recipient_greeting_line() -> None:
+    """The Executive Summary opens with the recipient's name on a line of its own (owner 2026-11-17). A tightened summary that
+    dropped that line, or folded it into its first sentence, gets it back: the PDF opens as the other formats do."""
+    tight = "The pilot gives Acme a reviewed intake queue in eight weeks, with every approval kept with a person."
+    original = (f"James,\n\nThank you for the time you gave this. {tight} I can start as soon as the kickoff is confirmed.\n\n"
+                "-Brandon Cross\nCEO, Hoyack LLC")
+    draft = {**DRAFT_RAW, "executive_summary": original}
+    for written in (tight, f"James, the pilot{tight[9:]}", f"James,\n\n{tight}"):
+        accepted, declined = accept_kit(kit(tightened=[TightenedSection(section=EXEC, text=written, must_keep=[tight])], pull_lines=[KEEP_ALIVE]),
+                                        draft, corpus_of(draft), upwork_safe=False)
+        assert declined == [] and accepted.tightened[0].text == f"James,\n\n{tight}"
+    # A summary written before the rule (the greeting inside its first sentence) is tightened as before.
+    older = {**DRAFT_RAW, "executive_summary": original.replace("James,\n\nThank", "James, thank")}
+    accepted, declined = accept_kit(kit(tightened=[TightenedSection(section=EXEC, text=tight, must_keep=[tight])], pull_lines=[KEEP_ALIVE]),
+                                    older, corpus_of(older), upwork_safe=False)
+    assert declined == [] and accepted.tightened[0].text == tight
+
+
 def test_split_prose_template_follows_the_parsers_split() -> None:
     text = ("Opening paragraph.\n\n<!-- chart:phases -->\n\nSecond paragraph.\n\nWarm regards,\n\n-Brandon Cross\nCEO, Hoyack LLC\n\n"
             "Schedule a meeting:\nhttps://calendly.com/hoyack\n\n---")

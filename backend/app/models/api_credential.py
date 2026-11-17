@@ -1,4 +1,4 @@
-"""A machine key (alembic 0017): `prop_` and 40 base64url characters, shown once and kept as a hash.
+"""A machine key (alembic 0020): `prop_` and 40 base64url characters, shown once and kept as a hash.
 
 The key itself is never stored: ``key_prefix`` (its first 20 characters) finds the row and ``secret_hash`` (SHA-256
 hex of the whole key) proves it. A key belongs to one organization of the shared ``core`` schema and carries its own

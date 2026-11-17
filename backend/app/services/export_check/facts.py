@@ -103,6 +103,7 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
                    engine_run_changed: bool = False, chart_omissions=(), visual_pending=(), visual_ready=None,
                    delivery_block_cap_hours=None, delivery_blocks=()) -> ExportFacts:
     from app.services import proposal_writer_service as pws
+    from app.services import quote
 
     model = getattr(draft, "pricing_model", None)
     msa_missing, msa_placeholders = _msa_gaps(proposal, client, draft)
@@ -124,6 +125,8 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
         delivery_blocks=list(delivery_blocks),
         visual_pending=list(visual_pending),
         visual_ready=dict(visual_ready or {}),
+        # Rule R10: `draft` is the one the export path bound; totals() reads its schedule and nothing is re-bound here.
+        quote_totals=quote.totals(proposal, draft) if quote.has_quote(proposal) else None,
     )
 
 

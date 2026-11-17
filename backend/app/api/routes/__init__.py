@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.routes import agent_configs, agents, assets, campaigns, clients, dashboard, documents, engine_runs, imports, integrations, interviews, llm, model_bindings, msa_templates, offerings, planning_documents, planning_pricing, pricing, proposals, session, transcripts
+from app.api.routes import agent_configs, agents, assets, campaigns, catalog, clients, dashboard, documents, engine_runs, imports, integrations, interviews, llm, model_bindings, msa_templates, offerings, planning_documents, planning_pricing, pricing, proposals, quote, session, transcripts
 from app.core.auth import Caller
 
 # Every router takes `dependencies=[Caller]` (app/core/auth.py): its routes need a signed-in caller or a machine key
@@ -13,9 +13,11 @@ api_router.include_router(agent_configs.router, dependencies=[Caller])
 api_router.include_router(assets.router)
 api_router.include_router(campaigns.router, dependencies=[Caller])
 api_router.include_router(offerings.router, dependencies=[Caller])
+api_router.include_router(catalog.router, dependencies=[Caller])
 api_router.include_router(clients.router, dependencies=[Caller])
 api_router.include_router(dashboard.router, dependencies=[Caller])
 api_router.include_router(proposals.router, dependencies=[Caller])
+api_router.include_router(quote.router, dependencies=[Caller])
 api_router.include_router(interviews.router, dependencies=[Caller])
 api_router.include_router(transcripts.router, dependencies=[Caller])
 api_router.include_router(agents.router, dependencies=[Caller])
@@ -57,3 +59,7 @@ api_router.include_router(proposal_sources.router, dependencies=[Caller])
 
 from app.api.routes import recordings
 api_router.include_router(recordings.router, dependencies=[Caller])
+
+# Signed by Sales-Funnel-Hub (HMAC over the request, with the organization id), like Conch's callback: no sign-in.
+from app.api.routes import sales_funnel
+api_router.include_router(sales_funnel.router)

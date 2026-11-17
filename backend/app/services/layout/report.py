@@ -60,3 +60,7 @@ class LayoutReport(BaseModel):
     wording: list[PlacedWording]
     repaginated: bool = False
     note: str | None = None
+    # The cover title's rung when it printed below the display size (document_service.COVER_TITLE_LADDER), and whether the
+    # cover spilled onto page 2 even at the smallest rung.
+    cover_title: str | None = None
+    cover_overflow: bool = False

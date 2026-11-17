@@ -1,7 +1,7 @@
 """Machine keys (NRST-26)
 
-Revision ID: 0017
-Revises: 0016
+Revision ID: 0020
+Revises: 0019
 Create Date: 2026-11-16
 
 api_credential is one `prop_` key for a machine caller (Updraft, the MCP server): the first 20 characters to find it
@@ -16,8 +16,8 @@ from alembic import op
 
 
 # revision identifiers, used by Alembic.
-revision: str = "0017"
-down_revision: Union[str, Sequence[str], None] = "0016"
+revision: str = "0020"
+down_revision: Union[str, Sequence[str], None] = "0019"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -239,3 +239,46 @@ def test_payment_terms_setting_round_trip_and_validation(api) -> None:
     assert body["payment_terms"]["type"] == "upwork_escrow" and body["payment_terms"]["review_days"] == 5
     assert http.patch(f"/api/v1/proposals/{proposal.id}", json={"payment_terms": {"type": "net", "advance_percent": 120}}).status_code == 422
     assert http.patch(f"/api/v1/proposals/{proposal.id}", json={"payment_terms": None}).json()["payment_terms"] is None
+
+
+def _deposit_draft():
+    from app.schemas.payment_terms import PaymentTerms
+    from tests.quote_fixtures import draft_with, pricing_model
+
+    return draft_with(pricing_model(payment_terms=PaymentTerms(type="deposit_monthly", advance_percent=20)), pricing="p")
+
+
+def test_msa_fields_preview_matches_export_due_at_signing(bound, monkeypatch) -> None:
+    import app.services.document_service as docs_module
+    from app.services import engagement_binding, msa_fields
+    from app.services.engine_pricing import bind_standard
+    from tests.quote_fixtures import quote_line
+
+    http, s, proposal, _draft, _tmp = bound
+    draft = _deposit_draft()
+    monkeypatch.setattr(docs_module, "latest_proposal_draft", lambda _s, _pid: draft)
+    s.add(quote_line(0, "Firewall appliance", "physical_good", "one_time", "3", "499.99", proposal_id=proposal.id))
+    s.commit()
+    s.refresh(proposal)
+    exported = engagement_binding.bind(s, proposal, bind_standard(s, proposal, draft, charts=True), charts=True)
+    expected = msa_fields._sow_values(proposal, exported, {})["sow_fees_rates_and_payment_terms"]
+    assert "| Due at signing |" in expected and "the project deposit" in expected
+    values = http.get(f"/api/v1/proposals/{proposal.id}/msa-fields").json()["values"]
+    fees = values["sow_fees_rates_and_payment_terms"]
+    for needle in [line for line in expected.splitlines() if line.startswith("| Due at signing") or line.startswith("Due at signing covers")]:
+        assert needle in fees
+
+
+def test_msa_fields_preview_without_lines_does_not_bind_the_schedule(bound, monkeypatch) -> None:
+    import app.services.document_service as docs_module
+    from app.services import engagement_binding
+
+    http, s, proposal, _draft, _tmp = bound
+    monkeypatch.setattr(docs_module, "latest_proposal_draft", lambda _s, _pid: _deposit_draft())
+
+    def boom(*args, **kwargs):
+        raise AssertionError("engagement_binding.bind must not run without quote lines")
+
+    monkeypatch.setattr(engagement_binding, "bind", boom)
+    body = http.get(f"/api/v1/proposals/{proposal.id}/msa-fields").json()
+    assert body["values"]["sow_fees_rates_and_payment_terms"] == "p"

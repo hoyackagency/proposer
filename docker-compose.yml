@@ -29,6 +29,7 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-proposer}:${POSTGRES_PASSWORD:-proposer_dev_password}@db:5432/${POSTGRES_DB:-proposer}
       GENERATED_DOCUMENTS_DIR: /app/generated_documents
       CLIENT_ASSETS_DIR: /app/client_assets
+      SALES_FUNNEL_HUB_SIGNING_SECRET: ${SALES_FUNNEL_HUB_SIGNING_SECRET:-}
       # Retained Conch uploads whose outcome is unknown; a host mount so a container restart never loses them.
       CONCH_SPOOL_DIR: /app/conch_spool
       CORS_ORIGIN_REGEX: http://.*:(5173|5174|5175)

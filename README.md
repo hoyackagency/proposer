@@ -6,8 +6,8 @@ adversarial panel, lets the writer make one master revision, and exports the res
 optional Master Services Agreement. A stdio MCP server exposes the same workflow to AI agents, including the Hermes
 `ceo` profile.
 
-Last checked against the code on 2026-11-11 (main `7ae09db`, Alembic revision 0016); sign-in and revisions 0017
-and 0018 added 2026-11-16.
+Last checked against the code on 2026-11-11 (main `7ae09db`, Alembic revision 0016); the Sales-Funnel-Hub handoffs add
+0017 and 0018, quote lines add 0019, and sign-in adds 0020 and 0021 (2026-11-16).
 
 ## Architecture
 
@@ -17,7 +17,7 @@ and 0018 added 2026-11-16.
 | `frontend/` | React 18 + TypeScript + Chakra UI + TanStack Query + React Router, served by the Vite dev server on port 5175, which proxies `/api` to the backend. Pages: dashboard, proposals and the proposal workspace, clients, campaigns, contracts, agents, settings, company profile. |
 | `db` | Postgres 16 in Docker, named volume `postgres_data`. This is the live data; the `proposer.db` SQLite files in the repo are local leftovers. |
 | Workers | Daemon threads started in the FastAPI lifespan (`backend/app/main.py`) over database queues: the write worker, the adversarial review worker, the layout worker, the visuals worker and, when Conch is on, the Conch inbox worker. There is no Redis or Celery. |
-| `mcp-server/` | FastMCP stdio server with 106 tools, a thin HTTP proxy over the REST API. |
+| `mcp-server/` | FastMCP stdio server with 121 tools, a thin HTTP proxy over the REST API. |
 | Hermes gateway | On the host (`127.0.0.1:8642`). It is the only path to a language model. It serves Proposer's 26 profiles, declared in `hermes/profiles.yaml`: eight specialists (`proposal-writer` among them), `art-director`, `cover-judge` and the 16 reviewers. |
 
 Alembic owns the Postgres schema (`backend/alembic/`). On startup `init_db()` (`backend/app/core/db.py`) upgrades
@@ -32,6 +32,35 @@ naming a Postgres at head, and read the revision it writes before committing it.
 API routes live under `/api/v1` (`backend/app/api/routes/`); `GET /health` returns `{"status": "ok"}`. Sign-in is
 optional and off unless `SUPABASE_URL` is set ([Sign-in](#sign-in)): without it the app has no login, so protect it
 with the deployment's access boundary.
+
+## Sales-Funnel-Hub integration
+
+`POST /api/v1/integrations/sales-funnel-hub/handoffs` accepts a submitted discovery brief from
+Sales-Funnel-Hub. Set `SALES_FUNNEL_HUB_SIGNING_SECRET` to the same random value as that workspace's
+`proposerSigningSecret`; with no secret the integration routes are closed. One Proposer instance has one
+integration secret, so every workspace sending to it must use that value. This is an instance-wide trust
+boundary: a configured workspace can authenticate requests, while the signed organization id and
+organization-scoped database lookups isolate records. Apply migrations `0017` and `0018`, and keep
+the write worker enabled.
+
+The request is authenticated by `X-Sales-Funnel-Organization-Id`, `X-Sales-Funnel-Timestamp` and
+`X-Sales-Funnel-Signature`. The HMAC-SHA256 input is
+`v1\n<timestamp>\n<METHOD>\n<exact path and query>\n<organization UUID>\n<idempotency key>\n<body>`;
+GET has an empty key and body. This prevents replay across POST, status, document and redirected paths.
+Requests are limited to five minutes old and POST bodies to 300 kB. Proposer also checks the brief's
+`contentHash`; `Idempotency-Key` must be 1–255 visible ASCII characters and is authenticated before any
+write. A valid handoff creates or reuses the intake's client,
+creates a proposal, and queues the ordinary `write_from_input` background writer. The 202 response names
+the handoff, proposal, job and status path. Retrying the identical body and idempotency key returns the
+original receipt without another proposal; reusing a key for a different brief is a 409.
+
+Sales-Funnel-Hub polls `GET /integrations/sales-funnel-hub/handoffs/{id}` with that method/path-bound
+signature. The response stays `generating` while the write or its export review is active, becomes
+`ready` with Markdown, preview HTML and the live generated-document manifest, or becomes `failed` with a
+prospect-safe message. The first ready read creates the normal Markdown export if none exists. Generated
+proposals and associated files, including contract exports, are downloaded through
+`GET .../handoffs/{id}/documents/{document_id}`, signed for that exact document path. These integration routes
+never expose the writer's internal error or accept a proposal id that belongs to another handoff.
 
 ## Proposal templates
 
@@ -234,6 +263,59 @@ The workspace panel is `frontend/src/PlanningDocuments.tsx`. Design notes: `docs
   unreachable host, turns attestation off and mounts no `.env`. `down` keeps the data; `down --wipe` drops it. The
   scripted walk-throughs `backend/scripts/sandbox_smoke.py`, `sandbox_full_scope.py`, `sandbox_phase3.py` and
   `sandbox_planning_documents.py` run against it and refuse port 8000.
+
+## Quote lines and catalog
+
+A quote line is one priced thing sold with a standard proposal: a recurring service, a one-time fee, a physical or
+digital good, a license or a usage item. Lines are stored apart from the draft (`quote_line`, with the proposal's
+`quote_terms_json`), so the writer never rewrites them. Editing quote lines never starts another review; while the
+automatic review is running, line and terms changes are refused (409), so wait until the review is terminal. Each line
+carries its own name, price, quantity, billing, optional flag and a required `scope_ref` (the scope statement it
+covers); `unit_cost` is internal. Hour-based pricing is unchanged: it stays in the draft and is projected at read time
+as read-only labor lines in the quote, whose totals are one-time, monthly and annual recurring, first year and
+contract value.
+
+- **Catalog.** `catalog_item` is the reusable sellable item (SKU, name, kind, unit, billing, price, optional cost,
+  taxable, default term). Adding a line from an item snapshots its name and price; a later price change or deleting
+  the item leaves the line as it was (`item_id` becomes null).
+- **Offering items.** An offering maps catalog items with a default quantity, so `apply-offering` fills a proposal's
+  quote from its campaign's offering.
+- **Terms.** Contract term (1 to 120 months), `renew` or not, and a deposit basis: `labor_only` (the existing
+  advance on labor), `one_time_percent`, `contract_value_percent` or `recurring_periods` (the first month, quarter,
+  half or year of recurring services, set by `deposit_period`). An advance of 0 prints no due-at-signing row.
+- **Frozen versions.** `POST .../quote/versions` stores an immutable copy with a content hash; marking a proposal sent or accepted
+  freezes the quote, and a failed freeze is a 409 when the proposal has lines.
+- **Routes.** `/catalog/items` (`GET`, `POST`, `GET`, `PATCH`, `DELETE` by id); `/offerings/{key}/items` (`GET`,
+  `PUT`, `DELETE .../{item_id}`); `/proposals/{id}/quote` (`GET`), `.../quote/lines` (`POST`, `PATCH` and `DELETE` by
+  line id, `PUT .../lines/order`), `.../quote/terms` (`PUT`), `.../quote/apply-offering` (`POST`) and
+  `.../quote/versions` (`GET`, `POST`, `GET .../{number}`). Write routes return 409 on a Gov proposal, and line,
+  order, terms and apply-offering writes return 409 while the automatic review is in progress (freezing stays allowed).
+- **MCP tools (15).** `list_catalog_items`, `create_catalog_item`, `update_catalog_item`, `delete_catalog_item`,
+  `list_offering_items`, `set_offering_item`, `remove_offering_item`, `get_quote`, `add_quote_line`,
+  `update_quote_line`, `delete_quote_line`, `set_quote_terms`, `apply_offering_items`, `freeze_quote`,
+  `list_quote_versions`.
+- **UI.** The Catalog page (`frontend/src/CatalogPage.tsx`, nav link "Catalog"), and the Quote Lines panel in the
+  proposal workspace settings (`QuotePanel.tsx`) with the offering's item list on the Campaigns page.
+- **Migration** `0019` adds `catalog_item`, `offering_item`, `quote_line`, `quote_version` and `proposal.quote_terms_json`;
+  its downgrade drops them.
+- **Never client-facing:** `unit_cost` and any margin stay out of the Markdown, DOCX, PDF, SOW, writer prompt and
+  review packet. Standard proposals only.
+- **Nothing changes for an existing proposal until a line is added.** With no stored lines and no quote terms the
+  rendered Markdown, DOCX, PDF text, writer prompt and review packet are the same as before.
+
+Golden regression: `backend/scripts/golden_regression.py` proves that last point on real proposals. It is read-only
+(no migration, commit or export) and imports no quote code, so one copy runs under the old and the new code. From
+`backend/`, against the same database:
+
+```bash
+python -m scripts.golden_regression snapshot DIR --ids id1,id2        # or --ids-file ids.txt (one id per line, # comments)
+python -m scripts.golden_regression compare DIR                        # exit 0 same, 1 differs (unified diff), 2 bad id
+```
+
+Run `snapshot` with the code before the change and `compare` with the code after it. It compares the Markdown
+`_render_markdown` produces from the bound draft and `totals.json` (the pricing model's `total_budget` and milestone
+`estimate`s), ignoring only the "Prepared <date>" line. The export-only post-processing (chart image links and visual
+placement lines) is not compared.
 
 ## Models: Hermes only
 
@@ -471,7 +553,7 @@ deleted while it has proposals (409).
 
 ## MCP server
 
-`mcp-server/` provides 106 tools over stdio. They cover clients, campaigns, offerings, agent configs and proposals;
+`mcp-server/` provides 121 tools over stdio. They cover clients, campaigns, offerings, agent configs and proposals;
 the interview, Fireflies, recordings and sources; authoring (`write_proposal_from_input`, `write_proposal`,
 `get_write_job`, `get_latest_draft`, `update_draft`, `update_gov_draft`, `regenerate_section`, cross-examination and
 pain chain); the review (`get_review_status`, `get_review_report`, `answer_review_cluster`, `apply_review_answers`);
@@ -505,11 +587,13 @@ needs a caller, checked by [northstar-auth](https://github.com/hoyackagency/nort
 - Reading (GET) takes the role `viewer`; anything else takes `member`. A refusal is `{"detail", "code"}` with 401,
   403 or 409; the codes are northstar-auth's.
 - Three routes take no caller: `GET /health`, the fonts under `/api/v1/assets/fonts` (a stylesheet cannot send a
-  header) and Conch's signed callback. `tests/test_auth_routes.py` fails on any other route that takes none.
+  header), Conch's signed callback and the Sales-Funnel-Hub handoff routes, which carry their own signature. A
+  handoff's client and proposal are given the organization its signature names, so that organization's signed-in
+  people see them. `tests/test_auth_routes.py` fails on any other route that takes none.
 - `GET /api/v1/session` says who the API takes the caller for (`{"auth": "off"}` when sign-in is off).
 
 **One organization per caller** (`backend/app/core/tenancy.py`). `client` and `proposal` carry `organization_id`
-(revision 0018); every other proposal table is reached through `proposal_id`. A signed-in caller's database session
+(revision 0021); every other proposal table is reached through `proposal_id`. A signed-in caller's database session
 is held to their organization: every query returns only its clients and proposals and the rows that hang off its
 proposals, a new client or proposal is given the organization, and another organization's `proposal_id` or
 `client_id` answers 404, as an id that does not exist. The database also refuses a proposal whose client belongs to
@@ -699,7 +783,7 @@ is a Playwright UI smoke test of that draft against an isolated test server (`GO
 
 ## Migrations
 
-Alembic owns the Postgres schema (revisions `0001` to `0016` in `backend/alembic/versions/`); `docs/schema.md`
+Alembic owns the Postgres schema (revisions `0001` to `0019` in `backend/alembic/versions/`); `docs/schema.md`
 (local, not committed) describes the tables, delete semantics and the workflow. From the repository root, with
 `DATABASE_URL` naming a Postgres:
 

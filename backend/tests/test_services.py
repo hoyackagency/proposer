@@ -132,6 +132,56 @@ def test_markdown_uses_selected_msa_template(monkeypatch, msa_docs) -> None:
         assert "shall remain the exclusive property of Hoyack" in text
 
 
+def _proposal_with_stale_author(session: Session) -> Proposal:
+    """A proposal whose legacy prepared_by column holds another name, as one live row held its client's contact."""
+    client = Client(company_name="Acme")
+    session.add(client)
+    session.commit()
+    session.refresh(client)
+    proposal = Proposal(client_id=client.id, title="Candidate Proposal", prepared_by="James Rutland", msa_template="")
+    session.add(proposal)
+    session.commit()
+    session.refresh(proposal)
+    return proposal
+
+
+def _docx_text(document: Document) -> list[str]:
+    cells = [cell.text for table in document.tables for row in table.rows for cell in row.cells]
+    return [paragraph.text for paragraph in document.paragraphs] + cells
+
+
+@pytest.mark.parametrize("stored, printed", [(None, "Brandon Cross"), ("Hoyack Proposals Desk", "Hoyack Proposals Desk")])
+def test_cover_and_history_author_come_from_the_company_profile(monkeypatch, msa_docs, stored, printed) -> None:
+    """Owner ruling 2026-11-17: "Prepared by" is the vendor's own name, stated once in the company profile. The Markdown,
+    the print HTML and the Word file all print it, and the proposal row's legacy column changes none of them."""
+    from app.services import company_profile
+    from app.services.document_service import render_preview_html
+
+    monkeypatch.setattr(proposal_writer_service, "_prepare_hermes", _no_gateway)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        if stored:
+            company_profile.save_profile(session, company_profile.DEFAULT_PROFILE.model_copy(update={"prepared_by": stored}))
+        proposal = _proposal_with_stale_author(session)
+        history_row = f"| {proposal.version} | {printed} | Initial Draft |"
+
+        markdown = generate_markdown(session, proposal.id, force=True)
+        text = open(document_storage.resolve(markdown.storage_key), encoding="utf-8").read()
+        assert f"Prepared by: {printed}" in text and history_row in text
+        assert "James Rutland" not in text
+
+        html = render_preview_html(session, proposal.id)
+        assert f"Prepared by: {printed}" in html and f"<td>{printed}</td>" in html
+        assert "James Rutland" not in html
+
+        word = Document(document_storage.resolve(generate_docx(session, proposal.id, force=True).storage_key))
+        history = next(table for table in word.tables if [cell.text for cell in table.rows[0].cells][:3] == ["Date", "Version", "Author"])
+        assert f"Prepared by: {printed}" in [paragraph.text for paragraph in word.paragraphs]
+        assert history.rows[1].cells[2].text == printed
+        assert not any("James Rutland" in value for value in _docx_text(word))
+
+
 def test_docx_cover_and_footer_follow_document_rules(monkeypatch, msa_docs) -> None:
     monkeypatch.setattr(proposal_writer_service, "_prepare_hermes", _no_gateway)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
@@ -269,7 +319,7 @@ def test_executive_summary_gets_gratitude_reassurance_and_cta() -> None:
 
     strengthened = proposal_writer_service._strengthen_executive_summary(draft, client)
 
-    assert strengthened.executive_summary.startswith("Alex, thank you")
+    assert strengthened.executive_summary.startswith("Alex,\n\nThank you for the opportunity to put this proposal together for Acme.")
     assert "I'm the right partner" in strengthened.executive_summary
     assert not re.search(r"\b(?:we|our|us)\b", strengthened.executive_summary, re.IGNORECASE)
     assert "The next step is straightforward" in strengthened.executive_summary

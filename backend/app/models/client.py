@@ -14,7 +14,7 @@ class Client(SQLModel, table=True):
     __table_args__ = (UniqueConstraint("organization_id", "id", name="uq_client_organization_id_id"),)
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
-    # The organization of the shared `core` schema this client belongs to (alembic 0018, app/core/tenancy.py). Null
+    # The organization of the shared `core` schema this client belongs to (alembic 0021, app/core/tenancy.py). Null
     # where sign-in is off: there is one tenant and no `core`. No foreign key, for the same reason.
     organization_id: UUID | None = Field(default=None, index=True)
     company_name: str = Field(index=True)

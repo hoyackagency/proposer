@@ -45,6 +45,8 @@ from app.schemas.proposal_writer import (
 from app.schemas.gov import GovDraftUpdate, GovProposalDraft
 from app.services.variants import registry as variant_registry
 from app.services import exhibits as exhibits_service
+from app.services import greeting
+from app.services import quote as quote_service
 from app.services.support_pricing import support_line
 from app.services.variants.hoyack import AGENT_KEY
 from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks
@@ -2296,6 +2298,18 @@ def _excerpt_json(model, fields: set[str], limit: int, exclude: set[str] | None 
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
+def _proposal_json(proposal: Proposal, exclude: set[str], session: Session, excerpt_chars: int | None) -> str:
+    """The proposal row as the writer reads it, its notes cut to excerpt_chars when given. prepared_by is the company
+    profile's name: the row's own column is legacy and its value is never passed on."""
+    from app.services import company_profile
+
+    data = proposal.model_dump(mode="json", exclude=exclude)
+    data["prepared_by"] = company_profile.prepared_by(session)
+    if excerpt_chars is not None:
+        data["notes"] = context_excerpt(data.get("notes"), excerpt_chars)
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
 def _proposal_context(
     proposal: Proposal,
     client: Client | None,
@@ -2315,15 +2329,14 @@ def _proposal_context(
         f"- {record.question}: {context_excerpt(record.answer, excerpt_chars)}"
         for record in qa_records
     )
-    proposal_exclude = {"proposal_template", "bid_context_json", "gov_attach_msa", "document_profile", "planning_document_kinds_json", "bidding_methodology", "max_block_hours", "msa_fields_json", "support_annual_percent", "payment_terms_json", "experience_json", "engine_offer_json", "include_charts", "include_glance", "include_visuals", "source_backed", "offering_id", "review_gate", "organization_id"}
+    proposal_exclude = {"proposal_template", "bid_context_json", "gov_attach_msa", "document_profile", "planning_document_kinds_json", "bidding_methodology", "max_block_hours", "msa_fields_json", "support_annual_percent", "payment_terms_json", "experience_json", "engine_offer_json", "include_charts", "include_glance", "include_visuals", "source_backed", "offering_id", "review_gate", "quote_terms_json", "organization_id"}
     if excerpt_chars is None:
         client_text = client.model_dump_json(exclude={"legal_name", "entity_type", "formation_jurisdiction"} | CLIENT_INTERNAL_FIELDS) if client else "{}"
-        proposal_text = proposal.model_dump_json(exclude=proposal_exclude)
     else:
         client_text = (
             _excerpt_json(client, {"known_context"}, excerpt_chars, set(CLIENT_INTERNAL_FIELDS)) if client else "{}"
         )
-        proposal_text = _excerpt_json(proposal, {"notes"}, excerpt_chars, proposal_exclude)
+    proposal_text = _proposal_json(proposal, proposal_exclude, session, excerpt_chars)
     pricing_text = pricing.model_dump_json() if pricing else "{}"
     billing_rate = _effective_billing_rate(client, request, proposal)
     campaigns = _proposal_campaigns(proposal)
@@ -2356,7 +2369,8 @@ def _proposal_context(
             + (f"\n{planning_block.strip()}" if planning_block else "")
         )
         planning_rules = PLANNING_RULES_BLOCK
-    request_facts = "\n".join(_request_fact_lines(request))
+    request_facts = "\n".join(
+        _request_fact_lines(request) + (quote_service.writer_fact_lines(proposal) if standard_path else []))
     request_facts = f"\n{request_facts}" if request_facts else ""
     support_fact = f"{support_line(proposal)}\n" if standard_path else ""
     context = f"""
@@ -2502,10 +2516,16 @@ def _strengthen_executive_summary(
         return ProposalDraft.model_validate(data)
     contact = _contact_first_name(client)
     company = client.company_name if client and client.company_name else "your team"
+    # A named recipient is greeted on a line of their own (owner 2026-11-17): the checks below read the letter under that
+    # line, and the line goes back on top at the end. A client with no contact name keeps the summary as it was.
+    named = bool(client and client.contact_name)
+    if named:
+        summary = greeting.body(summary, contact)
 
     if not re.search(r"(?i)\b(thank|appreciate|grateful)\b", summary[:450]):
+        thanks = "Thank you" if named else f"{contact}, thank you"
         summary = (
-            f"{contact}, thank you for the opportunity to put this proposal together for {company}. "
+            f"{thanks} for the opportunity to put this proposal together for {company}. "
             "I appreciate the chance to help turn the workflow you described into a practical first automation win.\n\n"
             f"{summary}"
         )
@@ -2523,7 +2543,7 @@ def _strengthen_executive_summary(
         )
 
     summary = _ensure_executive_signature(summary)
-    data["executive_summary"] = summary
+    data["executive_summary"] = greeting.on_own_line(summary, contact) if named else summary
     return ProposalDraft.model_validate(data)
 
 

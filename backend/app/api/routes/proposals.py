@@ -1,4 +1,5 @@
 import json
+import logging
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -9,11 +10,14 @@ from app.api.deps import SessionDep
 from app.models import AgentRun, GeneratedDocument, Proposal, QARecord
 from app.schemas.proposal import ProposalCreate, ProposalImportRequest, ProposalRead, ProposalUpdate
 from app.schemas.qa import QARecordCreate, QARecordRead
+from app.services.company_profile import get_profile
 from app.services.document_storage import files_to_remove, remove
 from app.services.msa_template_service import resolve_msa_path
 from app.services.offering_binding import bind_offering, read_with_offering, resolve_offering
+from app.services import quote, quote_view
 from app.services.proposal_service import proposal_detail
 
+LOGGER = logging.getLogger(__name__)
 router = APIRouter(prefix="/proposals", tags=["proposals"])
 
 
@@ -33,6 +37,11 @@ def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRea
     session.commit()
     session.refresh(proposal)
     if payload.offering_key is not None:
+        if proposal.proposal_template == "default":
+            # Added to the session and committed by bind_offering's own commit: one transaction with the binding.
+            from app.services.catalog import apply_offering_items
+
+            apply_offering_items(session, proposal, resolve_offering(session, payload.offering_key))
         proposal = bind_offering(session, proposal, payload.offering_key, explicit=_explicit(payload.model_fields_set))
     return read_with_offering(session, proposal)
 
@@ -131,10 +140,11 @@ def get_msa_fields(proposal_id: UUID, session: SessionDep) -> dict:
     """How the attached MSA will be filled: values for every placeholder and the ones still missing."""
     from app.models import Client
     from app.schemas.proposal_writer import ProposalDraft
-    from app.services import document_service
+    from app.services import document_service, engagement_binding
     from app.services.engine_pricing import bind_standard
     from app.services.msa_fields import binds_schedules, drop_unknown_address, fill_msa, msa_values_and_gaps, used_keys
     from app.services.msa_template_service import read_msa_template
+    from app.services.quote import has_quote
 
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
@@ -144,6 +154,9 @@ def get_msa_fields(proposal_id: UUID, session: SessionDep) -> dict:
     text = read_msa_template(proposal.msa_template)
     draft = document_service.latest_proposal_draft(session, proposal_id) if proposal.proposal_template != "gov" else None
     draft = bind_standard(session, proposal, draft)
+    if isinstance(draft, ProposalDraft) and has_quote(proposal):
+        # The quote block's deposit reads the bound schedule, as the export does; without lines nothing changes.
+        draft = engagement_binding.bind(session, proposal, draft, charts=False)
     values, gaps = msa_values_and_gaps(proposal, session.get(Client, proposal.client_id), draft if isinstance(draft, ProposalDraft) else None)
     used = used_keys(text)
     _, missing = fill_msa(drop_unknown_address(text, gaps), values)
@@ -185,15 +198,57 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
         data["msa_fields_json"] = json.dumps(data.pop("msa_fields") or {})
     if "msa_template" in data:
         _validate_msa_template(data["msa_template"])
+    status_before = proposal.status
+    freeze_error = None
+    if (data.get("status") in ("sent", "accepted") and data["status"] != status_before
+            and data.get("proposal_template", proposal.proposal_template) == "default"):
+        # Binding the draft seeds the company profile (and commits) the first time it is read; do that before the
+        # proposal is touched so the freeze below never commits the status change early. Only a proposal the hook can
+        # freeze reads it; a failure here is part of the freeze (409 with stored lines, otherwise skipped).
+        try:
+            get_profile(session)
+        except Exception as exc:
+            session.rollback()
+            freeze_error = exc
     for key, value in data.items():
         setattr(proposal, key, value)
     proposal.updated_at = datetime.now(timezone.utc)
     session.add(proposal)
+    if proposal.status != status_before and proposal.status in ("sent", "accepted"):
+        # The quote is frozen in the same transaction as the status. With stored lines a failed freeze keeps the old
+        # status (409); with none the freeze is best-effort and never blocks the owner's status change.
+        has_lines = quote.has_quote(proposal)
+        if freeze_error is not None:
+            _freeze_failed(session, proposal, has_lines, freeze_error)
+        else:
+            _freeze_for_status(session, proposal, has_lines)
     session.commit()
     session.refresh(proposal)
     if offering_key is not None:
         proposal = bind_offering(session, proposal, offering_key, explicit=_explicit(payload.model_fields_set))
     return read_with_offering(session, proposal)
+
+
+def _freeze_failed(session, proposal, has_lines: bool, exc: Exception) -> None:
+    """A failed freeze: with stored lines the status change is refused (409); with none it is logged and skipped."""
+    if has_lines:
+        LOGGER.warning("quote freeze failed for proposal %s on status %s; status not changed: %s",
+                       proposal.id, proposal.status, exc)
+        session.rollback()
+        raise HTTPException(
+            status_code=409, detail=f"the quote could not be frozen, so the status was not changed: {exc}") from exc
+    LOGGER.warning("quote freeze skipped for proposal %s on status %s: %s", proposal.id, proposal.status, exc)
+
+
+def _freeze_for_status(session, proposal, has_lines: bool) -> None:
+    savepoint = session.begin_nested()
+    try:
+        quote_view.freeze_for_status(session, proposal, proposal.status)
+        savepoint.commit()
+    except Exception as exc:
+        if savepoint.is_active:
+            savepoint.rollback()
+        _freeze_failed(session, proposal, has_lines, exc)
 
 
 @router.delete("/{proposal_id}")

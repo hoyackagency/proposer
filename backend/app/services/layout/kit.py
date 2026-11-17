@@ -141,7 +141,7 @@ class KitRejected(Exception):
 
 
 def _deps() -> SimpleNamespace:
-    from app.services import document_service
+    from app.services import document_service, greeting
     from app.services.adversarial import revision
     from app.services.adversarial.packet import canonical
     from app.services.charts import data
@@ -154,7 +154,7 @@ def _deps() -> SimpleNamespace:
         original_text=revision.original_text, commitment_phrases=revision.commitment_phrases, CHECKS=checks.REGISTRY,
         ExportText=model.ExportText, Section=model.Section, ExportFacts=model.ExportFacts,
         plain_text=document_service._plain_text_for_layout, upwork_safe_text=document_service._upwork_safe_text,
-        registry=registry, split_prose_template=overrides.split_prose_template, min_risks=data.MIN_RISKS)
+        registry=registry, split_prose_template=overrides.split_prose_template, min_risks=data.MIN_RISKS, greeting=greeting)
 
 
 def draft_hash(draft_raw: dict, offer_row_id: str | None = None) -> str:
@@ -749,6 +749,10 @@ class _Acceptance:
             return None, _Problem(UPWORK_CONTACT_REASON)
         original = self.draft_raw.get(key)
         prose, template = deps.split_prose_template(original if isinstance(original, str) else "")
+        # A summary that greets its recipient on a line of their own (greeting.py) opens the same way when tightened.
+        greeted = deps.greeting.leading_name(prose) if key == "executive_summary" else None
+        if greeted:
+            text = deps.greeting.on_own_line(text, greeted)
         template_lines = {line.strip() for line in template.splitlines() if line.strip()}
         if deps.split_prose_template(text)[1] or any(line.strip() in template_lines for line in text.splitlines()):
             return None, _Problem("tightened text repeats the section's template block")

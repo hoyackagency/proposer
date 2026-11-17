@@ -19,6 +19,7 @@ from .tools import (
     offerings,
     planning,
     proposals,
+    quote,
     reference,
     review,
     sources,
@@ -31,6 +32,13 @@ Drive the Hoyack proposal-writing app. Typical authoring flow:
    A campaign carries the voice, win themes, deliverables, and pricing assumptions the
    writer applies, so attach one to every proposal.
 2. Create a proposal (create_proposal) with the client_id and campaign_ids.
+   Quote lines (standard proposals): a quote line is one priced thing besides the hours-based price, such as a
+   recurring service, one-time fee, good, license or usage item. Start from the catalog (list_catalog_items) or an
+   offering's items (apply_offering_items), or add a line directly (add_quote_line; scope_ref, the scope statement the
+   line covers, is required). set_quote_terms picks the term and what is due at signing. get_quote shows lines, totals
+   and the hours-based price as read-only labor lines. Editing quote lines never starts another review; while the
+   automatic review is running, line and terms changes are refused (409), so wait until get_review_status is
+   terminal. unit_cost is internal and never client-facing; freeze_quote saves a numbered version.
 3. Provide discovery: answer the interview (interview_status / answer_interview_question),
    paste notes via write_proposal_from_input, or pull a real meeting from Fireflies
    (list_meetings -> import_meeting_to_proposal).
@@ -130,6 +138,7 @@ def build_server(client: ProposerClient | None = None) -> FastMCP:
         clients,
         campaigns,
         offerings,
+        quote,
         agent_configs,
         proposals,
         interview,

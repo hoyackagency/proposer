@@ -635,6 +635,11 @@ section figure figcaption.numbered, figcaption.numbered {{
   {_type_css("title")}
   margin: 0.1in 0 0.08in;
 }}
+.cover-band h1.title-long {{ font-size: 28pt; }}
+.cover-band h1.title-xlong {{ font-size: 22pt; }}
+.cover-band h1.title-fit-24 {{ font-size: 24pt; }}
+.cover-band h1.title-fit-20 {{ font-size: 20pt; }}
+.cover-band h1.title-fit-18 {{ font-size: 18pt; }}
 .cover-band img.logo {{
   display: block;
   width: 3.2in;
@@ -662,7 +667,9 @@ section figure figcaption.numbered, figcaption.numbered {{
   display: flex;
   font-size: {TYPE["small"].size_pt}pt;
   justify-content: space-between;
-  margin-top: 0.3in;
+  /* Keep the cover footer in the remaining first-page space when a long title, cover art and client logo are all present.
+     At 0.3in Chromium moved this whole unbreakable flex row to an otherwise blank page 2. */
+  margin-top: 0.08in;
   padding-top: 4pt;
 }}
 .cover {{

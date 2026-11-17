@@ -1,7 +1,7 @@
 """organization on client and proposal (NRST-17)
 
-Revision ID: 0018
-Revises: 0017
+Revision ID: 0021
+Revises: 0020
 Create Date: 2026-11-16
 
 client and proposal say which organization of the shared `core` schema they belong to; every other proposal table is
@@ -20,8 +20,8 @@ from alembic import op
 
 
 # revision identifiers, used by Alembic.
-revision: str = "0018"
-down_revision: Union[str, Sequence[str], None] = "0017"
+revision: str = "0021"
+down_revision: Union[str, Sequence[str], None] = "0020"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

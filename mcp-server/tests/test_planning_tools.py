@@ -94,6 +94,13 @@ def test_company_profile_tools_proxy() -> None:
     assert fake.calls[1][:2] == ("PUT", "/company-profile") and fake.calls[1][3]["policies"] == ["x"]
 
 
+def test_company_profile_descriptions_name_the_prepared_by_field() -> None:
+    """prepared_by is one of the fields a full replace must send back: both tools say what it is."""
+    described = {tool.name: " ".join(tool.description.split()) for tool in asyncio.run(build_server(FakeClient()).list_tools())}
+    assert "prepared_by" in described["get_company_profile"]
+    assert 'prepared_by (the name printed as "Prepared by" on every cover and as the version history author)' in described["update_company_profile"]
+
+
 def test_client_tools_pass_legal_details() -> None:
     fake = FakeClient()
     mcp = build_server(fake)

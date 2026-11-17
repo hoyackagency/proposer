@@ -1,4 +1,7 @@
 import { CommercialTerms } from "./CommercialTerms";
+import { QuotePanel } from "./QuotePanel";
+import { CatalogPage } from "./CatalogPage";
+import { OfferingItems } from "./OfferingItems";
 import { ModelsReview } from "./ModelsReview";
 import { ModelPresets } from "./ModelPresets";
 import { llmStatusView } from "./llmStatusChip";
@@ -20,6 +23,7 @@ import {
   Container,
   Divider,
   FormControl,
+  FormHelperText,
   FormLabel,
   Grid,
   Heading,
@@ -108,6 +112,7 @@ function AppShell() {
         <NavLink to="/proposals" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Proposals</NavLink>
         <NavLink to="/clients" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Clients</NavLink>
         <NavLink to="/campaigns" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Campaigns</NavLink>
+        <NavLink to="/catalog" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Catalog</NavLink>
         <NavLink to="/contracts" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Contracts</NavLink>
         <NavLink to="/agents" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Agents</NavLink>
         <NavLink to="/settings" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Settings</NavLink>
@@ -120,6 +125,7 @@ function AppShell() {
         <Route path="/proposals/:proposalId" element={<ProposalRoute />} />
         <Route path="/clients" element={<ClientsView />} />
         <Route path="/campaigns" element={<CampaignsView />} />
+        <Route path="/catalog" element={<CatalogPage />} />
         <Route path="/contracts" element={<ContractsView />} />
         <Route path="/agents" element={<AgentsView />} />
         <Route path="/settings" element={<SettingsView />} />
@@ -1104,6 +1110,7 @@ function CampaignManager() {
           <StringListEditor label="Client-facing pricing columns" items={form.client_facing_columns} placeholder="Column header" onChange={(client_facing_columns) => patch({ client_facing_columns })} />
           <WorkflowAssumptionsEditor entries={form.workflow} onChange={(workflow) => patch({ workflow })} />
           <CampaignPricingTableEditor rows={form.pricing_table} onChange={(pricing_table) => patch({ pricing_table })} />
+          {selectedCampaign?.offering_key && <OfferingItems key={selectedCampaign.offering_key} offeringKey={selectedCampaign.offering_key} />}
 
           <FormControl display="flex" alignItems="center" gap={3}>
             <FormLabel mb={0}>Active</FormLabel>
@@ -2005,6 +2012,8 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     queryClient.invalidateQueries({ queryKey: ["llm-calls", proposalId] });
     // An owner edit, a review or an answer pass queues a new layout kit.
     queryClient.invalidateQueries({ queryKey: ["layout", proposalId] });
+    // Commercial Terms (payment terms, Upwork-safe) change the advance, so the quote's Due at signing.
+    queryClient.invalidateQueries({ queryKey: ["quote", proposalId] });
   };
   const prepareLayout = useMutation({
     mutationFn: () => api.prepareLayout(proposalId),
@@ -2837,6 +2846,14 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
             {proposal.data && <CommercialTerms proposal={proposal.data} onSaved={refresh} />}
           </CollapsibleSection>
           <CollapsibleSection
+            title="Quote Lines"
+            isOpen={openGeneratorPanels.settingsQuote ?? false}
+            onToggle={() => toggleGeneratorPanel("settingsQuote")}
+            meta={proposal.data && proposal.data.proposal_template !== "default" ? "standard proposals only" : undefined}
+          >
+            {proposal.data && <QuotePanel proposal={proposal.data} />}
+          </CollapsibleSection>
+          <CollapsibleSection
             title="Contract Selector"
             isOpen={openGeneratorPanels.settingsContract ?? false}
             onToggle={() => toggleGeneratorPanel("settingsContract")}
@@ -3509,6 +3526,7 @@ function CompanyProfileView() {
   const [policies, setPolicies] = useState("");
   const [library, setLibrary] = useState("");
   const [support, setSupport] = useState("");
+  const [preparedBy, setPreparedBy] = useState("");
   const checks = useQuery({ queryKey: ["export-checks"], queryFn: api.exportChecks });
   const [severities, setSeverities] = useState<Record<string, CheckSeverity>>({});
   useEffect(() => {
@@ -3516,6 +3534,7 @@ function CompanyProfileView() {
     setPolicies(profile.data.policies.join("\n"));
     setLibrary(JSON.stringify(profile.data.past_performance, null, 2));
     setSupport(profile.data.default_support_annual_percent == null ? "" : String(profile.data.default_support_annual_percent));
+    setPreparedBy(profile.data.prepared_by);
     setSeverities(profile.data.check_severities ?? {});
   }, [profile.data]);
   const save = useMutation({
@@ -3525,6 +3544,8 @@ function CompanyProfileView() {
         ...profile.data,
         policies: policies.split("\n").map((line) => line.trim()).filter(Boolean),
         past_performance: JSON.parse(library),
+        // PUT is a full replace: an omitted prepared_by would reset to the default.
+        prepared_by: preparedBy.trim(),
         default_support_annual_percent: support === "" ? null : Number(support),
         default_payment_terms: profile.data?.default_payment_terms ?? null,
         check_severities: Object.fromEntries(
@@ -3546,6 +3567,11 @@ function CompanyProfileView() {
     <Panel title="Company Profile">
       <Stack spacing={4}>
         <Text color="gray.600">Policies the writer always follows, the past performance library it picks relevant experience from, and defaults for new proposals.</Text>
+        <FormControl isRequired>
+          <FormLabel>Prepared by</FormLabel>
+          <Input maxLength={120} value={preparedBy} onChange={(event) => setPreparedBy(event.target.value)} />
+          <FormHelperText>Your own name. Every proposal prints it as "Prepared by" on the cover and as the author in the version history.</FormHelperText>
+        </FormControl>
         <FormControl>
           <FormLabel>Policies (one per line)</FormLabel>
           <Textarea rows={8} value={policies} onChange={(event) => setPolicies(event.target.value)} />
@@ -3580,7 +3606,7 @@ function CompanyProfileView() {
             ))}
           </Stack>
         </FormControl>
-        <Button colorScheme="blue" onClick={() => save.mutate()} isLoading={save.isPending}>Save Company Profile</Button>
+        <Button colorScheme="blue" onClick={() => save.mutate()} isLoading={save.isPending} isDisabled={!profile.data || !preparedBy.trim()}>Save Company Profile</Button>
       </Stack>
     </Panel>
   );

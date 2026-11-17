@@ -1,5 +1,6 @@
 import type { BidContext, GovUpdate } from "../GovProposal";
 import { authHeaders, UNAUTHORIZED_EVENT } from "../auth/supabase";
+import type { Billing, ItemKind } from "../quoteFormat";
 const API_BASE = import.meta.env.VITE_API_BASE ?? "/api/v1";
 const REQUEST_TIMEOUT_MS = 600_000;
 // A write is up to three sequential Hermes calls at the writer profile's reasoning level.
@@ -41,6 +42,7 @@ export async function request<T>(path: string, options: RequestInit = {}, timeou
       }
       throw new HttpError(response.status, detail || response.statusText);
     }
+    if (response.status === 204) return undefined as T;
     return response.json() as Promise<T>;
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
@@ -58,7 +60,7 @@ async function requestText(path: string): Promise<string> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
-    const response = await fetch(`${API_BASE}${path}`, { signal: controller.signal });
+    const response = await fetch(`${API_BASE}${path}`, { headers: await authHeaders(), signal: controller.signal });
     if (!response.ok) {
       const detail = await response.text();
       throw new HttpError(response.status, detail || response.statusText);
@@ -207,7 +209,6 @@ export type Proposal = {
   project_name?: string;
   status: string;
   version: string;
-  prepared_by: string;
   input_mode: string;
   notes?: string;
   proposal_template: "default" | "gov";
@@ -231,6 +232,7 @@ export type Proposal = {
   planning_document_kinds?: PlanningDocumentKind[];
   bidding_methodology?: BiddingMethodology;
   max_block_hours?: number | null;
+  offering_id?: string | null;
 };
 
 export type DateRange = { start: string; end: string; label?: "Freeze" | "Blackout" };
@@ -264,6 +266,8 @@ export type ExperienceEntry = {
 export type CompanyProfile = {
   policies: string[];
   past_performance: ExperienceEntry[];
+  /** The vendor's own name: "Prepared by" on every cover and the version history's Author. */
+  prepared_by: string;
   default_support_annual_percent: number | null;
   default_payment_terms: PaymentTerms | null;
   check_severities?: Record<string, CheckSeverity>;
@@ -299,6 +303,8 @@ export type Campaign = {
   default_pricing_method: string;
   default_billing_rate: number;
   is_active: boolean;
+  kind?: string;
+  offering_key?: string | null;
 };
 
 export type PricingTableRow = {
@@ -1539,6 +1545,141 @@ export type DefinitionSnapshot = { id: string; definition_hash: string; chars: n
 
 export type SourceUpdate = { selected?: boolean; position?: number; reviewed?: boolean; archived?: boolean };
 
+// Quote lines, the item catalog and quote terms (internal: unit_cost never reaches a client-facing document).
+export type CatalogItem = {
+  id: string;
+  sku: string | null;
+  name: string;
+  description: string;
+  kind: ItemKind;
+  unit: string;
+  billing: Billing;
+  unit_price: number;
+  unit_cost: number | null;
+  taxable: boolean;
+  default_term_months: number | null;
+  deposit_included: boolean;
+  active: boolean;
+  source: string;
+  created_at: string;
+  updated_at: string;
+};
+export type CatalogItemCreate = {
+  sku?: string | null;
+  name: string;
+  description?: string;
+  kind: ItemKind;
+  unit?: string;
+  billing: Billing;
+  unit_price: number;
+  unit_cost?: number | null;
+  taxable?: boolean;
+  default_term_months?: number | null;
+  deposit_included?: boolean;
+  active?: boolean;
+};
+/** PATCH body: a field left out is unchanged; sku, unit_cost and default_term_months sent as null are cleared. */
+export type CatalogItemUpdate = Partial<CatalogItemCreate>;
+export type OfferingItemWrite = {
+  item_id: string;
+  quantity?: number;
+  requirement?: "required" | "optional";
+  position?: number;
+  scope_note?: string;
+  unit_price?: number | null;
+  term_months?: number | null;
+};
+export type OfferingItemDetail = {
+  id: string;
+  offering_id: string;
+  item_id: string;
+  quantity: number;
+  requirement: "required" | "optional";
+  position: number;
+  scope_note: string;
+  unit_price: number | null;
+  term_months: number | null;
+  item: CatalogItem;
+};
+/** A line of GET /quote: a stored line (id and unit_cost set) or a projected labor line (id null, no cost). */
+export type QuoteLine = {
+  id: string | null;
+  kind: string;
+  name: string;
+  description: string;
+  unit: string;
+  billing: string;
+  quantity: number;
+  unit_price: number;
+  unit_cost: number | null;
+  amount: number;
+  term_months: number | null;
+  periods: number | null;
+  contract_value: number;
+  taxable: boolean;
+  deposit_included: boolean;
+  optional: boolean;
+  quantity_basis: string;
+  scope_ref: string;
+  clin: string | null;
+};
+export type QuoteLineFields = {
+  name: string;
+  description: string;
+  kind: ItemKind;
+  unit: string;
+  billing: Billing;
+  quantity: number;
+  unit_price: number;
+  unit_cost: number | null;
+  taxable: boolean;
+  term_months: number | null;
+  deposit_included: boolean;
+  optional: boolean;
+  quantity_basis: string;
+  scope_ref: string;
+  clin: string | null;
+  position: number;
+};
+/** From a catalog item (item_id plus overrides) or ad hoc (name, kind, billing, unit_price); scope_ref always. */
+export type QuoteLineCreate = Partial<QuoteLineFields> & { item_id?: string | null; scope_ref: string };
+/** PATCH body: a field left out is unchanged; unit_cost, term_months and clin sent as null are cleared. */
+export type QuoteLineUpdate = Partial<QuoteLineFields>;
+export type QuoteLineRead = QuoteLineFields & { id: string; proposal_id: string; item_id: string | null };
+export type QuoteTerms = {
+  term_months: number;
+  renewal: "renew" | "month_to_month" | "end";
+  deposit_basis: "labor_only" | "one_time_percent" | "contract_value_percent" | "recurring_periods";
+  deposit_period: "month" | "quarter" | "half" | "year" | null;
+};
+export type QuoteTotals = {
+  labor_total: number;
+  one_time_lines: number;
+  one_time_total: number;
+  monthly_recurring: number;
+  annual_recurring: number;
+  first_year_total: number;
+  contract_value: number;
+  term_months: number;
+  labor_deposit: number;
+  lines_deposit: number;
+  due_at_signing: number;
+  advance_percent: number;
+  has_taxable: boolean;
+};
+export type QuotePreset = { label: string; terms: QuoteTerms };
+export type Quote = { lines: QuoteLine[]; terms: QuoteTerms; totals: QuoteTotals; presets: QuotePreset[] };
+export type QuoteVersionSummary = {
+  id: string;
+  proposal_id: string;
+  number: number;
+  reason: string;
+  draft_run_id: string | null;
+  content_hash: string;
+  created_at: string;
+};
+export type QuoteVersion = QuoteVersionSummary & { content_json: string };
+
 export const api = {
   conchCapabilities: () => request<ConchStatus>("/integrations/conch/capabilities"),
   listRecordings: (proposalId: string) => request<Recording[]>(`/proposals/${proposalId}/recordings`),
@@ -1819,4 +1960,42 @@ export const api = {
   reviewReportUrl: (proposalId: string, panelId: string) => `${API_BASE}/proposals/${proposalId}/adversarial-reviews/${panelId}/report`,
   reviewPacketUrl: (proposalId: string, panelId: string, roundId: string) =>
     `${API_BASE}/proposals/${proposalId}/adversarial-reviews/${panelId}/rounds/${roundId}/packet`,
+  catalogItems: (params: { kind?: string; active?: boolean; q?: string } = {}) => {
+    const query = new URLSearchParams();
+    if (params.kind) query.set("kind", params.kind);
+    if (params.active !== undefined) query.set("active", String(params.active));
+    if (params.q?.trim()) query.set("q", params.q.trim());
+    const text = query.toString();
+    return request<CatalogItem[]>(`/catalog/items${text ? `?${text}` : ""}`);
+  },
+  catalogItem: (id: string) => request<CatalogItem>(`/catalog/items/${id}`),
+  createCatalogItem: (body: CatalogItemCreate) =>
+    request<CatalogItem>("/catalog/items", { method: "POST", body: JSON.stringify(body) }),
+  /** Send only the changed fields; null clears sku, unit_cost or default_term_months. */
+  updateCatalogItem: (id: string, patch: CatalogItemUpdate) =>
+    request<CatalogItem>(`/catalog/items/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteCatalogItem: (id: string) => request<void>(`/catalog/items/${id}`, { method: "DELETE" }),
+  offeringItems: (key: string) => request<OfferingItemDetail[]>(`/offerings/${encodeURIComponent(key)}/items`),
+  putOfferingItem: (key: string, itemId: string, body: OfferingItemWrite) =>
+    request<OfferingItemDetail>(`/offerings/${encodeURIComponent(key)}/items/${itemId}`, { method: "PUT", body: JSON.stringify(body) }),
+  deleteOfferingItem: (key: string, itemId: string) =>
+    request<void>(`/offerings/${encodeURIComponent(key)}/items/${itemId}`, { method: "DELETE" }),
+  quote: (proposalId: string) => request<Quote>(`/proposals/${proposalId}/quote`),
+  addQuoteLine: (proposalId: string, body: QuoteLineCreate) =>
+    request<QuoteLineRead>(`/proposals/${proposalId}/quote/lines`, { method: "POST", body: JSON.stringify(body) }),
+  /** Send only the changed fields; null clears unit_cost, term_months or clin. */
+  updateQuoteLine: (proposalId: string, lineId: string, patch: QuoteLineUpdate) =>
+    request<QuoteLineRead>(`/proposals/${proposalId}/quote/lines/${lineId}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteQuoteLine: (proposalId: string, lineId: string) =>
+    request<void>(`/proposals/${proposalId}/quote/lines/${lineId}`, { method: "DELETE" }),
+  reorderQuoteLines: (proposalId: string, lineIds: string[]) =>
+    request<Quote>(`/proposals/${proposalId}/quote/lines/order`, { method: "PUT", body: JSON.stringify({ line_ids: lineIds }) }),
+  setQuoteTerms: (proposalId: string, terms: QuoteTerms) =>
+    request<Quote>(`/proposals/${proposalId}/quote/terms`, { method: "PUT", body: JSON.stringify(terms) }),
+  applyOfferingItems: (proposalId: string) =>
+    request<Quote>(`/proposals/${proposalId}/quote/apply-offering`, { method: "POST" }),
+  freezeQuote: (proposalId: string, reason = "manual") =>
+    request<QuoteVersion>(`/proposals/${proposalId}/quote/versions`, { method: "POST", body: JSON.stringify({ reason }) }),
+  quoteVersions: (proposalId: string) => request<QuoteVersionSummary[]>(`/proposals/${proposalId}/quote/versions`),
+  quoteVersion: (proposalId: string, number: number) => request<QuoteVersion>(`/proposals/${proposalId}/quote/versions/${number}`),
 };

@@ -1,0 +1,307 @@
+"""Signed Sales-Funnel-Hub briefs, their idempotent proposal writes, and room status."""
+
+import hashlib
+import hmac
+import json
+import logging
+import re
+import time
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic.alias_generators import to_camel
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import Session, select
+
+from app.core.config import get_settings
+from app.models import Client, GeneratedDocument, Proposal, SalesFunnelHandoff, WriteJob
+from app.services import write_jobs
+from app.services.adversarial.service import IN_PROGRESS, delivery_guard
+from app.services.document_service import generate_markdown, render_preview_html
+from app.services.document_storage import resolve
+from app.services.export_check.model import ExportBlocked
+
+LOGGER = logging.getLogger(__name__)
+MAX_HANDOFF_BYTES = 300 * 1024
+MAX_SIGNATURE_AGE_SECONDS = 300
+MAX_IDEMPOTENCY_KEY_LENGTH = 255
+ROOM_ERROR = "The proposal needs attention from your sales representative before it can be shared."
+
+
+class SalesFunnelRejected(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+class IntegrationModel(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="allow")
+
+
+def validate_idempotency_key(value: str) -> None:
+    if not re.fullmatch(rf"[!-~]{{1,{MAX_IDEMPOTENCY_KEY_LENGTH}}}", value):
+        raise SalesFunnelRejected(400, "Invalid Idempotency-Key")
+
+
+class BriefAnswer(IntegrationModel):
+    question: str
+    answer: str
+    selected_label: str | None = None
+
+
+class BriefSection(IntegrationModel):
+    title: str
+    answers: list[BriefAnswer] = Field(default_factory=list)
+
+
+class DiscoveryBrief(IntegrationModel):
+    source_system: Literal["sales-funnel-hub"]
+    source_id: UUID
+    organization_id: UUID
+    submission_revision: int = Field(ge=1)
+    status: Literal["submitted"]
+    prospect_name: str | None = None
+    label: str | None = None
+    sections: list[BriefSection] = Field(default_factory=list)
+    content_hash: str
+
+
+def verify_signature(
+    raw: bytes,
+    timestamp: str,
+    signature: str,
+    secret: str | None,
+    *,
+    method: str,
+    target: str,
+    organization_id: UUID,
+    idempotency_key: str = "",
+    now: int | None = None,
+) -> None:
+    if not secret or len(raw) > MAX_HANDOFF_BYTES:
+        raise SalesFunnelRejected(
+            503 if not secret else 401,
+            "Sales-Funnel-Hub integration is not configured" if not secret else "Invalid handoff",
+        )
+    if not re.fullmatch(r"[0-9]{1,12}", timestamp):
+        raise SalesFunnelRejected(401, "Invalid handoff timestamp")
+    current = int(time.time()) if now is None else now
+    if abs(current - int(timestamp)) > MAX_SIGNATURE_AGE_SECONDS:
+        raise SalesFunnelRejected(401, "Expired handoff")
+    if not re.fullmatch(r"sha256=[a-f0-9]{64}", signature):
+        raise SalesFunnelRejected(401, "Invalid handoff signature")
+    material = (
+        f"v1\n{timestamp}\n{method}\n{target}\n{organization_id}\n{idempotency_key}\n".encode()
+        + raw
+    )
+    expected = "sha256=" + hmac.new(secret.encode("utf-8"), material, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, signature):
+        raise SalesFunnelRejected(401, "Invalid handoff signature")
+
+
+def parse_brief(raw: bytes) -> DiscoveryBrief:
+    try:
+        value = json.loads(raw)
+        brief = DiscoveryBrief.model_validate(value)
+    except ValueError:
+        raise SalesFunnelRejected(400, "Invalid discovery brief") from None
+    hashed = dict(value)
+    hashed.pop("contentHash", None)
+    hashed.pop("updatedAt", None)
+    canonical = json.dumps(hashed, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    expected = hashlib.sha256(canonical).hexdigest()
+    if not hmac.compare_digest(expected, brief.content_hash):
+        raise SalesFunnelRejected(400, "Discovery brief content hash does not match")
+    return brief
+
+
+def writer_input(brief: DiscoveryBrief) -> str:
+    name = brief.prospect_name or brief.label or "Unnamed prospect"
+    lines = [
+        f"# Sales Discovery Brief: {name}",
+        "",
+        f"Source: {brief.source_system}/{brief.source_id}",
+        f"Submission revision: {brief.submission_revision}",
+    ]
+    for section in brief.sections:
+        lines.extend(["", f"## {section.title}"])
+        for answer in section.answers:
+            lines.extend(["", f"### {answer.question}", "", answer.answer or "Not answered"])
+            if answer.selected_label:
+                lines.extend(["", f"Selected option: {answer.selected_label}"])
+    return "\n".join(lines) + "\n"
+
+
+def status_path(handoff: SalesFunnelHandoff) -> str:
+    return f"{get_settings().api_v1_prefix}/integrations/sales-funnel-hub/handoffs/{handoff.id}"
+
+
+def receipt(handoff: SalesFunnelHandoff) -> dict:
+    return {
+        "handoffId": str(handoff.id),
+        "proposalId": str(handoff.proposal_id),
+        "writeJobId": str(handoff.write_job_id),
+        "statusPath": status_path(handoff),
+    }
+
+
+def receive(session: Session, raw: bytes, idempotency_key: str, brief: DiscoveryBrief) -> SalesFunnelHandoff:
+    existing = session.exec(
+        select(SalesFunnelHandoff).where(
+            SalesFunnelHandoff.organization_id == str(brief.organization_id),
+            SalesFunnelHandoff.idempotency_key == idempotency_key,
+        )
+    ).first()
+    if existing is not None:
+        if existing.brief_json.encode("utf-8") != raw:
+            raise SalesFunnelRejected(409, "Idempotency key was already used for a different brief")
+        return existing
+    duplicate = session.exec(
+        select(SalesFunnelHandoff).where(
+            SalesFunnelHandoff.organization_id == str(brief.organization_id),
+            SalesFunnelHandoff.source_id == str(brief.source_id),
+            SalesFunnelHandoff.submission_revision == brief.submission_revision,
+        )
+    ).first()
+    if duplicate is not None:
+        raise SalesFunnelRejected(409, "This discovery revision was already received")
+
+    previous = session.exec(
+        select(SalesFunnelHandoff)
+        .where(
+            SalesFunnelHandoff.organization_id == str(brief.organization_id),
+            SalesFunnelHandoff.source_id == str(brief.source_id),
+        )
+        .order_by(SalesFunnelHandoff.created_at.desc())
+    ).first()
+    client = None
+    if previous is not None:
+        previous_proposal = session.get(Proposal, previous.proposal_id)
+        client = session.get(Client, previous_proposal.client_id) if previous_proposal else None
+        if client is not None and client.organization_id is None:
+            # From this organization's handoff before sign-in (alembic 0021): it is theirs, and a proposal must be of
+            # its client's organization.
+            client.organization_id = brief.organization_id
+        elif client is not None and client.organization_id != brief.organization_id:
+            client = None
+    if client is None:
+        name = (brief.prospect_name or brief.label or "Unnamed prospect").strip()
+        client = Client(
+            company_name=name,
+            contact_name=brief.prospect_name,
+            source="sales-funnel-hub",
+            source_id=str(brief.source_id),
+            # The signed organization (app/core/tenancy.py): its signed-in people see what the handoff made.
+            organization_id=brief.organization_id,
+        )
+        session.add(client)
+        session.flush()
+
+    name = brief.prospect_name or brief.label or "Prospect"
+    proposal = Proposal(
+        client_id=client.id,
+        title=f"{name} — Sales Proposal",
+        input_mode="sales-funnel-hub",
+        organization_id=brief.organization_id,
+        notes=f"Sales-Funnel-Hub intake {brief.source_id}, revision {brief.submission_revision}",
+    )
+    session.add(proposal)
+    session.flush()
+    try:
+        job = write_jobs.enqueue(
+            session,
+            proposal.id,
+            "write_from_input",
+            {"input_text": writer_input(brief), "force_llm": True},
+            commit=False,
+        )
+        session.flush()
+        handoff = SalesFunnelHandoff(
+            idempotency_key=idempotency_key,
+            source_id=str(brief.source_id),
+            organization_id=str(brief.organization_id),
+            submission_revision=brief.submission_revision,
+            proposal_id=proposal.id,
+            write_job_id=job.id,
+            brief_json=raw.decode("utf-8"),
+        )
+        session.add(handoff)
+        session.commit()
+        session.refresh(handoff)
+        return handoff
+    except IntegrityError:
+        session.rollback()
+        existing = session.exec(
+            select(SalesFunnelHandoff).where(
+                SalesFunnelHandoff.organization_id == str(brief.organization_id),
+                SalesFunnelHandoff.idempotency_key == idempotency_key,
+            )
+        ).first()
+        if existing is not None and existing.brief_json.encode("utf-8") == raw:
+            return existing
+        raise SalesFunnelRejected(409, "This discovery revision was already received") from None
+
+
+def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
+    job = session.get(WriteJob, handoff.write_job_id)
+    proposal = session.get(Proposal, handoff.proposal_id)
+    if job is None or proposal is None:
+        raise SalesFunnelRejected(404, "Handoff not found")
+    base = {**receipt(handoff), "title": proposal.title}
+    if job.status in {"queued", "running"}:
+        return {**base, "status": "generating", "error": None}
+    if job.status != "completed":
+        return {**base, "status": "failed", "error": ROOM_ERROR}
+    try:
+        delivery_guard(session, proposal.id)
+    except ValueError as exc:
+        if str(exc) == IN_PROGRESS:
+            return {**base, "status": "generating", "error": None}
+        raise
+
+    try:
+        markdown_document = session.exec(
+            select(GeneratedDocument)
+            .where(
+                GeneratedDocument.proposal_id == proposal.id,
+                GeneratedDocument.format == "md",
+                GeneratedDocument.superseded_by.is_(None),
+            )
+            .order_by(GeneratedDocument.created_at.desc())
+        ).first()
+        if markdown_document is None:
+            markdown_document = generate_markdown(session, proposal.id)
+        markdown = resolve(markdown_document.storage_key).read_text(encoding="utf-8")
+        html = render_preview_html(session, proposal.id)
+        documents = session.exec(
+            select(GeneratedDocument)
+            .where(
+                GeneratedDocument.proposal_id == proposal.id,
+                GeneratedDocument.superseded_by.is_(None),
+            )
+            .order_by(GeneratedDocument.created_at)
+        ).all()
+    except ExportBlocked:
+        return {**base, "status": "failed", "error": ROOM_ERROR}
+    except (OSError, RuntimeError, ValueError):
+        LOGGER.exception("sales_funnel.render_failed proposal_id=%s", proposal.id)
+        return {**base, "status": "failed", "error": ROOM_ERROR}
+    return {
+        **base,
+        "status": "ready",
+        "markdown": markdown,
+        "html": html,
+        "documents": [
+            {
+                "id": str(document.id),
+                "filename": document.filename,
+                "format": document.format,
+                "documentType": document.document_type,
+                "createdAt": document.created_at.isoformat(),
+            }
+            for document in documents
+        ],
+        "error": None,
+    }

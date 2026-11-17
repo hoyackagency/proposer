@@ -43,11 +43,17 @@ def proposal_binding(proposal: Proposal) -> dict:
     """Proposal settings that bind a review. The engine offer itself is left out; its effect on the review is
     through the rendered proposal, which carries the bound engine pricing (WS3c), so an offer change that
     changes the client's figures changes the packet hash."""
-    return proposal.model_dump(mode="json", exclude={
+    from app.services.company_profile import prepared_by
+
+    binding = proposal.model_dump(mode="json", exclude={
         "updated_at", "status", "created_at", "engine_offer_json", "include_charts", "include_glance", "include_visuals",
         "source_backed", "document_profile", "planning_document_kinds_json", "bidding_methodology", "max_block_hours",
-        "offering_id", "review_gate", "organization_id",
+        "offering_id", "review_gate", "quote_terms_json", "organization_id",
     })
+    # The name the cover prints is the company profile's; the row's own column is legacy. The key stays, so the binding of
+    # every proposal whose column holds the profile's name (all but a hand-edited row) hashes as it did.
+    binding["prepared_by"] = prepared_by(proposal)
+    return binding
 
 
 def _revision_run(session: Session, revision_id: str) -> AgentRun | None:
@@ -205,6 +211,12 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
             documents.append(
                 document(key.replace("_", "-"), "calculator", canonical(raw[key]))
             )
+    if raw.get("template_key") != "gov":
+        from app.services import quote
+        from app.services.quote_view import review_document
+
+        if quote.has_quote(proposal):
+            documents.append(document("quote-lines", "calculator", canonical(review_document(proposal, draft))))
     if view is not None:
         # The adopted engine offer is the authoritative price for an engine-priced draft (WS3c); the writer
         # stores no pricing_model on that path. Client-safe figures only.

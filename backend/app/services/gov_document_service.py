@@ -49,9 +49,13 @@ def _body(section, labels=None):
     return QA_SOURCE_ID_RE.sub("Discovery notes", body).strip()
 
 
-def _cover(draft):
+def _cover(draft, proposal):
+    """The cover lines. "Prepared by" is the company profile's name, read now: a name an older draft froze into its cover
+    is not printed."""
+    from app.services.company_profile import prepared_by
+
     c = draft.cover
-    lines = [c["title"], f"Prepared for: {c['buyer']}", f"Prepared by: {c['prepared_by']}", f"Date: {c['date']} | Version: {c['version']}"]
+    lines = [c["title"], f"Prepared for: {c['buyer']}", f"Prepared by: {prepared_by(proposal)}", f"Date: {c['date']} | Version: {c['version']}"]
     if _incomplete(draft):
         lines.append("DRAFT — information or tailoring remains to be reviewed")
     ctx = draft.bid_context
@@ -76,7 +80,8 @@ def _safe(text, proposal, client):
 
 
 def markdown(draft, proposal, client):
-    lines = ["# " + _cover(draft)[0], *_cover(draft)[1:], "", "## Table of Contents", ""]
+    cover = _cover(draft, proposal)
+    lines = ["# " + cover[0], *cover[1:], "", "## Table of Contents", ""]
     parts = _export_parts(draft)
     # Explicit anchors keep links stable when sections are omitted or renumbered.
     lines.extend(f"- [{title}](#{key})" for key, title, _ in parts)
@@ -129,7 +134,7 @@ def _body_html(text, charts=None):
 
 
 def preview(draft, proposal, client, pages=None):
-    cover = [_safe(v, proposal, client) for v in _cover(draft)]
+    cover = [_safe(v, proposal, client) for v in _cover(draft, proposal)]
     parts = [(k, t, _safe(b, proposal, client)) for k, t, b in _export_parts(draft)]
     toc = "".join(f'<li><a href="#{k}">{html.escape(t)}</a><span>{(pages or {}).get(k, "")}</span></li>' for k, t, _ in parts)
     charts = _charts(draft)
@@ -164,7 +169,7 @@ def _docx(draft, proposal, client, path):
     for name in ("Normal", "Heading 1", "Heading 2", "Heading 3"):
         doc.styles[name].font.name = "Arial"
     doc.styles["Normal"].font.size = Pt(11)
-    cover = [_safe(v, proposal, client) for v in _cover(draft)]
+    cover = [_safe(v, proposal, client) for v in _cover(draft, proposal)]
     doc.add_heading(cover[0], 0)
     for value in cover[1:]:
         doc.add_paragraph(value)
