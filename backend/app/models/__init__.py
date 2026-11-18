@@ -20,6 +20,7 @@ from app.models.quote import CatalogItem, OfferingItem, QuoteLine, QuoteVersion
 from app.models.sales_funnel import SalesFunnelHandoff
 from app.models.transcript import Transcript
 from app.models.write_job import WriteJob
+from app.models.api_credential import ApiCredential
 from app.models.visual import (CoverJudgeState, ProposalVisualCandidate, ProposalVisualJudgement, ProposalVisualRequest,
                                ProposalVisualSlot)
 
@@ -62,6 +63,7 @@ __all__ = [
     "SalesFunnelHandoff",
     "Transcript",
     "WriteJob",
+    "ApiCredential",
 ]
 
 from app.models.adversarial import ReviewPanel, ReviewRound, ReviewJob, ReviewAttempt, ReviewFinding, ReviewLease, ReviewCorrection, ReviewDispatch, ReviewAnswerPass  # noqa: F401 — register review tables

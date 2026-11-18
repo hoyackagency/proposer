@@ -10,6 +10,9 @@ jobs:
     timeout-minutes: 40
     env:
       COMPOSE_PROJECT_NAME: proposer-gate
+      # A token that can read hoyackagency/northstar-spine, for the image's northstar-auth wheel (backend/Dockerfile,
+      # stage `spine`). A repository secret; without it the build stops with a message that names it.
+      SPINE_READ_TOKEN: ${{ secrets.SPINE_READ_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3

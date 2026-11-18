@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 
-from .config import get_base_url, get_timeout
+from .config import get_api_key, get_base_url, get_timeout
 
 
 class ProposerError(RuntimeError):
@@ -22,11 +22,15 @@ WRITE_STILL_RUNNING = "The write is still running on the server; poll get_review
 class ProposerClient:
     """Wraps httpx with base URL, timeout, and friendly error extraction."""
 
-    def __init__(self, base_url: str | None = None, timeout: float | None = None) -> None:
+    def __init__(self, base_url: str | None = None, timeout: float | None = None, api_key: str | None = None) -> None:
         self.base_url = (base_url or get_base_url()).rstrip("/")
         # Every request says it came through MCP, so the audit trail records the channel truthfully.
-        self._client = httpx.Client(base_url=self.base_url, timeout=timeout or get_timeout(),
-                                    headers={"X-Proposer-Channel": "mcp"})
+        headers = {"X-Proposer-Channel": "mcp"}
+        # A Proposer with sign-in on takes this server's machine key (PROPOSER_API_KEY); one without ignores it.
+        api_key = api_key or get_api_key()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        self._client = httpx.Client(base_url=self.base_url, timeout=timeout or get_timeout(), headers=headers)
 
     def request(
         self,

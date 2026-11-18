@@ -180,6 +180,12 @@ def receive(session: Session, raw: bytes, idempotency_key: str, brief: Discovery
     if previous is not None:
         previous_proposal = session.get(Proposal, previous.proposal_id)
         client = session.get(Client, previous_proposal.client_id) if previous_proposal else None
+        if client is not None and client.organization_id is None:
+            # From this organization's handoff before sign-in (alembic 0021): it is theirs, and a proposal must be of
+            # its client's organization.
+            client.organization_id = brief.organization_id
+        elif client is not None and client.organization_id != brief.organization_id:
+            client = None
     if client is None:
         name = (brief.prospect_name or brief.label or "Unnamed prospect").strip()
         client = Client(
@@ -187,6 +193,8 @@ def receive(session: Session, raw: bytes, idempotency_key: str, brief: Discovery
             contact_name=brief.prospect_name,
             source="sales-funnel-hub",
             source_id=str(brief.source_id),
+            # The signed organization (app/core/tenancy.py): its signed-in people see what the handoff made.
+            organization_id=brief.organization_id,
         )
         session.add(client)
         session.flush()
@@ -196,6 +204,7 @@ def receive(session: Session, raw: bytes, idempotency_key: str, brief: Discovery
         client_id=client.id,
         title=f"{name} — Sales Proposal",
         input_mode="sales-funnel-hub",
+        organization_id=brief.organization_id,
         notes=f"Sales-Funnel-Hub intake {brief.source_id}, revision {brief.submission_revision}",
     )
     session.add(proposal)

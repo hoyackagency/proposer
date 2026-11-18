@@ -152,6 +152,8 @@ def test_signed_handoff_creates_one_client_proposal_and_job(api, engine):
         assert proposal.input_mode == "sales-funnel-hub"
         client = session.get(Client, proposal.client_id)
         assert (client.company_name, client.source_id) == ("Acme Homes", str(SOURCE_ID))
+        # The signed organization owns what the handoff made (app/core/tenancy.py).
+        assert proposal.organization_id == client.organization_id == ORGANIZATION_ID
 
     changed = receive(api, brief(name="A different brief"))
     assert changed.status_code == 409

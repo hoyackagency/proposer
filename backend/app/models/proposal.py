@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import Text
+from sqlalchemy import ForeignKeyConstraint, Text
 from sqlmodel import Field, Relationship, SQLModel
 
 if TYPE_CHECKING:
@@ -24,7 +24,17 @@ CHILDREN = {"back_populates": "proposal", "cascade_delete": True, "passive_delet
 
 
 class Proposal(SQLModel, table=True):
+    # A proposal and its client belong to one organization: the database refuses a link across two. Where
+    # organization_id is null (sign-in off) the key is not checked, and client_id's own key still is.
+    __table_args__ = (
+        ForeignKeyConstraint(["organization_id", "client_id"], ["client.organization_id", "client.id"],
+                             name="fk_proposal_organization_client", ondelete="RESTRICT"),
+    )
+
     id: UUID = Field(default_factory=uuid4, primary_key=True)
+    # The organization of the shared `core` schema this proposal belongs to (alembic 0021, app/core/tenancy.py).
+    # Every other proposal table is reached through proposal_id and carries no organization of its own.
+    organization_id: UUID | None = Field(default=None, index=True)
     # RESTRICT, and no Client.proposals: a client with proposals is never deleted, and the database is what refuses.
     client_id: UUID = Field(foreign_key="client.id", ondelete="RESTRICT", index=True)
     title: str

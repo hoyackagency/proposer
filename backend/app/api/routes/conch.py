@@ -8,6 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.db import get_session
 
+from app.core.auth import Caller
 from app.core.config import get_settings
 from app.schemas.conch import ConchCapabilitiesResponse, ConchEvent
 from app.services import conch_client, conch_events
@@ -16,7 +17,7 @@ from app.services.conch_signature import CallbackRejected, verify_conch_signatur
 router = APIRouter(prefix="/integrations/conch", tags=["conch"])
 
 
-@router.get("/capabilities", response_model=ConchCapabilitiesResponse)
+@router.get("/capabilities", response_model=ConchCapabilitiesResponse, dependencies=[Caller])
 def conch_capabilities() -> ConchCapabilitiesResponse:
     """Read-only preflight. Disabled means no HTTP call; unreachable or incompatible is ok=false, never an error."""
     settings = get_settings()

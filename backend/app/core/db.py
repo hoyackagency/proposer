@@ -9,6 +9,7 @@ from typing import Any
 from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
+from fastapi import Request
 from sqlalchemy import Engine, event, make_url
 from sqlalchemy.orm import object_session
 from sqlmodel import Session, SQLModel, create_engine, select
@@ -333,8 +334,15 @@ def _ensure_thunderstaff_seeds() -> None:
         session.commit()
 
 
-def get_session() -> Generator[Session, None, None]:
+def get_session(request: Request) -> Generator[Session, None, None]:
+    """The request's session. For a signed-in caller (app.core.auth.require_caller leaves the principal on the
+    request) it is held to the caller's organization (app.core.tenancy); otherwise it sees everything."""
     with Session(engine) as session:
+        principal = getattr(request.state, "principal", None)
+        if principal is not None:
+            from app.core import tenancy
+
+            tenancy.scope(session, principal.organization_id)
         yield session
 
 

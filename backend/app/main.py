@@ -9,9 +9,12 @@ import math
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import api_router
+from app.core import auth
+from app.services import file_store
 from app.core.config import get_settings
 from app.core.db import init_db
 from app.core.logging import configure as configure_logging
@@ -40,6 +43,13 @@ def _log_llm_status() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     configure_logging()
+    from app.core import db
+    auth.check_configuration(db.engine)
+    from app.services import msa_template_service
+    file_store.check_configuration()
+    pulled = file_store.pull_tree(msa_template_service.DOCS_DIR)  # templates are listed from disk
+    if pulled:
+        LOGGER.info("storage.pull msa_templates=%d", pulled)
     init_db()
     threading.Thread(target=_log_llm_status, daemon=True, name="llm-status-log").start()
     from app.core.db import engine
@@ -83,6 +93,14 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title=settings.project_name, lifespan=lifespan)
+auth.install_error_handler(app)
+
+
+@app.exception_handler(file_store.StorageError)
+def _storage_unavailable(_request, error: file_store.StorageError) -> JSONResponse:
+    """The bucket refused a write or a read: the caller can try again; nothing half-done was kept."""
+    LOGGER.error("storage.unavailable %s", error)
+    return JSONResponse({"detail": "File storage is unavailable; try again shortly"}, status_code=502)
 
 
 @app.exception_handler(RequestValidationError)

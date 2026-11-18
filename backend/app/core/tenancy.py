@@ -1,0 +1,86 @@
+"""One organization per request (NRST-17): what a signed-in caller's session can see and write.
+
+Two tables say whose they are, ``client`` and ``proposal`` (``organization_id``); every other proposal table hangs off
+``proposal_id``. A session that ``scope`` has been called on is held to one organization in three ways:
+
+* every SELECT it runs returns only that organization's clients and proposals, and only the rows of the other tables
+  whose proposal is that organization's. A row with no proposal (a ledger line for a call made for no proposal) is
+  not returned. This is added to the statement itself, so a list, a join, a count and ``session.get`` all follow it
+  without the route saying so;
+* a new client or proposal is given the organization as it is flushed;
+* a proposal cannot be written with a client the session cannot see: 404, as for a client that does not exist.
+
+A session nobody scoped (sign-in off, the workers, the seeders, the scripts) sees and writes everything, as before.
+
+What is not covered: the tables that belong to no proposal (campaigns, offerings, agent configs, the company
+profile, MSA templates, model settings) are shared by every organization, and a bulk ``update()`` or ``delete()``
+statement is not filtered. ``app.core.auth.require_caller`` refuses a request whose ``proposal_id`` or ``client_id``
+is another organization's before the route runs, which is what guards the writes to the child tables.
+"""
+
+from uuid import UUID
+
+from fastapi import HTTPException
+from sqlalchemy import event, select
+from sqlalchemy.orm import ORMExecuteState, with_loader_criteria
+from sqlalchemy.orm import Session as OrmSession
+from sqlmodel import SQLModel
+
+from app.models import Client, Proposal
+
+_ORGANIZATION = "organization_id"
+_CRITERIA = "organization_criteria"
+
+
+def _proposal_children() -> list[type]:
+    """Every mapped table with a proposal_id, bar proposal itself."""
+    return [mapper.class_ for mapper in SQLModel._sa_registry.mappers
+            if mapper.class_ is not Proposal and "proposal_id" in mapper.columns]
+
+
+def scope(session: OrmSession, organization_id: UUID) -> None:
+    """Hold `session` to this organization from here on."""
+    theirs = select(Proposal.id).where(Proposal.organization_id == organization_id)
+    session.info[_ORGANIZATION] = organization_id
+    session.info[_CRITERIA] = [
+        with_loader_criteria(Client, Client.organization_id == organization_id, include_aliases=True),
+        with_loader_criteria(Proposal, Proposal.organization_id == organization_id, include_aliases=True),
+        *(with_loader_criteria(child, child.proposal_id.in_(theirs), include_aliases=True)
+          for child in _proposal_children()),
+    ]
+
+
+def organization_of(session: OrmSession) -> UUID | None:
+    """The organization `session` is held to, or None for one that sees everything."""
+    return session.info.get(_ORGANIZATION)
+
+
+@event.listens_for(OrmSession, "do_orm_execute")
+def _only_this_organization(state: ORMExecuteState) -> None:
+    criteria = state.session.info.get(_CRITERIA)
+    # A refresh of a row already loaded, or of one of its columns or relationships, is not a new question.
+    if criteria and state.is_select and not state.is_column_load and not state.is_relationship_load:
+        state.statement = state.statement.options(*criteria)
+
+
+@event.listens_for(OrmSession, "before_flush")
+def _stamp_and_check(session: OrmSession, _context, _instances) -> None:
+    organization_id = organization_of(session)
+    if organization_id is None:
+        return
+    for row in session.new:
+        if isinstance(row, (Client, Proposal)) and row.organization_id is None:
+            row.organization_id = organization_id
+    for row in list(session.new) + list(session.dirty):
+        if isinstance(row, (Client, Proposal)) and row.organization_id != organization_id:
+            raise HTTPException(status_code=404, detail=f"{type(row).__name__} not found")
+        if isinstance(row, Proposal):
+            with session.no_autoflush:
+                if session.get(Client, row.client_id) is None:  # another organization's, or none at all
+                    raise HTTPException(status_code=404, detail="Client not found")
+
+
+def owner_of(session: OrmSession, model: type, row_id: UUID) -> tuple[bool, UUID | None]:
+    """Whether the client or proposal exists, and its organization. Asked on a session that sees everything."""
+    row = session.execute(select(model.organization_id).where(model.id == row_id)).first()
+    return (row is not None, row[0] if row else None)

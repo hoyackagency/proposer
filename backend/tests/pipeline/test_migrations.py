@@ -15,6 +15,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import event, inspect, text
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import SQLModel
 
 from app.core.db import alembic_config, run_migrations
@@ -74,6 +75,8 @@ CASCADE_FKS_0017 = ("sales_funnel_handoff_proposal_id_fkey", "sales_funnel_hando
 CASCADE_FKS_0019 = ("offering_item_offering_id_fkey", "offering_item_item_id_fkey", "quote_line_proposal_id_fkey",
                     "quote_version_proposal_id_fkey")
 SET_NULL_FKS_0019 = ("quote_line_item_id_fkey",)
+# 0021_organization_on_root_tables: a proposal's second key to its client, which carries the organization.
+RESTRICT_FK_0021 = "fk_proposal_organization_client"
 # 0009_conch_sources: the submission outlives its proposal as a tombstone; the rest of these links just go null.
 SET_NULL_FKS = (
     "conchsubmission_proposal_id_fkey", "concheventinbox_submission_id_fkey", "proposalsource_supersedes_id_fkey",
@@ -240,11 +243,12 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
     assert _documents(postgres) == documents  # a second run changes nothing
 
     actions = _delete_actions(postgres)
-    assert len(actions) == 54
+    assert len(actions) == 55
     cascades = (CASCADE_FKS + CASCADE_FKS_0009 + CASCADE_FKS_0010 + CASCADE_FKS_0011 + CASCADE_FKS_0012 +
                 CASCADE_FKS_0013 + CASCADE_FKS_0014 + CASCADE_FKS_0015 + CASCADE_FKS_0017 + CASCADE_FKS_0019)
     set_null = SET_NULL_FKS + SET_NULL_FKS_0011 + SET_NULL_FKS_0015 + SET_NULL_FKS_0016 + SET_NULL_FKS_0019
-    assert actions == {**{name: "c" for name in cascades}, **{name: "n" for name in set_null}, RESTRICT_FK: "r"}
+    assert actions == {**{name: "c" for name in cascades}, **{name: "n" for name in set_null}, RESTRICT_FK: "r",
+                       RESTRICT_FK_0021: "r"}
     with postgres.begin() as connection:  # the live rows cascade: proposal_a's agentrun, panel and round go with it
         connection.execute(text("DELETE FROM proposal WHERE id = :id"), {"id": ids["proposal_a"]})
     with postgres.connect() as connection:
@@ -523,7 +527,7 @@ def test_0016_offerings_up_down(postgres) -> None:
             "SELECT kind, offering_key, planning_json, review_gate_default FROM campaign")).one()
     assert tuple(row) == ("campaign", None, "{}", False)
     inspector = inspect(postgres)
-    for name, later in (("campaign", set()), ("proposal", {"quote_terms_json"})):  # later: added after 0016
+    for name, later in (("campaign", set()), ("proposal", {"quote_terms_json", "organization_id"})):  # later: added after 0016
         assert {c["name"] for c in inspector.get_columns(name)} == {
             c.name for c in SQLModel.metadata.tables[name].columns} - later
     assert {actions for actions in [_delete_actions(postgres)[n] for n in SET_NULL_FKS_0016]} == {"n"}
@@ -590,7 +594,7 @@ def test_0019_quote_lines_up_down(postgres) -> None:
     """0019 adds proposal.quote_terms_json and the four quote tables, and downgrade removes them."""
     _alembic(postgres, "upgrade", "0018")
     _alembic(postgres, "upgrade", "0019")
-    assert _head() == _revision(postgres) == "0019"
+    assert _revision(postgres) == "0019"
     inspector = inspect(postgres)
     for name in ("catalog_item", "offering_item", "quote_line", "quote_version"):
         assert {c["name"] for c in inspector.get_columns(name)} == {
@@ -604,3 +608,59 @@ def test_0019_quote_lines_up_down(postgres) -> None:
     assert "sales_funnel_handoff" in inspector.get_table_names()
     assert not {"catalog_item", "offering_item", "quote_line", "quote_version"} & set(inspector.get_table_names())
     assert "quote_terms_json" not in {c["name"] for c in inspector.get_columns("proposal")}
+
+
+def test_0020_api_credentials_up_down(postgres) -> None:
+    """0020: the machine-key table matches the model, a key prefix is unique and a role is member or viewer."""
+    _alembic(postgres, "upgrade", "0019")
+    assert "api_credential" not in inspect(postgres).get_table_names()
+    _alembic(postgres, "upgrade", "0020")
+    inspector = inspect(postgres)
+    assert {c["name"] for c in inspector.get_columns("api_credential")} == {
+        c.name for c in SQLModel.metadata.tables["api_credential"].columns}
+    assert any(constraint["column_names"] == ["key_prefix"]
+               for constraint in inspector.get_unique_constraints("api_credential"))
+    insert = ("INSERT INTO api_credential (id, organization_id, name, key_prefix, secret_hash, role, created_at) "
+              "VALUES (gen_random_uuid(), gen_random_uuid(), 'k', :prefix, 'h', :role, now())")
+    with postgres.begin() as connection:
+        connection.execute(text(insert), {"prefix": "prop_a", "role": "member"})
+    with pytest.raises(IntegrityError), postgres.begin() as connection:
+        connection.execute(text(insert), {"prefix": "prop_b", "role": "owner"})
+
+    _alembic(postgres, "downgrade", "0019")
+    assert "api_credential" not in inspect(postgres).get_table_names()
+
+
+def test_0021_organization_on_root_tables_up_down(postgres) -> None:
+    """0021: live rows stay, with no organization; client and proposal match the models; a proposal and its client
+    cannot be of two organizations; downgrade takes all of it away again."""
+    _alembic(postgres, "upgrade", "0001")
+    with postgres.begin() as connection:
+        ids = live_shaped_rows(connection)
+    _alembic(postgres, "upgrade", "0021")
+    assert _head() == _revision(postgres) == "0021"
+    inspector = inspect(postgres)
+    for name in ("client", "proposal"):
+        assert {c["name"] for c in inspector.get_columns(name)} == {
+            c.name for c in SQLModel.metadata.tables[name].columns}
+        assert f"ix_{name}_organization_id" in {index["name"] for index in inspector.get_indexes(name)}
+    assert _delete_actions(postgres)[RESTRICT_FK_0021] == "r"
+    with postgres.connect() as connection:
+        assert connection.execute(text("SELECT count(*), count(organization_id) FROM proposal")).one()[1] == 0
+        client_id = connection.execute(text("SELECT client_id FROM proposal WHERE id = :id"),
+                                       {"id": ids["proposal_a"]}).scalar()
+    with postgres.begin() as connection:  # the client first, as scripts/assign_organization.py does
+        connection.execute(text("UPDATE client SET organization_id = gen_random_uuid() WHERE id = :id"),
+                           {"id": client_id})
+    with pytest.raises(IntegrityError), postgres.begin() as connection:
+        connection.execute(text("UPDATE proposal SET organization_id = gen_random_uuid() WHERE id = :id"),
+                           {"id": ids["proposal_a"]})
+    with postgres.begin() as connection:
+        connection.execute(text("UPDATE proposal SET organization_id = c.organization_id FROM client c "
+                                "WHERE proposal.id = :id AND c.id = proposal.client_id"), {"id": ids["proposal_a"]})
+
+    _alembic(postgres, "downgrade", "0020")
+    inspector = inspect(postgres)
+    for name in ("client", "proposal"):
+        assert "organization_id" not in {c["name"] for c in inspector.get_columns(name)}
+    assert RESTRICT_FK_0021 not in _delete_actions(postgres)

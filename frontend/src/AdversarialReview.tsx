@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Badge, Box, Button, Checkbox, FormControl, FormLabel, Heading, HStack, Stack, Text, Textarea, useToast } from "@chakra-ui/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { fileLink } from "./auth/files";
 import {
   AgentRun,
   api,
@@ -454,7 +455,7 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
         <HStack flexWrap="wrap">
           <Badge>{shown.status}</Badge>
           {active(shown) && <Button size="sm" onClick={() => cancel.mutate(shown.id)} isLoading={cancel.isPending} isDisabled={shown.cancel_requested}>{shown.cancel_requested ? "Cancellation requested" : "Cancel review"}</Button>}
-          <Button as="a" size="sm" href={api.reviewReportUrl(proposalId, shown.id)}>Download full report</Button>
+          <Button as="a" size="sm" {...fileLink(api.reviewReportUrl(proposalId, shown.id))}>Download full report</Button>
         </HStack>
         <Text fontSize="sm" color="gray.600">The verdict and score are informational. They never hold the draft or block export.</Text>
         {shown.started_at && <Text fontSize="sm" color="gray.600">Panel started {localTime(shown.started_at)}. Its time budget counts from then, not from when the draft was queued.</Text>}
@@ -476,7 +477,7 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
             <Box overflowX="auto" mt={3}><table style={{ width: "100%", borderCollapse: "collapse", minWidth: 500 }}><caption style={{ textAlign: "left" }}>Reviewer coverage · each cell lists its shots</caption><thead><tr><th scope="col" style={{ textAlign: "left" }}>Perspective</th>{models.map(m => <th scope="col" key={m} style={{ textAlign: "left", padding: 8 }}>{m}</th>)}</tr></thead><tbody>{[...new Set(r.jobs.map(j => j.role))].map(role => <tr key={role}><th scope="row" style={{ textAlign: "left" }}>{role.toUpperCase()}</th>{models.map(m => <td key={m} style={{ padding: 8, verticalAlign: "top" }}>{r.jobs.filter(j => j.role === role && j.expected_model === m).map(j => <Text key={j.id} fontSize="sm">{j.shot}: {j.status === "completed" ? [...j.attempts].reverse().find(a => a.status === "completed")?.result?.verdict ?? j.status : j.status}</Text>)}</td>)}</tr>)}</tbody></table></Box>
             {r.jobs.filter(j => j.error).map(j => <Text key={j.id} fontSize="sm" color="orange.800">{j.role.toUpperCase()} / {j.expected_model}, shot {j.shot}: {j.error}</Text>)}
             {r.report.dimensions && <Text fontSize="sm" mt={2}>{Object.entries(r.report.dimensions).map(([k, v]) => `${k}: ${v}`).join(" · ")}</Text>}
-            <details style={{ marginTop: 12 }}><summary>Score explanation and evidence packet</summary><Text fontSize="sm">{r.report.score_explanation}</Text><Text fontSize="sm" overflowWrap="anywhere">Revision {r.revision_id} · SHA-256 {r.packet_hash}</Text><Button as="a" href={api.reviewPacketUrl(proposalId, shown.id, r.id)} target="_blank" size="sm" mt={2}>Inspect frozen evidence and draft</Button></details>
+            <details style={{ marginTop: 12 }}><summary>Score explanation and evidence packet</summary><Text fontSize="sm">{r.report.score_explanation}</Text><Text fontSize="sm" overflowWrap="anywhere">Revision {r.revision_id} · SHA-256 {r.packet_hash}</Text><Button as="a" {...fileLink(api.reviewPacketUrl(proposalId, shown.id, r.id))} target="_blank" size="sm" mt={2}>Inspect frozen evidence and draft</Button></details>
             <Text mt={3} fontSize="sm" data-testid="claim-count">{r.report.cluster_count ?? groups.reduce((n, g) => n + g.items.length, 0)} claim{(r.report.cluster_count ?? groups.reduce((n, g) => n + g.items.length, 0)) === 1 ? "" : "s"}{r.report.material_clusters != null ? ` · ${r.report.material_clusters} material` : ""} from {r.findings.length} finding{r.findings.length === 1 ? "" : "s"}</Text>
             <Stack mt={2} spacing={4}>{groups.map(g => <Box key={g.section} data-testid="review-section">
               <Heading as="h4" size="xs" mb={2}>{label(g.section)}</Heading>

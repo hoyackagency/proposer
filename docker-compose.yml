@@ -21,6 +21,10 @@ services:
       context: .
       dockerfile: backend/Dockerfile
       target: runtime
+      args:
+        # Reads the private northstar-spine repo for northstar-auth (backend/Dockerfile, stage `spine`):
+        # SPINE_READ_TOKEN=$(gh auth token) docker compose build backend
+        SPINE_READ_TOKEN: ${SPINE_READ_TOKEN:-}
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-proposer}:${POSTGRES_PASSWORD:-proposer_dev_password}@db:5432/${POSTGRES_DB:-proposer}
       GENERATED_DOCUMENTS_DIR: /app/generated_documents
@@ -29,6 +33,17 @@ services:
       # Retained Conch uploads whose outcome is unknown; a host mount so a container restart never loses them.
       CONCH_SPOOL_DIR: /app/conch_spool
       CORS_ORIGIN_REGEX: http://.*:(5173|5174|5175)
+      # Sign-in (README "Sign-in"). Unset, as on the office host, the API asks for none. It needs the shared `core`
+      # schema, which the compose db does not have: set it only with DATABASE_URL pointed at the shared database.
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      SUPABASE_JWT_SECRET: ${SUPABASE_JWT_SECRET:-}
+      AUTH_REQUIRED: ${AUTH_REQUIRED:-false}
+      # File storage (README "File storage"). Unset, as on the office host, files stay in the mounted directories.
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-}
+      STORAGE_S3_ENDPOINT: ${STORAGE_S3_ENDPOINT:-}
+      STORAGE_S3_REGION: ${STORAGE_S3_REGION:-us-east-1}
+      STORAGE_S3_ACCESS_KEY_ID: ${STORAGE_S3_ACCESS_KEY_ID:-}
+      STORAGE_S3_SECRET_ACCESS_KEY: ${STORAGE_S3_SECRET_ACCESS_KEY:-}
       # Hermes gateway: the only LLM path (docs/superpowers/specs/2026-10-17-ws8-hermes-only-llm-design.md). On Docker
       # Desktop host.docker.internal reaches the host's loopback-only gateway directly;
       # on a plain Linux engine point this at a forwarder on the bridge (see the doc).
@@ -88,6 +103,9 @@ services:
       # and the Vite dev server proxies /api to the backend container.
       VITE_API_BASE: /api/v1
       VITE_PROXY_TARGET: http://backend:8000
+      # Both set: the site shows a sign-in screen and sends the session's token (frontend/src/auth).
+      VITE_SUPABASE_URL: ${VITE_SUPABASE_URL:-}
+      VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY:-}
     ports:
       - "5175:5175"
     depends_on:
@@ -114,6 +132,8 @@ services:
       context: .
       dockerfile: backend/Dockerfile
       target: test
+      args:
+        SPINE_READ_TOKEN: ${SPINE_READ_TOKEN:-}
     environment:
       DATABASE_URL: postgresql+psycopg://proposer:proposer_test@db-test:5432/proposer_test
       PIPELINE_DATABASE_URL: postgresql+psycopg://proposer:proposer_test@db-test:5432/proposer_test

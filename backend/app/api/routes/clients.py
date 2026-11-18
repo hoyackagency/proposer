@@ -8,6 +8,7 @@ from sqlalchemy import func
 from sqlmodel import select
 
 from app.api.deps import SessionDep
+from app.services import file_store
 from app.core.config import get_settings
 from app.models import Client, Proposal
 from app.schemas.client import ClientCreate, ClientRead, ClientUpdate
@@ -69,8 +70,9 @@ def delete_client(client_id: UUID, session: SessionDep) -> Response:
     if logo_path:
         try:
             target = Path(logo_path).resolve()
-            if target.is_file() and target.is_relative_to(Path(get_settings().client_assets_dir).resolve()):
+            if target.is_relative_to(Path(get_settings().client_assets_dir).resolve()):
                 target.unlink(missing_ok=True)
+                file_store.discard(target)
         except (OSError, RuntimeError):  # RuntimeError: resolve() on a symlink loop in older Pythons
             pass  # the row is gone; a stray file is harmless
     return Response(status_code=204)
@@ -94,6 +96,11 @@ async def upload_client_logo(client_id: UUID, session: SessionDep, logo: UploadF
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / f"{client_id}{suffix}"
     path.write_bytes(content)
+    try:
+        file_store.publish(path)
+    except file_store.StorageError as error:
+        path.unlink(missing_ok=True)
+        raise HTTPException(status_code=502, detail="The logo could not be stored; try again") from error
 
     client.logo_path = str(path)
     client.updated_at = datetime.now(timezone.utc)

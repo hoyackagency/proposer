@@ -121,6 +121,22 @@ class Settings(BaseSettings):
     conch_max_transcript_chars: int = 2_000_000
     conch_inbox_worker_enabled: bool = False
 
+    # Sign-in (app/core/auth.py). With SUPABASE_URL set, every /api/v1 route but the public ones needs a Supabase
+    # access token or one of this app's `prop_` keys; unset, the API is open, as it always was on the office host.
+    # AUTH_REQUIRED=true makes an unset SUPABASE_URL a startup error, so a hosted deploy cannot come up open.
+    supabase_url: str | None = None
+    supabase_jwt_secret: str | None = None  # only while the Supabase project still signs with HS256
+    auth_required: bool = False
+
+    # File storage (app/services/file_store.py). With these set, files written under the generated-documents, client
+    # assets and MSA directories are also kept in an S3-compatible bucket and fetched from it when the disk lacks
+    # them; unset, the disk is all there is. All four of bucket, endpoint and the two keys, or none.
+    storage_bucket: str | None = None
+    storage_s3_endpoint: str | None = None  # Supabase: https://<project-ref>.storage.supabase.co/storage/v1/s3
+    storage_s3_region: str = "us-east-1"    # the Supabase project's region; MinIO takes any
+    storage_s3_access_key_id: str | None = None
+    storage_s3_secret_access_key: str | None = None
+
     adversarial_worker_enabled: bool = True
 
     # Background writes (spec B1): the write worker runs queued writes, at most pipeline_concurrency at a time.

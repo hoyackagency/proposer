@@ -20,6 +20,7 @@ from sqlmodel import Session, select
 
 from app.core.config import get_settings
 from app.models import GeneratedDocument
+from app.services import file_store
 
 
 def root() -> Path:
@@ -86,7 +87,8 @@ def files_to_remove(session: Session, document: GeneratedDocument) -> list[Path]
     export's <slug>-gov-<hex>.html; each is kept while a live row of another proposal names it.
     """
     path = resolve(document.storage_key)
-    if path.parent != root() or not path.is_file():  # a key of "" or ".." names no file in the directory
+    # A key of "" or ".." names no file in the directory. A file this disk lacks may still be in the bucket.
+    if path.parent != root() or not (path.is_file() or file_store.stored(path)):
         return []
     if named_by_another_proposal(session, document, path):
         return []
@@ -99,6 +101,7 @@ def files_to_remove(session: Session, document: GeneratedDocument) -> list[Path]
 
 
 def remove(paths: Iterable[Path]) -> None:
-    """Unlink the files; one already gone is not an error."""
+    """Unlink the files, here and in the bucket; one already gone is not an error."""
     for path in paths:
         path.unlink(missing_ok=True)
+        file_store.discard(path)

@@ -11,6 +11,8 @@ import { VisualsPanel } from "./VisualsPanel";
 import { MeetingRecordings } from "./MeetingRecordings";
 import { ProposalSources } from "./ProposalSources";
 import { PlanningDocuments } from "./PlanningDocuments";
+import { AuthGate } from "./auth/AuthGate";
+import { fileLink, useFrameSource } from "./auth/files";
 import React, { useEffect, useMemo, useState } from "react";
 import ReactDOM from "react-dom/client";
 import {
@@ -81,11 +83,18 @@ function App() {
     <ChakraProvider>
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
-          <AppShell />
+          <AuthGate>
+            <AppShell />
+          </AuthGate>
         </BrowserRouter>
       </QueryClientProvider>
     </ChakraProvider>
   );
+}
+
+/** The readable preview. With sign-in on the page is fetched with it; an <iframe> address cannot carry one. */
+function ProposalPreviewFrame({ url }: { url: string }) {
+  return <iframe className="proposal-preview-frame" title="Readable proposal preview" {...useFrameSource(url)} />;
 }
 
 function AppShell() {
@@ -2468,7 +2477,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                 </Button>
               </HStack>
               {previewMode === "markdown" ? (
-                <iframe className="proposal-preview-frame" title="Readable proposal preview" src={api.previewUrl(proposalId, `${visibleRun?.id ?? ""}-${previewRevision}`)} />
+                <ProposalPreviewFrame url={api.previewUrl(proposalId, `${visibleRun?.id ?? ""}-${previewRevision}`)} />
               ) : (
                 <PdfPreviewLink proposalId={proposalId} document={latestDocument?.format === "pdf" ? latestDocument : latestGeneratedDocument(proposal.data?.documents, "pdf")} />
               )}
@@ -2493,7 +2502,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
               {latestDocument.superseded_by ? (
                 <Badge>superseded</Badge>
               ) : (
-                <a href={api.downloadUrl(proposalId, latestDocument.id)} target="_blank" rel="noreferrer">
+                <a {...fileLink(api.downloadUrl(proposalId, latestDocument.id))} target="_blank" rel="noreferrer">
                   Open generated file
                 </a>
               )}
@@ -3130,7 +3139,7 @@ function PdfPreviewLink({ proposalId, document }: { proposalId: string; document
       {document.superseded_by ? (
         <Badge>superseded</Badge>
       ) : (
-        <Button as="a" href={api.downloadUrl(proposalId, document.id)} target="_blank" rel="noreferrer" colorScheme="blue">
+        <Button as="a" {...fileLink(api.downloadUrl(proposalId, document.id))} target="_blank" rel="noreferrer" colorScheme="blue">
           Open PDF Preview
         </Button>
       )}

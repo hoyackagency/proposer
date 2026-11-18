@@ -23,3 +23,9 @@ def get_timeout() -> float:
         return float(raw)
     except ValueError:
         return DEFAULT_TIMEOUT_SECONDS
+
+
+def get_api_key() -> str | None:
+    """The machine key this server calls Proposer with (PROPOSER_API_KEY, a `prop_` key made with
+    `python -m scripts.api_key create` in backend/), or None for an API that asks for no sign-in."""
+    return os.environ.get("PROPOSER_API_KEY", "").strip() or None

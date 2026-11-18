@@ -26,6 +26,7 @@ from sqlmodel import Session, select
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument, PricingModel, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalDraft
+from app.services import file_store
 from app.services import charts as chart_service
 from app.services import design_tokens, docx_theme, engagement_binding
 from app.services.design_tokens import HOYACK, PLAIN, Theme
@@ -670,6 +671,8 @@ def _render_markdown(
     author = prepared_by(proposal)
     client_name = client.company_name if client else "Client"
     logo_ref = _markdown_asset_ref(LOGO_PATH, output_dir)
+    if client and client.logo_path:
+        file_store.materialize(client.logo_path)  # a logo stored by another container
     client_logo_ref = _markdown_asset_ref(client.logo_path, output_dir) if client and client.logo_path else None
     lines = []
     if client_logo_ref:
@@ -2301,6 +2304,8 @@ def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None, co
     if cover is not None:
         _add_visual_picture(doc, cover, DECORATIVE)
     client_logo = Path(client.logo_path) if client and client.logo_path else None
+    if client_logo is not None:
+        file_store.materialize(client_logo)  # a logo stored by another container
     url = "" if proposal.upwork_safe else "www.hoyack.com"
     address = [] if proposal.upwork_safe else ["118 Broadway", "Suite 221", "San Antonio, Texas 78205"]
     docx_theme.add_cover_body(doc, client_name=client_name,
