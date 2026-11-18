@@ -111,6 +111,30 @@ services:
     depends_on:
       - backend
 
+  # The web-reachable MCP server (streamable HTTP). Not a dependency of anything the gate starts.
+  mcp:
+    init: true
+    build:
+      context: ./mcp-server
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
+    depends_on:
+      - backend
+    environment:
+      PROPOSER_API_BASE: http://backend:8000/api/v1
+      PROPOSER_API_TIMEOUT: "600"
+      PROPOSER_MCP_TOKEN: ${PROPOSER_MCP_TOKEN:?set PROPOSER_MCP_TOKEN in .env (scripts/mcp_token.py)}
+      PROPOSER_MCP_PUBLIC_URL: ${PROPOSER_MCP_PUBLIC_URL:-}
+      PROPOSER_MCP_ALLOWED_HOSTS: ${PROPOSER_MCP_ALLOWED_HOSTS:-}
+    ports:
+      - "8810:8810"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8810/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
   db-test:
     image: postgres:16-alpine
     profiles: [test]
