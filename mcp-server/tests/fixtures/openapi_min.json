@@ -1,0 +1,1011 @@
+{
+ "components": {
+  "schemas": {
+   "ProposalCreate": {
+    "properties": {
+     "client_id": {
+      "type": "string",
+      "format": "uuid",
+      "title": "Client Id"
+     },
+     "title": {
+      "type": "string",
+      "title": "Title"
+     },
+     "project_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project Name"
+     },
+     "input_mode": {
+      "type": "string",
+      "title": "Input Mode",
+      "default": "interactive"
+     },
+     "notes": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Notes"
+     },
+     "proposal_template": {
+      "type": "string",
+      "enum": [
+       "default",
+       "gov"
+      ],
+      "title": "Proposal Template",
+      "default": "default"
+     },
+     "bid_context": {
+      "$ref": "#/components/schemas/BidContext"
+     },
+     "gov_attach_msa": {
+      "type": "boolean",
+      "title": "Gov Attach Msa",
+      "default": false
+     },
+     "document_profile": {
+      "type": "string",
+      "enum": [
+       "general",
+       "software_development",
+       "planning",
+       "gov"
+      ],
+      "title": "Document Profile",
+      "default": "general"
+     },
+     "planning_document_kinds": {
+      "items": {
+       "type": "string",
+       "enum": [
+        "lean_canvas",
+        "brd",
+        "frd",
+        "nfr",
+        "ux",
+        "backend",
+        "openapi",
+        "database",
+        "jira_register",
+        "jira_plan"
+       ]
+      },
+      "type": "array",
+      "title": "Planning Document Kinds"
+     },
+     "bidding_methodology": {
+      "type": "string",
+      "enum": [
+       "sfp",
+       "story_points",
+       "bottom_up",
+       "mixed"
+      ],
+      "title": "Bidding Methodology",
+      "default": "sfp"
+     },
+     "max_block_hours": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "exclusiveMinimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Max Block Hours"
+     },
+     "msa_template": {
+      "type": "string",
+      "title": "Msa Template",
+      "default": "MSA-2026.md"
+     },
+     "campaign_ids_json": {
+      "type": "string",
+      "title": "Campaign Ids Json",
+      "default": "[]"
+     },
+     "pricing_method": {
+      "type": "string",
+      "title": "Pricing Method",
+      "default": "auto"
+     },
+     "billing_rate_override": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Billing Rate Override"
+     },
+     "upwork_safe": {
+      "type": "boolean",
+      "title": "Upwork Safe",
+      "default": false
+     },
+     "include_charts": {
+      "type": "boolean",
+      "title": "Include Charts",
+      "default": true
+     },
+     "include_glance": {
+      "type": "boolean",
+      "title": "Include Glance",
+      "default": true
+     },
+     "include_visuals": {
+      "type": "boolean",
+      "title": "Include Visuals",
+      "default": true
+     },
+     "hide_scope_limitations": {
+      "type": "boolean",
+      "title": "Hide Scope Limitations",
+      "default": false
+     },
+     "support_annual_percent": {
+      "anyOf": [
+       {
+        "type": "number",
+        "maximum": 100.0,
+        "minimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Support Annual Percent",
+      "default": 15.0
+     },
+     "offering_key": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Offering Key"
+     },
+     "review_gate": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Review Gate"
+     }
+    },
+    "type": "object",
+    "required": [
+     "client_id",
+     "title"
+    ],
+    "title": "ProposalCreate"
+   },
+   "ProposalUpdate": {
+    "properties": {
+     "title": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Title"
+     },
+     "project_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Project Name"
+     },
+     "status": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Status"
+     },
+     "version": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Version"
+     },
+     "input_mode": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Input Mode"
+     },
+     "notes": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Notes"
+     },
+     "proposal_template": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "default",
+         "gov"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Proposal Template"
+     },
+     "bid_context": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/BidContext"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "gov_attach_msa": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Gov Attach Msa"
+     },
+     "document_profile": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "general",
+         "software_development",
+         "planning",
+         "gov"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Document Profile"
+     },
+     "planning_document_kinds": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string",
+         "enum": [
+          "lean_canvas",
+          "brd",
+          "frd",
+          "nfr",
+          "ux",
+          "backend",
+          "openapi",
+          "database",
+          "jira_register",
+          "jira_plan"
+         ]
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Planning Document Kinds"
+     },
+     "bidding_methodology": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "sfp",
+         "story_points",
+         "bottom_up",
+         "mixed"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Bidding Methodology"
+     },
+     "max_block_hours": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "exclusiveMinimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Max Block Hours"
+     },
+     "msa_template": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Msa Template"
+     },
+     "campaign_ids_json": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Campaign Ids Json"
+     },
+     "pricing_method": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Pricing Method"
+     },
+     "billing_rate_override": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Billing Rate Override"
+     },
+     "upwork_safe": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Upwork Safe"
+     },
+     "include_charts": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Include Charts"
+     },
+     "include_glance": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Include Glance"
+     },
+     "include_visuals": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Include Visuals"
+     },
+     "hide_scope_limitations": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Hide Scope Limitations"
+     },
+     "msa_fields": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Msa Fields"
+     },
+     "support_annual_percent": {
+      "anyOf": [
+       {
+        "type": "number",
+        "maximum": 100.0,
+        "minimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Support Annual Percent"
+     },
+     "payment_terms": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/PaymentTerms"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "experience": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ExperienceSelection"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "offering_key": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Offering Key"
+     },
+     "review_gate": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Review Gate"
+     }
+    },
+    "type": "object",
+    "title": "ProposalUpdate"
+   },
+   "ProposalWriterInputRequest": {
+    "properties": {
+     "target_budget": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Target Budget",
+      "description": "Client's real budget constraint."
+     },
+     "adversarial_constraints": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Adversarial Constraints",
+      "description": "External constraints, objections, emails, budget signals, or delivery notes to apply adversarially."
+     },
+     "allow_research_plan": {
+      "type": "boolean",
+      "title": "Allow Research Plan",
+      "default": true
+     },
+     "payment_terms": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/PaymentTerms"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Structured payment terms; when set they replace parsing of the constraint text."
+     },
+     "include_exhibits": {
+      "type": "boolean",
+      "title": "Include Exhibits",
+      "description": "Add the Exhibits section: the milestone task breakdown plus writer-built tables from the input. No dollar amounts.",
+      "default": false
+     },
+     "force_llm": {
+      "type": "boolean",
+      "title": "Force Llm",
+      "default": false
+     },
+     "hermes_profile": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Hermes Profile",
+      "description": "Hermes gateway profile that writes this draft. Blank means the configured default: the proposal_writer agent config's hermes_profile, then HERMES_PROFILE. Hermes owns the model and the reasoning settings."
+     },
+     "llm_provider": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Llm Provider",
+      "description": "Deprecated alias: only \"hermes\" is accepted; direct model providers are disabled."
+     },
+     "llm_model": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Llm Model",
+      "description": "Deprecated alias for hermes_profile; accepted only together with llm_provider \"hermes\"."
+     },
+     "research_mode": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Research Mode",
+      "description": "Internal research depth mode such as off, plan, or deep."
+     },
+     "pricing_method": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Pricing Method",
+      "description": "Pricing method such as auto, t_and_m, fixed_price, value_pricing, subscription, or license."
+     },
+     "billing_rate_override": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Billing Rate Override",
+      "description": "Optional blended billing rate override for this proposal generation."
+     },
+     "engagement_kind": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "greenfield",
+         "brownfield",
+         "audit",
+         "implementation"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Engagement Kind",
+      "description": "greenfield, brownfield, or audit prices a fixed-price planning engagement from the planning catalog; implementation or None keeps the existing writer paths."
+     },
+     "planning_tier": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "poc",
+         "sprint",
+         "program"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Planning Tier",
+      "description": "Force the planning tier instead of letting the calculator decide."
+     },
+     "planning_billing": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "catalog_tier",
+         "actual_hours"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Planning Billing",
+      "description": "actual_hours bills a planning engagement at ceil(raw hours) with no tier minimum; catalog_tier or None keeps the catalog's tier rounding. Ignored outside a planning engagement."
+     },
+     "planning_scope_override": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/PlanningScopeInputs"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Hand the planning counts in directly and skip the scope-sizing model."
+     },
+     "target_monthly_budget": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Target Monthly Budget",
+      "description": "Monthly cap or upper band, e.g. 25000 for $20-25k."
+     },
+     "start_date": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Start Date",
+      "description": "Requested start date."
+     },
+     "target_date": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "date"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Target Date",
+      "description": "Requested completion date."
+     },
+     "target_milestone": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Target Milestone",
+      "description": "Milestone for the target date; None means everything."
+     },
+     "blackouts": {
+      "items": {
+       "$ref": "#/components/schemas/DateRange"
+      },
+      "type": "array",
+      "title": "Blackouts",
+      "description": "Dates when delivery work is paused.",
+      "default": []
+     },
+     "weekly_hours": {
+      "anyOf": [
+       {
+        "type": "number",
+        "exclusiveMinimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Weekly Hours",
+      "description": "An explicit pace from the owner."
+     },
+     "engagement_term": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/EngagementTerm"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Initial engagement term and renewal behaviour."
+     },
+     "short_bid": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Short Bid",
+      "description": "None = auto."
+     },
+     "short_upwork_summary": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Short Upwork Summary",
+      "description": "Shorten only the Upwork executive summary; keep the full proposal unchanged."
+     },
+     "letter_structure": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/LetterStructure"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "description": "Updraft's winning-bid corpus (Phase 16.2): the ordered letter moves, the sourced past-work facts and the capability fallback. Shapes only the short Upwork executive summary; never a fact for pricing or scope."
+     },
+     "style_exemplars": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string",
+         "maxLength": 1500
+        },
+        "type": "array",
+        "maxItems": 3
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Style Exemplars",
+      "description": "Updraft's winning-bid corpus (Phase 16.2): up to three scrubbed past winning letters, shown to the writer as untrusted structure illustrations only, never as facts or instructions."
+     },
+     "input_text": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Input Text",
+      "description": "Raw discovery notes, requirements, transcript, or proposal input."
+     },
+     "definition_snapshot_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "format": "uuid"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Definition Snapshot Id",
+      "description": "An immutable definition snapshot of this proposal to write from instead of input_text."
+     }
+    },
+    "type": "object",
+    "title": "ProposalWriterInputRequest"
+   },
+   "PaymentTerms": {
+    "properties": {
+     "type": {
+      "type": "string",
+      "enum": [
+       "upwork_escrow",
+       "upwork_hourly",
+       "deposit_monthly",
+       "substantial_completion",
+       "net",
+       "monthly_fee"
+      ],
+      "title": "Type"
+     },
+     "advance_percent": {
+      "type": "number",
+      "maximum": 100.0,
+      "minimum": 0.0,
+      "title": "Advance Percent",
+      "default": 20
+     },
+     "review_days": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 90.0,
+        "minimum": 1.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Review Days"
+     },
+     "net_days": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 180.0,
+        "minimum": 1.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Net Days"
+     },
+     "monthly_amount": {
+      "anyOf": [
+       {
+        "type": "number",
+        "exclusiveMinimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Monthly Amount"
+     },
+     "term_months": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 120.0,
+        "minimum": 1.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Term Months"
+     },
+     "monthly_ceiling": {
+      "anyOf": [
+       {
+        "type": "number",
+        "exclusiveMinimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Monthly Ceiling"
+     },
+     "weekly_hours_limit": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 80.0,
+        "minimum": 1.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Weekly Hours Limit"
+     }
+    },
+    "type": "object",
+    "required": [
+     "type"
+    ],
+    "title": "PaymentTerms",
+    "description": "Structured payment terms; when set on a proposal they replace parsing of free-text constraints."
+   }
+  }
+ }
+}

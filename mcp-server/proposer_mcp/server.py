@@ -16,6 +16,7 @@ from .tools import (
     fireflies,
     interview,
     layout,
+    library,
     offerings,
     planning,
     proposals,
@@ -151,6 +152,7 @@ def build_server(client: ProposerClient | None = None) -> MCPServer:
         visuals,
         sources,
         fireflies,
+        library,
     ):
         module.register(mcp, client)
     return mcp
