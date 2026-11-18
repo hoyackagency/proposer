@@ -65,3 +65,27 @@ def test_short_existing_value_is_never_overwritten(tmp_path: Path) -> None:
     assert r.returncode == 1
     assert "PROPOSER_MCP_TOKEN is set but shorter than 32 characters" in r.stderr + r.stdout
     assert env.read_bytes() == before
+
+
+def test_export_prefixed_value_counts_as_set(tmp_path: Path) -> None:
+    env = tmp_path / ".env"
+    env.write_text("export PROPOSER_MCP_TOKEN=" + "x" * 40 + "\n")
+    before = env.read_bytes()
+    r = run(env)
+    assert r.returncode == 0 and "already set" in r.stdout
+    assert env.read_bytes() == before
+
+
+def test_export_prefixed_short_value_exits_1(tmp_path: Path) -> None:
+    env = tmp_path / ".env"
+    env.write_text("export PROPOSER_MCP_TOKEN=short\n")
+    before = env.read_bytes()
+    r = run(env)
+    assert r.returncode == 1
+    assert env.read_bytes() == before
+
+
+def test_created_file_is_owner_only(tmp_path: Path) -> None:
+    env = tmp_path / "new.env"
+    assert run(env).returncode == 0
+    assert (env.stat().st_mode & 0o777) == 0o600
