@@ -19,6 +19,7 @@ testpaths = ["tests"]
 
 [project.scripts]
 proposer-mcp = "proposer_mcp.server:main"
+proposer-mcp-http = "proposer_mcp.http_app:main"
 
 [build-system]
 requires = ["setuptools>=68"]
