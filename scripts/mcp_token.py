@@ -8,6 +8,7 @@ choice this script will not overwrite: it exits 1 and leaves the file alone. Oth
 and the rest of the file is preserved byte for byte. The token itself is never written to stdout or stderr.
 """
 import argparse
+import os
 import secrets
 import sys
 from pathlib import Path
@@ -20,6 +21,8 @@ def existing_value(text: str) -> str | None:
     value = None
     for line in text.splitlines():
         stripped = line.strip()
+        if stripped.startswith("export "):
+            stripped = stripped[len("export "):].lstrip()
         if stripped.startswith(f"{KEY}="):
             value = stripped.split("=", 1)[1].strip().strip("'\"")
     return value
@@ -38,7 +41,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{KEY} is set but shorter than {MIN_LENGTH} characters; replace it by hand in {path}", file=sys.stderr)
         return 1
     sep = b"" if not data or data.endswith(b"\n") else b"\n"
-    with path.open("ab") as fh:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)  # a created file is owner-only
+    with os.fdopen(fd, "ab") as fh:
         fh.write(sep + f"{KEY}={secrets.token_urlsafe(48)}\n".encode())
     print(f"{KEY} written to {path}")
     return 0

@@ -105,7 +105,7 @@ services:
     environment:
       PROPOSER_API_BASE: http://backend:8000/api/v1
       PROPOSER_API_TIMEOUT: "600"
-      PROPOSER_MCP_TOKEN: ${PROPOSER_MCP_TOKEN:?set PROPOSER_MCP_TOKEN in .env (scripts/mcp_token.py)}
+      PROPOSER_MCP_TOKEN: ${PROPOSER_MCP_TOKEN:-}
       PROPOSER_MCP_PUBLIC_URL: ${PROPOSER_MCP_PUBLIC_URL:-}
       PROPOSER_MCP_ALLOWED_HOSTS: ${PROPOSER_MCP_ALLOWED_HOSTS:-}
     ports:
