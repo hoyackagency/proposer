@@ -3,7 +3,7 @@
 
 import httpx
 import pytest
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 
 from proposer_mcp.client import ProposerClient
 from proposer_mcp.server import build_server

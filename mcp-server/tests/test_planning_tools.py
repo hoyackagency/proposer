@@ -23,7 +23,9 @@ SCOPE = {"engagement_kind": "greenfield", "functional_areas": 8, "ux_views": 12,
 
 
 def call(mcp, name, args):
-    return asyncio.run(mcp.call_tool(name, args))
+    # mcp 2.x returns a CallToolResult; keep the (content, structured) pair the assertions were written against.
+    result = asyncio.run(mcp.call_tool(name, args))
+    return result.content, result.structured_content
 
 
 def tool_names(mcp) -> set[str]:

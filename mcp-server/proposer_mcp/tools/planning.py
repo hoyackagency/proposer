@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from mcp.server.mcpserver.exceptions import ToolError
+
 from ..client import ProposerClient
 from ._util import compact
 
@@ -60,7 +62,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         max_block_hours=100 enables the 100-hour coherent-delivery-block cap.
         """
         if clear_max_block_hours and max_block_hours is not None:
-            raise ValueError("Pass either max_block_hours or clear_max_block_hours, not both.")
+            raise ToolError("Pass either max_block_hours or clear_max_block_hours, not both.")
         body = compact(profile=profile, kinds=kinds, methodology=methodology, max_block_hours=max_block_hours)
         body["apply_profile"] = apply_profile
         if clear_max_block_hours:
@@ -154,7 +156,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """
         fmt = format.lower().strip()
         if fmt not in {"markdown", "json", "yaml", "svg", "csv"}:
-            raise ValueError("format must be markdown, json, yaml, svg or csv")
+            raise ToolError("format must be markdown, json, yaml, svg or csv")
         path = f"/proposals/{proposal_id}/planning-documents/{document_id}/download"
         content = client.get(path, params={"format": fmt})
         return {"format": fmt, "content": content, "url": f"{client.base_url}{path}?format={fmt}"}

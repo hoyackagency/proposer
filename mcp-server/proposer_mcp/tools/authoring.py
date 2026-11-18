@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from mcp.server.mcpserver.exceptions import ToolError
+
 from ..client import ProposerClient
 from ._util import compact
 
@@ -126,7 +128,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         include_exhibits=true adds supporting tables (the milestone task breakdown plus tables built from facts in the input, never dollar amounts). With an MSA-2026 contract they print as Statement of Work schedules; otherwise as Appendices.
         """
         if (input_text is None) == (definition_snapshot_id is None):
-            raise ValueError("Pass exactly one of input_text or definition_snapshot_id.")
+            raise ToolError("Pass exactly one of input_text or definition_snapshot_id.")
         body = {
             **compact(input_text=input_text, definition_snapshot_id=definition_snapshot_id),
             **compact(

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from mcp.server.mcpserver.exceptions import ToolError
+
 from ..client import ProposerClient
 
 _FORMATS = {"docx", "markdown", "pdf"}
@@ -27,7 +29,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """
         fmt = format.lower().strip()
         if fmt not in _FORMATS:
-            raise ValueError(f"format must be one of {sorted(_FORMATS)}, got {format!r}")
+            raise ToolError(f"format must be one of {sorted(_FORMATS)}, got {format!r}")
         return client.post(f"/proposals/{proposal_id}/documents/{fmt}", params={"force": "true"} if force else None)
 
     @mcp.tool()
@@ -40,7 +42,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         Show the placed wording to the owner before sending."""
         fmt = format.lower().strip()
         if fmt not in _FORMATS:
-            raise ValueError(f"format must be one of {sorted(_FORMATS)}, got {format!r}")
+            raise ToolError(f"format must be one of {sorted(_FORMATS)}, got {format!r}")
         return client.post(f"/proposals/{proposal_id}/documents/check", params={"format": fmt})
 
     @mcp.tool()

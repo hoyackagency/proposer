@@ -12,7 +12,7 @@ from .test_planning_tools import FakeClient
 def test_writer_tools_take_a_profile_and_no_provider() -> None:
     tools = {tool.name: tool for tool in asyncio.run(build_server(FakeClient()).list_tools())}
     for name in ("write_proposal_from_input", "write_proposal"):
-        params = tools[name].inputSchema["properties"]
+        params = tools[name].input_schema["properties"]
         assert "hermes_profile" in params and params["hermes_profile"]["default"] is None
         for gone in ("llm_provider", "llm_model", "reasoning_effort", "thinking_mode"):
             assert gone not in params
