@@ -1,0 +1,108 @@
+"""Served docs: /docs, /docs/skill, /docs/library (+ .md and .json variants) and the proposer://docs/* resources."""
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+
+from proposer_mcp import docs_routes
+from proposer_mcp.http_app import create_app
+from proposer_mcp.server import build_server
+from tests.test_http_app import MCP_HEADERS, TOKEN, auth, rpc
+from tests.test_library import LibraryClient, tool_names
+
+ROUTES = ["/docs", "/docs.md", "/docs/skill", "/docs/skill.md", "/docs/library", "/docs/library.md",
+          "/docs/library.json"]
+SKILL_PATH = Path(__file__).parent.parent / "SKILL.md"
+
+
+def make_client() -> TestClient:
+    return TestClient(create_app(LibraryClient(), TOKEN), base_url="http://localhost")
+
+
+def bearer() -> dict:
+    return {"Authorization": f"Bearer {TOKEN}"}
+
+
+@pytest.mark.parametrize("path", ROUTES)
+def test_docs_routes_need_token(path) -> None:
+    with make_client() as c:
+        r = c.get(path)
+    assert r.status_code == 401 and TOKEN not in r.text
+
+
+def test_docs_markdown_has_usage_and_every_tool() -> None:
+    with make_client() as c:
+        r = c.get("/docs.md", headers=bearer())
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/markdown")
+    assert "Authorization: Bearer" in r.text and "get_proposal_library" in r.text
+    for name in tool_names(build_server(LibraryClient())):
+        assert f"`{name}`" in r.text, name
+
+
+def test_tool_index_is_generated_from_registered_tools() -> None:
+    server = build_server(LibraryClient())
+    text = docs_routes.tool_index(server)
+    assert "| tool | what it does |" in text
+    assert text.count("\n| `") == len(tool_names(server))
+
+
+def test_html_variants_are_html() -> None:
+    with make_client() as c:
+        for path in ("/docs", "/docs/skill", "/docs/library"):
+            r = c.get(path, headers=bearer())
+            assert r.status_code == 200 and r.headers["content-type"].startswith("text/html"), path
+            assert "<pre" in r.text
+
+
+def test_skill_route_is_the_skill_file_bytes() -> None:
+    with make_client() as c:
+        r = c.get("/docs/skill.md", headers=bearer())
+    assert r.content == SKILL_PATH.read_bytes()
+    assert r.headers["content-type"].startswith("text/markdown")
+
+
+def test_skill_file_shape() -> None:
+    text = SKILL_PATH.read_text()
+    assert text.startswith("---\nname: proposer-generate-proposal\ndescription: ")
+    assert len(text.splitlines()) <= 150 and "get_proposal_library" in text
+
+
+def test_library_routes() -> None:
+    with make_client() as c:
+        data = c.get("/docs/library.json", headers=bearer())
+        md = c.get("/docs/library.md", headers=bearer())
+    assert data.status_code == 200 and "recipes" in data.json()
+    assert md.status_code == 200 and "upwork_bid" in md.text
+
+
+def test_library_route_reports_backend_down() -> None:
+    with TestClient(create_app(LibraryClient(down=True), TOKEN), base_url="http://localhost") as c:
+        r = c.get("/docs/library.json", headers=bearer())
+        usage = c.get("/docs.md", headers=bearer())
+    assert r.status_code == 502 and TOKEN not in r.text
+    assert usage.status_code == 200  # the usage guide does not need the backend
+
+
+def test_no_route_output_contains_the_token() -> None:
+    with make_client() as c:
+        for path in ROUTES:
+            assert TOKEN not in c.get(path, headers=bearer()).text, path
+
+
+def test_docs_resources_registered_and_readable_over_http() -> None:
+    mcp = build_server(LibraryClient())
+    uris = {str(r.uri) for r in asyncio.run(mcp.list_resources())}
+    assert {"proposer://docs/usage", "proposer://docs/skill"} <= uris
+    with make_client() as c:
+        r = c.post("/mcp", json=rpc("resources/read", {"uri": "proposer://docs/skill"}), headers=auth())
+    assert r.status_code == 200, r.text
+    text = r.json()["result"]["contents"][0]["text"]
+    assert text == SKILL_PATH.read_text()
+    with make_client() as c:
+        r = c.post("/mcp", json=rpc("resources/read", {"uri": "proposer://docs/usage"}), headers=auth())
+    body = r.json()["result"]["contents"][0]["text"]
+    assert "Authorization: Bearer" in body and "get_proposal_library" in body
+    assert TOKEN not in body

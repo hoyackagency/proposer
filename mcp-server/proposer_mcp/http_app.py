@@ -21,6 +21,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from mcp.server.transport_security import TransportSecuritySettings
 
 from . import config
+from .docs_routes import register_docs
 from .files import files_route
 from .client import ProposerClient
 from .server import build_server
@@ -80,9 +81,10 @@ async def healthz(request: Request) -> JSONResponse:
 
 
 def register_routes(app: Starlette, client: ProposerClient) -> None:
-    """Add this server's extra routes. Task 6 extends this function with /docs routes."""
+    """Add this server's extra routes: /healthz, /files and the /docs pages."""
     app.router.routes.append(Route("/healthz", healthz, methods=["GET"]))
     app.router.routes.append(files_route(client))
+    register_docs(app, client)
 
 
 def create_app(client: ProposerClient | None = None, token: str | None = None) -> Starlette:

@@ -3,7 +3,7 @@
 An [MCP](https://modelcontextprotocol.io) server that exposes the Hoyack proposal-writing app as
 tools, so an AI assistant (Claude Desktop, Claude Code, or the Hermes `ceo` profile) can drive the whole workflow:
 manage clients, campaigns, offerings and contracts, run discovery, generate and edit proposal drafts, price with the
-engines, and produce DOCX/PDF/Markdown deliverables. It registers 121 tools (as of 2026-11-15).
+engines, and produce DOCX/PDF/Markdown deliverables. It registers 122 tools (as of 2026-11-17).
 
 It is a thin layer over the app's REST API — it makes HTTP calls to the backend, so the backend
 must be running (locally or in Docker).
@@ -48,6 +48,15 @@ claude mcp add proposer \
 
 Add the contents of [`claude-mcp-config.example.json`](./claude-mcp-config.example.json) to your
 `claude_desktop_config.json`, then restart Claude Desktop.
+
+## Remote use over HTTP
+
+`proposer-mcp-http` serves the same tools over Streamable HTTP behind a bearer token (`PROPOSER_MCP_TOKEN`) for
+remote agent harnesses. Connection, timeouts, downloads and the authoring flow are in
+[`docs/USAGE.md`](./docs/USAGE.md); the proposal recipe for a harness is [`SKILL.md`](./SKILL.md). Both, plus the
+options library, are served to authenticated clients at `/docs`, `/docs/skill` and `/docs/library`, and as the MCP
+resources `proposer://docs/usage`, `proposer://docs/skill` and `proposer://library`. `get_proposal_library` returns the
+library as a tool result.
 
 ## Tools
 

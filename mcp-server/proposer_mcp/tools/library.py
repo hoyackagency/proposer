@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..client import ProposerClient
+from ..docs_routes import read_skill_bytes, usage_markdown
 from ..library import build_library, render_markdown
 
 
@@ -22,3 +23,13 @@ def register(mcp: Any, client: ProposerClient) -> None:
                   description="The proposal options library (same content as get_proposal_library) as Markdown.")
     def proposal_library_resource() -> str:
         return render_markdown(build_library(mcp, client))
+
+    @mcp.resource("proposer://docs/usage", name="usage_guide", mime_type="text/markdown",
+                  description="How to connect to and use this MCP server from a remote agent harness.")
+    def usage_resource() -> str:
+        return usage_markdown(mcp)
+
+    @mcp.resource("proposer://docs/skill", name="proposal_skill", mime_type="text/markdown",
+                  description="SKILL.md: the end-to-end recipe for generating a proposal through this server.")
+    def skill_resource() -> str:
+        return read_skill_bytes().decode("utf-8")

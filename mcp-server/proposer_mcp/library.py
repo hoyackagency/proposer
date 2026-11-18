@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+import json
 from typing import Any
 
 import yaml
@@ -272,7 +273,10 @@ def render_markdown(library: dict[str, Any]) -> str:
               "MSA templates: " + ", ".join(choices["msa_templates"]), f"Prepared by: {choices['prepared_by']}", ""]
     lines += ["## Recipes", ""]
     for name, recipe in library["recipes"].items():
-        lines.append(f"- {name} ({recipe['tool']}): {recipe['description']} Overrides: {recipe['overrides']}")
+        lines.append(f"- {name} ({recipe['tool']}): {recipe['description']}")
+        lines.append(f"  - Arguments: {json.dumps(recipe['arguments'], default=str)}")
+        lines.append(f"  - Resulting settings: {json.dumps(recipe['resulting_settings'], default=str)}")
+        lines.append(f"  - Overrides: {recipe['overrides']}")
     if library["stale_notes"]:
         lines += ["", "Stale notes: " + ", ".join(library["stale_notes"])]
     return "\n".join(lines) + "\n"
