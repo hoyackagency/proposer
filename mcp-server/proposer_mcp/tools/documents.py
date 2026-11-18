@@ -7,6 +7,7 @@ from typing import Any
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ..client import ProposerClient
+from ..files import public_link
 
 _FORMATS = {"docx", "markdown", "pdf"}
 
@@ -61,4 +62,4 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         A document listed with superseded_by set answers 410 at that URL: a later pre-WS15 export (the superseded_by
         row, possibly of another proposal) wrote over its file, so this export's own content is gone."""
-        return {"url": f"{client.base_url}/proposals/{proposal_id}/documents/{document_id}"}
+        return {"url": public_link(client, f"/proposals/{proposal_id}/documents/{document_id}")}
