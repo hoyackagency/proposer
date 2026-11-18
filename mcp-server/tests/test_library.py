@@ -158,3 +158,5 @@ def test_tool_and_resource_registered() -> None:
     assert "proposer://library" in uris
     text = library.render_markdown(build())
     assert "create_proposal" in text and "upwork_bid" in text
+    assert "Arguments:" in text and "Resulting settings:" in text
+    assert "msa_template" in text and "include_charts" in text
