@@ -43,12 +43,16 @@ def get_backend_root() -> str:
     return base.rstrip("/")
 
 
-def get_token() -> str:
-    """Bearer token that gates the HTTP endpoint. Never log, echo or return it."""
-    token = os.environ.get("PROPOSER_MCP_TOKEN", "")
+def validate_token(token: str) -> str:
+    """Return the token when it is long enough; the error never contains the token."""
     if len(token) < MIN_TOKEN_LENGTH:
         raise RuntimeError(f"PROPOSER_MCP_TOKEN must be set and at least {MIN_TOKEN_LENGTH} characters")
     return token
+
+
+def get_token() -> str:
+    """Bearer token that gates the HTTP endpoint. Never log, echo or return it."""
+    return validate_token(os.environ.get("PROPOSER_MCP_TOKEN", ""))
 
 
 def get_port() -> int:

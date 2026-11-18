@@ -79,8 +79,27 @@ def test_non_bearer_scheme_rejected() -> None:
 
 def test_lowercase_bearer_scheme_accepted() -> None:
     with make_client() as c:
-        r = c.post("/mcp", json=INIT, headers={**MCP_HEADERS, "Authorization": f"bearer {TOKEN}"})
-    assert r.status_code != 401
+        r = c.post("/mcp", json=rpc("tools/list"), headers={**MCP_HEADERS, "Authorization": f"bearer {TOKEN}"})
+    assert r.status_code == 200, r.text
+    assert len(r.json()["result"]["tools"]) == 121
+
+
+def test_tools_list_with_protocol_version_header() -> None:
+    with make_client() as c:
+        body = rpc("tools/list", {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                            "io.modelcontextprotocol/clientCapabilities": {}}})
+        r = c.post("/mcp", json=body, headers={**auth(), "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/list"})
+    assert r.status_code == 200, r.text
+    assert len(r.json()["result"]["tools"]) == 121
+
+
+def test_websocket_requires_token() -> None:
+    from starlette.websockets import WebSocketDisconnect
+    with make_client() as c:
+        with pytest.raises(WebSocketDisconnect) as exc:
+            with c.websocket_connect("/mcp"):
+                pass
+    assert exc.value.code == 1008
 
 
 def test_unknown_path_requires_token_too() -> None:
@@ -123,8 +142,9 @@ def test_get_token_refuses_short_or_missing(monkeypatch, value) -> None:
 
 
 def test_create_app_refuses_short_token() -> None:
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="at least 32 characters") as exc:
         create_app(FakeClient(), "short")
+    assert "short" not in str(exc.value)
 
 
 def test_config_getters(monkeypatch) -> None:
