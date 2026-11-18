@@ -20,11 +20,12 @@ tools over Streamable HTTP. Full connection and error notes: `/docs` (also resou
    campaigns, MSA templates and ready-made recipes (for example an Upwork bid). Pick a recipe or an offering key
    that matches the job; pass `offering_key` to see what an offering changes.
 2. Find or create the client: `list_clients`, else `create_client`. Pick a campaign with `list_campaigns`.
-3. `create_proposal` with `client_id` and `campaign_ids`. Omit `pricing_method` and `msa_template` to get the
+3. `create_proposal` with `client_id`, `title` (required) and `campaign_ids`. Omit `pricing_method` and `msa_template` to get the
    offering's or app default. Set `msa_template` now (`"none"` leaves the MSA out); the automatic review reads the
    package as it stands and never runs again.
-4. Supply discovery with one call: `write_proposal_from_input` with `input_text` (plus the recap and constraints),
-   or `import_meeting_to_proposal` then write. It starts a background job and returns at once.
+4. Supply discovery with one call: `write_proposal_from_input` with `input_text` (put the recap inside it) and,
+   when needed, `adversarial_constraints`, or `import_meeting_to_proposal` then write. It starts a background job
+   and returns at once.
 5. Poll `get_write_job(proposal_id, job_id)` every 30 to 60 seconds until `completed` or `failed`. On `failed`,
    report the error to the owner and stop; do not poll the review and do not resubmit until the cause is fixed. If
    `held` is set a model switch is pending: tell the owner and do not resubmit.

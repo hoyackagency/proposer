@@ -52,7 +52,7 @@ Add the contents of [`claude-mcp-config.example.json`](./claude-mcp-config.examp
 
 `proposer-mcp-http` serves the same tools over Streamable HTTP behind a bearer token (`PROPOSER_MCP_TOKEN`) for
 remote agent harnesses. Connection, timeouts, downloads and the authoring flow are in
-[`docs/USAGE.md`](./docs/USAGE.md); the proposal recipe for a harness is [`SKILL.md`](./SKILL.md). Both, plus the
+[`proposer_mcp/docs/USAGE.md`](./proposer_mcp/docs/USAGE.md); the proposal recipe for a harness is [`proposer_mcp/docs/SKILL.md`](./proposer_mcp/docs/SKILL.md). Both, plus the
 options library, are served to authenticated clients at `/docs`, `/docs/skill` and `/docs/library`, and as the MCP
 resources `proposer://docs/usage`, `proposer://docs/skill` and `proposer://library`. `get_proposal_library` returns the
 library as a tool result.

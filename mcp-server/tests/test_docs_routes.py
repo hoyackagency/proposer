@@ -15,7 +15,7 @@ from tests.test_library import LibraryClient, tool_names
 
 ROUTES = ["/docs", "/docs.md", "/docs/skill", "/docs/skill.md", "/docs/library", "/docs/library.md",
           "/docs/library.json"]
-SKILL_PATH = Path(__file__).parent.parent / "SKILL.md"
+SKILL_PATH = Path(__file__).parent.parent / "proposer_mcp" / "docs" / "SKILL.md"
 
 
 def make_client() -> TestClient:
@@ -106,3 +106,19 @@ def test_docs_resources_registered_and_readable_over_http() -> None:
     body = r.json()["result"]["contents"][0]["text"]
     assert "Authorization: Bearer" in body and "get_proposal_library" in body
     assert TOKEN not in body
+
+
+def test_docs_files_are_tracked_by_git() -> None:
+    import subprocess
+    for name in ("USAGE.md", "SKILL.md"):
+        path = SKILL_PATH.parent / name
+        subprocess.run(["git", "ls-files", "--error-unmatch", str(path)], cwd=path.parent, check=True,
+                       capture_output=True)
+
+
+def test_docs_files_are_declared_package_data() -> None:
+    import tomllib
+    cfg = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())
+    patterns = cfg["tool"]["setuptools"]["package-data"]["proposer_mcp"]
+    assert "docs/*.md" in patterns
+    assert (docs_routes.DOCS_DIR / "USAGE.md").is_file() and (docs_routes.DOCS_DIR / "SKILL.md").is_file()

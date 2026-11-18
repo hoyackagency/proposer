@@ -15,6 +15,7 @@ dist/
 
 # Sensitive/non-source project materials
 docs/
+!mcp-server/proposer_mcp/docs/
 assets/*
 !assets/fonts/
 inputs/
