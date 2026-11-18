@@ -1,7 +1,7 @@
 """Served docs: the usage guide (with a generated tool index), the proposal SKILL.md and the options library.
 
 Every route sits behind the bearer middleware (only /healthz is open). Nothing here reads the token. The usage guide
-and SKILL.md are files shipped next to the package (``docs/USAGE.md`` and ``SKILL.md`` in the mcp-server directory);
+and SKILL.md are package data (``proposer_mcp/docs/USAGE.md`` and ``SKILL.md``);
 the tool index and the library are generated from the registered tools and the live backend, never written by hand.
 """
 
@@ -23,9 +23,9 @@ from .library import build_library, render_markdown
 
 logger = logging.getLogger(__name__)
 
-ROOT = Path(__file__).resolve().parent.parent  # the mcp-server directory
-USAGE_PATH = ROOT / "docs" / "USAGE.md"
-SKILL_PATH = ROOT / "SKILL.md"
+DOCS_DIR = Path(__file__).resolve().parent / "docs"  # package data, shipped in the wheel
+USAGE_PATH = DOCS_DIR / "USAGE.md"
+SKILL_PATH = DOCS_DIR / "SKILL.md"
 MARKDOWN = "text/markdown; charset=utf-8"
 
 
