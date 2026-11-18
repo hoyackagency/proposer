@@ -21,8 +21,16 @@ TOOL_SCHEMAS = {
     "write_proposal_from_input": ("ProposalWriterInputRequest", "writer"),
 }
 ARG_TO_FIELD = {"campaign_ids": "campaign_ids_json"}
-# An offering binds when a proposal is created and again when a write runs, so only these tools take its settings.
-OFFERING_TOOLS = ("create_proposal", "write_proposal_from_input")
+# Which offering settings reach each tool. bind_offering runs on create_proposal and on update_proposal when it is sent
+# an offering_key (it sets the planning fields on a proposal still at defaults); the review gate falls back to the
+# offering's default for both. A write has no offering_key: write_proposal_from_input only picks up the pricing method,
+# which the writer reads from the offering already bound to the proposal. update_proposal never changes pricing_method.
+PLANNING_SETTINGS = ("document_profile", "planning_document_kinds", "bidding_methodology", "max_block_hours")
+OFFERING_SETTINGS = {
+    "create_proposal": (*PLANNING_SETTINGS, "review_gate", "pricing_method"),
+    "update_proposal": (*PLANNING_SETTINGS, "review_gate"),
+    "write_proposal_from_input": ("pricing_method",),
+}
 NOTES_PATH = Path(__file__).with_name("library_notes.yaml")
 NONE_MSA = "none"
 REQUIRED = "required"
@@ -172,18 +180,18 @@ def _resolve_recipes(recipes: dict[str, Any], rows_by_tool: dict[str, list[dict[
     resolved: dict[str, Any] = {}
     for name, recipe in recipes.items():
         tool = recipe.get("tool", "create_proposal")
-        arguments = {
-            row["name"]: row["effective"]
-            for row in rows_by_tool.get(tool, [])
-            if row["effective"] is not None and row["effective"] != REQUIRED
-        }
+        known = [row for row in rows_by_tool.get(tool, []) if row["effective"] is not None and row["effective"] != REQUIRED]
         overrides = dict(recipe.get("overrides") or {})
+        # arguments is a callable set: only real arguments of the tool. Settings the tool cannot send are reported apart.
+        arguments = {row["name"]: row["effective"] for row in known if row["exposed"]}
         arguments.update(overrides)
+        resulting = {row["name"]: row["effective"] for row in known if not row["exposed"]}
         resolved[name] = {
             "description": recipe.get("description", ""),
             "tool": tool,
             "overrides": overrides,
             "arguments": arguments,
+            "resulting_settings": resulting,
         }
     return resolved
 
@@ -222,7 +230,7 @@ def build_library(server: Any, client: ProposerClient, offering_key: str | None 
     for tool in LIBRARY_TOOLS:
         schema_name, source = TOOL_SCHEMAS.get(tool, (None, "tool"))
         schema = schemas.get(schema_name) if schema_name else None
-        overlay = settings if tool in OFFERING_TOOLS else {}
+        overlay = {k: v for k, v in settings.items() if k in OFFERING_SETTINGS.get(tool, ())}
         rows_by_tool[tool] = _rows(tool, tool_info.get(tool, {"properties": {}, "required": []}), schema, source, overlay, notes)
 
     return {
