@@ -23,3 +23,48 @@ def get_timeout() -> float:
         return float(raw)
     except ValueError:
         return DEFAULT_TIMEOUT_SECONDS
+
+
+DEFAULT_HTTP_PORT = 8810
+MIN_TOKEN_LENGTH = 32
+
+
+def get_backend_root() -> str:
+    """The API base URL with a trailing /api/v1 stripped (no trailing slash): where /health and /openapi.json live."""
+    base = get_base_url()
+    if base.endswith("/api/v1"):
+        base = base[: -len("/api/v1")]
+    return base.rstrip("/")
+
+
+def get_token() -> str:
+    """Bearer token that gates the HTTP endpoint. Never log, echo or return it."""
+    token = os.environ.get("PROPOSER_MCP_TOKEN", "")
+    if len(token) < MIN_TOKEN_LENGTH:
+        raise RuntimeError(f"PROPOSER_MCP_TOKEN must be set and at least {MIN_TOKEN_LENGTH} characters")
+    return token
+
+
+def get_port() -> int:
+    """HTTP listen port (PROPOSER_MCP_PORT, default 8810)."""
+    raw = os.environ.get("PROPOSER_MCP_PORT")
+    try:
+        return int(raw) if raw else DEFAULT_HTTP_PORT
+    except ValueError:
+        return DEFAULT_HTTP_PORT
+
+
+def get_allowed_hosts() -> list[str]:
+    """Host names the HTTP endpoint answers to (PROPOSER_MCP_ALLOWED_HOSTS, comma separated); always localhost and 127.0.0.1."""
+    hosts = ["localhost", "127.0.0.1"]
+    for item in os.environ.get("PROPOSER_MCP_ALLOWED_HOSTS", "").split(","):
+        item = item.strip()
+        if item and item not in hosts:
+            hosts.append(item)
+    return hosts
+
+
+def get_public_url() -> str | None:
+    """Public base URL clients use to reach this server (PROPOSER_MCP_PUBLIC_URL, no trailing slash), if set."""
+    raw = os.environ.get("PROPOSER_MCP_PUBLIC_URL", "").strip().rstrip("/")
+    return raw or None

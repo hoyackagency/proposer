@@ -1,0 +1,147 @@
+"""HTTP app: bearer token gate, /healthz, Streamable HTTP /mcp."""
+
+import logging
+
+import pytest
+from starlette.testclient import TestClient
+
+from proposer_mcp import http_app
+from proposer_mcp.config import get_token
+from proposer_mcp.http_app import create_app
+from tests.test_planning_tools import FakeClient
+
+TOKEN = "t" * 40
+MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+
+
+def make_client() -> TestClient:
+    return TestClient(create_app(FakeClient(), TOKEN), base_url="http://localhost")
+
+
+def rpc(method: str, params: dict | None = None, id: int = 1) -> dict:
+    return {"jsonrpc": "2.0", "id": id, "method": method, "params": params or {}}
+
+
+INIT = rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                          "clientInfo": {"name": "t", "version": "1"}})
+
+
+def auth(token: str = TOKEN) -> dict:
+    return {**MCP_HEADERS, "Authorization": f"Bearer {token}"}
+
+
+def test_healthz_open_without_token(monkeypatch) -> None:
+    monkeypatch.setattr(http_app, "probe_backend", lambda: True)
+    with make_client() as c:
+        r = c.get("/healthz")
+    assert r.status_code == 200 and r.json() == {"ok": True, "backend": True}
+
+
+def test_healthz_reports_backend_down(monkeypatch) -> None:
+    monkeypatch.setattr(http_app, "probe_backend", lambda: False)
+    with make_client() as c:
+        r = c.get("/healthz")
+    assert r.status_code == 503 and r.json() == {"ok": False, "backend": False}
+
+
+def test_probe_backend_any_failure_is_false(monkeypatch) -> None:
+    def boom(*a, **k):
+        raise RuntimeError("down")
+    monkeypatch.setattr(http_app.httpx, "get", boom)
+    assert http_app.probe_backend() is False
+
+
+def test_mcp_requires_token() -> None:
+    with make_client() as c:
+        r = c.post("/mcp", json=INIT, headers=MCP_HEADERS)
+    assert r.status_code == 401 and r.headers["www-authenticate"] == "Bearer"
+    assert TOKEN not in r.text
+
+
+@pytest.mark.parametrize("bad", ["x" * 40, TOKEN + " junk", TOKEN + "x", TOKEN[:-1]])
+def test_wrong_token_rejected(bad) -> None:
+    with make_client() as c:
+        r = c.post("/mcp", json=INIT, headers=auth(bad))
+    assert r.status_code == 401 and TOKEN not in r.text
+
+
+def test_token_with_trailing_junk_rejected() -> None:
+    with make_client() as c:
+        r = c.post("/mcp", json=INIT, headers={**MCP_HEADERS, "Authorization": f"Bearer {TOKEN}  junk"})
+    assert r.status_code == 401
+
+
+def test_non_bearer_scheme_rejected() -> None:
+    with make_client() as c:
+        r = c.post("/mcp", json=INIT, headers={**MCP_HEADERS, "Authorization": f"Basic {TOKEN}"})
+    assert r.status_code == 401
+
+
+def test_lowercase_bearer_scheme_accepted() -> None:
+    with make_client() as c:
+        r = c.post("/mcp", json=INIT, headers={**MCP_HEADERS, "Authorization": f"bearer {TOKEN}"})
+    assert r.status_code != 401
+
+
+def test_unknown_path_requires_token_too() -> None:
+    with make_client() as c:
+        assert c.get("/files/anything").status_code == 401
+
+
+def test_tools_list_over_http() -> None:
+    with make_client() as c:
+        r = c.post("/mcp", json=rpc("tools/list"), headers=auth())
+        assert r.status_code == 200, r.text
+        assert len(r.json()["result"]["tools"]) == 121
+
+
+def test_foreign_host_header_rejected() -> None:
+    with TestClient(create_app(FakeClient(), TOKEN), base_url="http://evil.example") as c:
+        r = c.post("/mcp", json=INIT, headers=auth())
+    assert r.status_code == 421
+
+
+def test_token_never_logged(caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    with make_client() as c:
+        c.post("/mcp", json=INIT, headers=MCP_HEADERS)
+        c.post("/mcp", json=rpc("tools/list"), headers=auth())
+        c.post("/mcp", json=INIT, headers=auth("y" * 40))
+    text = "\n".join(r.getMessage() + str(r.args) + str(r.exc_text) for r in caplog.records)
+    assert TOKEN not in text and "y" * 40 not in text
+
+
+@pytest.mark.parametrize("value", [None, "", "x" * 31])
+def test_get_token_refuses_short_or_missing(monkeypatch, value) -> None:
+    if value is None:
+        monkeypatch.delenv("PROPOSER_MCP_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("PROPOSER_MCP_TOKEN", value)
+    with pytest.raises(RuntimeError, match="PROPOSER_MCP_TOKEN must be set and at least 32 characters") as exc:
+        get_token()
+    assert "x" * 31 not in str(exc.value)
+
+
+def test_create_app_refuses_short_token() -> None:
+    with pytest.raises(RuntimeError):
+        create_app(FakeClient(), "short")
+
+
+def test_config_getters(monkeypatch) -> None:
+    from proposer_mcp import config
+    monkeypatch.delenv("PROPOSER_MCP_PORT", raising=False)
+    monkeypatch.setenv("PROPOSER_MCP_ALLOWED_HOSTS", "a.ts.net, b.ts.net,localhost")
+    monkeypatch.setenv("PROPOSER_MCP_PUBLIC_URL", "https://x.ts.net/")
+    monkeypatch.setenv("PROPOSER_API_BASE", "http://backend:8000/api/v1/")
+    assert config.get_port() == 8810
+    assert config.get_allowed_hosts() == ["localhost", "127.0.0.1", "a.ts.net", "b.ts.net"]
+    assert config.get_public_url() == "https://x.ts.net"
+    assert config.get_backend_root() == "http://backend:8000"
+
+
+def test_main_keepalive_covers_long_calls(monkeypatch) -> None:
+    seen = {}
+    monkeypatch.setenv("PROPOSER_MCP_TOKEN", TOKEN)
+    monkeypatch.setattr(http_app.uvicorn, "run", lambda app, **kw: seen.update(kw))
+    http_app.main()
+    assert seen["timeout_keep_alive"] >= 660 and seen["host"] == "0.0.0.0"
