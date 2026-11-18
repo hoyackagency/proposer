@@ -27,8 +27,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         title: str,
         project_name: str | None = None,
         campaign_ids: list[str] | None = None,
-        pricing_method: str = "auto",
-        msa_template: str = "MSA-2026.md",
+        pricing_method: str | None = None,
+        msa_template: str | None = None,
         billing_rate_override: float | None = None,
         upwork_safe: bool = False,
         hide_scope_limitations: bool = False,
@@ -48,7 +48,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         campaign_ids: ids of campaigns to attach (their voice, themes, deliverables, and pricing
         assumptions drive the writer). pricing_method: auto, t_and_m, fixed_price, value_pricing,
-        subscription, or license. msa_template: a filename from list_msa_templates.
+        subscription, or license. msa_template: a filename from list_msa_templates, or none.
+        Omit pricing_method or msa_template and the offering's setting applies, else the app default
+        (auto, and MSA-2026.md).
         proposal_template: default or gov. Gov is usable for public or private bids.
         bid_context supplies optional buyer instructions, requirements, and verified experience.
         gov_attach_msa explicitly includes the selected MSA in new Gov drafts.
