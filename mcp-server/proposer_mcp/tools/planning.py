@@ -7,6 +7,7 @@ from typing import Any
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ..client import ProposerClient
+from ..files import public_link
 from ._util import compact
 
 
@@ -159,4 +160,4 @@ def register(mcp: Any, client: ProposerClient) -> None:
             raise ToolError("format must be markdown, json, yaml, svg or csv")
         path = f"/proposals/{proposal_id}/planning-documents/{document_id}/download"
         content = client.get(path, params={"format": fmt})
-        return {"format": fmt, "content": content, "url": f"{client.base_url}{path}?format={fmt}"}
+        return {"format": fmt, "content": content, "url": public_link(client, path, f"?format={fmt}")}
