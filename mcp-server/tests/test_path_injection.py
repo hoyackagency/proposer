@@ -8,7 +8,7 @@ fragment, so an argument that carried one could cut off the rest of the path a t
 
 import httpx
 import pytest
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 
 from proposer_mcp.client import ProposerClient, ProposerError
 from proposer_mcp.server import build_server

@@ -5,14 +5,16 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+from mcp.server.mcpserver.exceptions import ToolError
 
 from .config import get_api_key, get_base_url, get_timeout
 
 
-class ProposerError(RuntimeError):
+class ProposerError(ToolError, RuntimeError):
     """Raised when the Proposer API returns an error or is unreachable.
 
-    The message is surfaced to the MCP client as the tool error.
+    A ToolError, so the MCP SDK returns the message to the client as the tool error (any other exception type is
+    reduced to "Error executing tool <name>" in mcp 2.x).
     """
 
 

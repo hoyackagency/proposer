@@ -1,8 +1,8 @@
-"""Entry point: builds the FastMCP server and registers all tool modules."""
+"""Entry point: builds the MCP server (mcp 2.x MCPServer) and registers all tool modules."""
 
 from __future__ import annotations
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
 from .client import ProposerClient
 from .tools import (
@@ -129,8 +129,8 @@ campaign and agent-config tools.
 """
 
 
-def build_server(client: ProposerClient | None = None) -> FastMCP:
-    mcp = FastMCP("proposer", instructions=INSTRUCTIONS)
+def build_server(client: ProposerClient | None = None) -> MCPServer:
+    mcp = MCPServer("proposer", instructions=INSTRUCTIONS)
     client = client or ProposerClient()
     for module in (
         reference,
