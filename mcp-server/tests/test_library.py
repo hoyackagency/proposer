@@ -76,7 +76,9 @@ def test_offering_overrides_effective() -> None:
     assert row(lib, "create_proposal", "review_gate")["effective"] is True
     assert row(lib, "create_proposal", "bidding_methodology")["effective"] == "bottom_up"
     assert row(lib, "write_proposal_from_input", "pricing_method")["source"] == "offering"
-    assert row(lib, "update_proposal", "pricing_method")["source"] == "tool"
+    assert row(lib, "update_proposal", "pricing_method")["source"] == "tool"  # an update never sets pricing from an offering
+    assert row(lib, "update_proposal", "review_gate")["effective"] is True
+    assert row(lib, "update_proposal", "bidding_methodology")["source"] == "offering"
     assert lib["offering"]["key"] == "managed_devops"
     # an offering with planning disabled and an "auto" method sets nothing the app default does not
     plain = build("plain")
@@ -111,8 +113,12 @@ def test_payment_terms_shape() -> None:
 def test_recipe_resolves_against_defaults() -> None:
     recipe = build()["recipes"]["upwork_bid"]["arguments"]
     assert recipe["upwork_safe"] is True and recipe["msa_template"] == "none"
-    assert recipe["include_charts"] is True
     assert "client_id" not in recipe
+    lib = build()
+    assert lib["recipes"]["upwork_bid"]["resulting_settings"]["include_charts"] is True
+    for name, resolved in lib["recipes"].items():
+        real = {r["name"] for r in lib["tools"][resolved["tool"]] if r["exposed"]}
+        assert set(resolved["arguments"]) <= real, name
 
 
 def test_stale_note_reported() -> None:
