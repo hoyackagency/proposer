@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 from mcp.server.mcpserver.exceptions import ToolError
 
-from .config import get_base_url, get_timeout
+from .config import get_backend_root, get_base_url, get_timeout
 
 
 class ProposerError(ToolError, RuntimeError):
@@ -92,6 +92,23 @@ class ProposerClient:
                 detail += "\n" + "\n".join(lines) + "\nFix the draft (update_draft) and retry, or pass force=true to export anyway."
             return detail
         return response.text
+
+    def get_backend_json(self, path: str) -> Any:
+        """GET a JSON document served at the backend root, outside the /api/v1 prefix (such as /openapi.json)."""
+        url = get_backend_root() + path
+        try:
+            response = httpx.get(url, timeout=self._client.timeout)
+        except httpx.HTTPError as exc:
+            raise ProposerError(
+                f"Could not reach the Proposer backend at {get_backend_root()} (GET {path}): {exc}. "
+                "Is the backend running? Set PROPOSER_API_BASE if it lives elsewhere."
+            ) from exc
+        if response.status_code >= 400:
+            raise ProposerError(f"GET {path} -> {response.status_code}: the Proposer backend did not serve it")
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise ProposerError(f"GET {path} did not return JSON from the Proposer backend") from exc
 
     def get(self, path: str, *, params: dict[str, Any] | None = None) -> Any:
         return self.request("GET", path, params=params)
