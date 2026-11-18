@@ -140,6 +140,29 @@ def test_no_default_values_in_notes_file() -> None:
         assert set(recipe) == {"description", "tool", "overrides"}
 
 
+def test_notes_hold_no_dollar_amounts() -> None:
+    data = yaml.safe_load(library.NOTES_PATH.read_text())
+    for key, note in data["notes"].items():
+        assert "$" not in str(note), f"note {key} restates a value"
+
+
+def test_markdown_tables_have_consistent_columns() -> None:
+    def cols(line: str) -> int:
+        return len(line.replace("\\|", "").strip().strip("|").split("|"))
+
+    header = None
+    checked = 0
+    for line in library.render_markdown(build()).splitlines():
+        if not line.startswith("|"):
+            header = None
+            continue
+        if header is None:
+            header = cols(line)
+        assert cols(line) == header, line
+        checked += 1
+    assert checked > 10
+
+
 def test_backend_down_gives_clear_error() -> None:
     client = LibraryClient(down=True)
     mcp = build_server(client)

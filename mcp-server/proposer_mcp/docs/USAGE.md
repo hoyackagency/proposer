@@ -47,8 +47,8 @@ Local stdio client (Claude Code, Hermes `ceo`; unchanged):
 1. `get_proposal_library` first: every argument, what an omitted one becomes, live choices, ready-made recipes.
 2. `list_clients` / `create_client`, then `list_campaigns`; `create_proposal(client_id, title, campaign_ids, ...)`
    (`title` is required).
-   Omit `pricing_method` and `msa_template` to take the offering's or the app default; `msa_template: "none"` leaves
-   the MSA out. Set the MSA before writing: the one automatic review reads the package as it stands and does not
+   Omit `pricing_method` to take the offering's method (applied by the writer), else `auto`. Omitting `msa_template`
+   always gives the app default `MSA-2026.md` (offerings do not set it); `msa_template: "none"` leaves the MSA out. Set the MSA before writing: the one automatic review reads the package as it stands and does not
    run again.
 3. `write_proposal_from_input` with `input_text` (the recap goes inside it) and optional `adversarial_constraints`
    (or `import_meeting_to_proposal` first). It returns a job at once. `target_budget`
@@ -68,7 +68,7 @@ The exact polling, review and edit rules are the server's `instructions` string 
 - 409 from a tool: the action is blocked right now, not wrong. A second `write_proposal_from_input` while one runs;
   `generate_document`, draft edits and quote-line edits while the automatic review runs; visuals while a generation
   runs. Wait for `get_write_job` or `get_review_status` to finish, then retry. Do not resubmit a write.
-- Backend down: tools fail with a message naming the backend; `/healthz` shows `"backend": false`.
+- Backend down: tools fail with a message naming the backend; `/healthz` shows `"backend": false` and answers 503.
 
 ## Timeouts
 

@@ -55,7 +55,7 @@ def _type_of(prop: dict[str, Any]) -> str:
             return f"array<{_type_of(prop['items'])}>"
         return str(kind)
     options = prop.get("anyOf") or prop.get("oneOf") or []
-    return "|".join(dict.fromkeys(_type_of(option) for option in options)) or "any"
+    return " or ".join(dict.fromkeys(_type_of(option) for option in options)) or "any"
 
 
 def _enum_of(prop: dict[str, Any]) -> list[Any] | None:
@@ -253,6 +253,11 @@ def build_library(server: Any, client: ProposerClient, offering_key: str | None 
     }
 
 
+def _cell(value: Any) -> str:
+    """One Markdown table cell: a pipe or newline inside a value must not start a new column or row."""
+    return str(value).replace("|", "\\|").replace("\n", " ")
+
+
 def render_markdown(library: dict[str, Any]) -> str:
     lines = ["# Proposal options library", "", f"Generated {library['generated_at']}.", ""]
     offering = library.get("offering")
@@ -264,7 +269,7 @@ def render_markdown(library: dict[str, Any]) -> str:
         lines += [f"## {tool}", "", "| argument | type | effective if omitted | source | note |", "|---|---|---|---|---|"]
         for row in rows:
             name = row["name"] if row["exposed"] else f"{row['name']} (not an argument)"
-            lines.append(f"| {name} | {row['type']} | {row['effective']} | {row['source']} | {row['note']} |")
+            lines.append("| " + " | ".join(_cell(v) for v in (name, row["type"], row["effective"], row["source"], row["note"])) + " |")
         lines.append("")
     pay = library["payment_terms"]
     lines += ["## payment_terms", "", f"Types: {', '.join(pay['types'])}. Unset: {pay['effective']}.", ""]
