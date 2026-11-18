@@ -31,6 +31,7 @@ FROM runtime AS test
 # REPO_ROOT / "assets" resolves to /assets in-image (the runtime stage gets it from the compose mount).
 COPY assets /assets
 COPY mcp-server ./mcp-server
+COPY scripts/mcp_token.py ./scripts/mcp_token.py
 RUN pip install --no-cache-dir -e ".[dev]" -e "./mcp-server[dev]"
 COPY backend/tests ./tests
 # The Hermes container overlay's tests parse both compose files (nonsecret).

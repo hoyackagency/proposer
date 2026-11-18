@@ -109,7 +109,13 @@ def test_docs_resources_registered_and_readable_over_http() -> None:
 
 
 def test_docs_files_are_tracked_by_git() -> None:
+    import shutil
     import subprocess
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    inside = subprocess.run(["git", "rev-parse", "--is-inside-work-tree"], cwd=SKILL_PATH.parent, capture_output=True)
+    if inside.returncode != 0:
+        pytest.skip("not inside a git work tree (the gate image has no .git)")
     for name in ("USAGE.md", "SKILL.md"):
         path = SKILL_PATH.parent / name
         subprocess.run(["git", "ls-files", "--error-unmatch", str(path)], cwd=path.parent, check=True,
