@@ -144,3 +144,35 @@ def test_files_backend_unreachable_is_502(monkeypatch) -> None:
 def test_files_only_get(backend) -> None:
     with app_client() as c:
         assert c.post(f"/files/proposals/{P}/documents/{D}", headers=AUTH).status_code == 405
+
+
+def test_files_closes_upstream_and_client_when_the_stream_fails(monkeypatch) -> None:
+    closed = {"stream": False, "client": False}
+
+    class Failing(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"first"
+            raise httpx.ReadError("reset")
+
+        async def aclose(self):
+            closed["stream"] = True
+
+    b = Backend(lambda r: httpx.Response(200, headers={"content-type": "application/pdf"}, stream=Failing()))
+
+    def make(client):
+        http = httpx.AsyncClient(base_url=client.base_url, transport=httpx.MockTransport(b))
+        real = http.aclose
+
+        async def aclose():
+            closed["client"] = True
+            await real()
+        http.aclose = aclose
+        return http
+
+    monkeypatch.setattr(files, "backend_http", make)
+    with app_client() as c:
+        try:
+            c.get(f"/files/proposals/{P}/documents/{D}", headers=AUTH)
+        except Exception:  # noqa: BLE001 - the truncated stream surfaces as an error in the test client
+            pass
+    assert closed == {"stream": True, "client": True}

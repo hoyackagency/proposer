@@ -79,12 +79,21 @@ def files_route(client: ProposerClient) -> Route:
             logger.warning("files pass-through could not reach the backend: %s", type(exc).__name__)
             return JSONResponse({"error": "backend unreachable"}, status_code=502)
 
-        async def close() -> None:
+        async def close() -> None:  # idempotent: httpx closes are safe to repeat
             await upstream.aclose()
             await http.aclose()
 
+        async def body():
+            # Cleanup lives in the iterator: a mid-stream backend error or a client disconnect skips
+            # StreamingResponse's background task, so the finally here is what releases the connection.
+            try:
+                async for chunk in upstream.aiter_raw():
+                    yield chunk
+            finally:
+                await close()
+
         headers = {name: upstream.headers[name] for name in FORWARDED_HEADERS if name in upstream.headers}
-        return StreamingResponse(upstream.aiter_raw(), status_code=upstream.status_code, headers=headers,
+        return StreamingResponse(body(), status_code=upstream.status_code, headers=headers,
                                  background=BackgroundTask(close))
 
     return Route("/files/{path:path}", files, methods=["GET"])
