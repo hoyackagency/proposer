@@ -123,6 +123,8 @@ services:
     environment:
       PROPOSER_API_BASE: http://backend:8000/api/v1
       PROPOSER_API_TIMEOUT: "600"
+      # Machine key the server calls the API with once sign-in is on (NRST-26); unset, the API asks for none.
+      PROPOSER_API_KEY: ${PROPOSER_API_KEY:-}
       PROPOSER_MCP_TOKEN: ${PROPOSER_MCP_TOKEN:-}
       PROPOSER_MCP_PUBLIC_URL: ${PROPOSER_MCP_PUBLIC_URL:-}
       PROPOSER_MCP_ALLOWED_HOSTS: ${PROPOSER_MCP_ALLOWED_HOSTS:-}

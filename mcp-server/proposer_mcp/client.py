@@ -101,7 +101,7 @@ class ProposerClient:
         """GET a JSON document served at the backend root, outside the /api/v1 prefix (such as /openapi.json)."""
         url = get_backend_root() + path
         try:
-            response = httpx.get(url, timeout=self._client.timeout)
+            response = httpx.get(url, timeout=self._client.timeout, headers=self._client.headers)
         except httpx.HTTPError as exc:
             raise ProposerError(
                 f"Could not reach the Proposer backend at {get_backend_root()} (GET {path}): {exc}. "
