@@ -26,7 +26,10 @@ services:
         # SPINE_READ_TOKEN=$(gh auth token) docker compose build backend
         SPINE_READ_TOKEN: ${SPINE_READ_TOKEN:-}
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-proposer}:${POSTGRES_PASSWORD:-proposer_dev_password}@db:5432/${POSTGRES_DB:-proposer}
+      # Unset: the compose `db` below (office host). Set PROPOSER_DATABASE_URL in the repo-root .env to use the shared
+      # Supabase Postgres instead (README "Sign-in"). Its own name, so a DATABASE_URL line in .env can never move the
+      # office host by accident.
+      DATABASE_URL: ${PROPOSER_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-proposer}:${POSTGRES_PASSWORD:-proposer_dev_password}@db:5432/${POSTGRES_DB:-proposer}}
       GENERATED_DOCUMENTS_DIR: /app/generated_documents
       CLIENT_ASSETS_DIR: /app/client_assets
       SALES_FUNNEL_HUB_SIGNING_SECRET: ${SALES_FUNNEL_HUB_SIGNING_SECRET:-}
