@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Mapping
+from uuid import UUID
 
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.models import Campaign, Proposal
 from app.services import offerings
@@ -64,24 +66,53 @@ def bind_offering(session: Session, proposal: Proposal, key: str, *, explicit: s
     return planning.update_settings(session, proposal.id, **options)
 
 
-def effective_review_gate(session: Session, proposal: Proposal) -> bool:
+def _offering(session: Session, proposal: Proposal, preloaded: Mapping[UUID, Campaign] | None) -> Campaign | None:
+    """The proposal's offering, from `preloaded` when given (a missing id there means no offering), else the session."""
+    if proposal.offering_id is None:
+        return None
+    if preloaded is not None:
+        return preloaded.get(proposal.offering_id)
+    return session.get(Campaign, proposal.offering_id)
+
+
+def offerings_for(session: Session, proposals: Iterable[Proposal]) -> dict[UUID, Campaign]:
+    """The offerings these proposals are bound to, by id, in one query.
+
+    A caller handling many proposals passes this to read_with_offering and effective_review_gate: the session's
+    identity map is weak, so session.get would load a shared offering again for every proposal, and against a remote
+    database each load is a round trip.
+    """
+    ids = {proposal.offering_id for proposal in proposals if proposal.offering_id is not None}
+    if not ids:
+        return {}
+    return {campaign.id: campaign for campaign in session.exec(select(Campaign).where(Campaign.id.in_(ids))).all()}
+
+
+def effective_review_gate(session: Session, proposal: Proposal,
+                          offerings_by_id: Mapping[UUID, Campaign] | None = None) -> bool:
     """The proposal's own gate if set, else its offering's default, else off."""
     if proposal.review_gate is not None:
         return proposal.review_gate
-    if proposal.offering_id is not None:
-        campaign = session.get(Campaign, proposal.offering_id)
-        if campaign is not None:
-            return bool(campaign.review_gate_default)
+    campaign = _offering(session, proposal, offerings_by_id)
+    if campaign is not None:
+        return bool(campaign.review_gate_default)
     return False
 
 
-def read_with_offering(session: Session, proposal: Proposal):
+def read_with_offering(session: Session, proposal: Proposal,
+                       offerings_by_id: Mapping[UUID, Campaign] | None = None):
     """ProposalRead with the offering key and effective review gate filled in."""
     from app.schemas.proposal import ProposalRead
 
     read = ProposalRead.model_validate(proposal)
-    campaign = session.get(Campaign, proposal.offering_id) if proposal.offering_id else None
+    campaign = _offering(session, proposal, offerings_by_id)
     return read.model_copy(update={
         "offering_key": campaign.offering_key if campaign else None,
-        "effective_review_gate": effective_review_gate(session, proposal),
+        "effective_review_gate": effective_review_gate(session, proposal, offerings_by_id),
     })
+
+
+def read_many_with_offering(session: Session, proposals: list[Proposal]) -> list:
+    """read_with_offering for a list, loading the offerings once."""
+    preloaded = offerings_for(session, proposals)
+    return [read_with_offering(session, proposal, preloaded) for proposal in proposals]

@@ -114,6 +114,43 @@ def test_no_offering_unchanged_defaults(api, client_id):
     assert body["campaign_ids_json"] == "[]"
 
 
+def test_listing_proposals_reads_each_offering_once(api, client_id):
+    """The list loads the offerings its proposals use in one query, however many proposals share them. Each query is a
+    round trip to a remote database, and the session's identity map is weak, so it does not keep them between rows."""
+    from sqlalchemy import event
+
+    from app.core import db
+
+    offering(api, key="greenfield", gate=True)
+    offering(api, key="adoption", gate=False)
+    made = [create(api, client_id, offering_key=("greenfield" if i % 2 else "adoption")).json() for i in range(6)]
+    gated = create(api, client_id, offering_key="adoption").json()
+    assert api.patch(f"/api/v1/proposals/{gated['id']}", json={"review_gate": True}).status_code == 200
+    plain = create(api, client_id).json()
+
+    campaign_reads = []
+
+    def watch(conn, cursor, statement, params, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT") and "FROM campaign" in statement:
+            campaign_reads.append(statement)
+
+    event.listen(db.engine, "before_cursor_execute", watch)
+    try:
+        listed = api.get("/api/v1/proposals")
+    finally:
+        event.remove(db.engine, "before_cursor_execute", watch)
+
+    assert listed.status_code == 200, listed.text
+    assert len(campaign_reads) <= 1, f"{len(campaign_reads)} campaign queries"
+    by_id = {row["id"]: row for row in listed.json()}
+    for i, row in enumerate(made):
+        key = "greenfield" if i % 2 else "adoption"
+        assert by_id[row["id"]]["offering_key"] == key
+        assert by_id[row["id"]]["effective_review_gate"] is (key == "greenfield")
+    assert by_id[gated["id"]]["offering_key"] == "adoption" and by_id[gated["id"]]["effective_review_gate"] is True
+    assert by_id[plain["id"]]["offering_key"] is None and by_id[plain["id"]]["effective_review_gate"] is False
+
+
 def _bound_proposal(db_session, *, key="greenfield", offering_method="auto", other_method="fixed_price", extra_ids=()):
     owner = Client(company_name="Co")
     bound = Campaign(name=key.title(), kind="offering", offering_key=key,

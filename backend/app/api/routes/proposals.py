@@ -13,7 +13,7 @@ from app.schemas.qa import QARecordCreate, QARecordRead
 from app.services.company_profile import get_profile
 from app.services.document_storage import files_to_remove, remove
 from app.services.msa_template_service import resolve_msa_path
-from app.services.offering_binding import bind_offering, read_with_offering, resolve_offering
+from app.services.offering_binding import bind_offering, read_many_with_offering, read_with_offering, resolve_offering
 from app.services import quote, quote_view
 from app.services.proposal_service import proposal_detail
 
@@ -122,7 +122,7 @@ def list_proposals(session: SessionDep, client_id: UUID | None = Query(None)) ->
     statement = select(Proposal).order_by(Proposal.created_at.desc())
     if client_id is not None:
         statement = statement.where(Proposal.client_id == client_id)
-    return [read_with_offering(session, proposal) for proposal in session.exec(statement).all()]
+    return read_many_with_offering(session, list(session.exec(statement).all()))
 
 
 @router.get("/{proposal_id}")
