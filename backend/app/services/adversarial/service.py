@@ -4,6 +4,7 @@ Every fresh draft gets one review round and one writer master revision; nothing 
 The export gate only waits while that one-time review is in progress."""
 
 import json
+from collections import defaultdict
 from uuid import uuid4
 from sqlmodel import select
 from app.models import Proposal
@@ -286,38 +287,55 @@ def detail(session, panel):
         "corrected_locations": 0,
         "source_unverified": 0,
     }
-    for r in session.exec(
+    rounds = session.exec(
         select(ReviewRound)
         .where(ReviewRound.panel_id == panel.id)
         .order_by(ReviewRound.number)
-    ).all():
+    ).all()
+    # One query per child table for the whole panel, grouped here: against a remote database every query is a round
+    # trip, and a per-round, per-job or per-attempt query made the proposal page take seconds.
+    round_ids = [r.id for r in rounds]
+    corrections: dict = {}
+    jobs_by_round: dict = defaultdict(list)
+    attempts_by_job: dict = defaultdict(list)
+    findings_by_round: dict = defaultdict(list)
+    if round_ids:
+        for c in session.exec(select(ReviewCorrection).where(ReviewCorrection.round_id.in_(round_ids))).all():
+            corrections.setdefault(c.round_id, c)  # The first, as .first() per round returned.
+        for j in session.exec(
+            select(ReviewJob)
+            .where(ReviewJob.round_id.in_(round_ids))
+            .order_by(ReviewJob.profile, ReviewJob.shot)
+        ).all():
+            jobs_by_round[j.round_id].append(j)
+        job_ids = [j.id for jobs in jobs_by_round.values() for j in jobs]
+        if job_ids:
+            for a in session.exec(
+                select(ReviewAttempt)
+                .where(ReviewAttempt.job_id.in_(job_ids))
+                .order_by(ReviewAttempt.number)
+            ).all():
+                attempts_by_job[a.job_id].append(a)
+        for f in session.exec(select(ReviewFinding).where(ReviewFinding.round_id.in_(round_ids))).all():
+            findings_by_round[f.round_id].append(f)
+    for r in rounds:
         row = r.model_dump(mode="json", exclude={"draft_json", "packet_json"})
         row["report"] = json.loads(row.pop("report_json"))
         _with_claims(r, row["report"])
         for key in data["citations"]:
             data["citations"][key] += row["report"].get(key) or 0
-        correction = session.exec(
-            select(ReviewCorrection).where(ReviewCorrection.round_id == r.id)
-        ).first()
+        correction = corrections.get(r.id)
         row["correction"] = (
             correction.model_dump(mode="json", exclude={"candidate_json"})
             if correction
             else None
         )
         row["jobs"] = []
-        for j in session.exec(
-            select(ReviewJob)
-            .where(ReviewJob.round_id == r.id)
-            .order_by(ReviewJob.profile, ReviewJob.shot)
-        ).all():
+        for j in jobs_by_round[r.id]:
             item = j.model_dump(mode="json")
             item["attempts"] = []
             item["citations"] = None  # The check of the attempt the job completed with.
-            for a in session.exec(
-                select(ReviewAttempt)
-                .where(ReviewAttempt.job_id == j.id)
-                .order_by(ReviewAttempt.number)
-            ).all():
+            for a in attempts_by_job[j.id]:
                 attempt = a.model_dump(
                     mode="json",
                     exclude={"raw_response", "metadata_json", "result_json"},
@@ -333,9 +351,7 @@ def detail(session, panel):
                 f.model_dump(mode="json", exclude={"payload_json"}),
                 **json.loads(f.payload_json),
             )
-            for f in session.exec(
-                select(ReviewFinding).where(ReviewFinding.round_id == r.id)
-            ).all()
+            for f in findings_by_round[r.id]
         ]
         data["rounds"].append(row)
     data["revision"] = revision_detail(session, panel)
