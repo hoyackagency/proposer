@@ -39,8 +39,9 @@ def public_link(client: ProposerClient, api_path: str, query: str = "") -> str:
 
 def backend_http(client: ProposerClient) -> httpx.AsyncClient:
     """The async HTTP client used to stream from the backend (replaced in tests)."""
+    # The server's own machine key (NRST-26), as on every other backend call; never the caller's bearer token.
     return httpx.AsyncClient(base_url=client.base_url, timeout=config.get_timeout(),
-                             headers={"X-Proposer-Channel": "mcp"}, follow_redirects=False)
+                             headers={"X-Proposer-Channel": "mcp", **client.auth_headers()}, follow_redirects=False)
 
 
 def _not_found() -> Response:

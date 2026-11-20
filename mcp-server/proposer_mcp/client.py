@@ -34,6 +34,12 @@ class ProposerClient:
             headers["Authorization"] = f"Bearer {api_key}"
         self._client = httpx.Client(base_url=self.base_url, timeout=timeout or get_timeout(), headers=headers)
 
+    def auth_headers(self) -> dict[str, str]:
+        """The machine-key header this client sends to the backend (empty without a key), for other HTTP clients the
+        server builds against the same backend, such as the /files pass-through."""
+        value = self._client.headers.get("Authorization")
+        return {"Authorization": value} if value else {}
+
     def request(
         self,
         method: str,
