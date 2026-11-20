@@ -26,6 +26,7 @@ class Bucket:
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
         self.down = False
+        self.downloads = 0
 
     def _check(self, bucket: str, key: str | None = None) -> None:
         assert bucket == "proposer-test"
@@ -49,6 +50,7 @@ class Bucket:
         self._check(bucket, key)
         if key not in self.objects:
             raise self._missing("HeadObject")
+        self.downloads += 1
         with open(filename, "wb") as file:
             file.write(self.objects[key])
 
@@ -63,7 +65,8 @@ class Bucket:
 
     def list_objects_v2(self, Bucket, Prefix, **_):
         self._check(Bucket)
-        return {"Contents": [{"Key": key} for key in sorted(self.objects) if key.startswith(Prefix)]}
+        return {"Contents": [{"Key": key, "Size": len(self.objects[key])}
+                             for key in sorted(self.objects) if key.startswith(Prefix)]}
 
 
 @pytest.fixture
@@ -142,6 +145,35 @@ def test_an_msa_template_with_an_en_dash_comes_back_under_its_own_name(bucket, d
     template.unlink()
     assert file_store.pull_tree(dirs / "docs") == 1
     assert template.read_text() == "# MSA"
+
+
+def test_startup_pull_leaves_templates_already_on_disk_alone(bucket, dirs):
+    """The MSA directory is mounted read-only in the container (./docs:/docs:ro) and already holds the templates: a
+    pull that rewrote them crashed startup. A template whose local copy matches is not fetched again."""
+    template = dirs / "docs" / "MSA - Owned Project.md"
+    template.write_text("# MSA")
+    file_store.publish(template)
+    assert file_store.pull_tree(dirs / "docs") == 0 and bucket.downloads == 0
+    template.write_text("# MSA, edited elsewhere")  # a different size: the bucket's copy wins, as before
+    assert file_store.pull_tree(dirs / "docs") == 1 and template.read_text() == "# MSA"
+
+
+def test_a_template_that_cannot_be_written_is_logged_and_startup_goes_on(bucket, dirs, monkeypatch, caplog):
+    kept = dirs / "docs" / "MSA-2026.md"
+    kept.write_text("# 2026")
+    missing = dirs / "docs" / "MSA-2024.md"
+    missing.write_text("# 2024")
+    file_store.publish(kept)
+    file_store.publish(missing)
+    missing.unlink()
+
+    def read_only(bucket_name, key, filename):
+        raise OSError(30, "Read-only file system", filename)
+
+    monkeypatch.setattr(bucket, "download_file", read_only)
+    with caplog.at_level("WARNING"):
+        assert file_store.pull_tree(dirs / "docs") == 0
+    assert "storage.pull_skipped" in caplog.text and not missing.exists()
 
 
 def test_a_file_published_here_is_fetched_by_a_disk_that_lacks_it(bucket, dirs):

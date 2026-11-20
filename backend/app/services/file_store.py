@@ -26,6 +26,7 @@ Not in the bucket: the chart cache (rebuilt on demand), an export's intermediate
 (recordings on their way to Conch, up to gigabytes each).
 """
 
+import errno
 import logging
 import os
 import re
@@ -203,14 +204,23 @@ def discard(path: Path | str) -> None:
         LOGGER.warning("storage.discard_failed key=%s", key, exc_info=True)
 
 
-def _keys_under(prefix: str) -> list[str]:
-    bucket, keys, token = get_settings().storage_bucket, [], None
+def _objects_under(prefix: str) -> list[tuple[str, int]]:
+    """(key, size) of every object under a prefix."""
+    bucket, objects, token = get_settings().storage_bucket, [], None
     while True:
         page = client().list_objects_v2(Bucket=bucket, Prefix=prefix, **({"ContinuationToken": token} if token else {}))
-        keys += [item["Key"] for item in page.get("Contents", [])]
+        objects += [(item["Key"], int(item.get("Size", -1))) for item in page.get("Contents", [])]
         token = page.get("NextContinuationToken")
         if not token:
-            return keys
+            return objects
+
+
+def _keys_under(prefix: str) -> list[str]:
+    return [key for key, _ in _objects_under(prefix)]
+
+
+# A local write the disk refuses: the MSA directory is mounted read-only in the container.
+_DISK_REFUSED = (errno.EROFS, errno.EACCES, errno.EPERM)
 
 
 def discard_tree(directory: Path | str) -> None:
@@ -226,18 +236,36 @@ def discard_tree(directory: Path | str) -> None:
 
 
 def pull_tree(directory: Path | str) -> int:
-    """Fetch everything the bucket holds under a directory, replacing local copies; how many files. For the small
-    directories that are listed from disk (the MSA templates), at startup."""
+    """Fetch what the bucket holds under a directory that the disk lacks or holds at another size; how many files were
+    fetched. For the small directories that are listed from disk (the MSA templates), at startup.
+
+    A file already on disk at the same size is left alone, so a read-only directory that already has its files (the
+    container mounts ./docs read-only) costs nothing. A write the disk refuses is logged as storage.pull_skipped and
+    the rest go on: the app lists templates from disk and starts with what is there. A bucket that cannot be listed or
+    read is still a StorageError, as before.
+    """
     directory = Path(directory)
     prefix = _prefix_of(directory) if enabled() else None
     if prefix is None:
         return 0
     try:
-        keys = _keys_under(prefix + "/")
-        for key in keys:
-            target = directory / decode_key_part(key[len(prefix) + 1:])
-            target.parent.mkdir(parents=True, exist_ok=True)
-            client().download_file(get_settings().storage_bucket, key, str(target))
+        objects = _objects_under(prefix + "/")
     except Exception as error:
         raise StorageError(f"Could not fetch {prefix}/: {error}") from error
-    return len(keys)
+    pulled = 0
+    for key, size in objects:
+        target = directory / decode_key_part(key[len(prefix) + 1:])
+        if target.is_file() and target.stat().st_size == size:
+            continue
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            client().download_file(get_settings().storage_bucket, key, str(target))
+        except OSError as error:
+            if error.errno not in _DISK_REFUSED:
+                raise StorageError(f"Could not fetch {key}: {error}") from error
+            LOGGER.warning("storage.pull_skipped key=%s error=%s", key, error)
+            continue
+        except Exception as error:
+            raise StorageError(f"Could not fetch {key}: {error}") from error
+        pulled += 1
+    return pulled
