@@ -16,12 +16,20 @@ An object's key is where its file sits under one of three roots: ``documents/`` 
 directory). A path under none of them has no key and is left alone. Keys carry no organization: the bucket is
 private and only this app reads it, on behalf of a caller app.core.tenancy has already held to their organization.
 
+Supabase Storage refuses an object name with any character outside ASCII letters, digits and `` /&$@=;:+,?!*'()_.-``
+(an en or em dash, square brackets, ``~``, ``%`` or an accented letter is a 400; measured 2026-11-20), and export file
+names keep their title's dashes and brackets. So the part of the key under its root is escaped: every other character
+becomes ``=`` and the hex of its UTF-8 bytes (``—`` is ``=E2=80=94``), and ``=`` itself is ``=3D``.
+``decode_key_part`` turns it back, so a pulled file gets its own name. A name already in the safe set keeps its key.
+
 Not in the bucket: the chart cache (rebuilt on demand), an export's intermediate files, and the Conch spool
 (recordings on their way to Conch, up to gigabytes each).
 """
 
 import logging
 import os
+import re
+import string
 import threading
 from functools import lru_cache
 from pathlib import Path
@@ -37,6 +45,21 @@ _client = None
 
 class StorageError(RuntimeError):
     """The bucket could not be written to or read from."""
+
+
+# The characters a key keeps as they are: Supabase's safe set without "=", which is the escape.
+_KEY_SAFE = frozenset(string.ascii_letters + string.digits + "/ &$@;:+,?!*'()_.-")
+_ESCAPED = re.compile(r"(?:=[0-9A-F]{2})+")
+
+
+def encode_key_part(part: str) -> str:
+    """The path under a root as a key Supabase Storage accepts (see the module docstring)."""
+    return "".join(ch if ch in _KEY_SAFE else "".join(f"={byte:02X}" for byte in ch.encode()) for ch in part)
+
+
+def decode_key_part(part: str) -> str:
+    """encode_key_part reversed."""
+    return _ESCAPED.sub(lambda m: bytes.fromhex(m.group().replace("=", "")).decode(), part)
 
 
 def enabled() -> bool:
@@ -103,7 +126,7 @@ def key_of(path: Path | str) -> str | None:
     resolved = Path(path).resolve()
     for area, root in _roots():
         if resolved.is_relative_to(root) and resolved != root:
-            return f"{area}/{resolved.relative_to(root).as_posix()}"
+            return f"{area}/{encode_key_part(resolved.relative_to(root).as_posix())}"
     return None
 
 
@@ -212,7 +235,7 @@ def pull_tree(directory: Path | str) -> int:
     try:
         keys = _keys_under(prefix + "/")
         for key in keys:
-            target = directory / key[len(prefix) + 1:]
+            target = directory / decode_key_part(key[len(prefix) + 1:])
             target.parent.mkdir(parents=True, exist_ok=True)
             client().download_file(get_settings().storage_bucket, key, str(target))
     except Exception as error:

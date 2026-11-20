@@ -1,6 +1,7 @@
 """The bucket behind the files on disk (NRST-33, app/services/file_store.py), against an in-memory S3."""
 
 import io
+import re
 from uuid import uuid4
 
 import pytest
@@ -14,17 +15,24 @@ from app.services import document_storage, file_store, msa_template_service
 from app.services.visuals import storage as visual_storage
 
 
+# The object-name characters Supabase Storage accepts (measured against the live project 2026-11-20): anything else,
+# such as an en or em dash, square brackets, ~, % or a non-ASCII letter, is a 400.
+SUPABASE_KEY = re.compile(r"[A-Za-z0-9/ &$@=;:+,?!*'()_.\-]+")
+
+
 class Bucket:
-    """The five S3 calls file_store makes, over a dict."""
+    """The five S3 calls file_store makes, over a dict, refusing the keys Supabase Storage refuses."""
 
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
         self.down = False
 
-    def _check(self, bucket: str) -> None:
+    def _check(self, bucket: str, key: str | None = None) -> None:
         assert bucket == "proposer-test"
         if self.down:
             raise ClientError({"Error": {"Code": "503", "Message": "Slow Down"}}, "Any")
+        if key is not None and not SUPABASE_KEY.fullmatch(key):
+            raise ClientError({"Error": {"Code": "400", "Message": "Bad Request"}}, "Any")
 
     def _missing(self, operation: str) -> ClientError:
         return ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, operation)
@@ -33,24 +41,24 @@ class Bucket:
         self._check(Bucket)
 
     def upload_file(self, filename, bucket, key):
-        self._check(bucket)
+        self._check(bucket, key)
         with open(filename, "rb") as file:
             self.objects[key] = file.read()
 
     def download_file(self, bucket, key, filename):
-        self._check(bucket)
+        self._check(bucket, key)
         if key not in self.objects:
             raise self._missing("HeadObject")
         with open(filename, "wb") as file:
             file.write(self.objects[key])
 
     def head_object(self, Bucket, Key):
-        self._check(Bucket)
+        self._check(Bucket, Key)
         if Key not in self.objects:
             raise self._missing("HeadObject")
 
     def delete_object(self, Bucket, Key):
-        self._check(Bucket)
+        self._check(Bucket, Key)
         self.objects.pop(Key, None)
 
     def list_objects_v2(self, Bucket, Prefix, **_):
@@ -101,6 +109,39 @@ def test_keys_are_the_path_under_one_of_the_three_roots(dirs):
     assert file_store.key_of(dirs / "docs" / "MSA-2026.md") == "msa-templates/MSA-2026.md"
     assert file_store.key_of(dirs / "elsewhere" / "x") is None and file_store.key_of(dirs / "generated") is None
     assert file_store.key_of(dirs / "generated" / ".." / "elsewhere" / "x") is None
+
+
+def test_keys_escape_the_characters_supabase_refuses_and_decode_back(dirs):
+    # Real export names: titles keep their dashes, brackets and accents.
+    names = ["acme-—-audit-—-hermes-ceo-1.0.docx", "block-1-–-scope-[draft]-1.0-ab12cd34.pdf", "café-ünïcode.md",
+             "a=b 50% ~home~.pdf", "plain-1.0-12345678.pdf"]
+    for name in names:
+        key = file_store.key_of(dirs / "generated" / name)
+        assert SUPABASE_KEY.fullmatch(key), key
+        assert file_store.decode_key_part(key.removeprefix("documents/")) == name
+    assert file_store.key_of(dirs / "generated" / "acme-—-x.pdf") == "documents/acme-=E2=80=94-x.pdf"
+    assert file_store.key_of(dirs / "generated" / "a=b.pdf") == "documents/a=3Db.pdf"  # the escape itself is escaped
+    assert file_store.key_of(dirs / "generated" / "plain-1.0-12345678.pdf") == "documents/plain-1.0-12345678.pdf"
+
+
+def test_a_file_named_with_dashes_and_brackets_round_trips_through_the_bucket(bucket, dirs):
+    path = dirs / "generated" / "town-&-country-—-living-[v2]-1.0-ab12cd34.pdf"
+    path.write_bytes(b"pdf bytes")
+    file_store.publish(path)
+    assert file_store.stored(path)
+    path.unlink()  # a new container
+    assert file_store.materialize(path) and path.read_bytes() == b"pdf bytes"
+    file_store.discard(path)
+    assert bucket.objects == {}
+
+
+def test_an_msa_template_with_an_en_dash_comes_back_under_its_own_name(bucket, dirs):
+    template = dirs / "docs" / "MSA – Hoyack café.md"
+    template.write_text("# MSA")
+    file_store.publish(template)
+    template.unlink()
+    assert file_store.pull_tree(dirs / "docs") == 1
+    assert template.read_text() == "# MSA"
 
 
 def test_a_file_published_here_is_fetched_by_a_disk_that_lacks_it(bucket, dirs):
