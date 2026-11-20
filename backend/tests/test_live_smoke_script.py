@@ -218,3 +218,12 @@ def test_by_default_the_smoke_waits_out_a_healthy_panel_that_uses_its_whole_budg
     assert "TIMEOUT" not in log.read_text(encoding="utf-8")
     clock[0] = 0.0  # the wait before Phase A: the same healthy panel read as a timeout
     assert live_smoke.main(["--timeout", "1800", "--log", str(log)]) == 3
+
+
+def test_the_client_sends_the_machine_key_when_set(monkeypatch):
+    from scripts import live_smoke
+
+    monkeypatch.setenv("PROPOSER_API_KEY", " prop_smoke ")
+    assert live_smoke._client("http://test", 5).headers["Authorization"] == "Bearer prop_smoke"
+    monkeypatch.delenv("PROPOSER_API_KEY")
+    assert "Authorization" not in live_smoke._client("http://test", 5).headers

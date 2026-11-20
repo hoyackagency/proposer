@@ -553,7 +553,7 @@ deleted while it has proposals (409).
 
 ## MCP server
 
-`mcp-server/` provides 121 tools over stdio. They cover clients, campaigns, offerings, agent configs and proposals;
+`mcp-server/` provides 122 tools, over stdio and over Streamable HTTP. They cover clients, campaigns, offerings, agent configs and proposals;
 the interview, Fireflies, recordings and sources; authoring (`write_proposal_from_input`, `write_proposal`,
 `get_write_job`, `get_latest_draft`, `update_draft`, `update_gov_draft`, `regenerate_section`, cross-examination and
 pain chain); the review (`get_review_status`, `get_review_report`, `answer_review_cluster`, `apply_review_answers`);
@@ -571,6 +571,23 @@ returns a background job: poll `get_write_job`, then poll `get_review_status` un
 `get_latest_draft`. Do not edit while the review runs, because an edit stops the revision. Have the owner read the
 new wording when `authored_count > 0`. A blocked export lists its findings. The Hermes `ceo` profile drives Proposer
 through this server: Proposer prices and `ceo` writes narrative.
+
+Cover art is its own step: neither the write nor the review starts it. After the review is terminal call
+`generate_visuals` and poll `get_visuals` until the cover slot is `approved` (the vision judge picks a candidate), then
+export. The proposal skill (`mcp-server/proposer_mcp/docs/SKILL.md`, served at `/docs/skill`) lists every step.
+
+**With sign-in on** the server needs a machine key: set `PROPOSER_API_KEY` (a `prop_` key, [Sign-in](#sign-in)) in
+its environment; for the stdio server add `--env PROPOSER_API_KEY=prop_...` to the `claude mcp add` line, or put it
+under the server's `env` in a Hermes profile's `mcp_servers`. A process keeps the environment it started with, so
+restart a running server after adding the key. After an MCP SDK upgrade in `pyproject.toml`, reinstall the stdio venv
+(`.venv/bin/pip install -e .`): an old SDK makes the server exit on import.
+
+**Web MCP** (compose service `mcp`, port 8810): the same tools behind a bearer token. `.env` sets
+`PROPOSER_MCP_TOKEN` (`python scripts/mcp_token.py`), `PROPOSER_MCP_ALLOWED_HOSTS` (Host names beyond localhost, no
+port, e.g. the Tailscale name; others get 421), `PROPOSER_MCP_PUBLIC_URL` (the origin download links use) and
+`PROPOSER_API_KEY`. Download links (`/files/...`) are fetched with the same bearer token; the server streams the file
+from the backend with its own machine key, never the caller's token. Rebuild with
+`GIT_COMMIT=$(git rev-parse --short HEAD) docker compose build mcp && docker compose up -d --no-deps mcp`.
 
 ## Sign-in
 
@@ -606,10 +623,31 @@ another organization. With sign-in off nothing is filtered and the column stays 
   Supabase project invitation-only until they are split.
 - The workers, the seeders and the scripts use sessions that see everything.
 
-Requirements when it is on: `DATABASE_URL` is the shared Postgres at `core` revision 0008 or later, connected as
+Requirements when it is on: the backend's database is the shared Postgres at `core` revision 0008 or later, connected as
 `proposer_app` (the spine's `scripts/app_roles.sql`); the Supabase project signs with asymmetric keys, or
 `SUPABASE_JWT_SECRET` is set while it still signs with HS256. Set `AUTH_REQUIRED=true` on every hosted deploy: the
 app then refuses to start without `SUPABASE_URL`, instead of coming up open.
+
+**Running on Supabase** (the office host runs on the HOYACK `Buildverse` project since 2026-11-20; runbook
+`docs/ops/2026-11-19-buildverse-cutover.md`):
+
+1. The spine's migrations bring `core` to 0008 or later, then `scripts/app_schemas.sql` and `scripts/app_roles.sql`
+   create the `proposer` schema and the `proposer_app` role; set its password (`ALTER ROLE proposer_app PASSWORD ...`).
+2. In the repo-root `.env` (names in `.env.example`): `PROPOSER_DATABASE_URL` (session pooler, port 5432, user
+   `proposer_app.<project-ref>`, `?sslmode=require`; compose passes it to the backend as `DATABASE_URL`, and unset
+   keeps the compose `db`), `SUPABASE_URL`, `SUPABASE_JWT_SECRET` (HS256 only), `AUTH_REQUIRED`, the
+   `VITE_SUPABASE_*` pair and the `STORAGE_*` settings. Turn public sign-up off in the dashboard.
+3. Move the data: dump the compose database, restore it into a scratch database, `ALTER SCHEMA public RENAME TO
+   proposer`, dump that schema with `--no-owner --no-privileges` and restore it as `proposer_app` with
+   `--single-transaction`, leaving out the dump's own `SCHEMA proposer` entry; compare row counts per table.
+4. Create the organization and its owner with the spine's identity functions (`core.ensure_person`, then
+   `core.create_organization` by a platform admin), then `python -m scripts.assign_organization <id>`, the machine
+   keys (`python -m scripts.api_key create ...` for the MCP server, Updraft and the Hermes `ceo` profile) and
+   `python -m scripts.storage_backfill --apply` ([File storage](#file-storage)).
+
+Every remote query is a round trip (about 70 ms from the office host to the pooler), so a list endpoint must not
+query per row: load what the rows share in one query (`offering_binding.read_many_with_offering`, the review
+panel detail).
 
 The frontend shows a sign-in screen when built or served with `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`
 (`frontend/src/auth/`): email and password, a password-reset link, and a choose-a-password screen for someone who
@@ -643,7 +681,18 @@ caller already held to their organization. Not in the bucket: the chart cache (r
 spool (recordings on their way to Conch), so a recording whose upload is interrupted by a restart is uploaded again.
 
 For Supabase Storage the endpoint is `https://<project-ref>.storage.supabase.co/storage/v1/s3` and the keys come
-from the dashboard (Storage, S3 connection). Files that exist before the bucket is configured are not copied in.
+from the dashboard (Storage, S3 connection). Files that exist before the bucket is configured are not copied in by the
+app: run `python -m scripts.storage_backfill` (a dry run that counts) and then `--apply` with the deployment's
+settings, for example in a one-off container: `docker compose run --rm --no-deps --entrypoint python backend -m
+scripts.storage_backfill --apply`. It is safe to run again.
+
+Supabase Storage refuses object names with characters outside ASCII letters, digits and `` /&$@=;:+,?!*'()_.-``
+(an en or em dash, square brackets, `~`, `%`, accented letters), and export names keep their title's punctuation. So
+the part of a key under its root is escaped: any other character becomes `=` and the hex of its UTF-8 bytes (`—` is
+`=E2=80=94`), and `=` itself is `=3D`. The file on disk and the database rows keep the real name.
+
+The startup pull of the MSA templates leaves a template alone when the disk already has it at the same size, and logs
+`storage.pull_skipped` (the startup goes on) for one the disk refuses: compose mounts `./docs` read-only.
 
 ## Running and deploying
 
@@ -667,7 +716,7 @@ Other backend settings (`backend/app/core/config.py`, set as env vars; `backend/
 
 | Variable | Default |
 |---|---|
-| `DATABASE_URL` | `sqlite:///./proposer.db`; compose sets Postgres |
+| `DATABASE_URL` | `sqlite:///./proposer.db`; compose sets the compose Postgres, or `PROPOSER_DATABASE_URL` from `.env` ([Sign-in](#sign-in)) |
 | `SUPABASE_URL`, `SUPABASE_JWT_SECRET`, `AUTH_REQUIRED` | unset, unset, `false`: [Sign-in](#sign-in) |
 | `STORAGE_BUCKET`, `STORAGE_S3_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY` | unset (`us-east-1` for the region): [File storage](#file-storage) |
 | `HERMES_API_KEY_FILE`, `HERMES_MODEL_ALIAS`, `HERMES_TIMEOUT_SECONDS` | `/run/secrets/hermes.env`, `hermes-agent`, `1800` |
@@ -698,7 +747,7 @@ review or answer pass is running. Tag the current images for rollback first (exi
 ```bash
 cd /home/hoyack/work/proposer
 test -f .env && test -f ~/.hermes/secrets/proposer-ceo-api.env && test -f ~/.hermes/proposer-manifest/review-profiles.json && test -d hermes/state/requests
-curl -s http://localhost:8000/api/v1/llm/in-flight      # nothing a restart would cut
+curl -s -H "Authorization: Bearer $PROPOSER_API_KEY" http://localhost:8000/api/v1/llm/in-flight   # nothing a restart would cut (the key only with sign-in on)
 docker tag proposer-backend:latest proposer-backend:before-<change>-<yyyymmdd>
 docker tag proposer-frontend:latest proposer-frontend:before-<change>-<yyyymmdd>
 docker compose up -d --build backend frontend
@@ -737,7 +786,8 @@ runs the same Docker gate. The Vitest component tests (`npm test`) are not part 
 a frontend change.
 
 `python backend/scripts/live_smoke.py` is a budgeted real-Hermes smoke of the running stack: one write, one review
-panel and one PDF export, about 10 minutes. Exit codes: 0 ok, 1 refused or failed call, 2 stack unhealthy, 3 review
+panel and one PDF export, about 10 minutes. With sign-in on, export `PROPOSER_API_KEY` (a `prop_` machine key) first; it is
+sent as the bearer. Exit codes: 0 ok, 1 refused or failed call, 2 stack unhealthy, 3 review
 timeout, 4 export error, 5 review ended without a completed 16-reviewer panel, 6 no gateway ledger row for the
 write, 7 a ledger row ran on a profile other than its caller's role profile. It appends a line to
 `docs/ops/live-smoke-log.md`; run it before any deploy that changes the writer, the review, the Hermes client,

@@ -326,3 +326,29 @@ def test_an_export_is_in_the_bucket_before_its_row_and_absent_everywhere_when_th
     assert [row.id for row in session.exec(select(GeneratedDocument)).all()] == [document.id]
     assert sorted(each.name for each in (dirs / "generated").iterdir()) == [document.storage_key]
     assert list(bucket.objects) == [f"documents/{document.storage_key}"]
+
+
+def test_the_backfill_script_counts_then_uploads_and_skips_what_is_stored(bucket, dirs, capsys):
+    from scripts import storage_backfill
+
+    (dirs / "generated" / "town-&-country-—-living-1.0-ab12cd34.pdf").write_bytes(b"pdf")
+    (dirs / "assets" / "logo.png").write_bytes(b"png")
+    (dirs / "assets" / "charts").mkdir()
+    (dirs / "assets" / "charts" / "cache.svg").write_text("<svg/>")  # the chart cache stays out
+    (dirs / "docs" / "MSA-2026.md").write_text("# MSA")
+    (dirs / "docs" / "handoff.md").write_text("# not a template")
+
+    assert storage_backfill.main([]) == 0 and bucket.objects == {}  # a dry run uploads nothing
+    assert "would upload: {'documents': 1, 'client-assets': 1, 'msa-templates': 1}" in capsys.readouterr().out
+    assert storage_backfill.main(["--apply"]) == 0
+    assert sorted(bucket.objects) == ["client-assets/logo.png", "documents/town-&-country-=E2=80=94-living-1.0-ab12cd34.pdf",
+                                      "msa-templates/MSA-2026.md"]
+    capsys.readouterr()
+    assert storage_backfill.main(["--apply"]) == 0
+    assert "already stored: {'documents': 1, 'client-assets': 1, 'msa-templates': 1}" in capsys.readouterr().out
+
+
+def test_the_backfill_script_refuses_without_a_bucket(dirs):
+    from scripts import storage_backfill
+
+    assert storage_backfill.main([]) == 1
