@@ -5,6 +5,7 @@ import {
 import { Building2, FileText, LayoutDashboard, Menu, type LucideIcon } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 import { NAV_ITEMS } from "../navigation";
+import { useOnline } from "./useOnline";
 
 const ICONS: Record<string, LucideIcon> = { "/dashboard": LayoutDashboard, "/proposals": FileText, "/clients": Building2 };
 const PRIMARY = NAV_ITEMS.filter((item) => item.primary);
@@ -16,6 +17,7 @@ const under = (pathname: string, to: string) => pathname === to || pathname.star
 export function PhoneShell({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
   const more = useDisclosure();
+  const online = useOnline();
   const current = NAV_ITEMS.find((item) => under(pathname, item.to));
   const inMore = SECONDARY.some((item) => under(pathname, item.to));
   return (
@@ -24,6 +26,7 @@ export function PhoneShell({ children }: { children: ReactNode }) {
         <Heading as="h1" size="sm">Hoyack Proposer</Heading>
         {current && <Text color="gray.600" fontSize="sm">{current.label}</Text>}
       </Box>
+      {!online && <Box className="phone-offline" role="status">No connection. Nothing can load or be saved until you are back online.</Box>}
       <Box as="main" className="phone-main">{children}</Box>
       <Box as="nav" className="phone-tab-bar" aria-label="Sections">
         {PRIMARY.map((item) => {

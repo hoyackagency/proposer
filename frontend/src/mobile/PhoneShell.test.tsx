@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ChakraProvider } from "@chakra-ui/react";
 import { MemoryRouter } from "react-router-dom";
 import { PhoneShell } from "./PhoneShell";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const view = (path: string) => (
   <ChakraProvider>
@@ -31,4 +34,16 @@ it("opens the other sections from More", async () => {
   for (const name of ["Campaigns", "Catalog", "Contracts", "Agents", "Settings", "Company Profile"]) {
     expect(await screen.findByRole("link", { name })).toBeTruthy();
   }
+});
+
+it("says so while there is no connection", () => {
+  const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+  render(view("/dashboard"));
+  expect(screen.queryByRole("status")).toBeNull();
+  onLine.mockReturnValue(false);
+  act(() => { window.dispatchEvent(new Event("offline")); });
+  expect(screen.getByRole("status").textContent).toContain("No connection");
+  onLine.mockReturnValue(true);
+  act(() => { window.dispatchEvent(new Event("online")); });
+  expect(screen.queryByRole("status")).toBeNull();
 });

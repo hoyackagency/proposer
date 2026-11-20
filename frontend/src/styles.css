@@ -297,6 +297,14 @@ body {
   background: #fff;
 }
 
+.phone-offline {
+  padding: 8px 16px;
+  border-bottom: 1px solid #f6e05e;
+  background: #fefcbf;
+  color: #744210;
+  font-size: 14px;
+}
+
 .phone-main {
   padding: 16px 16px calc(84px + env(safe-area-inset-bottom));
 }

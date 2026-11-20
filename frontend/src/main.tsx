@@ -12,6 +12,7 @@ import { MeetingRecordings } from "./MeetingRecordings";
 import { ProposalSources } from "./ProposalSources";
 import { PlanningDocuments } from "./PlanningDocuments";
 import { AuthGate } from "./auth/AuthGate";
+import { registerServiceWorker } from "./registerServiceWorker";
 import { fileLink, useFrameSource } from "./auth/files";
 import React, { useEffect, useMemo, useState } from "react";
 import ReactDOM from "react-dom/client";
@@ -3533,6 +3534,8 @@ function Panel({ title, children }: { title: string; children: React.ReactNode }
     </Box>
   );
 }
+
+registerServiceWorker();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
