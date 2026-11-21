@@ -121,7 +121,7 @@ def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Prop
 def list_proposals(
     session: SessionDep,
     client_id: UUID | None = Query(None),
-    q: str | None = Query(None, description="case-insensitive match on the title or project name"),
+    q: str | None = Query(None, description="case-insensitive match on the title, project name or client name"),
     limit: int | None = Query(None, ge=1, le=1000, description="at most this many, newest first; omit for all"),
     offset: int = Query(0, ge=0),
 ) -> list[ProposalRead]:
@@ -130,7 +130,12 @@ def list_proposals(
         statement = statement.where(Proposal.client_id == client_id)
     if q and q.strip():
         pattern = f"%{q.strip()}%"
-        statement = statement.where(Proposal.title.ilike(pattern) | Proposal.project_name.ilike(pattern))
+        from app.models import Client
+
+        by_client = select(Client.id).where(Client.company_name.ilike(pattern) | Client.legal_name.ilike(pattern))
+        statement = statement.where(
+            Proposal.title.ilike(pattern) | Proposal.project_name.ilike(pattern) | Proposal.client_id.in_(by_client)
+        )
     statement = statement.offset(offset)
     if limit is not None:
         statement = statement.limit(limit)

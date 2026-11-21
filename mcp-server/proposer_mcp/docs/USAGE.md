@@ -51,7 +51,7 @@ Local stdio client (Claude Code, Hermes `ceo`; unchanged):
 ## Authoring flow
 
 `list_proposals` and `list_clients` return 25 rows by default (newest first, `limit` up to 200, then `offset`);
-`q` searches by title or company name.
+`q` searches by title, project or client name.
 
 1. `get_proposal_library` first: every argument, what an omitted one becomes, live choices, ready-made recipes.
 2. `list_clients(q=...)` / `create_client`, then `list_campaigns`; `create_proposal(client_id, title, campaign_ids, ...)`

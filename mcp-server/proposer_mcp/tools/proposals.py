@@ -16,7 +16,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
     ) -> list:
         """List proposals, newest first, `limit` at a time (default 25, at most 200).
 
-        client_id narrows to one client's proposals; q matches the title or project name (case-insensitive).
+        client_id narrows to one client's proposals; q matches the title, project name or client name (case-insensitive).
         Fewer than `limit` rows back means the end of the list; otherwise call again with offset += limit."""
         limit = max(1, min(int(limit), 200))
         return client.get(

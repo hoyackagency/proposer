@@ -53,6 +53,9 @@ def test_proposals_limit_offset_and_q(client, session):
         "Data platform", "Portal rebuild"]
     assert [p["title"] for p in client.get("/api/v1/proposals", params={"q": "portal"}).json()] == [
         "Portal phase 2", "Portal rebuild"]
+    # the client's name matches too: all four belong to Acme Corp
+    assert len(client.get("/api/v1/proposals", params={"q": "acme corp"}).json()) == 4
+    assert client.get("/api/v1/proposals", params={"q": "beta"}).json() == []
 
 
 def test_clients_limit_offset_and_q(client, session):
