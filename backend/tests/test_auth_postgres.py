@@ -106,13 +106,21 @@ class World:
         self.run("SELECT core.ensure_person(:id)", id=user_id)
         return user_id
 
-    def organization(self, slug: str) -> uuid.UUID:
-        """A new organization; its only member so far is the platform admin who made it, as owner."""
+    def organization(self, slug: str, *, apps: tuple[str, ...] = ("proposer",)) -> uuid.UUID:
+        """A new internal organization (the only kind that may have the `proposer` app) with the apps a platform
+        admin turned on for it, `proposer` unless told otherwise; its only member so far is the admin, as owner."""
         if self._admin is None:
             self._admin = self.person("platform-admin@hoyack.test")
             self.run("UPDATE core.people SET platform_role = 'admin' WHERE id = :id", id=self._admin)
-        return self.run("SELECT o.id FROM core.create_organization(:admin, :slug, :name, 'client', false) o",
-                        admin=self._admin, slug=slug, name=slug.title())[0]["id"]
+        organization_id = self.run("SELECT o.id FROM core.create_organization(:admin, :slug, :name, 'internal', false) o",
+                                   admin=self._admin, slug=slug, name=slug.title())[0]["id"]
+        for app_key in apps:
+            self.set_app(organization_id, app_key)
+        return organization_id
+
+    def set_app(self, organization_id: uuid.UUID, app_key: str = "proposer", min_role: str = "viewer") -> None:
+        self.run("SELECT core.set_organization_app(:admin, :org, :app, :role)", admin=self._admin, org=organization_id,
+                 app=app_key, role=min_role)
 
     def member(self, organization_id: uuid.UUID, email: str, role: str) -> uuid.UUID:
         person_id = self.person(email)
@@ -303,3 +311,60 @@ def test_keys_to_tenant_tables_carry_the_organization(app_engine):
     with app_engine.connect() as conn:
         assert conn.scalar(text("select to_regclass('proposer.api_credential') is not null"))
         assert single_column_references_to_tenant_tables(conn, "proposer") == []
+
+
+def test_a_route_is_refused_to_an_organization_without_the_proposer_app(client, world):
+    bare = world.organization("bare", apps=())
+    ben = world.member(bare, "ben@bare.test", "member")
+    for method, path in (("GET", "/api/v1/clients"), ("GET", "/api/v1/session"), ("POST", "/api/v1/clients")):
+        refused = client.request(method, path, headers=_bearer(ben), json={"company_name": "Globex"})
+        assert (refused.status_code, refused.json()["code"], refused.json()["app"]) == (403, "app_not_enabled", "proposer")
+    assert client.get("/health").status_code == 200  # open routes are untouched
+
+
+def test_a_route_is_allowed_to_an_organization_with_the_proposer_app(client, world):
+    acme = world.organization("acme")
+    ana = world.member(acme, "ana@acme.test", "member")
+    assert client.get("/api/v1/clients", headers=_bearer(ana)).status_code == 200
+    # Turning the app off applies to the very next request; turning it on again restores it.
+    world.run("SELECT core.unset_organization_app(:admin, :org, 'proposer')", admin=world._admin, org=acme)
+    refused = client.get("/api/v1/clients", headers=_bearer(ana))
+    assert (refused.status_code, refused.json()["code"]) == (403, "app_not_enabled")
+    world.set_app(acme)
+    assert client.get("/api/v1/clients", headers=_bearer(ana)).status_code == 200
+
+
+def test_the_app_can_need_a_higher_role_than_the_one_the_route_needs(client, world):
+    acme = world.organization("acme")
+    world.set_app(acme, "proposer", "member")
+    vera = world.member(acme, "vera@acme.test", "viewer")
+    refused = client.get("/api/v1/clients", headers=_bearer(vera))
+    assert (refused.status_code, refused.json()["code"]) == (403, "app_not_enabled")
+
+
+def test_a_machine_key_needs_the_proposer_app(client, world, app_engine):
+    from app.services import api_credentials
+
+    bare = world.organization("bare", apps=())
+    with Session(app_engine) as session:
+        _, key = api_credentials.create(session, bare, "updraft", "member")
+        session.commit()
+    headers = {"Authorization": f"Bearer {key}"}
+    refused = client.get("/api/v1/clients", headers=headers)
+    assert (refused.status_code, refused.json()["code"]) == (403, "app_not_enabled")
+    world.set_app(bare)
+    assert client.get("/api/v1/clients", headers=headers).status_code == 200
+
+
+def test_the_signed_sfh_integration_route_does_not_check_the_app(client, world, monkeypatch):
+    """The signed handoff is its own auth mode (CONTRACTS.md section 3): the signature, replay protection and the
+    organization in it are the check, not the `proposer` app. This pins that policy."""
+    from app.core.config import get_settings
+    from tests import test_sales_funnel as sfh
+
+    monkeypatch.setattr(get_settings(), "sales_funnel_hub_signing_secret", sfh.SECRET)
+    bare = world.organization("bare", apps=())
+    body = sfh.brief(organization_id=bare)
+    received = client.post("/api/v1/integrations/sales-funnel-hub/handoffs", content=body,
+                           headers=sfh.headers(body, organization_id=bare))
+    assert received.status_code == 202, received.text

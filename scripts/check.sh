@@ -23,6 +23,12 @@ if [ "$MODE" = "docker" ]; then
   # Compose names the project after the directory; from the main checkout that is `proposer`, the LIVE project, and
   # `down --remove-orphans` below would stop the live db, backend and frontend. Pin a separate project for the gate.
   export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-proposer-gate}"
+  # The image build reads the private northstar-spine repo through the BuildKit secret `spine_token` (docker-compose.yml
+  # maps it from this variable; it is never a build argument).
+  if [ -z "${SPINE_READ_TOKEN:-}" ]; then
+    echo "SPINE_READ_TOKEN is not set: SPINE_READ_TOKEN=\$(gh auth token) scripts/check.sh (README, Sign-in)" >&2
+    exit 2
+  fi
   docker compose --profile test build --build-arg "GIT_COMMIT=$(git rev-parse HEAD)" tests || exit $?
   docker compose --profile test run --rm tests
   status=$?

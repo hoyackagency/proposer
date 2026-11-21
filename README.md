@@ -655,14 +655,24 @@ The frontend shows a sign-in screen when built or served with `VITE_SUPABASE_URL
 (`frontend/src/auth/`): email and password, a password-reset link, and a choose-a-password screen for someone who
 arrives on an invitation or reset link. Without the two variables it renders as before and sends no credentials.
 
+Signing in is not enough: the caller's organization must also have the `proposer` app, which a platform admin turns on
+(`core.set_organization_app`; Proposer is open to internal organizations only). Every route that takes a caller, for a
+person and for a machine key alike, answers 403 `app_not_enabled` otherwise, and turning the app off applies to the next
+request. Three kinds of route make no such check, on purpose: `/health` and `/openapi.json` are open, and the signed
+server-to-server routes (`/api/v1/integrations/sales-funnel-hub/...` and the Conch events) are a separate auth mode, whose
+signature, replay protection and organization id are their check. Disabling the app therefore does not stop a signed
+Sales-Funnel-Hub handoff (`test_the_signed_sfh_integration_route_does_not_check_the_app` pins this).
+
 northstar-auth is on no package index; it comes from a tag of the private `northstar-spine` repo, so installing the
 backend needs read access to it:
 
 - **Docker**: `SPINE_READ_TOKEN=$(gh auth token) docker compose build backend` (also for `scripts/check.sh`, and as
-  the repository secret `SPINE_READ_TOKEN` in CI). `backend/Dockerfile` explains the two ways the token is taken.
+  the repository secret `SPINE_READ_TOKEN` in CI). The image takes the token only as the BuildKit secret
+  `spine_token` (`docker-compose.yml` maps the variable to it), never as a build argument; a plain `docker build`
+  passes `--secret id=spine_token,env=SPINE_READ_TOKEN` (`backend/Dockerfile` has the line).
 - **uv**: `uv sync` in `backend/` fetches it with your git credentials.
 - **pip on a host**: install it first, then the backend as before:
-  `pip install "northstar-auth @ git+https://github.com/hoyackagency/northstar-spine@auth-v0.1.0#subdirectory=packages/northstar-auth"`.
+  `pip install "northstar-auth @ git+https://github.com/hoyackagency/northstar-spine@auth-v0.2.0#subdirectory=packages/northstar-auth"`.
   It needs Python 3.12.
 
 ## File storage

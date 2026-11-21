@@ -1688,3 +1688,25 @@ def test_the_manifest_call_passes_no_context_tokens(tmp_path, monkeypatch):
     bootstrap.write_manifest(tmp_path, tmp_path / "profiles.yaml", "python", tmp_path / "out" / "manifest.json")
     assert len(calls) == 1 and "--context-tokens" not in calls[0]
     assert "--context-tokens" not in (bootstrap.SYSTEMD / "proposer-review-manifest.service.in").read_text()
+
+
+# The northstar-spine token reaches the image build only as the BuildKit secret `spine_token`: a build argument is
+# kept in the image history on the machine that built it.
+def test_dockerfile_takes_no_token_argument():
+    dockerfile = REPO / "backend" / "Dockerfile"
+    if not dockerfile.is_file():
+        assert not IN_GATE_IMAGE, "backend/Dockerfile is missing from the gate image (its test stage copies it)"
+        pytest.skip("backend/Dockerfile is not in this checkout")
+    lines = [line for line in dockerfile.read_text().splitlines() if not line.lstrip().startswith("#")]
+    assert not [line for line in lines if "ARG SPINE_READ_TOKEN" in line or "$SPINE_READ_TOKEN" in line
+                or "${SPINE_READ_TOKEN" in line]
+    assert any("--mount=type=secret,id=spine_token" in line for line in lines)
+
+    compose = _compose(REPO / "docker-compose.yml")
+    assert compose["secrets"] == {"spine_token": {"environment": "SPINE_READ_TOKEN"}}
+    built = {name: service["build"] for name, service in compose["services"].items() if "build" in service}
+    assert built, "no service builds from the Dockerfile"
+    for name, build in built.items():
+        assert "SPINE_READ_TOKEN" not in str(build.get("args", "")), f"{name} passes the token as a build argument"
+        if build.get("dockerfile") == "backend/Dockerfile":
+            assert build.get("secrets") == ["spine_token"], f"{name} does not mount the secret spine_token"

@@ -12,30 +12,25 @@ ENV VITE_SUPABASE_URL=$VITE_SUPABASE_URL VITE_SUPABASE_ANON_KEY=$VITE_SUPABASE_A
 RUN npm run build
 
 # northstar-auth is on no package index: this stage makes a wheel of it from the private northstar-spine repo, and
-# the stages below install that wheel with pip (--find-links). The build needs a token that can read the repo, from
-# either of two places:
+# the stages below install that wheel with pip (--find-links). The build needs a token that can read the repo, and it
+# takes it only as the BuildKit secret `spine_token`, never as a build argument (an argument is kept in the image
+# history on the machine that built it):
 #
-#   the BuildKit secret `spine_token`, wherever the builder can mount one:
 #     SPINE_READ_TOKEN=$(gh auth token) docker build --secret id=spine_token,env=SPINE_READ_TOKEN -f backend/Dockerfile .
+#     SPINE_READ_TOKEN=$(gh auth token) docker compose build backend   # docker-compose.yml maps the variable to the secret
 #
-#   the build argument SPINE_READ_TOKEN, for a builder that only passes variables (docker compose here, Railway):
-#     SPINE_READ_TOKEN=$(gh auth token) docker compose build backend
-#
-# The secret wins when both are given. Either way the token is used by one RUN of this stage, which no served image
-# is made from. A build argument is, however, kept in this stage's history on the machine that built it.
+# The token is used by one RUN of this stage, which no served image is made from.
 FROM python:3.12-slim AS spine
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 # Moves with the pin in backend/pyproject.toml.
-ARG NORTHSTAR_AUTH_REF=auth-v0.1.0
-ARG SPINE_READ_TOKEN=""
+ARG NORTHSTAR_AUTH_REF=auth-v0.2.0
 # GIT_CONFIG_* is git configuration for this one command: nothing is written to disk.
 RUN --mount=type=secret,id=spine_token \
     token="$(cat /run/secrets/spine_token 2>/dev/null || true)" \
-    && token="${token:-$SPINE_READ_TOKEN}" \
     && if [ -z "$token" ]; then \
-         echo "No token for northstar-spine: pass the secret spine_token or the build argument SPINE_READ_TOKEN (README, Sign-in)." >&2; \
+         echo "No token for northstar-spine: pass the BuildKit secret spine_token (README, Sign-in)." >&2; \
          exit 1; \
        fi \
     && GIT_CONFIG_COUNT=1 \
@@ -74,6 +69,8 @@ COPY mcp-server ./mcp-server
 COPY scripts/mcp_token.py ./scripts/mcp_token.py
 RUN pip install --no-cache-dir --find-links /wheels -e ".[dev]" -e "./mcp-server[dev]"
 COPY backend/tests ./tests
+# The Dockerfile test reads it (it pins that the token is a secret, not a build argument).
+COPY backend/Dockerfile ./backend/Dockerfile
 # The Hermes container overlay's tests parse both compose files (nonsecret).
 COPY docker-compose.yml docker-compose.hermes.yml ./
 COPY --from=frontend-build /app/dist /frontend-dist

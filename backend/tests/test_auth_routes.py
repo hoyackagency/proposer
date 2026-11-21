@@ -85,6 +85,10 @@ class _Auth:
     def get_principal(self, _request) -> Principal:
         return self.principal
 
+    def check_app(self, principal: Principal, app_key: str) -> None:
+        assert principal is self.principal
+        self.checked = getattr(self, "checked", []) + [app_key]
+
 
 def test_a_viewer_reads_and_is_refused_a_write(sign_in_on, monkeypatch):
     viewer = _Auth("viewer")
@@ -98,8 +102,10 @@ def test_a_viewer_reads_and_is_refused_a_write(sign_in_on, monkeypatch):
 
 
 def test_a_member_writes(sign_in_on, monkeypatch):
-    monkeypatch.setattr(auth, "get_auth", lambda: _Auth("member"))
+    member = _Auth("member")
+    monkeypatch.setattr(auth, "get_auth", lambda: member)
     assert TestClient(app).post("/api/v1/clients", json={"company_name": "Acme"}).status_code != 403
+    assert member.checked == ["proposer"]  # the app is checked once, by name
 
 
 def test_startup_refuses_a_half_configured_sign_in(monkeypatch, caplog):

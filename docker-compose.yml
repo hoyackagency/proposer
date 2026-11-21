@@ -23,10 +23,9 @@ services:
       context: .
       dockerfile: backend/Dockerfile
       target: runtime
-      args:
-        # Reads the private northstar-spine repo for northstar-auth (backend/Dockerfile, stage `spine`):
-        # SPINE_READ_TOKEN=$(gh auth token) docker compose build backend
-        SPINE_READ_TOKEN: ${SPINE_READ_TOKEN:-}
+      # Reads the private northstar-spine repo for northstar-auth (backend/Dockerfile, stage `spine`), as a BuildKit
+      # secret, never a build argument: SPINE_READ_TOKEN=$(gh auth token) docker compose build backend
+      secrets: [spine_token]
     environment:
       # Unset: the compose `db` below (office host). Set PROPOSER_DATABASE_URL in the repo-root .env to use the shared
       # Supabase Postgres instead (README "Sign-in"). Its own name, so a DATABASE_URL line in .env can never move the
@@ -164,8 +163,7 @@ services:
       context: .
       dockerfile: backend/Dockerfile
       target: test
-      args:
-        SPINE_READ_TOKEN: ${SPINE_READ_TOKEN:-}
+      secrets: [spine_token]
     environment:
       DATABASE_URL: postgresql+psycopg://proposer:proposer_test@db-test:5432/proposer_test
       PIPELINE_DATABASE_URL: postgresql+psycopg://proposer:proposer_test@db-test:5432/proposer_test
@@ -175,6 +173,10 @@ services:
     depends_on:
       db-test:
         condition: service_healthy
+
+secrets:
+  spine_token:
+    environment: SPINE_READ_TOKEN
 
 volumes:
   postgres_data:

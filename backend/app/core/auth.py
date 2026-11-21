@@ -9,6 +9,11 @@ A signed-in caller works in one organization: app/core/tenancy.py holds the requ
 ``proposal_id`` or ``client_id`` that is another organization's is a 404 here, before the route runs. The tables that
 belong to no proposal (campaigns, offerings, agent configs, the company profile, MSA templates, model settings) are
 shared by every organization, so keep the Supabase project invitation-only.
+
+An organization also needs the ``proposer`` app (a platform admin turns it on in ``core.organization_apps``): a
+caller of one that lacks it, a key included, gets 403 ``app_not_enabled``. Open routes (/health, /openapi.json) and the
+signed integration routes (Sales-Funnel-Hub, Conch) are separate auth modes and do not make this check; see
+app/api/routes/sales_funnel.py.
 """
 
 import logging
@@ -26,6 +31,7 @@ from app.services.api_credentials import KEY_PREFIX, resolve_key
 
 LOGGER = logging.getLogger(__name__)
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+APP_KEY = "proposer"  # core.apps.key: the entitlement an organization needs to use this API
 
 
 def enabled() -> bool:
@@ -50,10 +56,14 @@ def require_caller(request: Request) -> Principal | None:
     """The principal of this request, or None when sign-in is off. Refusals are AuthErrors (401, 403, 409)."""
     if not enabled():
         return None
-    principal = get_auth().get_principal(request)
+    northstar = get_auth()
+    principal = northstar.get_principal(request)
     needed = "viewer" if request.method in READ_METHODS else "member"
     if ROLE_RANK.get(principal.role, 0) < ROLE_RANK[needed]:
         raise InsufficientRole()
+    # The organization must have the `proposer` app, for a person and for a machine key alike (AppNotEnabled, 403).
+    # The lookup is live, so turning the app off applies to the next request.
+    northstar.check_app(principal, APP_KEY)
     _refuse_another_organizations(request, principal)
     request.state.principal = principal
     return principal

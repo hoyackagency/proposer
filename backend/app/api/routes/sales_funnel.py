@@ -1,4 +1,11 @@
-"""The signed server-to-server Sales-Funnel-Hub integration."""
+"""The signed server-to-server Sales-Funnel-Hub integration.
+
+Auth policy: these routes are a separate, signed auth mode (northstar-spine docs/unified-frontend/CONTRACTS.md, section 3).
+They take no ``Caller`` and so do NOT check that an organization has the ``proposer`` app: the HMAC signature, its
+replay window, the idempotency key and the organization id inside the signature are the check. Turning the app off
+does not stop a new signed handoff. test_auth_postgres.py::test_the_signed_sfh_integration_route_does_not_check_the_app
+pins that; change both together if the policy changes.
+"""
 
 from uuid import UUID
 
