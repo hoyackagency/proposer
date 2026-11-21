@@ -26,11 +26,21 @@ def create_client(payload: ClientCreate, session: SessionDep) -> Client:
 
 
 @router.get("", response_model=list[ClientRead])
-def list_clients(session: SessionDep, legal_fields: Literal["incomplete"] | None = Query(None)) -> list[Client]:
-    clients = list(session.exec(select(Client).order_by(Client.created_at.desc())).all())
+def list_clients(
+    session: SessionDep,
+    legal_fields: Literal["incomplete"] | None = Query(None),
+    q: str | None = Query(None, description="case-insensitive match on the company name or legal name"),
+    limit: int | None = Query(None, ge=1, le=1000, description="at most this many, newest first; omit for all"),
+    offset: int = Query(0, ge=0),
+) -> list[Client]:
+    statement = select(Client).order_by(Client.created_at.desc())
+    if q and q.strip():
+        pattern = f"%{q.strip()}%"
+        statement = statement.where(Client.company_name.ilike(pattern) | Client.legal_name.ilike(pattern))
+    clients = list(session.exec(statement).all())
     if legal_fields == "incomplete":
         clients = [c for c in clients if ClientRead.model_validate(c).legal_fields_missing]
-    return clients
+    return clients[offset:] if limit is None else clients[offset : offset + limit]
 
 
 @router.get("/{client_id}", response_model=ClientRead)

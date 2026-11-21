@@ -24,11 +24,21 @@ def test_list_filters_pass_through() -> None:
     fake = FakeClient()
     server = build_server(fake)
     call(server, "list_clients", {"legal_fields": "incomplete"})
-    assert fake.calls[-1][1:3] == ("/clients", {"legal_fields": "incomplete"})
+    assert fake.calls[-1][1:3] == ("/clients", {"legal_fields": "incomplete", "limit": 25, "offset": 0})
     call(server, "list_proposals", {"client_id": "11111111-1111-4111-8111-111111111111"})
-    assert fake.calls[-1][1:3] == ("/proposals", {"client_id": "11111111-1111-4111-8111-111111111111"})
+    assert fake.calls[-1][1:3] == (
+        "/proposals", {"client_id": "11111111-1111-4111-8111-111111111111", "limit": 25, "offset": 0})
     call(server, "list_clients", {})
-    assert fake.calls[-1][2] in (None, {})
+    assert fake.calls[-1][2] == {"limit": 25, "offset": 0}
+
+
+def test_list_tools_page_and_search() -> None:
+    fake = FakeClient()
+    server = build_server(fake)
+    call(server, "list_proposals", {"q": "portal", "limit": 2, "offset": 4})
+    assert fake.calls[-1][2] == {"q": "portal", "limit": 2, "offset": 4}
+    call(server, "list_clients", {"limit": 5000})
+    assert fake.calls[-1][2] == {"limit": 200, "offset": 0}
 
 
 CLIENT = "33333333-3333-4333-8333-333333333333"

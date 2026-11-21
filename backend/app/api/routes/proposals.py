@@ -118,10 +118,22 @@ def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Prop
 
 
 @router.get("", response_model=list[ProposalRead])
-def list_proposals(session: SessionDep, client_id: UUID | None = Query(None)) -> list[ProposalRead]:
+def list_proposals(
+    session: SessionDep,
+    client_id: UUID | None = Query(None),
+    q: str | None = Query(None, description="case-insensitive match on the title or project name"),
+    limit: int | None = Query(None, ge=1, le=1000, description="at most this many, newest first; omit for all"),
+    offset: int = Query(0, ge=0),
+) -> list[ProposalRead]:
     statement = select(Proposal).order_by(Proposal.created_at.desc())
     if client_id is not None:
         statement = statement.where(Proposal.client_id == client_id)
+    if q and q.strip():
+        pattern = f"%{q.strip()}%"
+        statement = statement.where(Proposal.title.ilike(pattern) | Proposal.project_name.ilike(pattern))
+    statement = statement.offset(offset)
+    if limit is not None:
+        statement = statement.limit(limit)
     return read_many_with_offering(session, list(session.exec(statement).all()))
 
 

@@ -11,9 +11,18 @@ from ._util import compact
 
 def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
-    def list_proposals(client_id: str | None = None) -> list:
-        """List all proposals, newest first. client_id narrows the list to one client's proposals."""
-        return client.get("/proposals", params=compact(client_id=client_id) or None)
+    def list_proposals(
+        client_id: str | None = None, q: str | None = None, limit: int = 25, offset: int = 0
+    ) -> list:
+        """List proposals, newest first, `limit` at a time (default 25, at most 200).
+
+        client_id narrows to one client's proposals; q matches the title or project name (case-insensitive).
+        Fewer than `limit` rows back means the end of the list; otherwise call again with offset += limit."""
+        limit = max(1, min(int(limit), 200))
+        return client.get(
+            "/proposals",
+            params=compact(client_id=client_id, q=q) | {"limit": limit, "offset": max(0, int(offset))},
+        )
 
     @mcp.tool()
     def get_proposal(proposal_id: str) -> dict:

@@ -11,13 +11,22 @@ from ._util import compact
 
 def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
-    def list_clients(legal_fields: Literal["incomplete"] | None = None) -> list:
-        """List all clients (companies), newest first.
+    def list_clients(
+        legal_fields: Literal["incomplete"] | None = None, q: str | None = None, limit: int = 25, offset: int = 0
+    ) -> list:
+        """List clients (companies), newest first, `limit` at a time (default 25, at most 200).
+
+        q matches the company or legal name (case-insensitive). Fewer than `limit` rows back means the end of the
+        list; otherwise call again with offset += limit.
 
         legal_fields="incomplete" returns only clients whose MSA details (entity type, state of formation, notice
         address) are still blank; their contracts print generic words until the owner fills them.
         """
-        return client.get("/clients", params=compact(legal_fields=legal_fields) or None)
+        limit = max(1, min(int(limit), 200))
+        return client.get(
+            "/clients",
+            params=compact(legal_fields=legal_fields, q=q) | {"limit": limit, "offset": max(0, int(offset))},
+        )
 
     @mcp.tool()
     def get_client(client_id: str) -> dict:

@@ -19,7 +19,8 @@ tools over Streamable HTTP. Full connection and error notes: `/docs` (also resou
 1. Call `get_proposal_library` first. It lists every argument, what an omitted argument becomes, live offerings,
    campaigns, MSA templates and ready-made recipes (for example an Upwork bid). Pick a recipe or an offering key
    that matches the job; pass `offering_key` to see what an offering changes.
-2. Find or create the client: `list_clients`, else `create_client` with the contact's name (the recipient; the
+2. Find or create the client: `list_clients(q=<company name>)` (lists return 25 rows by default, so search by
+   name rather than scanning), else `create_client` with the contact's name (the recipient; the
    greeting and cover use it). Pick a campaign with `list_campaigns`.
 3. `create_proposal` with `client_id`, `title` (required) and `campaign_ids`. Omit `pricing_method` to get the
    offering's method (applied by the writer), else `auto`; an omitted `msa_template` is always the app default
