@@ -319,6 +319,7 @@ def test_a_route_is_refused_to_an_organization_without_the_proposer_app(client, 
     for method, path in (("GET", "/api/v1/clients"), ("GET", "/api/v1/session"), ("POST", "/api/v1/clients")):
         refused = client.request(method, path, headers=_bearer(ben), json={"company_name": "Globex"})
         assert (refused.status_code, refused.json()["code"], refused.json()["app"]) == (403, "app_not_enabled", "proposer")
+        assert refused.json()["error"] == refused.json()["detail"] and refused.json()["error"]  # `detail` stays for the UI
     assert client.get("/health").status_code == 200  # open routes are untouched
 
 

@@ -112,10 +112,11 @@ def check_configuration(engine: Engine) -> None:
 
 
 def _refusal(_request: Request, error: AuthError) -> JSONResponse:
-    """FastAPI's `detail` shape, which the UI and the MCP server already read, plus the code and what goes with it
-    (a 409 organization_required lists the caller's organizations)."""
+    """FastAPI's `detail` shape, which the UI and the MCP server already read, plus `error` (the same message, the key
+    the spine contract and northstar-auth use), the code and what goes with it (a 409 organization_required lists the
+    caller's organizations)."""
     headers = {"WWW-Authenticate": "Bearer"} if error.status == 401 else None
-    return JSONResponse({"detail": error.message, "code": error.code, **error.extra},
+    return JSONResponse({"detail": error.message, "error": error.message, "code": error.code, **error.extra},
                         status_code=error.status, headers=headers)
 
 
