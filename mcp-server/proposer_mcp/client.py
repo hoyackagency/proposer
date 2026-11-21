@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Any
 
 import httpx
@@ -17,6 +18,11 @@ class ProposerError(ToolError, RuntimeError):
     reduced to "Error executing tool <name>" in mcp 2.x).
     """
 
+
+# The caller's own `prop_` key while the HTTP server handles a request authenticated with one (set by http_app's
+# auth middleware). Every backend call made for that request then runs as that key's organization, not as this
+# server's own PROPOSER_API_KEY. Unset (None) for the shared MCP token and for the stdio server.
+caller_key: ContextVar[str | None] = ContextVar("proposer_caller_key", default=None)
 
 WRITE_STILL_RUNNING = "The write is still running on the server; poll get_review_status / get_latest_draft instead of retrying."
 
@@ -37,6 +43,9 @@ class ProposerClient:
     def auth_headers(self) -> dict[str, str]:
         """The machine-key header this client sends to the backend (empty without a key), for other HTTP clients the
         server builds against the same backend, such as the /files pass-through."""
+        key = caller_key.get()
+        if key:
+            return {"Authorization": f"Bearer {key}"}
         value = self._client.headers.get("Authorization")
         return {"Authorization": value} if value else {}
 
@@ -62,7 +71,8 @@ class ProposerClient:
             )
         try:
             response = self._client.request(
-                method, path, params=params, json=json, timeout=httpx.USE_CLIENT_DEFAULT if timeout is None else timeout
+                method, path, params=params, json=json, headers=self.auth_headers() if caller_key.get() else None,
+                timeout=httpx.USE_CLIENT_DEFAULT if timeout is None else timeout
             )
         except httpx.HTTPError as exc:
             if timeout is not None and isinstance(exc, httpx.ReadTimeout):

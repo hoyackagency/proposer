@@ -7,9 +7,15 @@ and their effective defaults is `get_proposal_library` (also `/docs/library`).
 ## Connect
 
 - Endpoint: `https://<tailscale-host>/mcp` (Streamable HTTP, stateless; one POST per call, JSON replies).
-- Header on every request: `Authorization: Bearer <token>`. The token is `PROPOSER_MCP_TOKEN` in the repo `.env`.
-  Keep it out of logs, prompts and transcripts. Only `/healthz` is open (it returns `{"ok", "backend"}`).
-- The Tailscale hostname must be listed in `PROPOSER_MCP_ALLOWED_HOSTS` on the server, or `/mcp` answers 421.
+- Every request carries one of two credentials, in a header (never in the URL; query strings are not read):
+  - a Proposer API key (`prop_...`, made with `python -m scripts.api_key create` in `backend/`), as
+    `Authorization: Bearer prop_...` or `X-API-Key: prop_...`. The server checks it with the API (sign-in must be on)
+    and every call then runs as that key: its organization and role. A revoked key stops working within a minute.
+  - or the shared `PROPOSER_MCP_TOKEN` from the repo `.env`, as `Authorization: Bearer <token>`; calls then run as
+    the server's own `PROPOSER_API_KEY`.
+  Keep both out of logs, prompts and transcripts. Only `/healthz` is open (it returns `{"ok", "backend"}`).
+- The Host name must be listed in `PROPOSER_MCP_ALLOWED_HOSTS` on the server, or `/mcp` answers 421.
+  `PROPOSER_MCP_ALLOWED_HOSTS=*` accepts any Host.
 - The server speaks MCP protocol revision 2026-07-28 through the mcp 2.3 Python SDK. Under that revision a raw client
   must send `params._meta` (`io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities`)
   and an `Mcp-Method` header equal to the body's `method`; an MCP SDK client does both for you. The server also
@@ -64,7 +70,8 @@ The exact polling, review and edit rules are the server's `instructions` string 
 
 ## Errors
 
-- 401: missing or wrong bearer token. 421: the `Host` header is not in `PROPOSER_MCP_ALLOWED_HOSTS`.
+- 401: missing or wrong token or API key (or a key sent in the URL). 421: the `Host` header is not in
+  `PROPOSER_MCP_ALLOWED_HOSTS`.
 - 409 from a tool: the action is blocked right now, not wrong. A second `write_proposal_from_input` while one runs;
   `generate_document`, draft edits and quote-line edits while the automatic review runs; visuals while a generation
   runs. Wait for `get_write_job` or `get_review_status` to finish, then retry. Do not resubmit a write.

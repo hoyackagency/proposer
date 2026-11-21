@@ -582,11 +582,13 @@ under the server's `env` in a Hermes profile's `mcp_servers`. A process keeps th
 restart a running server after adding the key. After an MCP SDK upgrade in `pyproject.toml`, reinstall the stdio venv
 (`.venv/bin/pip install -e .`): an old SDK makes the server exit on import.
 
-**Web MCP** (compose service `mcp`, port 8810): the same tools behind a bearer token. `.env` sets
-`PROPOSER_MCP_TOKEN` (`python scripts/mcp_token.py`), `PROPOSER_MCP_ALLOWED_HOSTS` (Host names beyond localhost, no
-port, e.g. the Tailscale name; others get 421), `PROPOSER_MCP_PUBLIC_URL` (the origin download links use) and
-`PROPOSER_API_KEY`. Download links (`/files/...`) are fetched with the same bearer token; the server streams the file
-from the backend with its own machine key, never the caller's token. Rebuild with
+**Web MCP** (compose service `mcp`, port 8810, endpoint `/mcp`): the same tools. A client sends its own Proposer API
+key (`Authorization: Bearer prop_...` or `X-API-Key: prop_...`; the API must accept it, and calls run as that key's
+organization), or the shared `PROPOSER_MCP_TOKEN` (`python scripts/mcp_token.py`; calls run as the server's
+`PROPOSER_API_KEY`). Credentials in the URL are ignored. `.env` also sets `PROPOSER_MCP_ALLOWED_HOSTS` (Host names
+beyond localhost, no port; `*` accepts any; others get 421) and `PROPOSER_MCP_PUBLIC_URL` (the origin download links
+use). Download links (`/files/...`) take the same credentials; the server streams the file from the backend as the
+caller's key, or as its own key for the MCP token. Rebuild with
 `GIT_COMMIT=$(git rev-parse --short HEAD) docker compose build mcp && docker compose up -d --no-deps mcp`.
 
 ## Sign-in
