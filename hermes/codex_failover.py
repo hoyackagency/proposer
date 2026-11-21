@@ -183,9 +183,20 @@ def _run(argv: list[str]) -> str:
     return done.stdout
 
 
+def _api_key_module():
+    # By path, beside this file, like rotate_request.py: no package and no sys.path change.
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_proposer_codex_failover_api_key", Path(__file__).with_name("api_key.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _http(method: str, url: str, body: dict | None = None) -> tuple[int, str]:
     data = json.dumps(body).encode() if body is not None else None
-    request = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json", **_api_key_module().auth_headers()}
+    request = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
             return response.status, response.read().decode()

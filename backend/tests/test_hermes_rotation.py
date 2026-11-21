@@ -352,12 +352,13 @@ class FakeApi:
     """The live API's GET /api/v1/llm/in-flight on a local port: answers `status` with `body`."""
 
     def __init__(self):
-        self.status, self.body, self.paths = 200, {"in_flight": []}, []
+        self.status, self.body, self.paths, self.auth = 200, {"in_flight": []}, [], []
         api = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 api.paths.append(self.path)
+                api.auth.append(self.headers.get("Authorization"))
                 data = (api.body if isinstance(api.body, bytes) else json.dumps(api.body).encode())
                 self.send_response(api.status)
                 self.send_header("Content-Type", "application/json")
@@ -1151,3 +1152,10 @@ def test_window_check_covers_only_the_profiles_a_preset_changes(state, codex_roo
 
     assert result["ok"] is True, result
     assert "proposal-writer" not in apply.calls[0][0] and len(apply.calls[0][0]) == 11
+
+
+def test_in_flight_check_sends_the_host_key(fake_api, monkeypatch):
+    key = "prop_" + "h" * 40
+    monkeypatch.setenv("PROPOSER_API_KEY", key)
+    assert rotation.api_in_flight(fake_api.base) == []
+    assert fake_api.auth[-1] == f"Bearer {key}"

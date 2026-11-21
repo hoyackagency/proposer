@@ -227,7 +227,8 @@ def api_in_flight(api_base: str, *, timeout: float = IN_FLIGHT_TIMEOUT_SECONDS) 
     entry saying the check could not be made, so the rotation is refused rather than restarting a busy gateway."""
     url = api_base.rstrip("/") + IN_FLIGHT_PATH
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        request = urllib.request.Request(url, headers=_sibling("api_key").auth_headers())
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             if response.status != 200:
                 return [f"{UNCONFIRMED} (the API answered {response.status})"]
             body = json.loads(response.read().decode("utf-8"))
