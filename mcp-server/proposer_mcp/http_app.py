@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+import re
 import time
 from collections.abc import Callable
 
@@ -36,8 +37,13 @@ HEALTH_TIMEOUT_SECONDS = 5.0
 
 
 API_KEY_PREFIX = b"prop_"
+# A machine key is `prop_` and 40 base64url characters (backend app/services/api_credentials.py). Anything else is
+# refused without asking the backend, so garbage cannot fill the cache or the verification threads.
+API_KEY_SHAPE = re.compile(rb"prop_[A-Za-z0-9_-]{40}")
 KEY_OK_SECONDS = 60.0  # a revoked key stops working here within this long
 KEY_BAD_SECONDS = 10.0
+KEY_CACHE_MAX = 1024
+KEY_CHECKS_AT_ONCE = 4  # its own limit, so a flood of key checks never takes the tool thread pool
 
 
 def verify_api_key(key: str) -> bool:
@@ -69,6 +75,7 @@ class BearerAuth:
         self._token = token.encode("utf-8")
         self._verify = verify
         self._seen: dict[str, tuple[bool, float]] = {}
+        self._limiter = None  # anyio.CapacityLimiter, made on first use inside the event loop
 
     @staticmethod
     def _presented(scope: Scope) -> bytes:
@@ -90,7 +97,13 @@ class BearerAuth:
         cached = self._seen.get(digest)
         if cached and cached[1] > now:
             return cached[0]
-        ok = await anyio.to_thread.run_sync(self._verify, key)
+        if self._limiter is None:
+            self._limiter = anyio.CapacityLimiter(KEY_CHECKS_AT_ONCE)
+        ok = await anyio.to_thread.run_sync(self._verify, key, limiter=self._limiter)
+        if len(self._seen) >= KEY_CACHE_MAX:
+            self._seen = {d: v for d, v in self._seen.items() if v[1] > now}
+            while len(self._seen) >= KEY_CACHE_MAX:  # all still live: drop the oldest entries
+                self._seen.pop(next(iter(self._seen)))
         self._seen[digest] = (ok, now + (KEY_OK_SECONDS if ok else KEY_BAD_SECONDS))
         return ok
 
@@ -101,7 +114,7 @@ class BearerAuth:
             return False, None
         if hmac.compare_digest(presented, self._token):
             return True, None
-        if presented.startswith(API_KEY_PREFIX):
+        if API_KEY_SHAPE.fullmatch(presented):
             key = presented.decode("utf-8", "replace")
             if await self._key_ok(key):
                 return True, key

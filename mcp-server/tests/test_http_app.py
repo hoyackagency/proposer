@@ -288,3 +288,23 @@ def test_real_client_sends_the_caller_key_instead_of_its_own() -> None:
     finally:
         caller_key.reset(reset)
     assert sent == ["Bearer prop_server_own_key_xxxxxxxxxxxxxxxxxxxxxx", f"Bearer {KEY}"]
+
+
+@pytest.mark.parametrize("bad", ["prop_short", "prop_" + "k" * 41, "prop_" + "k" * 39 + "!"])
+def test_malformed_prop_key_never_reaches_the_backend(bad) -> None:
+    seen: list[str] = []
+    with key_app(verify=lambda k: seen.append(k) or True) as c:
+        r = c.post("/mcp", json=INIT, headers={**MCP_HEADERS, "X-API-Key": bad})
+    assert r.status_code == 401 and seen == []
+
+
+def test_key_cache_is_bounded(monkeypatch) -> None:
+    monkeypatch.setattr(http_app, "KEY_CACHE_MAX", 5)
+    app = create_app(FakeClient(), TOKEN, verify=lambda k: False)
+    with TestClient(app, base_url="http://localhost") as c:
+        for i in range(12):
+            c.post("/mcp", json=INIT, headers={**MCP_HEADERS, "X-API-Key": "prop_" + f"{i:040d}"})
+        auth_mw = app.middleware_stack
+        while not isinstance(auth_mw, http_app.BearerAuth):
+            auth_mw = auth_mw.app
+        assert len(auth_mw._seen) <= 5
