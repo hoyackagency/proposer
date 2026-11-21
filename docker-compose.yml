@@ -1,6 +1,7 @@
 services:
   db:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-proposer}
       POSTGRES_USER: ${POSTGRES_USER:-proposer}
@@ -17,6 +18,7 @@ services:
 
   backend:
     init: true
+    restart: unless-stopped
     build:
       context: .
       dockerfile: backend/Dockerfile
@@ -99,6 +101,7 @@ services:
         condition: service_healthy
 
   frontend:
+    restart: unless-stopped
     build:
       context: ./frontend
     environment:
