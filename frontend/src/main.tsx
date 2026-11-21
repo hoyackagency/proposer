@@ -92,9 +92,19 @@ function App() {
   );
 }
 
-/** The readable preview. With sign-in on the page is fetched with it; an <iframe> address cannot carry one. */
+/** The readable preview. With sign-in on the page is fetched with it; an <iframe> address cannot carry one.
+ *  sandbox="" gives the frame an opaque origin with no scripts, forms, popups or top navigation: a srcDoc frame would
+ *  otherwise share this page's origin, and with it the signed-in session in localStorage. */
 function ProposalPreviewFrame({ url }: { url: string }) {
-  return <iframe className="proposal-preview-frame" title="Readable proposal preview" {...useFrameSource(url)} />;
+  return (
+    <iframe
+      className="proposal-preview-frame"
+      title="Readable proposal preview"
+      sandbox=""
+      referrerPolicy="no-referrer"
+      {...useFrameSource(url)}
+    />
+  );
 }
 
 function AppShell() {
