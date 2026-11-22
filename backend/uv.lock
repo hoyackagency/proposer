@@ -380,7 +380,7 @@ requires-dist = [
     { name = "boto3", specifier = ">=1.35" },
     { name = "fastapi", specifier = "==0.149.0" },
     { name = "httpx", specifier = ">=0.27.0" },
-    { name = "northstar-auth", git = "https://github.com/hoyackagency/northstar-spine?subdirectory=packages%2Fnorthstar-auth&tag=auth-v0.1.0" },
+    { name = "northstar-auth", git = "https://github.com/hoyackagency/northstar-spine?subdirectory=packages%2Fnorthstar-auth&tag=auth-v0.2.0" },
     { name = "pillow", specifier = ">=10.0.0" },
     { name = "playwright", marker = "extra == 'dev'", specifier = ">=1.47,<2" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.3.6" },
@@ -777,8 +777,8 @@ wheels = [
 
 [[package]]
 name = "northstar-auth"
-version = "0.1.0"
-source = { git = "https://github.com/hoyackagency/northstar-spine?subdirectory=packages%2Fnorthstar-auth&tag=auth-v0.1.0#37bf71ba29d242f176bcb680710e466f54ea56b5" }
+version = "0.2.0"
+source = { git = "https://github.com/hoyackagency/northstar-spine?subdirectory=packages%2Fnorthstar-auth&tag=auth-v0.2.0#d9e510d75223dd7aca34bddd62c1227a28774d1c" }
 dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
