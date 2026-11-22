@@ -146,7 +146,26 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    mounted = {}
+    for field in (
+        "database_url", "fireflies_api_key", "sales_funnel_hub_signing_secret",
+        "comfy_cloud_api_key", "conch_api_token", "conch_callback_secret",
+        "supabase_jwt_secret", "storage_s3_access_key_id", "storage_s3_secret_access_key",
+    ):
+        variable = field.upper() + "_FILE"
+        if path := os.environ.get(variable):
+            mounted[field] = _read_secret(path, variable)
+    return Settings(**mounted)
+
+
+def _read_secret(path: str, variable: str) -> str:
+    try:
+        value = Path(path).read_text(encoding="utf-8").rstrip("\r\n")
+    except (OSError, UnicodeError):
+        raise RuntimeError(f"{variable} is unreadable") from None
+    if not value.strip():
+        raise RuntimeError(f"{variable} is empty")
+    return value
 
 
 def writer_profiles() -> frozenset[str]:
@@ -199,6 +218,8 @@ def get_hermes_api_key() -> str | None:
 
     This is the only credential Proposer holds for a language model; every call goes through the gateway.
     """
+    if path := os.environ.get("HERMES_API_KEY_RAW_FILE"):
+        return _read_secret(path, "HERMES_API_KEY_RAW_FILE")
     key = _dotenv_value(HERMES_KEY_NAMES)
     if key:
         return key

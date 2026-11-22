@@ -1,0 +1,69 @@
+{
+  "host": "desktop",
+  "backend": {
+    "type": "self-hosted",
+    "address": "http://fleet-infisical:8080",
+    "network": "fleet-secrets-delivery"
+  },
+  "project_id": "5a37f34e-0fcd-42af-be50-82b1b30cce76",
+  "project_slug": "northstar-internal",
+  "environment": "prod",
+  "services": [
+    {
+      "name": "proposer-backend",
+      "project": "proposer",
+      "uid": 0,
+      "gid": 0,
+      "folder": "/apps/proposer",
+      "mount": "/run/secrets/proposer",
+      "entrypoint": [
+        "/usr/local/bin/uvicorn",
+        "app.main:app",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000"
+      ],
+      "secrets": {
+        "PROPOSER_DATABASE_URL": "proposer_database_url",
+        "FIREFLIES_API_KEY": "fireflies_api_key",
+        "COMFY_CLOUD_API_KEY": "comfy_cloud_api_key",
+        "CONCH_CALLBACK_SECRET": "conch_callback_secret",
+        "SUPABASE_JWT_SECRET": "supabase_jwt_secret",
+        "STORAGE_S3_ACCESS_KEY_ID": "storage_s3_access_key_id",
+        "STORAGE_S3_SECRET_ACCESS_KEY": "storage_s3_secret_access_key",
+        "PROPOSER_HERMES_API_KEY": "proposal_writer_key"
+      }
+    },
+    {
+      "name": "proposer-mcp",
+      "project": "proposer",
+      "uid": 10001,
+      "gid": 999,
+      "folder": "/apps/proposer",
+      "mount": "/run/secrets/proposer",
+      "entrypoint": [
+        "/usr/local/bin/proposer-mcp-http"
+      ],
+      "secrets": {
+        "PROPOSER_API_KEY": "proposer_api_key",
+        "PROPOSER_MCP_TOKEN": "proposer_mcp_token"
+      }
+    },
+    {
+      "name": "proposer-db",
+      "project": "proposer",
+      "uid": 0,
+      "gid": 0,
+      "folder": "/apps/proposer",
+      "mount": "/run/secrets/proposer",
+      "entrypoint": [
+        "/usr/local/bin/docker-entrypoint.sh",
+        "postgres"
+      ],
+      "secrets": {
+        "POSTGRES_PASSWORD": "postgres_password"
+      }
+    }
+  ]
+}

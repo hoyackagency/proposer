@@ -1,0 +1,5 @@
+# Enable after the Agent has published the key into the backend's existing read-only volume.
+services:
+  backend:
+    environment:
+      SALES_FUNNEL_HUB_SIGNING_SECRET_FILE: /run/secrets/proposer/sales_funnel_hub_signing_secret
