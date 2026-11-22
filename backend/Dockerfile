@@ -25,7 +25,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 # Moves with the pin in backend/pyproject.toml.
-ARG NORTHSTAR_AUTH_REF=auth-v0.2.0
+ARG NORTHSTAR_AUTH_REF=auth-v0.2.1
 # GIT_CONFIG_* is git configuration for this one command: nothing is written to disk.
 RUN --mount=type=secret,id=spine_token \
     token="$(cat /run/secrets/spine_token 2>/dev/null || true)" \

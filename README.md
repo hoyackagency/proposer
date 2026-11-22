@@ -672,7 +672,7 @@ backend needs read access to it:
   passes `--secret id=spine_token,env=SPINE_READ_TOKEN` (`backend/Dockerfile` has the line).
 - **uv**: `uv sync` in `backend/` fetches it with your git credentials.
 - **pip on a host**: install it first, then the backend as before:
-  `pip install "northstar-auth @ git+https://github.com/hoyackagency/northstar-spine@auth-v0.2.0#subdirectory=packages/northstar-auth"`.
+  `pip install "northstar-auth @ git+https://github.com/hoyackagency/northstar-spine@auth-v0.2.1#subdirectory=packages/northstar-auth"`.
   It needs Python 3.12.
 
 ## File storage
