@@ -8,10 +8,20 @@ engines, and produce DOCX/PDF/Markdown deliverables. It registers 122 tools (as 
 It is a thin layer over the app's REST API — it makes HTTP calls to the backend, so the backend
 must be running (locally or in Docker).
 
+## Shared integration pattern
+
+The desktop server uses Streamable HTTP at `http://localhost:8810/mcp`; stdio remains
+an alternative local transport for the same tools. Both adapt the Proposer REST API.
+Updraft calls that REST API directly; its internal Upwork MCP client is independent
+of this server and is not restricted to the Hermes Mercury profile. See the
+[project integration contract](../README.md#rest-and-mcp-integration-contract) for
+current boundaries and the recommended cross-app standard. No caller or transport
+was migrated by this documentation clarification.
+
 ## Requirements
 
 - The Proposer backend reachable over HTTP (default `http://localhost:8000/api/v1`, e.g. `docker compose up`).
-- Python 3.11+.
+- Python 3.12+ (the package requirement).
 
 ## Install
 

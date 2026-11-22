@@ -3,11 +3,33 @@
 Proposer writes Hoyack client proposals. It turns discovery material (an interview, pasted notes, a Fireflies
 meeting or a transcribed recording) into a priced, structured draft, has the draft attacked once by a 16-reviewer
 adversarial panel, lets the writer make one master revision, and exports the result as DOCX, PDF or Markdown with an
-optional Master Services Agreement. A stdio MCP server exposes the same workflow to AI agents, including the Hermes
+optional Master Services Agreement. An MCP server exposes the same workflow over Streamable HTTP or stdio to AI agents, including the Hermes
 `ceo` profile.
 
 Last checked against the code on 2026-11-11 (main `7ae09db`, Alembic revision 0016); the Sales-Funnel-Hub handoffs add
 0017 and 0018, quote lines add 0019, and sign-in adds 0020 and 0021 (2026-11-16).
+
+## REST and MCP integration contract
+
+Verified November 22, 2026. The app REST API is Proposer's business interface;
+`mcp-server/` adapts it for agent tool discovery/calls. Updraft's production bridge
+calls REST directly and does not require a Proposer MCP connection. Hermes CEO and
+other configured MCP consumers can use the separate MCP server. Mercury's Updraft
+desk CLI is a different interface, not a Proposer or Updraft MCP server.
+
+For cross-app consistency, the recommended pattern is authenticated versioned REST
+for app operations and thin app-owned MCP adapters over Streamable HTTP where agents
+need MCP tools. Keep stdio available for existing local consumers; do not treat it
+as a different business API. Standardize negotiated protocol compatibility, tool
+schemas/errors, authorization, credential delivery and contract tests rather than
+blindly forcing upstream services and all clients onto the same SDK release.
+
+The current Proposer HTTP MCP endpoint requires authentication. Its service token
+and backend API credential are distinct; configured caller API keys are also supported.
+Preserve the existing per-request identity behavior and never expose backend credentials
+to browser clients. [MCP deployment details](mcp-server/README.md) describe setup.
+Updraft's remaining CLI-to-REST migration is a recommendation, not a deployed change;
+see [its interface inventory](../updraft/README.md#hermes-rest-and-mcp-integration).
 
 ## Architecture
 
@@ -17,7 +39,7 @@ Last checked against the code on 2026-11-11 (main `7ae09db`, Alembic revision 00
 | `frontend/` | React 18 + TypeScript + Chakra UI + TanStack Query + React Router, served by the Vite dev server on port 5175, which proxies `/api` to the backend. Pages: dashboard, proposals and the proposal workspace, clients, campaigns, contracts, agents, settings, company profile. |
 | `db` | Postgres 16 in Docker, named volume `postgres_data`. This is the live data; the `proposer.db` SQLite files in the repo are local leftovers. |
 | Workers | Daemon threads started in the FastAPI lifespan (`backend/app/main.py`) over database queues: the write worker, the adversarial review worker, the layout worker, the visuals worker and, when Conch is on, the Conch inbox worker. There is no Redis or Celery. |
-| `mcp-server/` | FastMCP stdio server with 121 tools, a thin HTTP proxy over the REST API. |
+| `mcp-server/` | MCP server with 122 tools, a thin adapter over the REST API. The desktop deployment uses Streamable HTTP at `http://localhost:8810/mcp`; stdio is also supported. |
 | Hermes gateway | On the host (`127.0.0.1:8642`). It is the only path to a language model. It serves Proposer's 26 profiles, declared in `hermes/profiles.yaml`: eight specialists (`proposal-writer` among them), `art-director`, `cover-judge` and the 16 reviewers. |
 
 Alembic owns the Postgres schema (`backend/alembic/`). On startup `init_db()` (`backend/app/core/db.py`) upgrades
