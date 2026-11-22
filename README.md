@@ -614,7 +614,9 @@ caller's key, or as its own key for the MCP token. Rebuild with
 
 ## Sign-in
 
-Off by default: with `SUPABASE_URL` unset the API is open, as on the office host. With it set, every `/api/v1` route
+The base configuration permits a local open API when `SUPABASE_URL` is unset.
+The desktop Compose override requires auth and refuses startup without that URL.
+With the URL set, every `/api/v1` route
 needs a caller, checked by [northstar-auth](https://github.com/hoyackagency/northstar-spine/tree/main/packages/northstar-auth)
 (`backend/app/core/auth.py`) against the shared `core` schema:
 
@@ -699,8 +701,9 @@ backend needs read access to it:
 ## File storage
 
 Proposer works on local files: exports under `GENERATED_DOCUMENTS_DIR`, client logos and cover images under
-`CLIENT_ASSETS_DIR`, MSA templates in the MSA directory. With no bucket configured that disk is all there is, as on
-the office host. With `STORAGE_BUCKET`, `STORAGE_S3_ENDPOINT`, `STORAGE_S3_ACCESS_KEY_ID` and
+`CLIENT_ASSETS_DIR`, MSA templates in the MSA directory. The desktop uses the private `proposer` bucket. The backend receives the S3 pair
+from Infisical at `northstar-internal`, `prod:/apps/proposer`. A deployment with no
+bucket keeps these files on disk. With `STORAGE_BUCKET`, `STORAGE_S3_ENDPOINT`, `STORAGE_S3_ACCESS_KEY_ID` and
 `STORAGE_S3_SECRET_ACCESS_KEY` set (and `STORAGE_S3_REGION`), the disk is a working copy and an S3-compatible bucket
 holds the files (`backend/app/services/file_store.py`): a file is put in the bucket when it is written, fetched from
 it when the disk lacks it, and removed from it when it is deleted. A container that starts with an empty disk

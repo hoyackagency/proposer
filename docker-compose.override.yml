@@ -6,7 +6,7 @@ services:
       CONCH_SPOOL_DIR: /app/conch_spool
       CORS_ORIGIN_REGEX: http://.*:(5173|5174|5175)
       SUPABASE_URL: ${SUPABASE_URL:-}
-      AUTH_REQUIRED: ${AUTH_REQUIRED:-false}
+      AUTH_REQUIRED: "true"
       STORAGE_BUCKET: ${STORAGE_BUCKET:-}
       STORAGE_S3_ENDPOINT: ${STORAGE_S3_ENDPOINT:-}
       STORAGE_S3_REGION: ${STORAGE_S3_REGION:-us-east-1}
