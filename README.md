@@ -28,8 +28,7 @@ The current Proposer HTTP MCP endpoint requires authentication. Its service toke
 and backend API credential are distinct; configured caller API keys are also supported.
 Preserve the existing per-request identity behavior and never expose backend credentials
 to browser clients. [MCP deployment details](mcp-server/README.md) describe setup.
-Updraft's remaining CLI-to-REST migration is a recommendation, not a deployed change;
-see [its interface inventory](../updraft/README.md#hermes-rest-and-mcp-integration).
+Updraft includes its own optional MCP adapter for reads and calls Proposer REST for drafts. See the [Updraft operator guide](https://github.com/hoyackagency/updraft/blob/main/docs/OPERATOR-INTERFACES.md) for profile credentials, setup, health checks and rollback.
 
 ## Architecture
 
