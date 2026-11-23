@@ -17,9 +17,11 @@ from app.core import auth
 from app.core.config import get_settings
 from app.main import app
 from app.models import Client, Proposal, SettingsEvent
+from app.services.settings_store import Actor
 
 ACME, GLOBEX, CLIENT_ORG = uuid4(), uuid4(), uuid4()
 KINDS: dict[UUID, str] = {ACME: "internal", GLOBEX: "internal", CLIENT_ORG: "client"}
+OLIVE = Actor(str(uuid4()), "Olive Owner")
 
 _PRINCIPAL_HEADER = "X-Test-Principal"
 

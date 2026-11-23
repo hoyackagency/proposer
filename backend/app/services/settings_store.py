@@ -1,18 +1,30 @@
 """The organization settings store: the only code that reads or writes org_settings and settings_event.
 
 Rows are ``OrgSettingsRow`` (one per organization, plus the null row with no organization) and each version of a row
-has one ``SettingsEvent``. This module starts with the startup seeder; resolution and writes follow (Task 3).
+has one ``SettingsEvent``. A read resolves the organization (a proposal's, the one given, or the session's) and returns
+its row's document; an organization with no row reads its starting values, which depend on its kind, and reading never
+writes. A write creates the row first when there is none (version 1, a "created" event by the system), then bumps the
+version and records one event with each changed field's old and new value. A write that changes nothing writes nothing.
 """
 
 import json
 import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from uuid import UUID
 
+from northstar_auth import Principal
+from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from app.models import AgentConfig, OrgSettingsRow, SettingsEvent
-from app.schemas.org_settings import GROUPS, from_profile
-from app.services.profile_defaults import DEFAULT_PROFILE
+from app.core import auth
+from app.core.tenancy import organization_of
+from app.models import AgentConfig, OrgSettingsRow, Proposal, SettingsEvent
+from app.schemas.company_profile import CompanyProfile
+from app.schemas.org_settings import GROUPS, OrgSettings, from_profile
+from app.services.profile_defaults import DEFAULT_PROFILE, NEUTRAL_PROFILE
 
 LOGGER = logging.getLogger(__name__)
 
@@ -20,7 +32,31 @@ PROFILE_AGENT_KEY = "company_profile"  # the agentconfig rows the store replaced
 CREATED_GROUP = "created"  # settings_group of the event that records a row's first version
 SYSTEM_ACTOR_ID = "system"
 SYSTEM_ACTOR_NAME = "System"
+PROFILE_GROUP = "company_profile"  # settings_group of the event of a whole-profile write
 _ATTEMPTS = 3
+
+
+@dataclass(frozen=True)
+class Actor:
+    """Who a write is recorded as: ``updated_by`` and the event's actor."""
+
+    id: str
+    name: str
+
+
+SYSTEM = Actor(SYSTEM_ACTOR_ID, SYSTEM_ACTOR_NAME)
+SIGN_IN_OFF = Actor("sign-in-off", "Sign-in off")
+
+DEFAULT_SETTINGS: OrgSettings = from_profile(DEFAULT_PROFILE)
+NEUTRAL_SETTINGS: OrgSettings = from_profile(NEUTRAL_PROFILE)
+
+
+class VersionConflict(Exception):
+    """The write expected another version than the stored one; ``current`` is the row as it is now."""
+
+    def __init__(self, current: OrgSettingsRow) -> None:
+        super().__init__(f"settings are at version {current.version}")
+        self.current = current
 
 
 def _null_rows(session: Session) -> list[OrgSettingsRow]:
@@ -81,3 +117,127 @@ def ensure_null_row(session: Session) -> OrgSettingsRow:
             if attempt == _ATTEMPTS - 1:
                 raise
     return _null_rows(session)[0]
+
+
+def actor_of(principal: Principal | None) -> Actor:
+    """The actor of a caller: sign-in off, a person, or a machine key (named by its organization)."""
+    if principal is None:
+        return SIGN_IN_OFF
+    if principal.person is None:
+        return Actor("api-key", principal.organization_slug)
+    return Actor(str(principal.person.person_id), principal.person.display_name)
+
+
+def organization_for(session: Session, of: Proposal | UUID | None) -> UUID | None:
+    """A proposal's organization (None for a proposal with none: it reads the null row), the one given, or the session's."""
+    if isinstance(of, Proposal):
+        return of.organization_id
+    return organization_of(session) if of is None else of
+
+
+def _row(session: Session, organization_id: UUID | None) -> OrgSettingsRow | None:
+    if organization_id is None:
+        return next(iter(_null_rows(session)), None)
+    return session.exec(select(OrgSettingsRow).where(OrgSettingsRow.organization_id == organization_id)).first()
+
+
+def starting_settings(session: Session, organization_id: UUID) -> OrgSettings:
+    """What an organization with no row starts from. An internal organization copies the null row (the defaults when
+    there is none); a client, a partner or an organization of unknown kind (sign-in off, an id core does not know)
+    starts from the neutral defaults, never from the internal values."""
+    if auth.organization_kind(organization_id) == "internal":
+        null = _row(session, None)
+        return OrgSettings.model_validate(null.settings) if null else DEFAULT_SETTINGS.model_copy(deep=True)
+    return NEUTRAL_SETTINGS.model_copy(deep=True)
+
+
+def get_org_settings(session: Session, of: Proposal | UUID | None) -> OrgSettings:
+    """The settings document of the organization `of` resolves to. It never writes or flushes."""
+    organization_id = organization_for(session, of)
+    row = _row(session, organization_id)
+    if row is not None:
+        return OrgSettings.model_validate(row.settings)
+    if organization_id is not None:
+        return starting_settings(session, organization_id)
+    return DEFAULT_SETTINGS.model_copy(deep=True)
+
+
+def ensure_org_row(session: Session, organization_id: UUID | None) -> OrgSettingsRow:
+    """The organization's row (None: the null row), created from its starting values as version 1 with a "created"
+    event by the system when there is none. It commits. Another request creating the row at the same time wins the
+    insert: this one rolls back its row and event and reads the winner's."""
+    if organization_id is None:
+        return ensure_null_row(session)
+    row = _row(session, organization_id)
+    if row is not None:
+        return row
+    row = _created(session, organization_id, starting_settings(session, organization_id).model_dump(mode="json"))
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        row = _row(session, organization_id)
+        if row is None:
+            raise
+    return row
+
+
+def diff_group(group: str, old: BaseModel, new: BaseModel) -> list[dict]:
+    """One change per top-level field of the group that differs, in field order, with JSON values."""
+    before, after = old.model_dump(mode="json"), new.model_dump(mode="json")
+    return [{"field": f"{group}.{name}", "old": before[name], "new": after[name]}
+            for name in GROUPS[group].model_fields if before[name] != after[name]]
+
+
+def _write(session: Session, organization_id: UUID | None, change: Callable[[OrgSettings], OrgSettings],
+           settings_group: str, *, expected_version: int | None, actor: Actor) -> OrgSettingsRow:
+    """Applies `change` to the locked row: a conflict on a stale version, nothing on no change, else one version and
+    one event."""
+    row_id = ensure_org_row(session, organization_id).id
+    row = session.exec(select(OrgSettingsRow).where(OrgSettingsRow.id == row_id).with_for_update()
+                       .execution_options(populate_existing=True)).one()
+    if expected_version is not None and expected_version != row.version:
+        session.rollback()
+        raise VersionConflict(row)
+    old = OrgSettings.model_validate(row.settings)
+    new = change(old)
+    changes = [item for group in GROUPS for item in diff_group(group, getattr(old, group), getattr(new, group))]
+    if not changes:
+        session.rollback()
+        return row
+    row.settings = new.model_dump(mode="json")
+    row.version += 1
+    row.updated_by = actor.id
+    row.updated_at = datetime.now(timezone.utc)
+    session.add(row)
+    session.add(SettingsEvent(organization_id=row.organization_id, version=row.version, actor_id=actor.id,
+                              actor_name=actor.name, settings_group=settings_group, changes=changes))
+    session.commit()
+    session.refresh(row)
+    return row
+
+
+def write_group(session: Session, organization_id: UUID | None, group: str, value: BaseModel, *,
+                expected_version: int | None, actor: Actor) -> OrgSettingsRow:
+    """Replaces one group. KeyError for an unknown group, pydantic.ValidationError for a value the document refuses,
+    VersionConflict when `expected_version` is given and is not the stored one. It commits."""
+    GROUPS[group]  # noqa: B018  (an unknown group is a KeyError before anything is read or written)
+    replacement = getattr(OrgSettings.model_validate({group: value.model_dump(mode="json")}), group)
+    return _write(session, organization_id, lambda old: old.model_copy(update={group: replacement}), group,
+                  expected_version=expected_version, actor=actor)
+
+
+def write_profile(session: Session, organization_id: UUID | None, profile: CompanyProfile, *,
+                  expected_version: int | None, actor: Actor) -> OrgSettingsRow:
+    """Replaces every group from a company profile, as one version and one "company_profile" event. It commits."""
+    replacement = from_profile(profile)
+    return _write(session, organization_id, lambda _old: replacement, PROFILE_GROUP,
+                  expected_version=expected_version, actor=actor)
+
+
+def history(session: Session, organization_id: UUID | None, limit: int = 50) -> list[SettingsEvent]:
+    """The organization's events (None: the null row's), newest first."""
+    where = SettingsEvent.organization_id.is_(None) if organization_id is None \
+        else SettingsEvent.organization_id == organization_id
+    return list(session.exec(select(SettingsEvent).where(where).order_by(SettingsEvent.version.desc())
+                             .limit(limit)).all())
