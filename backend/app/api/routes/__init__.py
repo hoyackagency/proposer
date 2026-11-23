@@ -38,6 +38,9 @@ from app.api.routes import company_profile
 api_router.include_router(company_profile.router, dependencies=[Caller])
 api_router.include_router(engine_runs.router, dependencies=[Caller])
 
+from app.api.routes import settings
+api_router.include_router(settings.router, dependencies=[Caller])
+
 from app.api.routes import estimate_baselines
 api_router.include_router(estimate_baselines.router, dependencies=[Caller])
 from app.api.routes import estimate_checks

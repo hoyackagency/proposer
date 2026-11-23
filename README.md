@@ -653,6 +653,9 @@ needs a caller, checked by [northstar-auth](https://github.com/hoyackagency/nort
   hash is kept); `list` and `revoke <id>` do the rest. The MCP server reads its key from `PROPOSER_API_KEY`.
 - Reading (GET) takes the role `viewer`; anything else takes `member`. A refusal is `{"detail", "code"}` with 401,
   403 or 409; the codes are northstar-auth's.
+- Settings writes (`PATCH /api/v1/settings/{group}`) and `PUT /company-profile` take `owner`, and so does reading
+  `GET /api/v1/settings/history`. A machine key reads settings and cannot write them (403 `machine_key_read_only`);
+  a member or a viewer reads them without the internal pricing.
 - Three routes take no caller: `GET /health`, the fonts under `/api/v1/assets/fonts` (a stylesheet cannot send a
   header), Conch's signed callback and the Sales-Funnel-Hub handoff routes, which carry their own signature. A
   handoff's client and proposal are given the organization its signature names, so that organization's signed-in
