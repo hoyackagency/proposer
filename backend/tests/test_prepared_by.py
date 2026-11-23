@@ -75,12 +75,12 @@ def test_put_stores_the_name_and_an_omitted_field_resets_it(db) -> None:
 def test_the_lookup_reads_the_stored_profile_and_never_seeds_one(db) -> None:
     from sqlmodel import select
 
-    from app.models import AgentConfig
+    from app.models import OrgSettingsRow
 
     s, _ = db
     proposal = _stale_proposal(s)
     assert cp.prepared_by(s) == cp.prepared_by(proposal) == "Brandon Cross"
-    assert s.exec(select(AgentConfig).where(AgentConfig.agent_key == cp.AGENT_KEY)).first() is None  # a render writes nothing
+    assert s.exec(select(OrgSettingsRow)).first() is None  # a render writes nothing
     cp.save_profile(s, cp.DEFAULT_PROFILE.model_copy(update={"prepared_by": "Hoyack Proposals Desk"}))
     assert cp.prepared_by(s) == cp.prepared_by(proposal) == "Hoyack Proposals Desk"
     # A row that is in no session (a test's bare Proposal) and no row at all read the default.
