@@ -3,6 +3,7 @@
 import re
 
 from app.models import Client, Proposal
+from app.schemas.defaults_snapshot import MsaFieldDefaults
 from app.schemas.proposal_writer import EngagementTerm, Exhibit, ProposalDraft
 from app.services.quote import quote_markdown
 
@@ -41,6 +42,37 @@ DEFAULTS = {
     ),
     "client_content_definition": "all data, content, materials, trademarks and information that Client or its agents provide to Hoyack in connection with this Agreement",
 }
+_ONES = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+         "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen")
+_TENS = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+_WORDED_KEYS = ("initial_term_months", "renewal_term_months", "strategic_extension_months", "termination_notice_days",
+                "transition_assistance_days", "early_termination_payment_days")
+
+
+def number_words(n: int) -> str:
+    """A number from 0 to 999 as the MSA prints it: "twelve (12)", "forty-five (45)", "one hundred twenty (120)"."""
+    if not 0 <= n <= 999:
+        raise ValueError(f"number_words takes 0 to 999, not {n}")
+    parts = []
+    hundreds, rest = divmod(n, 100)
+    if hundreds:
+        parts.append(f"{_ONES[hundreds]} hundred")
+    if rest or not hundreds:
+        if rest < 20:
+            parts.append(_ONES[rest])
+        else:
+            tens, ones = divmod(rest, 10)
+            parts.append(_TENS[tens] + (f"-{_ONES[ones]}" if ones else ""))
+    return f"{' '.join(parts)} ({n})"
+
+
+def msa_default_values(defaults: MsaFieldDefaults) -> dict[str, str]:
+    """The placeholder strings of an MSA defaults record: the term and notice numbers in words, the transition percent
+    as a bare number, every string as is. With today's values this equals `DEFAULTS`."""
+    values = defaults.model_dump()
+    return {key: number_words(value) if key in _WORDED_KEYS else str(value) for key, value in values.items()}
+
+
 COMMITMENT_OFF_VALUES = {
     "minimum_monthly_commitment_words": "Zero",
     "minimum_monthly_commitment_amount": "0.00",
