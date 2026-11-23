@@ -9,6 +9,7 @@ from sqlmodel import Session, select
 from app.api.deps import SessionDep
 from app.core.tenancy import organization_of
 from app.models import AgentRun, GeneratedDocument, Proposal, QARecord
+from app.schemas.defaults_snapshot import SettingsDrift
 from app.schemas.proposal import ProposalCreate, ProposalImportRequest, ProposalRead, ProposalUpdate
 from app.schemas.qa import QARecordCreate, QARecordRead
 from app.services.company_profile import get_profile
@@ -158,6 +159,15 @@ def get_proposal(proposal_id: UUID, session: SessionDep) -> dict:
     detail = proposal_detail(session, proposal)
     extra = read_with_offering(session, proposal)
     return {**detail, "offering_key": extra.offering_key, "effective_review_gate": extra.effective_review_gate}
+
+
+@router.get("/{proposal_id}/settings-drift", response_model=SettingsDrift)
+def settings_drift(proposal_id: UUID, session: SessionDep) -> SettingsDrift:
+    """Which organization defaults changed since the proposal's current draft was written (the redraft warning)."""
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    return defaults_snapshot.drift(session, proposal)
 
 
 @router.get("/{proposal_id}/msa-fields")

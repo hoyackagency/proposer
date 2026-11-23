@@ -23,8 +23,8 @@ from uuid import UUID
 from sqlalchemy import func, update
 from sqlmodel import Session, select
 
-from app.models import Proposal
-from app.schemas.defaults_snapshot import DefaultsSnapshot, MsaFieldDefaults
+from app.models import AgentRun, Proposal
+from app.schemas.defaults_snapshot import DRIFT_LABELS, DefaultsSnapshot, MsaFieldDefaults, SettingsDrift, SettingsDriftField
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.quote import QuoteTerms
 from app.services import settings_store
@@ -72,6 +72,41 @@ def current_defaults(session: Session, organization_id: UUID | None) -> Defaults
 # A writer run in one of these is the proposal's current draft. "fallback" is the deterministic draft written when Hermes
 # fails; it is saved and becomes the current draft just like a completed one.
 DRAFTED_STATUSES = ("completed", "needs_review", "fallback")
+
+
+def _leaf(snapshot: DefaultsSnapshot, path: str):
+    """The value at a `DRIFT_LABELS` path, as plain data (`payment_terms` is read whole)."""
+    value = snapshot
+    for part in path.split("."):
+        value = getattr(value, part)
+    return value.model_dump(mode="json") if hasattr(value, "model_dump") else value
+
+
+def changed_fields(old: DefaultsSnapshot, new: DefaultsSnapshot) -> list[str]:
+    """The `DRIFT_LABELS` paths whose values differ between two snapshots, in display order."""
+    return [path for path in DRIFT_LABELS if _leaf(old, path) != _leaf(new, path)]
+
+
+def drift(session: Session, proposal: Proposal) -> SettingsDrift:
+    """Whether the defaults moved on since the proposal's current draft was written. It never writes.
+
+    A version moved only by identity or branding, which apply at every export anyway, lists no field and raises no
+    warning. A proposal with no draft (or no snapshot) has nothing to warn about.
+    """
+    current = current_defaults(session, settings_store.organization_for(session, proposal))
+    snapshot = proposal.defaults
+    drafted = snapshot is not None and session.exec(
+        select(AgentRun.id).where(AgentRun.proposal_id == proposal.id, AgentRun.agent_name == "proposal_writer",
+                                  AgentRun.status.in_((*DRAFTED_STATUSES, "edited")))  # type: ignore[attr-defined]
+    ).first() is not None
+    draft_version = snapshot.settings_version if drafted else None
+    fields = changed_fields(snapshot, current) if drafted else []
+    return SettingsDrift(
+        draft_settings_version=draft_version,
+        current_settings_version=current.settings_version,
+        changed=draft_version is not None and draft_version != current.settings_version and fields != [],
+        fields=[SettingsDriftField(path=path, label=DRIFT_LABELS[path]) for path in fields],
+    )
 
 
 def refresh_for_redraft(session: Session, proposal_id: UUID) -> dict | None:

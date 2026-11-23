@@ -44,3 +44,44 @@ class DefaultsSnapshot(BaseModel):
     payment_terms: PaymentTerms | None
     quote_terms: QuoteTerms
     msa_fields: MsaFieldDefaults
+
+
+class SettingsDriftField(BaseModel):
+    """One default that changed since the draft was written."""
+
+    path: str
+    label: str
+
+
+class SettingsDrift(BaseModel):
+    """Whether the organization's settings moved on since the proposal's current draft was written."""
+
+    draft_settings_version: int | None
+    current_settings_version: int
+    changed: bool
+    fields: list[SettingsDriftField]
+
+
+# Snapshot leaves in display order; `payment_terms` is one leaf, `quote_terms.*` and `msa_fields.*` are leaves.
+DRIFT_LABELS: dict[str, str] = {
+    "payment_terms": "Payment terms",
+    "quote_terms.term_months": "Quote term",
+    "quote_terms.renewal": "Quote renewal",
+    "quote_terms.deposit_basis": "Quote deposit basis",
+    "quote_terms.deposit_period": "Quote deposit period",
+    "msa_fields.effective_date": "Effective date",
+    "msa_fields.sow_date": "Statement of work date",
+    "msa_fields.governing_law_state": "Governing law",
+    "msa_fields.forum_location": "Forum",
+    "msa_fields.initial_term_months": "Initial term",
+    "msa_fields.renewal_term_months": "Renewal term",
+    "msa_fields.termination_notice_days": "Termination notice",
+    "msa_fields.transition_assistance_days": "Transition assistance",
+    "msa_fields.early_termination_payment_days": "Early termination payment",
+    "msa_fields.strategic_extension_months": "Strategic extension",
+    "msa_fields.material_transition_percent": "Material transition percent",
+    "msa_fields.hoyack_project_manager": "Project manager",
+    "msa_fields.development_price_definition": "Development price definition",
+    "msa_fields.hoyack_content_definition": "Provider content definition",
+    "msa_fields.client_content_definition": "Client content definition",
+}
