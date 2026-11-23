@@ -25,13 +25,13 @@ from sqlmodel import Session
 import app.services.proposal_writer_service as pws
 from app.core.config import get_settings
 from app.models import AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
+from app.schemas.org_settings import CommercialSettings
 from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
 from app.schemas.proposal_writer import PlanningDraft, ProposalDraft, ProposalWriterRequest
 from app.services import hermes_client, llm_ledger, llm_tasks
 from app.services.pricing.money import money, round_half_up
 from app.services.pricing.planning import (
     CATALOG,
-    DEPOSIT_PCT,
     GROUP_LABELS,
     GROUPS,
     REVIEW_GROUP_LABEL,
@@ -41,8 +41,9 @@ from app.services.pricing.planning import (
     review_row_hours,
     review_row_scope,
 )
-from app.services.commercial import billing_rate_for
+from app.services.commercial import billing_rate_for, hourly_terms_sentence, planning_deposit_fraction
 from app.services.pricing_service import save_planning_pricing
+from app.services.settings_store import get_org_settings
 
 CLIENT_FACING_FIELDS = (
     "overview_objectives", "issues_you_face", "solutions_that_define_success",
@@ -95,27 +96,29 @@ def render_planning_pricing_markdown(table: PlanningPricingTable, payment_terms:
     return "\n".join(lines)
 
 
-def planning_payment_terms(table: PlanningPricingTable, request_terms: str) -> str:
-    """The 20 % deposit split on the fixed fee, unless constraints already changed the terms."""
-    if request_terms != pws.PRICING_PAYMENT_TERMS:
+def planning_payment_terms(table: PlanningPricingTable, request_terms: str, commercial: CommercialSettings) -> str:
+    """The deposit split on the fixed fee (the organization's fixed-price deposit), unless the request or its
+    constraints already changed the terms from the organization's hourly sentence."""
+    if request_terms != hourly_terms_sentence(commercial):
         return request_terms
-    deposit = money(table.fixed_fee * DEPOSIT_PCT)
+    fraction = planning_deposit_fraction(commercial)
+    deposit = money(table.fixed_fee * fraction)
     balance = money(table.fixed_fee - deposit)
     return (
-        f"Payment terms: Hoyack will invoice {DEPOSIT_PCT:.0%} of the fixed planning fee ({_usd(deposit)}) "
+        f"Payment terms: Hoyack will invoice {fraction:.0%} of the fixed planning fee ({_usd(deposit)}) "
         f"up front as a project deposit. The remaining {_usd(balance)} is invoiced on delivery of the planning deliverables."
     )
 
 
-def allowed_amounts(table: PlanningPricingTable) -> set[float]:
+def allowed_amounts(table: PlanningPricingTable, commercial: CommercialSettings) -> set[float]:
     """The only dollar figures a model-written field may carry: the fee and its deposit split."""
-    deposit = money(table.fixed_fee * DEPOSIT_PCT)
+    deposit = money(table.fixed_fee * planning_deposit_fraction(commercial))
     return {money(table.fixed_fee), deposit, money(table.fixed_fee - deposit)}
 
 
-def pricing_allowed_amounts(table: PlanningPricingTable) -> set[float]:
+def pricing_allowed_amounts(table: PlanningPricingTable, commercial: CommercialSettings) -> set[float]:
     """The rendered pricing section (never model-written) also prints the billing rate."""
-    return allowed_amounts(table) | {money(table.billing_rate)}
+    return allowed_amounts(table, commercial) | {money(table.billing_rate)}
 
 
 def unexpected_amounts(
@@ -308,7 +311,8 @@ def run_planning_writer(
         scope = scope.model_copy(update=updates)
         billing_rate = billing_rate_for(session, client, proposal, request.billing_rate_override)
         table = price_planning_scope(scope, billing_rate, billing=request.planning_billing or "catalog_tier")
-        payment_terms = planning_payment_terms(table, pws._payment_terms_for_request(request))
+        commercial = get_org_settings(session, proposal).commercial
+        payment_terms = planning_payment_terms(table, pws._payment_terms_for_request(request, commercial), commercial)
         pricing_markdown = render_planning_pricing_markdown(table, payment_terms)
         pws._log_generation_event(
             "planning_writer.priced", run=run, proposal=proposal, client=client, request=request,
@@ -343,8 +347,8 @@ def run_planning_writer(
         )
         review_reasons = unexpected_amounts(
             draft,
-            allowed_amounts(table),
-            pricing_allowed_amounts(table),
+            allowed_amounts(table, commercial),
+            pricing_allowed_amounts(table, commercial),
             summary_allowed=set() if request.short_upwork_summary else {money(table.fixed_fee)} if request.short_bid else None,
         )
         summary_error = pws._upwork_summary_review(draft, request)

@@ -9,8 +9,12 @@ from app.models import Client, Proposal, QARecord
 from app.schemas.company_profile import CompanyProfile
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.proposal_writer import PricingCostModel, ProposalDraft, ProposalWriterRequest
-from app.services.engagement import resolve_schedule_terms, terms_from_pricing_text
-from app.services.proposal_writer_service import PRICING_PAYMENT_TERMS, _escrow_text, _structured_payment_terms
+from app.services.commercial import hourly_terms_sentence
+from app.services.engagement import LEGACY_TERMS_SENTENCES, resolve_schedule_terms, terms_from_pricing_text
+from app.services.proposal_writer_service import _escrow_text, _structured_payment_terms
+from tests.settings_fixtures import HOYACK_SETTINGS
+
+HOURLY_SENTENCE = hourly_terms_sentence(HOYACK_SETTINGS.commercial)  # the organization's hourly terms at the seed
 
 TYPES = ("deposit_monthly", "net", "substantial_completion", "upwork_escrow")
 
@@ -31,7 +35,7 @@ def test_round_trip(terms):
 
 
 def test_default_sentence():
-    assert terms_from_pricing_text(PRICING_PAYMENT_TERMS) == PaymentTerms(type="deposit_monthly", advance_percent=20)
+    assert terms_from_pricing_text(LEGACY_TERMS_SENTENCES[0]) == PaymentTerms(type="deposit_monthly", advance_percent=20)
 
 
 def test_free_text_variants():
@@ -63,7 +67,7 @@ def test_chain_prefers_stored():
 
 
 def test_chain_falls_back_to_text_then_none():
-    draft = SimpleNamespace(pricing=PRICING_PAYMENT_TERMS)
+    draft = SimpleNamespace(pricing=LEGACY_TERMS_SENTENCES[0])
     assert resolve_schedule_terms(proposal_ns(), PROFILE, draft) == PaymentTerms(type="deposit_monthly", advance_percent=20)
     assert resolve_schedule_terms(proposal_ns(), PROFILE, SimpleNamespace(pricing="nothing here")) is None
 
@@ -188,9 +192,9 @@ def test_method_sentences_verbatim():
         "Payment terms: Hoyack will invoice a flat monthly fee of $22,750 at the start of each month for 6 months; "
         "invoices are due within 15 days.")
     assert _structured_payment_terms(PaymentTerms(type="deposit_monthly", advance_percent=20, monthly_ceiling=11400)) == (
-        PRICING_PAYMENT_TERMS + " Monthly invoices will not exceed $11,400.")
+        HOURLY_SENTENCE + " Monthly invoices will not exceed $11,400.")
     # the default T&M sentence (no ceiling) is still today's constant, byte for byte
-    assert _structured_payment_terms(PaymentTerms(type="deposit_monthly", advance_percent=20)) == PRICING_PAYMENT_TERMS
+    assert _structured_payment_terms(PaymentTerms(type="deposit_monthly", advance_percent=20)) == HOURLY_SENTENCE
 
 
 PRE_RC3_MODEL = {"billing_rate": 150, "recommended_weekly_hours": 20, "weekly_burn": 3000, "timeline_weeks": 12, "total_hours": 240,
@@ -212,11 +216,11 @@ def test_pre_rc3_cost_model_prints_as_before():
     invoices run to the plan's end (the drawdown fix applies to every draft)."""
     model = PricingCostModel.model_validate(PRE_RC3_MODEL)
     assert model.payment_terms is None and model.monthly_fee is None and model.term_months is None
-    assert pws._render_pricing_model_markdown(model, PRICING_PAYMENT_TERMS) == PRE_RC3_PRICING  # the default method is t_and_m
+    assert pws._render_pricing_model_markdown(model, HOURLY_SENTENCE) == PRE_RC3_PRICING  # the default method is t_and_m
     draft = SimpleNamespace(pricing=PRE_RC3_PRICING, pricing_model=model)
     from app.services.engagement import from_pricing_model, resolve_schedule_terms_and_caption
     terms, caption = resolve_schedule_terms_and_caption(proposal_ns(), PROFILE, draft)
-    assert (terms, caption) == (PaymentTerms(type="deposit_monthly", advance_percent=20), PRICING_PAYMENT_TERMS)
+    assert (terms, caption) == (PaymentTerms(type="deposit_monthly", advance_percent=20), LEGACY_TERMS_SENTENCES[0])
     schedule = from_pricing_model(model, terms)
     assert (schedule.invoices[-1].label, schedule.invoices[-1].week, schedule.invoices[-1].cumulative) == ("Final", 12, 36000)
 

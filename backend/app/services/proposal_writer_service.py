@@ -28,7 +28,6 @@ from app.models.client import CLIENT_INTERNAL_FIELDS
 from app.models import AgentConfig, AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
 from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
 from app.schemas.payment_terms import PaymentTerms, ResolvedTerms, TermsSource, upwork_terms
-from app.schemas.company_profile import CompanyProfile
 from app.schemas.proposal_writer import (
     ClientDates,
     DateRange,
@@ -52,7 +51,10 @@ from app.services import quote as quote_service
 from app.services.support_pricing import support_line
 from app.services.variants.hoyack import AGENT_KEY
 from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks, private_runtime
-from app.services.commercial import BillingRateMissing, plain_number, resolve_billing_rate
+from app.services.commercial import (
+    BillingRateMissing, hourly_terms_sentence, org_default_terms, plain_number, resolve_billing_rate,
+    subscription_prompt_sentence,
+)
 from app.services.settings_store import get_org_settings
 from app.schemas.org_settings import CommercialSettings
 from app.services.proposal_definition import DefinitionInput, definition_qa_records
@@ -239,11 +241,6 @@ def _upwork_summary_review(draft: ProposalDraft, request: ProposalWriterRequest)
         return None
     return f"Upwork summary must not carry a dollar amount: {amounts[0]}"
 
-
-PRICING_PAYMENT_TERMS = (
-    "Payment terms: Hoyack will invoice 20% of the approved project budget up front as a project deposit. "
-    "After kickoff, Hoyack will invoice monthly based on time accrued."
-)
 
 EXHIBITS_WRITER_RULE = (
     "Also include the key exhibits: an array (at most 6) of supporting tables for the Exhibits section, each an object with "
@@ -576,8 +573,12 @@ def _planning_extra_fields(raw: dict) -> dict:
     return {key: raw[key] for key in PLANNING_DRAFT_EXTRA_KEYS if raw.get(key) is not None}
 
 
-def _planning_review(draft: ProposalDraft, extra_fields: dict | None) -> tuple[str | None, str | None, dict]:
+def _planning_review(draft: ProposalDraft, extra_fields: dict | None,
+                     commercial: CommercialSettings | None) -> tuple[str | None, str | None, dict]:
     """Re-run the planning price guard on a derived (edited or merged) draft.
+
+    `commercial` is the proposal's organization's group, for the deposit split the guard allows; None (a caller with
+    no store to read, such as a hand-built revision input) reads DEFAULT_SETTINGS, as a row in no session does.
 
     The fresh run's guard judged the fresh draft; an edit or a merge produces a new
     client-facing text, so the draft that is actually saved is what gets checked
@@ -588,15 +589,17 @@ def _planning_review(draft: ProposalDraft, extra_fields: dict | None) -> tuple[s
     if not table_data:
         return None, None, {}
     from app.services import planning_writer_service
+    from app.services.settings_store import DEFAULT_SETTINGS
 
+    commercial = commercial or DEFAULT_SETTINGS.commercial
     try:
         table = PlanningPricingTable.model_validate(table_data)
     except ValidationError as exc:
         raise ValueError("stored planning table is invalid; regenerate the pricing section") from exc
     reasons = planning_writer_service.unexpected_amounts(
         draft,
-        planning_writer_service.allowed_amounts(table),
-        planning_writer_service.pricing_allowed_amounts(table),
+        planning_writer_service.allowed_amounts(table, commercial),
+        planning_writer_service.pricing_allowed_amounts(table, commercial),
         summary_allowed=set() if draft.short_upwork_summary else {table.fixed_fee} if draft.short_bid else None,
     )
     if reasons:
@@ -812,7 +815,7 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
             request=request,
             run=run,
             context=_proposal_context(proposal, client, list(qa_records), pricing, request, session=session),
-            payment_terms=_payment_terms_for_request(request),
+            payment_terms=_payment_terms_for_request(request, get_org_settings(session, proposal).commercial),
             resolve_llm=functools.partial(_resolve_llm_config, session=session),
             configure_env=_prepare_hermes,
             extract_json=_extract_json,
@@ -1225,7 +1228,8 @@ def update_latest_proposal_draft(
         if (key in EDITABLE_DRAFT_FIELDS or key in ("exhibits", "relevant_experience", "milestone_scope")) and value is not None:
             data[key] = value
     updated = ProposalDraft.model_validate(data)
-    status, error_message, review_fields = _planning_review(updated, extra_fields)
+    status, error_message, review_fields = _planning_review(
+        updated, extra_fields, get_org_settings(session, session.get(Proposal, proposal_id)).commercial)
     return _save_draft_run(
         session,
         proposal_id,
@@ -1313,7 +1317,8 @@ def regenerate_proposal_section(
     # The fresh run's guard judged the fresh draft, not this merge: a stray figure in the
     # merged section would otherwise be saved as a clean run, and a flag on a field that
     # was not merged would wrongly carry over. Check the draft that is actually saved.
-    status, error_message, review_fields = _planning_review(merged, extra_fields)
+    status, error_message, review_fields = _planning_review(
+        merged, extra_fields, get_org_settings(session, session.get(Proposal, proposal_id)).commercial)
     return _save_draft_run(
         session,
         proposal_id,
@@ -1520,7 +1525,11 @@ def _save_ai_cost_model(session: Session, proposal_id: UUID, cost_model: Pricing
     from app.services.engagement import validate_monthly_payment_terms
 
     validate_monthly_payment_terms(cost_model, cost_model.payment_terms)
-    deposit_percentage = cost_model.payment_terms.advance_percent / 100 if cost_model.payment_terms else 0.20
+    if cost_model.payment_terms:
+        deposit_percentage = cost_model.payment_terms.advance_percent / 100
+    else:  # no resolved terms: the organization's hourly advance
+        commercial = get_org_settings(session, session.get(Proposal, proposal_id)).commercial
+        deposit_percentage = commercial.payment_terms.hourly.advance_percent / 100
     record = PricingModel(
         proposal_id=proposal_id,
         model_type="ai_cost_model",
@@ -2419,9 +2428,10 @@ def _proposal_context(
     from app.services import company_profile, experience as experience_service
 
     standard_path = not _is_planning_request(request) and variant.key != THUNDERSTAFF_VARIANT_KEY
+    commercial = get_org_settings(session, proposal).commercial
     writing_rules = PRIVATE_VOICE_RULE if private else variant.render_writing_rules(
-        resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "", company_profile.get_profile(session, proposal.organization_id),
-                              discovery=discovery_text(proposal, qa_records)).text if standard_path else _payment_terms_for_request(request),
+        resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "", commercial,
+                              discovery=discovery_text(proposal, qa_records)).text if standard_path else _payment_terms_for_request(request, commercial),
         EXECUTIVE_SIGNATURE_BLOCK,
         short=bool(request.short_bid),
     )
@@ -2496,7 +2506,7 @@ def _fallback_draft(
             "| Milestone | Scope | Hours | Estimate | Notes |\n"
             "| --- | --- | ---: | ---: | --- |\n"
             f"| Phase 1 kickoff and workflow mapping | Confirm the first workflow, required inputs, review points, and boundaries. | {cost_model.milestones[0].hours:g} | {budget_text} | Keep the first step constrained and reviewable. |\n\n"
-            f"{_payment_terms_for_request(request)}\n\n"
+            f"{_payment_terms_for_request(request, commercial)}\n\n"
             "Additional work should be approved in writing before Hoyack expands beyond the agreed first-phase scope."
         ),
         executive_summary=(
@@ -2725,13 +2735,12 @@ def _terms_for_draft(cost_model: PricingCostModel | None, request: ProposalWrite
                      session: Session, *, qa_records: Sequence[QARecord] | None = None,
                      ) -> tuple[PricingCostModel | None, ResolvedTerms, str]:
     """qa_records: the run's discovery records (a source-backed run's include its snapshot); None reads the DB."""
-    from app.services import company_profile
-
     campaigns = _proposal_campaigns(proposal)
     method = effective_pricing_method(request, proposal, campaigns)
     qa = qa_records if qa_records is not None else session.exec(select(QARecord).where(QARecord.proposal_id == proposal.id)).all()
     resolved = resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "",
-                                     company_profile.get_profile(session, proposal.organization_id), cost_model=cost_model, discovery=discovery_text(proposal, qa))
+                                     get_org_settings(session, proposal).commercial, cost_model=cost_model,
+                                     discovery=discovery_text(proposal, qa))
     if cost_model is not None:
         from app.services.engagement import validate_monthly_payment_terms
 
@@ -2758,7 +2767,7 @@ def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, r
                                               default_pace=commercial.weekly_pace_hours)
     if pricing_model and session is not None:
         pricing_model = _apply_calendar(pricing_model, request, today=today)
-    payment_terms = _payment_terms_for_request(request)
+    payment_terms = _payment_terms_for_request(request, commercial)
     if proposal is not None and session is not None:
         request = request or ProposalWriterRequest()
         if pricing_model:
@@ -2881,7 +2890,7 @@ def _calendar_rows(cost_model: PricingCostModel) -> list[str]:
     return rows
 
 
-def _render_pricing_model_markdown(cost_model: PricingCostModel, payment_terms: str = PRICING_PAYMENT_TERMS, *, method: str = "t_and_m") -> str:
+def _render_pricing_model_markdown(cost_model: PricingCostModel, payment_terms: str, *, method: str = "t_and_m") -> str:
     from app.services.engagement import terms_from_pricing_text, validate_monthly_payment_terms
 
     validate_monthly_payment_terms(cost_model, cost_model.payment_terms)
@@ -2952,11 +2961,12 @@ def _structured_payment_terms(terms: PaymentTerms) -> str:
     return f"Payment terms: {deposit}Hoyack will invoice on acceptance of each milestone, with payment due {days} days after invoice." + review
 
 
-def _payment_terms_for_request(request: ProposalWriterRequest | None) -> str:
+def _payment_terms_for_request(request: ProposalWriterRequest | None, commercial: CommercialSettings) -> str:
+    """The request's terms, else the terms its constraints state, else the organization's hourly terms."""
     if request is not None and request.payment_terms is not None:
         return _structured_payment_terms(request.payment_terms)
     parsed = _constraint_terms(request.adversarial_constraints or "") if request else None
-    return parsed[0] if parsed else PRICING_PAYMENT_TERMS
+    return parsed[0] if parsed else hourly_terms_sentence(commercial)
 
 
 def _constraint_terms(constraints: str) -> tuple[str, TermsSource] | None:
@@ -2980,13 +2990,8 @@ def _constraint_terms(constraints: str) -> tuple[str, TermsSource] | None:
     return None
 
 
-FIXED_PRICE_DEPOSIT_PERCENT = 20
 GATE_PAYMENT_RE = re.compile(r"(?i)\bpay(?:able|ments?)?\s+(?:at|on|by|per)\s+(?:each\s+)?(?:gate|milestone)s?\b|\bpayment by milestone\b")
 MONTHLY_CAP_RE = re.compile(r"(?i)\bmonthly cap\b")
-SUBSCRIPTION_PROMPT_TERMS = (
-    "Payment terms: Hoyack will invoice a flat monthly fee (amount set by the pricing model) at the start "
-    "of each month; invoices are due within 15 days."
-)
 PRICING_METHOD_RULE = (
     "For fixed_price and value_pricing the milestones are the payment events: each milestone "
     "must be independently acceptable. For subscription return monthly_fee and term_months, with monthly_fee × term_months equal to "
@@ -3035,29 +3040,36 @@ def discovery_text(proposal: Proposal, qa_records: Sequence[QARecord]) -> str:
     return "\n".join([proposal.notes or ""] + [r.answer or "" for r in qa_records]).strip()
 
 
-def _method_terms(method, *, request, constraints, discovery, profile, cost_model) -> PaymentTerms | None:
+def _method_terms(method, *, request, constraints, discovery, commercial: CommercialSettings, cost_model) -> PaymentTerms | None:
+    """The organization's terms for the method (app.services.commercial.org_default_terms), with the rules each method
+    adds: a fixed-price gate payment ask drops the deposit; a subscription bills its cost model's flat monthly fee
+    (none before pricing, or with no fee and term: the hourly terms); time and materials gets a monthly ceiling when
+    one is asked for."""
     if method == "fixed_price":
+        terms = org_default_terms(commercial, method)
         gated = GATE_PAYMENT_RE.search(constraints) or GATE_PAYMENT_RE.search(discovery)
-        return PaymentTerms(type="net", advance_percent=0 if gated else FIXED_PRICE_DEPOSIT_PERCENT, net_days=30)
+        return terms.model_copy(update={"advance_percent": 0}) if gated else terms
     if method == "subscription":
         if cost_model is None:
             return None
         if cost_model.monthly_fee and cost_model.term_months:
-            return PaymentTerms(type="monthly_fee", advance_percent=0, net_days=15,
+            return PaymentTerms(type="monthly_fee", advance_percent=0, net_days=commercial.payment_terms.subscription.net_days,
                                 monthly_amount=cost_model.monthly_fee, term_months=cost_model.term_months)
-    default = profile.default_payment_terms
+    hourly = org_default_terms(commercial, "t_and_m")
     if method in ("value_pricing", "license"):
-        return default or PaymentTerms(type="deposit_monthly", advance_percent=20)
+        return hourly
     cap_asked = request.target_monthly_budget is not None or MONTHLY_CAP_RE.search(constraints) or MONTHLY_CAP_RE.search(discovery)
     ceiling = math.ceil(cost_model.weekly_burn * 52 / 12 / 100) * 100 if cost_model and cap_asked else None
-    return PaymentTerms(type="deposit_monthly", advance_percent=default.advance_percent if default else 20,
-                        net_days=default.net_days if default else None, monthly_ceiling=ceiling)
+    return hourly.model_copy(update={"monthly_ceiling": ceiling})
 
 
 def resolve_payment_terms(request: ProposalWriterRequest, proposal: Proposal, campaigns: list[Campaign], constraints: str,
-                          profile: CompanyProfile, *, cost_model: PricingCostModel | None = None, discovery: str = "") -> ResolvedTerms:
+                          commercial: CommercialSettings, *, cost_model: PricingCostModel | None = None,
+                          discovery: str = "") -> ResolvedTerms:
+    """The request's terms, then the proposal's, then the terms the constraints state, then the organization's terms
+    for the pricing method (`commercial`, Settings, Proposals, Commercial). Upwork conversion runs once, last."""
     if _is_planning_request(request):
-        return ResolvedTerms(request.payment_terms, _payment_terms_for_request(request), "planning")
+        return ResolvedTerms(request.payment_terms, _payment_terms_for_request(request, commercial), "planning")
     text = ""
     if request.payment_terms is not None:
         terms, source = request.payment_terms, "request"
@@ -3067,9 +3079,9 @@ def resolve_payment_terms(request: ProposalWriterRequest, proposal: Proposal, ca
         terms, (text, source) = None, parsed
     else:
         terms = _method_terms(effective_pricing_method(request, proposal, campaigns), request=request, constraints=constraints,
-                              discovery=discovery, profile=profile, cost_model=cost_model)
+                              discovery=discovery, commercial=commercial, cost_model=cost_model)
         source = "method"
-    text = _structured_payment_terms(terms) if terms else (text or SUBSCRIPTION_PROMPT_TERMS)
+    text = _structured_payment_terms(terms) if terms else (text or subscription_prompt_sentence(commercial))
     if proposal.upwork_safe:
         # Coerce the resolved text as well: free-text/no-deposit and pre-pricing subscription have no structured terms yet.
         from app.services.engagement import terms_from_pricing_text
@@ -3122,7 +3134,7 @@ def _escrow_text(advance, holder: str) -> str:
     return text
 
 
-def _ensure_pricing_payment_terms(pricing: str, payment_terms: str = PRICING_PAYMENT_TERMS) -> str:
+def _ensure_pricing_payment_terms(pricing: str, payment_terms: str) -> str:
     without_duplicate_terms = re.sub(
         r"(?is)\n*\s*Payment terms:.*?(?=\n\n|$)",
         "",

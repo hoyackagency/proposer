@@ -28,6 +28,7 @@ from sqlmodel import select
 
 from app.models import AgentRun, Client, PricingModel, Proposal
 from app.schemas.adversarial import CommitmentAudit, MasterRevision, OwnerAnswersRevision
+from app.schemas.org_settings import CommercialSettings
 from app.schemas.proposal_writer import ProposalDraft, ProposalWriterRequest
 from app.services.adversarial import clusters as clusters_module
 from app.services.adversarial.packet import canonical
@@ -213,6 +214,9 @@ class RevisionInput:
     # WS3c: when an engine offer prices a standard draft, the only amounts a narrative edit may quote
     # (the offer's rendered pricing and rebuilt pricing model); None without an offer.
     engine_raw: dict | None = None
+    # Unified Settings step 5: the organization's commercial group, resolved in prepare() while the worker's session is
+    # open, for the planning guard's deposit split. None (a hand-built input) reads DEFAULT_SETTINGS.
+    commercial: CommercialSettings | None = None
     # WS11 owner-answer pass: cluster_key -> the owner's answer as sent. Empty for the master
     # revision. An answer licenses figures only for the edits that address its claim.
     owner_answers: dict = field(default_factory=dict)
@@ -652,6 +656,7 @@ def prepare(session, panel, round, report) -> RevisionInput:
         evidence=packet_evidence(round),
         offer_context=audit_offer(world.proposal, world.client, world.pricing, world.request,
                                   get_org_settings(session, world.proposal).commercial),
+        commercial=get_org_settings(session, world.proposal).commercial,
         client_asks=packet_client_asks(round),
     )
 
@@ -723,6 +728,7 @@ def prepare_answers(session, answer_pass, cap=None) -> RevisionInput:
         evidence=packet_evidence(round),
         offer_context=audit_offer(world.proposal, world.client, world.pricing, world.request,
                                   get_org_settings(session, world.proposal).commercial),
+        commercial=get_org_settings(session, world.proposal).commercial,
         client_asks=packet_client_asks(round),
         owner_answers={item["cluster_key"]: item["owner_answer"] for item in compact},
         output_schema=OwnerAnswersRevision,
@@ -1723,14 +1729,14 @@ def unexpected_amounts(text: str, allowed: set) -> list[str]:
 # ---------------------------------------------------------------- per-edit guards
 
 
-def _planning_reasons(raw: dict):
+def _planning_reasons(raw: dict, commercial: CommercialSettings | None):
     from app.services import proposal_writer_service as pws
 
     if not raw.get("planning_table"):
         return None
     try:
         _, _, fields = pws._planning_review(
-            ProposalDraft.model_validate(raw), pws._planning_extra_fields(raw)
+            ProposalDraft.model_validate(raw), pws._planning_extra_fields(raw), commercial
         )
     except (ValueError, ValidationError):
         return None
@@ -1953,7 +1959,7 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision, license=None)
     keep_signature = not gov and pws._has_executive_signature(
         str(raw.get("executive_summary") or "")
     )
-    base_planning = None if gov else _planning_reasons(raw)
+    base_planning = None if gov else _planning_reasons(raw, prepared.commercial)
     base_gov = _gov_open_items(raw, prepared.upwork_safe) if gov else None
     # Non-Gov, non-planning narrative may quote only the authoritative pricing amounts
     # (planning and Gov drafts run their own price guards below).
@@ -2079,7 +2085,7 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision, license=None)
             drop("The edited draft does not validate.")
             continue
         if base_planning is not None:
-            added = [r for r in (_planning_reasons(trial) or []) if r not in base_planning]
+            added = [r for r in (_planning_reasons(trial, prepared.commercial) or []) if r not in base_planning]
             if added:
                 drop("Planning price guard: " + "; ".join(added[:3]) + ".")
                 continue
@@ -2216,7 +2222,8 @@ def resting_status(candidate: dict, prepared: RevisionInput | None = None):
         unresolved = any(not item.get("resolved") for item in candidate.get("review_items", []))
         return ("needs_review" if unresolved else "completed"), None, {}
     status, error, fields = pws._planning_review(
-        ProposalDraft.model_validate(candidate), pws._planning_extra_fields(candidate)
+        ProposalDraft.model_validate(candidate), pws._planning_extra_fields(candidate),
+        prepared.commercial if prepared is not None else None,
     )
     request = prepared.request if prepared is not None else SimpleNamespace(
         short_upwork_summary=bool(candidate.get("short_upwork_summary"))

@@ -8,7 +8,7 @@ from app.models import Client, PricingModel, Proposal
 from app.schemas.planning import PlanningPricingTable, PlanningProposalPricingRequest
 from app.schemas.pricing import LaborValuePricingRequest, TAndMPricingRequest
 from app.services.pricing.money import money
-from app.services.pricing.planning import DEPOSIT_PCT, PlanningRules, price_planning_scope
+from app.services.pricing.planning import PlanningRules, price_planning_scope
 
 
 def create_t_and_m_pricing(session: Session, proposal_id: UUID, request: TAndMPricingRequest) -> PricingModel:
@@ -80,9 +80,14 @@ def create_labor_value_pricing(session: Session, proposal_id: UUID, request: Lab
 
 
 def save_planning_pricing(session: Session, proposal_id: UUID, table: PlanningPricingTable) -> PricingModel:
-    """Persist a planning table as a PricingModel row (model_type planning_fixed)."""
+    """Persist a planning table as a PricingModel row (model_type planning_fixed). The deposit is the proposal's
+    organization's fixed-price deposit (Settings, Proposals, Commercial), as the planning payment terms state it."""
+    from app.services.commercial import planning_deposit_fraction
+    from app.services.settings_store import get_org_settings
+
     sprint_hours = PlanningRules.from_settings().sprint_hours
-    deposit = money(table.fixed_fee * DEPOSIT_PCT)
+    fraction = planning_deposit_fraction(get_org_settings(session, session.get(Proposal, proposal_id)).commercial)
+    deposit = money(table.fixed_fee * fraction)
     record = PricingModel(
         proposal_id=proposal_id,
         model_type="planning_fixed",
@@ -90,7 +95,7 @@ def save_planning_pricing(session: Session, proposal_id: UUID, table: PlanningPr
         estimated_hours=table.billed_hours,
         sprint_blocks=max(1, math.ceil(table.billed_hours / sprint_hours)),
         deposit_amount=deposit,
-        deposit_percentage=DEPOSIT_PCT,
+        deposit_percentage=fraction,
         weekly_burn=money(table.billed_hours / table.timeline_weeks * table.billing_rate),
         timeline_weeks=table.timeline_weeks,
         total_project_budget=table.fixed_fee,

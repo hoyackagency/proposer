@@ -9,9 +9,15 @@ from app.schemas.proposal_writer import PricingCostModel, PricingMilestoneEstima
 from app.services import llm_tasks
 import app.services.proposal_writer_service as pws
 from app.services.adversarial import revision
+from app.services.commercial import hourly_terms_sentence
 from tests.settings_fixtures import HOYACK_SETTINGS
 
 REASON = "The ERP integration is protected scope and needs its own milestone."
+def render(cost_model: PricingCostModel, *, method: str) -> str:
+    """The Pricing section with the organization's hourly terms at the seed (what the writer passes)."""
+    return pws._render_pricing_model_markdown(cost_model, hourly_terms_sentence(HOYACK_SETTINGS.commercial), method=method)
+
+
 TASK = llm_tasks.TaskSpec("pricing", llm_tasks.Persona(role="r", goal="g", backstory="b"), "d", "o")
 
 
@@ -39,35 +45,35 @@ CHECKS = pws.PricingChecks(target_budget=55000, target_monthly_budget=None, pace
 
 
 def test_over_budget_prints_the_row_and_the_sentence() -> None:
-    text = pws._render_pricing_model_markdown(model(client_budget=55000, budget_gap_reason=REASON), method="fixed_price")
+    text = render(model(client_budget=55000, budget_gap_reason=REASON), method="fixed_price")
     assert "| Your stated budget | $55,000 |" in text
     assert f"This price is $11,500 (21%) above your stated budget of $55,000. {REASON}" in text
     assert text.index("| Estimated timeline |") < text.index("This price is") < text.index("Payment terms:")
 
 
 def test_under_budget_prints_only_the_row_and_none_prints_neither() -> None:
-    under = pws._render_pricing_model_markdown(model(client_budget=70000), method="fixed_price")
+    under = render(model(client_budget=70000), method="fixed_price")
     assert "| Your stated budget | $70,000 |" in under and "above your stated" not in under
-    assert "Your stated" not in pws._render_pricing_model_markdown(model(), method="fixed_price")
+    assert "Your stated" not in render(model(), method="fixed_price")
 
 
 def test_twenty_five_shape_and_half_up_percent() -> None:
-    assert "This price is $2,250 (75%) above your stated budget of $3,000." in pws._render_pricing_model_markdown(
+    assert "This price is $2,250 (75%) above your stated budget of $3,000." in render(
         model(split=(5250,), client_budget=3000), method="fixed_price")
-    assert "This price is $40 (1%) above your stated budget of $8,000." in pws._render_pricing_model_markdown(
+    assert "This price is $40 (1%) above your stated budget of $8,000." in render(
         model(split=(8040,), client_budget=8000), method="fixed_price")
 
 
 def test_monthly_band_row_and_sentences_by_method() -> None:
     band = model(client_monthly_budget=25000, monthly_fee=22750, budget_gap_reason=REASON)
-    sub = pws._render_pricing_model_markdown(band, method="subscription")
+    sub = render(band, method="subscription")
     assert "| Your stated monthly budget | up to $25,000/month |" in sub and "above your stated" not in sub
-    over = pws._render_pricing_model_markdown(band.model_copy(update={"monthly_fee": 27000}), method="subscription")
+    over = render(band.model_copy(update={"monthly_fee": 27000}), method="subscription")
     assert f"This monthly fee ($27,000) is above your stated monthly budget of $25,000. {REASON}" in over
     burn = model(client_monthly_budget=10000, budget_gap_reason=REASON)            # weekly_burn 2625 -> ceil(2625 * 52 / 12) = 11375
     assert f"This monthly burn ($11,375) is above your stated monthly budget of $10,000. {REASON}" in \
-        pws._render_pricing_model_markdown(burn, method="t_and_m")
-    fixed = pws._render_pricing_model_markdown(burn, method="fixed_price")           # Review Focus 4: no monthly comparison
+        render(burn, method="t_and_m")
+    fixed = render(burn, method="fixed_price")           # Review Focus 4: no monthly comparison
     assert "| Your stated monthly budget | up to $10,000/month |" in fixed and "monthly burn" not in fixed
 
 
@@ -80,13 +86,13 @@ def test_both_overages_carry_one_reason_after_the_last() -> None:
 def test_budget_equal_is_not_over() -> None:   # Review Focus 4
     exact = model(client_budget=66500, budget_gap_reason=REASON)
     assert not pws.budget_over(exact, "fixed_price")
-    assert "above your stated" not in pws._render_pricing_model_markdown(exact, method="fixed_price")
+    assert "above your stated" not in render(exact, method="fixed_price")
 
 
 def test_zero_budget_prints_no_row() -> None:   # Review Focus 4
     out = pws._finalize_client_facing_draft(draft(model()), None, ProposalWriterRequest(target_budget=0, pricing_method="fixed_price"), commercial=HOYACK_SETTINGS.commercial)
     assert out.pricing_model.client_budget is None and "Your stated budget" not in out.pricing
-    assert "Your stated budget" not in pws._render_pricing_model_markdown(model(client_budget=0), method="fixed_price")
+    assert "Your stated budget" not in render(model(client_budget=0), method="fixed_price")
 
 
 def test_one_correction_for_a_blank_reason_then_it_is_used(monkeypatch) -> None:
@@ -103,7 +109,7 @@ def test_blank_gap_reason_after_correction(monkeypatch) -> None:   # Review Focu
                         calls.append(message) or raw_over(budget_gap_reason=""))
     cost, _ = pws._validated_pricing("proposal-pricing", TASK, {"pricing": raw_over(budget_gap_reason="")}, timeout=5, checks=CHECKS)
     assert len(calls) == 1 and cost.budget_gap_reason == ""
-    text = pws._render_pricing_model_markdown(cost.model_copy(update={"client_budget": 55000}), method="fixed_price")
+    text = render(cost.model_copy(update={"client_budget": 55000}), method="fixed_price")
     assert "This price is $11,500 (21%) above your stated budget of $55,000.\n" in text
 
 

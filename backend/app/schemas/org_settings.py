@@ -132,6 +132,11 @@ def _profile_fields(group: str) -> list[str]:
     return [name for name in GROUPS[group].model_fields if name in CompanyProfile.model_fields]
 
 
+# PUT /company-profile answers a default_payment_terms of another type with this, as a 422.
+PROFILE_TERMS_NOT_HOURLY = ("default_payment_terms must be deposit_monthly. "
+                            "Set payment terms by pricing method in Settings.")
+
+
 def hourly_from_profile(terms: PaymentTerms | None) -> HourlyTerms:
     """The hourly terms a profile's default_payment_terms stands for: none is the seed; deposit_monthly keeps its
     advance and due days. Any other type has no place in the settings: ValueError."""
@@ -139,8 +144,7 @@ def hourly_from_profile(terms: PaymentTerms | None) -> HourlyTerms:
         from app.services.org_settings_seed import SEED_HOURLY_TERMS
         return SEED_HOURLY_TERMS.model_copy()
     if terms.type != "deposit_monthly":
-        raise ValueError("The default payment terms of a company profile can only be deposit_monthly; "
-                         "set the terms for each pricing method in Settings, under Proposals, Commercial.")
+        raise ValueError(PROFILE_TERMS_NOT_HOURLY)
     return HourlyTerms(advance_percent=terms.advance_percent, net_days=terms.net_days)
 
 
@@ -151,6 +155,16 @@ def profile_payment_terms(hourly: HourlyTerms) -> PaymentTerms | None:
     if hourly == SEED_HOURLY_TERMS:
         return None
     return PaymentTerms(type="deposit_monthly", advance_percent=hourly.advance_percent, net_days=hourly.net_days)
+
+
+def recorded_payment_terms(terms: PaymentTerms | None) -> PaymentTerms:
+    """The terms a profile's or a defaults snapshot's default_payment_terms stands for: none is the hourly terms at the
+    seed (profile_payment_terms records those as none), anything else is itself."""
+    if terms is not None:
+        return terms
+    from app.services.org_settings_seed import SEED_HOURLY_TERMS
+    return PaymentTerms(type="deposit_monthly", advance_percent=SEED_HOURLY_TERMS.advance_percent,
+                        net_days=SEED_HOURLY_TERMS.net_days)
 
 
 def from_profile(profile: CompanyProfile, commercial: CommercialSettings) -> OrgSettings:

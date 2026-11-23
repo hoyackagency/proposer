@@ -1,4 +1,7 @@
-from app.services.proposal_writer_service import PRICING_PAYMENT_TERMS
+from app.services.commercial import hourly_terms_sentence
+from tests.settings_fixtures import HOYACK_SETTINGS
+
+HOURLY_SENTENCE = hourly_terms_sentence(HOYACK_SETTINGS.commercial)
 # backend/tests/test_export_check_checks.py
 import pytest
 
@@ -291,7 +294,7 @@ def test_stray_dollars_skips_the_budget_figures_and_sentences() -> None:
     (PaymentTerms(type="monthly_fee", advance_percent=0, net_days=15, monthly_amount=22750, term_months=6),
      "Payment terms: Hoyack will invoice a flat monthly fee of $22,750 at the start of each month for 6 months; invoices are due within 15 days."),
     (PaymentTerms(type="deposit_monthly", advance_percent=20, monthly_ceiling=11400),
-     PRICING_PAYMENT_TERMS + " Monthly invoices will not exceed $11,400."),
+     HOURLY_SENTENCE + " Monthly invoices will not exceed $11,400."),
 ])
 def test_payment_conflict_silent_on_the_method_sentences(terms, sentence) -> None:
     table = "| Fixed price | $66,500 |\n| Monthly fee | $22,750/month for 6 months |\n| Pace | 15 hrs/week |"

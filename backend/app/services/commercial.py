@@ -9,6 +9,7 @@ from sqlmodel import Session
 
 from app.models import Client, Proposal
 from app.schemas.org_settings import CommercialSettings
+from app.schemas.payment_terms import PaymentTerms
 from app.services.pricing.planning import PlanningPricingError
 from app.services.settings_store import get_org_settings, organization_for
 
@@ -57,3 +58,33 @@ def apply_support_default(session: Session, proposal: Proposal, *, sent: bool) -
         return
     organization_id = organization_for(session, proposal.organization_id)
     proposal.support_annual_percent = get_org_settings(session, organization_id).commercial.default_support_annual_percent
+
+
+def org_default_terms(commercial: CommercialSettings, method: str) -> PaymentTerms | None:
+    """The organization's default payment terms for a pricing method (Settings, Proposals, Commercial): the hourly
+    terms for time and materials, value pricing and licence work, the fixed-price deposit and due days for fixed
+    price. Subscription has none here: its terms need the cost model's monthly fee (see the writer's _method_terms)."""
+    terms = commercial.payment_terms
+    if method == "fixed_price":
+        return PaymentTerms(type="net", advance_percent=terms.fixed_price.deposit_percent, net_days=terms.fixed_price.net_days)
+    if method == "subscription":
+        return None
+    return PaymentTerms(type="deposit_monthly", advance_percent=terms.hourly.advance_percent, net_days=terms.hourly.net_days)
+
+
+def hourly_terms_sentence(commercial: CommercialSettings) -> str:
+    """The "Payment terms: ..." sentence of the organization's hourly terms, as the writer prints them."""
+    from app.services.proposal_writer_service import _structured_payment_terms  # the writer imports this module
+
+    return _structured_payment_terms(org_default_terms(commercial, "t_and_m"))
+
+
+def subscription_prompt_sentence(commercial: CommercialSettings) -> str:
+    """The subscription sentence the writer states before the pricing model has set the monthly fee."""
+    return ("Payment terms: Hoyack will invoice a flat monthly fee (amount set by the pricing model) at the start "
+            f"of each month; invoices are due within {commercial.payment_terms.subscription.net_days} days.")
+
+
+def planning_deposit_fraction(commercial: CommercialSettings) -> float:
+    """The planning engagement's deposit as a fraction of its fixed fee: the organization's fixed-price deposit."""
+    return commercial.payment_terms.fixed_price.deposit_percent / 100

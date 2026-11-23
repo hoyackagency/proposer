@@ -157,6 +157,8 @@ import re
 
 import app.services.planning_writer_service as planning_writer
 from app.models import Campaign
+from app.services.commercial import hourly_terms_sentence
+from tests.settings_fixtures import HOYACK_SETTINGS
 from app.services.planning_writer_service import (
     UNEXPECTED_PRICE_REASON, allowed_amounts, planning_payment_terms, pricing_allowed_amounts,
     render_planning_pricing_markdown, unexpected_amounts,
@@ -385,19 +387,20 @@ def test_regenerating_a_narrative_section_keeps_the_planning_table(session, fake
 
 def test_render_and_price_check_helpers_directly() -> None:
     table = price_planning_scope(saas_scope(), 150, rules=RULES)
-    text = render_planning_pricing_markdown(table, planning_payment_terms(table, pws.PRICING_PAYMENT_TERMS))
+    commercial = HOYACK_SETTINGS.commercial
+    text = render_planning_pricing_markdown(table, planning_payment_terms(table, hourly_terms_sentence(commercial), commercial))
     assert "| Fixed planning fee | $15,000 |" in text
     assert "| Billed hours | 100 |" in text
     assert "| Timeline | 2 weeks |" in text
     assert "| Engagement | Greenfield planning sprint |" in text
-    assert allowed_amounts(table) == {15000, 3000, 12000}
-    assert pricing_allowed_amounts(table) == {15000, 3000, 12000, 150}
+    assert allowed_amounts(table, commercial) == {15000, 3000, 12000}
+    assert pricing_allowed_amounts(table, commercial) == {15000, 3000, 12000, 150}
     clean = narrative(pricing=text)
-    assert unexpected_amounts(clean, allowed_amounts(table), pricing_allowed_amounts(table)) == []
+    assert unexpected_amounts(clean, allowed_amounts(table, commercial), pricing_allowed_amounts(table, commercial)) == []
     dirty = narrative(pricing=text, executive_summary="Budget $9,999 later.", scope_limitations=["Cap at $5,000."])
-    assert unexpected_amounts(dirty, allowed_amounts(table), pricing_allowed_amounts(table)) == ["scope_limitations: $5,000", "executive_summary: $9,999"]
+    assert unexpected_amounts(dirty, allowed_amounts(table, commercial), pricing_allowed_amounts(table, commercial)) == ["scope_limitations: $5,000", "executive_summary: $9,999"]
     rate_leak = narrative(pricing=text, overview_objectives="At $150 an hour this fits.")
-    assert unexpected_amounts(rate_leak, allowed_amounts(table), pricing_allowed_amounts(table)) == ["overview_objectives: $150"]
+    assert unexpected_amounts(rate_leak, allowed_amounts(table, commercial), pricing_allowed_amounts(table, commercial)) == ["overview_objectives: $150"]
 
 
 def test_extra_dollar_figure_in_a_regenerated_section_marks_the_run_needs_review(session, fake_llm) -> None:

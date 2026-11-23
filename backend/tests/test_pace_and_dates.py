@@ -7,7 +7,10 @@ import pytest
 import app.services.proposal_writer_service as pws
 from app.schemas.proposal_writer import (ClientDates, DateRange, FasterOption, PricingCostModel, ProposalWriterRequest)
 from app.services import llm_tasks
+from app.services.commercial import hourly_terms_sentence
 from tests.settings_fixtures import HOYACK_SETTINGS
+
+HOURLY_SENTENCE = hourly_terms_sentence(HOYACK_SETTINGS.commercial)
 
 JAN5, APR1 = date(2026, 1, 5), date(2026, 4, 1)  # a Monday; a Wednesday
 FREEZE = DateRange(start=date(2026, 2, 16), end=date(2026, 2, 27), label="Freeze")  # half-open working weeks 6.0 to 8.0 from Jan 5 (inclusive dates)
@@ -156,7 +159,7 @@ def test_22s_late_milestone_prints_the_faster_option():
     option = pws.faster_option(model, start=JAN5, target_date=APR1, target_milestone="3", pace=15)
     assert option == FasterOption(weekly_hours=23, weeks=17, end_date=date(2026, 4, 1), meets=APR1)
     dated = pws._apply_calendar(model, ProposalWriterRequest(start_date=JAN5, target_date=APR1, target_milestone="3"), today=date(2026, 10, 27))
-    assert "| Faster option | 23 hrs/week ($4,025/week), 17 weeks, meets Wed Apr 1 |" in pws._render_pricing_model_markdown(dated, pws.PRICING_PAYMENT_TERMS)
+    assert "| Faster option | 23 hrs/week ($4,025/week), 17 weeks, meets Wed Apr 1 |" in pws._render_pricing_model_markdown(dated, HOURLY_SENTENCE)
     assert dated.recommended_weekly_hours == 15 and dated.total_budget == 66500  # the price and the opening pace never change
 
 
@@ -175,7 +178,7 @@ def test_a_met_date_prints_no_faster_option():
     model = pws._normalize_pricing_model(m380(), 175, pace=15, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours)
     assert pws.faster_option(model, start=JAN5, target_date=date(2026, 6, 30), target_milestone="3", pace=15) is None
     dated = pws._apply_calendar(model, ProposalWriterRequest(start_date=JAN5, target_date=date(2026, 6, 30), target_milestone="3"), today=date(2026, 10, 27))
-    assert dated.faster_option is None and "Faster option" not in pws._render_pricing_model_markdown(dated, pws.PRICING_PAYMENT_TERMS)
+    assert dated.faster_option is None and "Faster option" not in pws._render_pricing_model_markdown(dated, HOURLY_SENTENCE)
 
 
 def test_target_before_start_needs_reduced_phase():
@@ -183,7 +186,7 @@ def test_target_before_start_needs_reduced_phase():
     option = pws.faster_option(model, start=JAN5, target_date=date(2026, 1, 1), target_milestone=None, pace=15)
     assert option == FasterOption(weekly_hours=None, weeks=None, end_date=None, meets=date(2026, 1, 1))
     dated = model.model_copy(update={"faster_option": option})
-    assert "| Faster option | Your Thu Jan 1 date needs a reduced first phase |" in pws._render_pricing_model_markdown(dated, pws.PRICING_PAYMENT_TERMS)
+    assert "| Faster option | Your Thu Jan 1 date needs a reduced first phase |" in pws._render_pricing_model_markdown(dated, HOURLY_SENTENCE)
 
 
 def test_a_due_milestone_above_40_hours_a_week_needs_reduced_phase():
@@ -204,10 +207,10 @@ def test_assumed_start_prints_to_be_confirmed_and_request_dates_beat_the_replys(
     model = pws._normalize_pricing_model(m380(client_dates=ClientDates(target_date=date(2027, 6, 30))), 175, pace=15, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours)
     dated = pws._apply_calendar(model, ProposalWriterRequest(), today=date(2026, 10, 27))
     assert (dated.start_date, dated.start_date_assumed) == (date(2026, 11, 9), True)
-    assert "| Assumed start | Mon Nov 9 (to be confirmed) |" in pws._render_pricing_model_markdown(dated, pws.PRICING_PAYMENT_TERMS)
+    assert "| Assumed start | Mon Nov 9 (to be confirmed) |" in pws._render_pricing_model_markdown(dated, HOURLY_SENTENCE)
     given = pws._apply_calendar(model, ProposalWriterRequest(start_date=JAN5, blackouts=[FREEZE]), today=date(2026, 10, 27))
     assert (given.start_date, given.start_date_assumed, given.blackouts) == (JAN5, False, [FREEZE])
-    assert "Assumed start" not in pws._render_pricing_model_markdown(given, pws.PRICING_PAYMENT_TERMS)
+    assert "Assumed start" not in pws._render_pricing_model_markdown(given, HOURLY_SENTENCE)
     assert pws._apply_calendar(m380(), None, today=date(2026, 10, 27)).start_date is None  # no target, no blackouts: no start
 
 
@@ -219,7 +222,7 @@ def test_blackouts_without_a_target_store_the_assumed_start_and_draw_a_band():
     xmas = DateRange(start=date(2026, 12, 21), end=date(2027, 1, 1), label="Freeze")
     dated = pws._apply_calendar(pws._normalize_pricing_model(m380(), 175, pace=15, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours), ProposalWriterRequest(blackouts=[xmas]), today=today)
     assert (dated.start_date, dated.start_date_assumed) == (pws.assumed_start(today), True)
-    assert "| Assumed start | Mon Nov 9 (to be confirmed) |" in pws._render_pricing_model_markdown(dated, pws.PRICING_PAYMENT_TERMS)
+    assert "| Assumed start | Mon Nov 9 (to be confirmed) |" in pws._render_pricing_model_markdown(dated, HOURLY_SENTENCE)
     assert len(from_pricing_model(dated, None).bands) == 1
     assert pws._pricing_checks(ProposalWriterRequest(blackouts=[xmas]), None).start_date is None  # F3: no assumed override of extracted dates
 

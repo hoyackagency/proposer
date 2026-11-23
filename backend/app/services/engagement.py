@@ -335,11 +335,23 @@ def pricing_terms_paragraph(text: str) -> str | None:
     return matches[-1].strip() if matches else None
 
 
+# The payment sentences the writer printed from literals before they became settings (Unified Settings step 5): the
+# hourly sentence (PRICING_PAYMENT_TERMS) and the subscription sentence before pricing (SUBSCRIPTION_PROMPT_TERMS).
+# Frozen verbatim and read by nothing in the app: the parser's tests prove that drafts written with them still read.
+LEGACY_TERMS_SENTENCES: tuple[str, ...] = (
+    "Payment terms: Hoyack will invoice 20% of the approved project budget up front as a project deposit. "
+    "After kickoff, Hoyack will invoice monthly based on time accrued.",
+    "Payment terms: Hoyack will invoice a flat monthly fee (amount set by the pricing model) at the start "
+    "of each month; invoices are due within 15 days.",
+)
+
+
 def terms_from_pricing_text(text: str) -> PaymentTerms | None:
     """The terms Proposer itself wrote into a Pricing section, read back from its own template sentences.
 
-    Only the vocabulary of `_structured_payment_terms`, `_escrow_text`, `PRICING_PAYMENT_TERMS` and the free-text
-    parser's templates is recognised; a reworded or hand-written sentence gives None (no terms, no payment table)."""
+    Only the vocabulary of `_structured_payment_terms` (the hourly sentence the settings generate included), `_escrow_text`,
+    `LEGACY_TERMS_SENTENCES` and the free-text parser's templates is recognised; a reworded or hand-written sentence
+    gives None (no terms, no payment table)."""
     sentence = pricing_terms_paragraph(text)
     if sentence is None:
         return None

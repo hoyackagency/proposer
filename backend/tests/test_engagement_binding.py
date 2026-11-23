@@ -256,8 +256,9 @@ FREE_TEXT_CONSTRAINTS = (
 def _pricing_terms_text(constraints: str) -> str:
     from app.schemas.proposal_writer import ProposalWriterRequest
     from app.services.proposal_writer_service import _payment_terms_for_request
+    from tests.settings_fixtures import HOYACK_SETTINGS
 
-    return _payment_terms_for_request(ProposalWriterRequest(adversarial_constraints=constraints))
+    return _payment_terms_for_request(ProposalWriterRequest(adversarial_constraints=constraints), HOYACK_SETTINGS.commercial)
 
 
 @pytest.mark.parametrize("constraints", FREE_TEXT_CONSTRAINTS)
