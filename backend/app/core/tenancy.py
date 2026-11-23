@@ -13,8 +13,7 @@ Two tables say whose they are, ``client`` and ``proposal`` (``organization_id``)
 A session nobody scoped (sign-in off, the workers, the seeders, the scripts) sees and writes everything, as before.
 
 What is not covered: the tables that belong to no proposal (campaigns, offerings, agent configs, the company
-profile, MSA templates, model settings) are shared by every organization, and a bulk ``update()`` or ``delete()``
-statement is not filtered. ``app.core.auth.require_caller`` refuses a request whose ``proposal_id`` or ``client_id``
+profile, MSA templates, model settings) are shared by every organization, and require separate ownership. ORM bulk updates and deletes use the same tenant filters as reads. ``app.core.auth.require_caller`` refuses a request whose ``proposal_id`` or ``client_id``
 is another organization's before the route runs, which is what guards the writes to the child tables.
 """
 
@@ -59,7 +58,11 @@ def organization_of(session: OrmSession) -> UUID | None:
 def _only_this_organization(state: ORMExecuteState) -> None:
     criteria = state.session.info.get(_CRITERIA)
     # A refresh of a row already loaded, or of one of its columns or relationships, is not a new question.
-    if criteria and state.is_select and not state.is_column_load and not state.is_relationship_load:
+    if not criteria:
+        return
+    if state.is_update or state.is_delete or (
+        state.is_select and not state.is_column_load and not state.is_relationship_load
+    ):
         state.statement = state.statement.options(*criteria)
 
 
