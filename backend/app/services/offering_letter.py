@@ -22,7 +22,7 @@ def offering_letter_structure(session: Session, proposal: Proposal) -> LetterStr
     profile = offerings.offering_profile(campaign)
     if profile.structure is None:
         return None
-    entries = [e for e in company_profile.get_profile(session).past_performance
+    entries = [e for e in company_profile.get_profile(session, proposal.organization_id).past_performance
                if e.active and profile.key in e.offerings][:MAX_SOURCED]
     sourced = [SourcedExperience(name=e.title[:80], detail=e.client_type[:80]) for e in entries]
     return LetterStructure(**profile.structure.model_dump(), sourced_experience=sourced)

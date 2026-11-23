@@ -25,7 +25,7 @@ from sqlalchemy.orm import ORMExecuteState, with_loader_criteria
 from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import SQLModel
 
-from app.models import Campaign, Client, Proposal
+from app.models import AgentConfig, Campaign, Client, Proposal
 
 _ORGANIZATION = "organization_id"
 _CRITERIA = "organization_criteria"
@@ -42,6 +42,7 @@ def scope(session: OrmSession, organization_id: UUID) -> None:
     theirs = select(Proposal.id).where(Proposal.organization_id == organization_id)
     session.info[_ORGANIZATION] = organization_id
     session.info[_CRITERIA] = [
+        with_loader_criteria(AgentConfig, AgentConfig.organization_id == organization_id, include_aliases=True),
         with_loader_criteria(Campaign, Campaign.organization_id == organization_id, include_aliases=True),
         with_loader_criteria(Client, Client.organization_id == organization_id, include_aliases=True),
         with_loader_criteria(Proposal, Proposal.organization_id == organization_id, include_aliases=True),
@@ -73,10 +74,10 @@ def _stamp_and_check(session: OrmSession, _context, _instances) -> None:
     if organization_id is None:
         return
     for row in session.new:
-        if isinstance(row, (Campaign, Client, Proposal)) and row.organization_id is None:
+        if isinstance(row, (AgentConfig, Campaign, Client, Proposal)) and row.organization_id is None:
             row.organization_id = organization_id
     for row in list(session.new) + list(session.dirty):
-        if isinstance(row, (Campaign, Client, Proposal)) and row.organization_id != organization_id:
+        if isinstance(row, (AgentConfig, Campaign, Client, Proposal)) and row.organization_id != organization_id:
             raise HTTPException(status_code=404, detail=f"{type(row).__name__} not found")
         if isinstance(row, Proposal):
             with session.no_autoflush:

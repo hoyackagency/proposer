@@ -517,7 +517,7 @@ def judge_eligible(session, proposal) -> bool:
     if not applies(session, proposal, standard_draft(session, proposal)):
         return False
     try:
-        return load_config(session).cover_judge_enabled
+        return load_config(session, proposal.organization_id).cover_judge_enabled
     except (ValueError, RuntimeError):
         return False
 

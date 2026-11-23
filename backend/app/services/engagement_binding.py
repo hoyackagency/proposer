@@ -66,7 +66,7 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
             'engine_charts': {'images': images, 'omitted': omitted},
             'pricing': insert_markers(draft.pricing, tuple(images)),
         })
-    terms, pricing_caption = engagement.resolve_schedule_terms_and_caption(proposal, get_profile(session), draft)
+    terms, pricing_caption = engagement.resolve_schedule_terms_and_caption(proposal, get_profile(session, proposal.organization_id), draft)
     view = engine_offer_view(session, proposal)
     if view is not None:
         basis, schedule = "engine", engagement.from_offer_view(view, terms)

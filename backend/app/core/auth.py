@@ -59,6 +59,12 @@ def require_caller(request: Request) -> Principal | None:
     northstar = get_auth()
     principal = northstar.get_principal(request)
     needed = "viewer" if request.method in READ_METHODS else "member"
+    if request.method not in READ_METHODS and any(
+        request.url.path == f"{get_settings().api_v1_prefix}/{resource}"
+        or request.url.path.startswith(f"{get_settings().api_v1_prefix}/{resource}/")
+        for resource in ("agent-configs", "company-profile", "adversarial/config")
+    ):
+        needed = "owner"
     if ROLE_RANK.get(principal.role, 0) < ROLE_RANK[needed]:
         raise InsufficientRole()
     # The organization must have the `proposer` app, for a person and for a machine key alike (AppNotEnabled, 403).

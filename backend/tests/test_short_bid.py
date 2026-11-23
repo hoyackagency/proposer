@@ -69,7 +69,7 @@ def test_a_brevity_ask_turns_short_mode_on(session, text, expected) -> None:
 def test_an_explicit_choice_wins_and_the_setting_moves_the_threshold(session, monkeypatch) -> None:
     assert pws.short_bid_mode(ProposalWriterRequest(short_bid=False, target_budget=3000), discovery="one page", constraints="", session=session) is False
     assert pws.short_bid_mode(ProposalWriterRequest(short_bid=True, target_budget=900000), discovery="", constraints="", session=session) is True
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _s, _k: {"short_bid_budget_max": 5000})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _s, _k, _organization=None: {"short_bid_budget_max": 5000})
     assert pws.short_bid_mode(ProposalWriterRequest(target_budget=6000), discovery="", constraints="", session=session) is False
 
 

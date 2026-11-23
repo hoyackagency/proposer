@@ -14,7 +14,7 @@ from sqlalchemy import update
 from sqlmodel import Session
 
 from app.core import db
-from app.models import Campaign, Client, Proposal
+from app.models import AgentConfig, Campaign, Client, Proposal
 
 
 def assign(session: Session, organization_id: UUID) -> dict[str, int]:
@@ -32,6 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("organization", type=UUID, help="the core.organizations id the rows are given")
     parser.add_argument("--dry-run", action="store_true", help="count the rows and change nothing")
     parser.add_argument("--campaigns", action="store_true", help="also assign legacy campaigns and offerings")
+    parser.add_argument("--agent-configs", action="store_true", help="also assign legacy agent configuration")
     args = parser.parse_args(argv)
     with Session(db.engine) as session:
         counts = assign(session, args.organization)
@@ -41,6 +42,12 @@ def main(argv: list[str] | None = None) -> int:
                 .values(organization_id=args.organization)
             )
             counts["campaign"] = result.rowcount
+        if args.agent_configs:
+            result = session.execute(
+                update(AgentConfig).where(AgentConfig.organization_id.is_(None))
+                .values(organization_id=args.organization)
+            )
+            counts["agentconfig"] = result.rowcount
         if args.dry_run:
             session.rollback()
         else:

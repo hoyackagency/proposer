@@ -275,7 +275,7 @@ def session(monkeypatch):
     """A database session set up as tests/test_gov.py sets one up, but with the real _generate_narrative."""
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {"hermes_profile": "test-profile"})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {"hermes_profile": "test-profile"})
     monkeypatch.setattr(pws, "_proposal_campaigns", lambda _: [])
     with Session(engine) as db:
         yield db

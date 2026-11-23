@@ -88,7 +88,7 @@ def acme_outline():
 def session(monkeypatch, tmp_path):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {"hermes_profile": "test-profile"})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {"hermes_profile": "test-profile"})
     monkeypatch.setattr(pws, "_proposal_campaigns", lambda _: [])
     monkeypatch.setattr(gov, "_generate_narrative", acme_narrative)
     monkeypatch.setattr(docs.get_settings(), "generated_documents_dir", str(tmp_path / "exports"))

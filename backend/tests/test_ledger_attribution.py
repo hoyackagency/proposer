@@ -316,7 +316,7 @@ def ledgered_auditor(usage, seen=None):
 def panel_env(env, monkeypatch):
     """test_adversarial's panel world without its autouse offline _call_json (these tests pass the seams)."""
     FakeTransport.calls, FakeTransport.behavior, FakeTransport.active = [], "clean", set()
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {})
     return env
 
 

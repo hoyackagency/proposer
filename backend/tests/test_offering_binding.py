@@ -208,7 +208,7 @@ def test_offering_binding_fields_stay_out_of_the_writer_context_and_review_bindi
     from app.services import proposal_writer_service as pws
     from app.services.adversarial.packet import proposal_binding
 
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {})
     owner = Client(company_name="Co")
     bound = Proposal(client_id=owner.id, title="Bound", offering_id=uuid4(), review_gate=True)
     dumped = bound.model_dump(mode="json")
@@ -226,7 +226,7 @@ def _context(db_session, monkeypatch, proposal, **request):
     from app.schemas.proposal_writer import ProposalWriterRequest
     from app.services import proposal_writer_service as pws
 
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {})
     return pws._proposal_context(proposal, db_session.get(Client, proposal.client_id), [], None,
                                  ProposalWriterRequest(**request), session=db_session)
 

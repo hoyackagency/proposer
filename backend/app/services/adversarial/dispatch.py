@@ -49,11 +49,6 @@ def settle_disabled(session):
 
 def dispatch_pending(engine):
     with Session(engine) as s:
-        cfg = store.config(s)
-        if not cfg.enabled or not cfg.auto_review_on_draft:
-            if settle_disabled(s):
-                s.commit()
-            return
         ids = list(
             s.exec(
                 select(ReviewDispatch.writer_run_id)
@@ -65,6 +60,19 @@ def dispatch_pending(engine):
         with Session(engine) as s:
             item = s.get(ReviewDispatch, run_id)
             if not item or item.status != "queued":
+                continue
+            proposal = s.get(Proposal, item.proposal_id)
+            if proposal is None:
+                continue
+            cfg = store.config(s, proposal.organization_id)
+            if not cfg.enabled or not cfg.auto_review_on_draft:
+                item.status = "disabled"
+                item.error = DISABLED_NOTE
+                s.add(item)
+                from app.services.layout import editor
+
+                editor.try_enqueue(s, proposal.id, reason="review_disabled")
+                s.commit()
                 continue
             latest = _latest_writer_run(s, item.proposal_id)
             if not latest or latest.id != run_id:
@@ -223,7 +231,8 @@ def automatic_result(session, proposal_id, run_id=None):
     from app.services.adversarial import answers
     from app.services.adversarial.revision import empty_counts
 
-    if not session.get(Proposal, proposal_id):
+    proposal = session.get(Proposal, proposal_id)
+    if not proposal:
         raise LookupError("Proposal not found")
     run = (
         session.get(AgentRun, run_id)
@@ -234,7 +243,7 @@ def automatic_result(session, proposal_id, run_id=None):
         not run or run.proposal_id != proposal_id or run.agent_name != "proposal_writer"
     ):
         raise LookupError("Draft not found")
-    cfg = store.config(session)
+    cfg = store.config(session, proposal.organization_id)
     panel, dispatch = service.panel_for_run(session, run)
     status = panel.status if panel else dispatch.status if dispatch else "not_requested"
     if not panel and not dispatch and run and run.status in {"running", "failed"}:

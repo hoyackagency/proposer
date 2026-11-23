@@ -643,7 +643,7 @@ another organization. With sign-in off nothing is filtered and the column stays 
 
 - Rows from before sign-in have no organization and are seen by no signed-in caller until
   `python -m scripts.assign_organization <organization id>` (in `backend/`; `--dry-run` counts first) gives them one.
-- **Still shared across organizations:** agent configs, the company profile and model settings. Keep the
+- **Still shared across organizations:** platform model and runtime settings. Keep the
   Supabase project invitation-only until they are split.
 - The workers, the seeders and the scripts use sessions that see everything.
 
@@ -919,3 +919,9 @@ deployment, apply the migration, then run
 from the backend with its database configuration. Review the counts, then rerun
 without `--dry-run` to assign legacy rows to their owner before reopening traffic.
 This command also assigns any previously unassigned clients and proposals.
+
+Revision 0023 scopes company profiles and agent configurations to the owning
+organization. Organization owners write these settings. New organization
+profiles start without historical experience. Add `--agent-configs` to the
+legacy ownership command to assign the existing profile and agent settings
+during cutover.

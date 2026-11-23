@@ -22,7 +22,7 @@ from app.services import hermes_client
 
 @pytest.fixture
 def no_agent_config(monkeypatch):
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {})
 
 
 # --- the request ------------------------------------------------------------------
@@ -111,13 +111,13 @@ def test_the_resolver_knows_only_hermes(no_agent_config, db_session) -> None:
 
 
 def test_an_agent_config_with_only_the_old_keys_falls_to_the_settings_default(monkeypatch, db_session) -> None:
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {"llm_provider": "openai", "llm_model": "gpt-5.6-sol", "reasoning_effort": "medium"})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {"llm_provider": "openai", "llm_model": "gpt-5.6-sol", "reasoning_effort": "medium"})
     assert pws._resolve_llm_config(ProposalWriterRequest(), session=db_session)["hermes_profile"] == "proposal-writer"
     assert pws.default_hermes_profile(session=db_session) == "proposal-writer"
 
 
 def test_a_blank_agent_config_profile_falls_to_the_settings_default(monkeypatch, db_session) -> None:
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {"hermes_profile": "  "})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {"hermes_profile": "  "})
     assert pws.default_hermes_profile(session=db_session) == "proposal-writer"
     assert pws._resolve_llm_config(ProposalWriterRequest(), session=db_session)["hermes_profile"] == "proposal-writer"
 
@@ -160,10 +160,10 @@ def test_a_profile_outside_the_allowlist_is_refused(strict_allowlist, db_session
     )
     assert pws._resolve_llm_config(ProposalWriterRequest(), session=db_session)["hermes_profile"] == "proposal-writer"
     # The resolved profile is checked, wherever it came from.
-    strict_allowlist.setattr(pws, "_active_agent_settings", lambda _session, _key: {"hermes_profile": "ceo"})
+    strict_allowlist.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {"hermes_profile": "ceo"})
     with pytest.raises(RuntimeError, match="'ceo' [(]role writer[)] is not an allowed writer profile"):
         pws._resolve_llm_config(ProposalWriterRequest(), session=db_session)
-    strict_allowlist.setattr(pws, "_active_agent_settings", lambda _session, _key: {"role_profiles": {"auditor": "ceo"}})
+    strict_allowlist.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {"role_profiles": {"auditor": "ceo"}})
     with pytest.raises(RuntimeError, match="'ceo' [(]role auditor[)] is not an allowed writer profile"):
         pws._resolve_llm_config(ProposalWriterRequest(), role="auditor", session=db_session)
 
@@ -211,7 +211,7 @@ def test_the_prompt_carries_no_llm_routing_keys(monkeypatch) -> None:
         "hermes_profile": "proposal-writer", "llm_provider": "openai", "llm_model": "gpt-5.6-sol", "reasoning_effort": "medium",
         "thinking_mode": "adaptive", "thinking_budget_tokens": 4096, "default_weekly_hours": 15,
     }
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: settings)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: settings)
     client = Client(company_name="Golden Co", contact_name="Pat Golden", billing_rate=125)
     proposal = Proposal(client_id=client.id, title="Golden Proposal")
     qa_records = [

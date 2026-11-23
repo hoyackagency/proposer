@@ -88,7 +88,7 @@ def test_writer_context_carries_the_support_line(db_session, monkeypatch) -> Non
     import app.services.proposal_writer_service as pws
     from app.schemas.proposal_writer import ProposalWriterRequest
 
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _s, _k: {"default_weekly_hours": 15})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _s, _k, _organization=None: {"default_weekly_hours": 15})
     client = Client(company_name="Spokehouse", billing_rate=175)
     context = pws._proposal_context(proposal(15.0), client, [], None, ProposalWriterRequest(), session=db_session)
     assert "Ongoing support: offered at 15% of the project price per year, as an option" in context

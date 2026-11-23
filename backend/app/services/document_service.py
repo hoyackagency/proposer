@@ -345,7 +345,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
             _append_msa(doc, proposal.msa_template, client, proposal, draft)
         doc.save(path)
 
-        facts = standard_facts(proposal, client, pricing, draft, "docx", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
+        facts = standard_facts(proposal, client, pricing, draft, "docx", get_profile(session, proposal.organization_id), engine_stale=stale_reason(session, proposal, draft),
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
                               chart_omissions=(charts or {}).get("omitted", []),
                               visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None,
@@ -417,7 +417,7 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
     document_id = uuid4()
     proposal, client, pricing, draft, path, visuals = _write_markdown_file(session, proposal_id, directory, document_id, chart_links=True)
     with discarded_on_failure(path):
-        facts = standard_facts(proposal, client, pricing, draft, "md", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
+        facts = standard_facts(proposal, client, pricing, draft, "md", get_profile(session, proposal.organization_id), engine_stale=stale_reason(session, proposal, draft),
                                engine_run_changed=draft_run_mismatch(session, proposal, draft),
                                chart_omissions=(_guard_chart_text(_draft_charts(draft)) or {}).get("omitted", []),
                                visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None,
@@ -534,7 +534,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
         if capture_print is not None:
             capture_print(print_html)
 
-        facts = standard_facts(proposal, client, pricing, draft, "pdf", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
+        facts = standard_facts(proposal, client, pricing, draft, "pdf", get_profile(session, proposal.organization_id), engine_stale=stale_reason(session, proposal, draft),
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
                               chart_omissions=(charts or {}).get("omitted", []),
                               visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None,

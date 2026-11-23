@@ -204,7 +204,7 @@ def _write_scenes(engine, deps: Deps, request_id, proposal_id, requested) -> Non
             error = "There is no standard draft to illustrate"
         else:
             try:
-                cfg = load_config(session)
+                cfg = load_config(session, proposal.organization_id)
             except (ValueError, RuntimeError) as exc:  # RuntimeError: the art profile is not attested
                 error = str(exc)
         if error is None:
@@ -563,7 +563,7 @@ def _judge_batch(engine, deps: Deps, proposal_id, batch_id) -> bool:
             return False  # the owner acted after this batch was made (a clear, say); only newer batches are judged
         if adversarial.review_in_progress(session, proposal_id) or not service.judge_eligible(session, proposal):
             return False
-        cfg = load_config(session)  # judge_eligible loaded it already, so this does not raise
+        cfg = load_config(session, proposal.organization_id)  # judge_eligible loaded it already, so this does not raise
         ready = [c for c in batch if c.status == "ready"]
         ready_ids = [c.id for c in ready]
         claim = _claim(session, proposal_id, batch_id, ready_ids, cfg.judge_profile, now)

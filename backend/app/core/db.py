@@ -357,7 +357,8 @@ def session_of(obj) -> Session:
 
 
 def _ensure_company_profile() -> None:
-    from app.services.company_profile import get_profile
+    from app.services.company_profile import DEFAULT_PROFILE, save_profile
 
     with Session(engine) as session:
-        get_profile(session)
+        if session.exec(select(AgentConfig).where(AgentConfig.agent_key == "company_profile")).first() is None:
+            save_profile(session, DEFAULT_PROFILE)

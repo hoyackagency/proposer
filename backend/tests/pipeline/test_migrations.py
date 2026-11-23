@@ -219,8 +219,10 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
         assert connection.execute(text("SELECT count(*) FROM proposal WHERE client_id = :c"), {"c": ids["client"]}).scalar() == 2
 
     with postgres.connect() as connection:
-        assert connection.execute(text("SELECT count(*) FROM pg_constraint WHERE conname = 'uq_agentconfig_agent_key' "
-                                       "AND contype = 'u'")).scalar() == 1
+        indexes = {index["name"]: index for index in inspect(connection).get_indexes("agentconfig")}
+        assert indexes["uq_agentconfig_org_key"]["column_names"] == ["organization_id", "agent_key"]
+        assert indexes["uq_agentconfig_org_key"]["unique"]
+        assert indexes["uq_agentconfig_local_key"]["unique"]
         assert connection.execute(text("SELECT count(*) FROM agentconfig WHERE agent_key = 'writer'")).scalar() == 1
 
     with postgres.connect() as connection:

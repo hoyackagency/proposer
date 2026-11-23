@@ -267,7 +267,7 @@ def export(session, proposal, draft, format, *, force=False, output_dir=None, pe
         # On the engine path the price section prints authored payment text beside a structured advance table:
         # hand the check the structured terms so a conflicting percentage or net-days wording is flagged.
         on_engine = offer_applies(session, proposal, draft) and engine_offer_view(session, proposal) is not None
-        terms = resolve_terms(proposal, get_profile(session)) if on_engine else None
+        terms = resolve_terms(proposal, get_profile(session, proposal.organization_id)) if on_engine else None
         engine_fee = float(draft.pricing_snapshot["engine_fee"]) if draft.pricing_snapshot.get("engine_fee") else None
         # The gaps frozen with the printed text (a draft that predates the field has none).
         msa_placeholders = list(draft.msa_placeholders) if draft.attach_msa else []

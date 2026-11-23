@@ -173,7 +173,7 @@ def test_quote_terms_never_reach_the_writer_prompt_or_packet(terms, monkeypatch,
     from app.services.adversarial.packet import proposal_binding
     from tests.test_golden_hoyack import FIXED_AGENT_SETTINGS
 
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _s, _k: FIXED_AGENT_SETTINGS)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _s, _k, _organization=None: FIXED_AGENT_SETTINGS)
     client = Client(company_name="Acme")
     proposal = Proposal(client_id=client.id, title="T", quote_terms_json=terms)
     assert "quote_terms_json" not in proposal_binding(proposal)

@@ -32,7 +32,7 @@ def transcript_text(utterances: int = 401, last: str = REQUIREMENT) -> str:
 
 
 def _writer_mocks(monkeypatch) -> None:
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: FIXED_SETTINGS)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: FIXED_SETTINGS)
     monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request, role="writer", **_: dict(FAKE_LLM))
     monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
 

@@ -50,7 +50,7 @@ def test_owner_constraint_and_request_pace():
 
 
 def test_default_pace_comes_from_the_writer_settings(monkeypatch):
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, key: {"default_weekly_hours": 12} if key == "proposal_writer" else {})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, key, _organization=None: {"default_weekly_hours": 12} if key == "proposal_writer" else {})
     assert pws.opening_pace(ProposalWriterRequest(), m380(), object()) == 12.0
     assert pws.opening_pace(None, None, None) == 15.0  # no session: DEFAULT_WEEKLY_HOURS
 

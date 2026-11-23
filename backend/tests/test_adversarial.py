@@ -248,7 +248,7 @@ def reset(monkeypatch):
     # reviser still runs end to end through gov_writer_service._call_json.
     WRITER_CALLS.clear()
     AUDITOR_CALLS.clear()
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {})
     monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)  # the call functions preflight before the offline call
     from app.services import gov_writer_service
 
@@ -4958,7 +4958,7 @@ def test_live_acceptance_script_checks_the_writer_through_hermes(monkeypatch, db
 
     monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
     live = importlib.import_module("validate_live_review_acme")
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {})
     monkeypatch.setattr(hermes_client, "preflight", lambda profile, **_: profile)
     assert live.writer_unavailable(db_session, pws.ProposalWriterRequest()) is None
     monkeypatch.delenv("HERMES_API_BASE")

@@ -909,7 +909,8 @@ def process_panel(
                 finish_error = CHANGED_DURING_REVIEW
                 review = False
             else:
-                live = store.config(s)
+                proposal = s.get(Proposal, panel.proposal_id)
+                live = store.config(s, proposal.organization_id if proposal else None)
                 if not live.enabled or live.reviewers != cfg.reviewers:
                     finish_error = (
                         "Reviewer registry changed or was disabled during the panel."

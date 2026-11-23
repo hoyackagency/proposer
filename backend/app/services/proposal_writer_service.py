@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import object_session
 from sqlmodel import Session, select
 
+from app.core.tenancy import organization_of
 from app.core.tenancy import campaign_for_proposal
 from app.core import config as app_config
 from app.core.config import get_settings
@@ -394,7 +395,7 @@ def _resolve_payment_terms(request: ProposalWriterRequest, proposal: Proposal) -
 def _apply_experience(draft: ProposalDraft, proposal: Proposal) -> ProposalDraft:
     from app.services import company_profile, experience as experience_service
 
-    return experience_service.apply_experience(draft, company_profile.get_profile(session_of(proposal)), proposal.experience)
+    return experience_service.apply_experience(draft, company_profile.get_profile(session_of(proposal), proposal.organization_id), proposal.experience)
 
 
 def _writer_exhibits_instruction(request: ProposalWriterRequest | None) -> str:
@@ -2305,7 +2306,7 @@ def _proposal_json(proposal: Proposal, exclude: set[str], session: Session, exce
     from app.services import company_profile
 
     data = proposal.model_dump(mode="json", exclude=exclude)
-    data["prepared_by"] = company_profile.prepared_by(session)
+    data["prepared_by"] = company_profile.prepared_by(proposal)
     if excerpt_chars is not None:
         data["notes"] = context_excerpt(data.get("notes"), excerpt_chars)
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
@@ -2347,19 +2348,19 @@ def _proposal_context(
     # A planning request is one path: the Hoyack rules carry it even when the
     # proposal's campaign names another variant (Thunderstaff).
     variant = variant_registry.get_variant(None) if _is_planning_request(request) else variant_registry.variant_for_campaigns(campaigns)
-    agent_settings = _active_agent_settings(session, variant.agent_key)
+    agent_settings = _active_agent_settings(session, variant.agent_key, proposal.organization_id)
     prompt_settings = {k: v for k, v in agent_settings.items() if k not in PROMPT_EXCLUDED_SETTINGS}
     from app.services import company_profile, experience as experience_service
 
     standard_path = not _is_planning_request(request) and variant.key != THUNDERSTAFF_VARIANT_KEY
     writing_rules = variant.render_writing_rules(
-        resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "", company_profile.get_profile(session),
+        resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "", company_profile.get_profile(session, proposal.organization_id),
                               discovery=discovery_text(proposal, qa_records)).text if standard_path else _payment_terms_for_request(request),
         EXECUTIVE_SIGNATURE_BLOCK,
         short=bool(request.short_bid),
     )
     research_mode = (request.research_mode or ("plan" if request.allow_research_plan else "off")).lower().strip()
-    experience_block = "\n\n" + experience_service.prompt_block(company_profile.get_profile(session), proposal.experience, _proposal_offering_key(session, proposal)) if standard_path else ""
+    experience_block = "\n\n" + experience_service.prompt_block(company_profile.get_profile(session, proposal.organization_id), proposal.experience, _proposal_offering_key(session, proposal)) if standard_path else ""
     planning_suffix = ""
     planning_rules = ""
     if _is_planning_request(request):
@@ -2653,7 +2654,7 @@ def _terms_for_draft(cost_model: PricingCostModel | None, request: ProposalWrite
     method = effective_pricing_method(request, proposal, campaigns)
     qa = qa_records if qa_records is not None else session.exec(select(QARecord).where(QARecord.proposal_id == proposal.id)).all()
     resolved = resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "",
-                                     company_profile.get_profile(session), cost_model=cost_model, discovery=discovery_text(proposal, qa))
+                                     company_profile.get_profile(session, proposal.organization_id), cost_model=cost_model, discovery=discovery_text(proposal, qa))
     if cost_model is not None:
         from app.services.engagement import validate_monthly_payment_terms
 
@@ -3074,12 +3075,12 @@ def _client_billing_rate(client: Client | None) -> float:
     return float(client.billing_rate) if client and client.billing_rate else DEFAULT_BILLING_RATE
 
 
-def _active_agent_settings(session: Session, agent_key: str) -> dict:
+def _active_agent_settings(session: Session, agent_key: str, organization_id: UUID | None = None) -> dict:
     """The newest active AgentConfig's settings for `agent_key`, read through the caller's session; {} when there is
     none or its JSON is not an object."""
     config = session.exec(
         select(AgentConfig)
-        .where(AgentConfig.agent_key == agent_key, AgentConfig.is_active == True)  # noqa: E712
+        .where(AgentConfig.organization_id == (organization_id or organization_of(session)), AgentConfig.agent_key == agent_key, AgentConfig.is_active == True)  # noqa: E712
         .order_by(AgentConfig.updated_at.desc())
     ).first()
     if not config:

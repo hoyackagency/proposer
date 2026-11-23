@@ -144,3 +144,16 @@ def test_campaign_keys_are_unique_per_organization_and_workers_check_ownership(s
     with Session(db.engine) as worker:
         assert tenancy.campaign_for_proposal(worker, proposal, their_campaign.id) is None
         assert tenancy.campaign_for_proposal(worker, proposal, our_campaign.id).id == our_campaign.id
+
+
+def test_company_profiles_follow_organization_even_in_unscoped_workers(scoped):
+    from app.schemas.company_profile import CompanyProfile
+    from app.services.company_profile import get_profile, save_profile
+
+    ours, theirs = uuid4(), uuid4()
+    save_profile(scoped(ours), CompanyProfile(prepared_by="Our team"))
+    save_profile(scoped(theirs), CompanyProfile(prepared_by="Their team"))
+    with Session(db.engine) as worker:
+        assert get_profile(worker, ours).prepared_by == "Our team"
+        assert get_profile(worker, theirs).prepared_by == "Their team"
+        assert get_profile(worker, uuid4()).past_performance == []

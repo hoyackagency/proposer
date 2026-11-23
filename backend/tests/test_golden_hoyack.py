@@ -76,7 +76,7 @@ def build_fixture_prompt(request: ProposalWriterRequest | None = None) -> str:
 
 
 def test_hoyack_prompt_unchanged(monkeypatch) -> None:
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: FIXED_AGENT_SETTINGS)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: FIXED_AGENT_SETTINGS)
     # The company profile is stored data: the test's empty database seeds the default (get_profile), so the snapshot
     # is deterministic.
     _check_or_record("hoyack_prompt.txt", build_fixture_prompt())
@@ -95,7 +95,7 @@ def test_golden_prompt_still_carries_hoyack_voice() -> None:
 
 
 def test_hoyack_short_prompt_unchanged(monkeypatch) -> None:
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: FIXED_AGENT_SETTINGS)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: FIXED_AGENT_SETTINGS)
     _check_or_record("hoyack_prompt_short.txt", build_fixture_prompt(ProposalWriterRequest(short_bid=True)))
 
 
