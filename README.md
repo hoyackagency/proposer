@@ -890,3 +890,9 @@ The old one-off SQLite-to-Postgres copy script is retired; git history keeps it.
 doc there, use `git add -f`. [AGENT.md](AGENT.md) is the founding brief with a current implementation summary;
 [hermes/README.md](hermes/README.md) is the Hermes runbook and [mcp-server/README.md](mcp-server/README.md) the MCP
 tool reference.
+
+For a fresh Northstar membership, export the versioned Proposer templates from
+the repository root with `python -m hermes.export_profiles`. The export reads
+the checked-in profile declaration and role instructions. Host overrides,
+operator login files and running agent state are excluded. The Spine allocator
+uses this export only for memberships entitled to Proposer.
