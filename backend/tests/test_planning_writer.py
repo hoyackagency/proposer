@@ -484,14 +484,20 @@ def test_regenerating_a_narrative_section_reuses_the_stored_scope(session, fake_
 
 
 def test_planning_run_without_any_rate_fails_instead_of_guessing(session, fake_llm) -> None:
+    from app.services.commercial import BILLING_RATE_MISSING, BillingRateMissing
+    from tests.settings_fixtures import seed_hoyack_settings, with_commercial
+
+    seed_hoyack_settings(session)
+    with_commercial(session, default_billing_rate=None)  # no organization default either (step 5: it is a setting)
     client = Client(company_name="No Rate Co", contact_name="Pat", billing_rate=0)
     session.add(client)
     session.commit()
     proposal = Proposal(client_id=client.id, title="Planning")
     session.add(proposal)
     session.commit()
-    run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
-    assert run.status == "failed" and "billing rate" in run.error_message
+    with pytest.raises(BillingRateMissing, match=BILLING_RATE_MISSING):
+        pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
+    assert session.exec(select(AgentRun).where(AgentRun.proposal_id == proposal.id)).first() is None
     assert session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).first() is None
     ok = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield", billing_rate_override=150))
     assert ok.status == "completed"

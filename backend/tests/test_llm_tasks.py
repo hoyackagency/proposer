@@ -22,6 +22,7 @@ from app.services import hermes_client, llm_tasks
 from app.services.llm_tasks import Persona, TaskSpec, run_sequence, system_message, user_message
 from tests.test_exhibits_writer import cost_model, writer_draft
 from tests.test_hermes_provider import FakeGateway, completion
+from tests.settings_fixtures import HOYACK_SETTINGS
 
 P = Persona("R", "G", "B")
 
@@ -418,7 +419,7 @@ def test_invalid_auditor_reply_is_one_gateway_call(writer_env, db_session) -> No
 
 def _expert_model():
     """The Pricing Model Expert's priced model, normalised so the stored draft carries it unchanged."""
-    return pws._normalize_pricing_model(cost_model(), 150)
+    return pws._normalize_pricing_model(cost_model(), 150, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours)
 
 
 def _unpriced_json() -> str:

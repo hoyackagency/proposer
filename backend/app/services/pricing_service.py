@@ -8,7 +8,7 @@ from app.models import Client, PricingModel, Proposal
 from app.schemas.planning import PlanningPricingTable, PlanningProposalPricingRequest
 from app.schemas.pricing import LaborValuePricingRequest, TAndMPricingRequest
 from app.services.pricing.money import money
-from app.services.pricing.planning import DEPOSIT_PCT, PlanningPricingError, PlanningRules, price_planning_scope
+from app.services.pricing.planning import DEPOSIT_PCT, PlanningRules, price_planning_scope
 
 
 def create_t_and_m_pricing(session: Session, proposal_id: UUID, request: TAndMPricingRequest) -> PricingModel:
@@ -96,25 +96,11 @@ def save_planning_pricing(session: Session, proposal_id: UUID, table: PlanningPr
     return record
 
 
-def resolve_billing_rate(client: Client | None, proposal: Proposal, override: float | None = None) -> float:
-    """The approved hourly rate for planning or Gov pricing: request override, then proposal override, then the client's rate.
-
-    The calculator never picks a rate (spec 2.5), so a proposal with no rate anywhere is an error, not 125/hour.
-    """
-    if override:
-        return float(override)
-    if proposal.billing_rate_override:
-        return float(proposal.billing_rate_override)
-    if client is not None and client.billing_rate:
-        return float(client.billing_rate)
-    raise PlanningPricingError("no billing rate for this planning price: pass billing_rate_override or set the client's rate; the calculator never picks a rate")
-
-
-resolve_planning_billing_rate = resolve_billing_rate
-
-
 def create_planning_pricing(session: Session, proposal: Proposal, request: PlanningProposalPricingRequest) -> PricingModel:
-    """Price a scope for a proposal using the request rate, else the proposal override, else the client rate."""
+    """Price a scope for a proposal at the resolved rate (app.services.commercial): the request rate, the proposal
+    override, the client rate, then the organization default. With none of them: BillingRateMissing, a 422."""
+    from app.services.commercial import billing_rate_for
+
     client = session.get(Client, proposal.client_id)
-    table = price_planning_scope(request.scope, resolve_planning_billing_rate(client, proposal, request.billing_rate))
+    table = price_planning_scope(request.scope, billing_rate_for(session, client, proposal, request.billing_rate))
     return save_planning_pricing(session, proposal.id, table)

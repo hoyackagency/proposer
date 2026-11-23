@@ -17,6 +17,7 @@ from app.services.agent_service import run_cross_examination, run_pain_chain
 from app.services.exhibits import ExhibitValidationError
 from app.services.hermes_client import redact
 from app.services import write_jobs
+from app.services.commercial import BillingRateMissing
 from app.services.engine_pricing import ConflictError
 from app.services.proposal_writer_service import (
     WriterOutputError,
@@ -111,6 +112,8 @@ def write_proposal(
     except WriterOutputError as exc:
         # Also a ValueError: the model answered without JSON.
         raise HTTPException(status_code=502, detail=f"Proposal writer failed: {redact(str(exc))}") from exc
+    except BillingRateMissing as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
@@ -157,6 +160,8 @@ def write_proposal_from_input(
     except WriterOutputError as exc:
         LOGGER.warning("write_from_input.writer_output_error proposal_id=%s error=%s", proposal_id, redact(str(exc)))
         raise HTTPException(status_code=502, detail=f"Proposal writer failed: {redact(str(exc))}") from exc
+    except BillingRateMissing as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
         LOGGER.warning("write_from_input.value_error proposal_id=%s error=%s", proposal_id, redact(str(exc)))
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -207,6 +212,8 @@ def update_proposal_draft(proposal_id: UUID, session: SessionDep, payload: GovDr
         raise HTTPException(status_code=422, detail={"message": "Invalid exhibits", "problems": exc.problems}) from exc
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except BillingRateMissing as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -223,6 +230,8 @@ def regenerate_draft_section(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except WriterOutputError as exc:
         raise HTTPException(status_code=502, detail=f"Proposal writer failed: {redact(str(exc))}") from exc
+    except BillingRateMissing as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

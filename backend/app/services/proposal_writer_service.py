@@ -52,6 +52,9 @@ from app.services import quote as quote_service
 from app.services.support_pricing import support_line
 from app.services.variants.hoyack import AGENT_KEY
 from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks, private_runtime
+from app.services.commercial import BillingRateMissing, plain_number, resolve_billing_rate
+from app.services.settings_store import get_org_settings
+from app.schemas.org_settings import CommercialSettings
 from app.services.proposal_definition import DefinitionInput, definition_qa_records
 
 
@@ -241,7 +244,6 @@ PRICING_PAYMENT_TERMS = (
     "Payment terms: Hoyack will invoice 20% of the approved project budget up front as a project deposit. "
     "After kickoff, Hoyack will invoice monthly based on time accrued."
 )
-DEFAULT_BILLING_RATE = 125
 
 EXHIBITS_WRITER_RULE = (
     "Also include the key exhibits: an array (at most 6) of supporting tables for the Exhibits section, each an object with "
@@ -298,6 +300,8 @@ class PricingChecks:
     method: str
     today: date | None = None  # one reference day for validation, correction and finalisation
     billing_rate: float | None = None  # the caller's approved rate on the fixed-price path; the model's own rate never wins
+    fallback_rate: float | None = None  # the resolved billing rate (app.services.commercial), for a reply that names none
+    default_pace: float | None = None  # the organization's weekly pace, for a reply that names none
 
 
 NO_PRICED_WORK_PROBLEM = "no milestone or task carries hours above 0"
@@ -364,12 +368,16 @@ def _selected_pricing_method(request: ProposalWriterRequest | None, proposal: Pr
                                         getattr(proposal, "offering_id", None)))
 
 
-def _pricing_checks(request, proposal, *, pace: float | None = None, today: date | None = None) -> PricingChecks:
+def _pricing_checks(request, proposal, *, pace: float | None = None, today: date | None = None,
+                    billing_rate: float | None = None, default_pace: float | None = None) -> PricingChecks:
+    """`billing_rate` is the resolved rate (app.services.commercial); it binds the reply only as the approved rate of a
+    fixed-price bid with an override, and otherwise stands in where the reply names no rate."""
     method = effective_pricing_method(request, proposal, _proposal_campaigns(proposal) if proposal else [])
     override = request.billing_rate_override or getattr(proposal, "billing_rate_override", None)
     approved_rate = float(override) if override and _fixed_price_path(request, proposal) else None
     return PricingChecks(request.target_budget or None, request.target_monthly_budget or None, pace,
-                         request.start_date, tuple(request.blackouts), method, today or date.today(), approved_rate)
+                         request.start_date, tuple(request.blackouts), method, today or date.today(), approved_rate,
+                         billing_rate, default_pace)
 
 
 def _fixed_price_path(request: ProposalWriterRequest, proposal: Proposal | None) -> bool:
@@ -673,6 +681,11 @@ def run_proposal_writer(
                                              **({"include_exhibits": False, "research_mode": "off", "allow_research_plan": False} if short else {})})
     elif not _is_planning_request(request):
         request = request.model_copy(update={"short_bid": None})
+    billing_rate = None
+    if _is_standard_writer_path(proposal, request) or _is_planning_request(request):
+        # Resolved before the run exists: with no rate anywhere the write is refused (BillingRateMissing) and no run,
+        # fallback draft or job output is saved. The Gov writer resolves its own when it prices; Thunderstaff needs none.
+        billing_rate = _effective_billing_rate(get_org_settings(session, proposal).commercial, client, request, proposal)
     snapshot_id = definition.snapshot_id if definition is not None else None
     run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request,
                                      definition_snapshot_id=snapshot_id)
@@ -693,7 +706,8 @@ def run_proposal_writer(
     try:
         with private_runtime.scope(session, proposal), llm_ledger.scope(proposal_id=proposal.id, agent_run_id=run.id):
             result = _write_run(session, proposal_id, proposal, client, qa_records, pricing, request, run, started,
-                                requested_terms=requested_terms, definition_snapshot_id=snapshot_id)
+                                requested_terms=requested_terms, definition_snapshot_id=snapshot_id,
+                                billing_rate=billing_rate)
     except private_runtime.Unavailable as exc:
         run.status, run.error_message = "failed", str(exc)
         run.completed_at = datetime.now(timezone.utc)
@@ -764,7 +778,8 @@ def _record_run_tokens(run: AgentRun) -> None:
 
 
 def _write_run(session, proposal_id, proposal, client, qa_records, pricing, request, run, started, *,
-               requested_terms: PaymentTerms | None = None, definition_snapshot_id: UUID | None = None) -> AgentRun:
+               requested_terms: PaymentTerms | None = None, definition_snapshot_id: UUID | None = None,
+               billing_rate: float | None = None) -> AgentRun:
     today = date.today()
     llm_config: dict[str, object] | None = None
     campaigns = _proposal_campaigns(proposal)
@@ -857,6 +872,7 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
             session=session,
             today=today,
             qa_records=qa_records,
+            billing_rate=billing_rate,
         )
         draft = _apply_short_bid_and_term(draft, request, discovery=discovery_text(proposal, qa_records))
         draft = exhibits_service.apply_exhibits(draft, request.include_exhibits)
@@ -896,7 +912,7 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         )
         from app.services.engagement import MonthlyPaymentTermsError
 
-        if request.force_llm or isinstance(exc, (MonthlyPaymentTermsError, PricingZeroScopeError)):
+        if request.force_llm or isinstance(exc, (MonthlyPaymentTermsError, PricingZeroScopeError, BillingRateMissing)):
             run.status = "failed"
             run.error_message = hermes_client.redact(str(exc) if isinstance(exc, PricingZeroScopeError) else f"{type(exc).__name__}: {exc}")
             run.completed_at = datetime.now(timezone.utc)
@@ -906,8 +922,13 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
             session.refresh(run)
             raise
         stage_started = time.perf_counter()
-        draft = _finalize_client_facing_draft(_fallback_draft(qa_records, pricing, request, client), client, request, proposal=proposal, session=session, today=today,
-                                              qa_records=qa_records)
+        commercial = get_org_settings(session, proposal).commercial
+        if billing_rate is None:
+            billing_rate = _effective_billing_rate(commercial, client, request, proposal)
+        draft = _finalize_client_facing_draft(
+            _fallback_draft(qa_records, pricing, request, client, billing_rate=billing_rate, commercial=commercial),
+            client, request, proposal=proposal, session=session, today=today, qa_records=qa_records,
+            billing_rate=billing_rate, commercial=commercial)
         draft = _apply_short_bid_and_term(draft, request, discovery=discovery_text(proposal, qa_records))
         draft = exhibits_service.apply_exhibits(draft, request.include_exhibits)
         draft = _apply_experience(draft, proposal)
@@ -1448,6 +1469,8 @@ def _regenerate_pricing_section(
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
     if _is_standard_writer_path(proposal, writer_request):
         writer_request = writer_request.model_copy(update={"payment_terms": _resolve_payment_terms(writer_request, proposal)})
+    commercial = get_org_settings(session, proposal).commercial
+    billing_rate = _effective_billing_rate(commercial, client, writer_request, proposal)  # refused before any model call
     model_used = "deterministic-pricing-fallback"
     today = date.today()
     try:
@@ -1456,10 +1479,10 @@ def _regenerate_pricing_section(
         model_used = _llm_model_used(llm_config)
     except Exception:
         target_budget = writer_request.target_budget or (pricing.total_project_budget if pricing else 0)
-        cost_model = _fallback_cost_model(target_budget, _effective_billing_rate(client, writer_request, proposal))
+        cost_model = _fallback_cost_model(target_budget, billing_rate, commercial.weekly_pace_hours)
     method = effective_pricing_method(writer_request, proposal, _proposal_campaigns(proposal))
-    normalized = _normalize_writer_pricing(cost_model, _effective_billing_rate(client, writer_request, proposal),
-                                           writer_request, method, session)
+    normalized = _normalize_writer_pricing(cost_model, billing_rate, writer_request, method, session,
+                                           default_pace=commercial.weekly_pace_hours)
     if normalized:
         normalized = normalized.model_copy(update={"engagement_term": getattr(current.pricing_model, "engagement_term", None)})
         normalized = _apply_calendar(normalized, writer_request, today=today)
@@ -1732,7 +1755,10 @@ def _run_writer_tasks(
     )
 
     stage_started = time.perf_counter()
-    context = _proposal_context(proposal, client, qa_records, pricing, request, engine_facts=engine_facts, session=session)
+    commercial = get_org_settings(session, proposal).commercial
+    billing_rate = _effective_billing_rate(commercial, client, request, proposal)
+    context = _proposal_context(proposal, client, qa_records, pricing, request, engine_facts=engine_facts, session=session,
+                                billing_rate=billing_rate)
     _log_generation_event(
         "writer.context_built",
         proposal=proposal,
@@ -1805,7 +1831,7 @@ def _run_writer_tasks(
             "Task notes print in the client's Exhibit A: no staffing caveats, no names of Hoyack people. "
             f"milestones must be an array of {'2-3' if request.short_bid else '2-5'} objects with keys: milestone, scope, tasks, hours, estimate, notes, start_week, end_week, blackout_safe. "
             "tasks must be an array of high-level internal task objects with keys: task, hours, notes. "
-            "Use the client billing_rate from context as the blended billing rate. If absent, use 125. "
+            f"Use the client billing_rate from context as the blended billing rate. If absent, use {plain_number(billing_rate)}. "
             "Use the selected pricing method from context. "
             + PRICING_METHOD_RULE
             + (FIXED_PRICE_SCOPE_RULE if fixed_price else "")
@@ -1904,7 +1930,9 @@ def _run_writer_tasks(
         else:
             # The pricing reply is checked before the writer copies it: the writer reads the checked JSON.
             outputs = llm_tasks.run_sequence(profile, [estimate_task, pricing_task], timeout=timeout)
-            cost_model, outputs["pricing"] = _validated_pricing(profile, pricing_task, outputs, timeout=timeout, checks=_pricing_checks(request, proposal, pace=_check_pace(request, proposal, session), today=today))
+            checks = _pricing_checks(request, proposal, pace=_check_pace(request, proposal, session), today=today,
+                                     billing_rate=billing_rate, default_pace=commercial.weekly_pace_hours)
+            cost_model, outputs["pricing"] = _validated_pricing(profile, pricing_task, outputs, timeout=timeout, checks=checks)
             cost_model = _apply_calendar(cost_model, request, today=today)
             cost_model, _resolved, method = _terms_for_draft(cost_model, request, proposal, session, qa_records=qa_records)
             cost_model = cost_model.model_copy(update={"pricing_method": method, "client_budget": request.target_budget or None,
@@ -1953,7 +1981,9 @@ def _run_pricing_modeler(
 ) -> PricingCostModel:
     today = today or date.today()
     profile = _prepared_profile(request, "pricing", session=session)
-    context = _proposal_context(proposal, client, qa_records, pricing, request, session=session)
+    commercial = get_org_settings(session, proposal).commercial
+    billing_rate = _effective_billing_rate(commercial, client, request, proposal)
+    context = _proposal_context(proposal, client, qa_records, pricing, request, session=session, billing_rate=billing_rate)
     current_context = f"""
 Current proposal draft:
 Overview: {current.overview_objectives}
@@ -1984,7 +2014,7 @@ Existing structured pricing model: {current.pricing_model.model_dump_json() if c
             "Task notes print in the client's Exhibit A: no staffing caveats, no names of Hoyack people. "
             f"milestones must be an array of {'2-3' if request.short_bid else '2-5'} objects with keys: milestone, scope, tasks, hours, estimate, notes, start_week, end_week, blackout_safe. "
             "tasks must be high-level internal task objects with keys: task, hours, notes. "
-            "Use the client billing_rate from context as the blended billing rate. If absent, use 125. "
+            f"Use the client billing_rate from context as the blended billing rate. If absent, use {plain_number(billing_rate)}. "
             "Use the selected pricing method from context. "
             + PRICING_METHOD_RULE
             + (FIXED_PRICE_SCOPE_RULE if fixed_price else "")
@@ -2005,7 +2035,9 @@ Existing structured pricing model: {current.pricing_model.model_dump_json() if c
     timeout = get_settings().hermes_timeout_seconds
     with llm_ledger.scope(caller="writer.pricing", proposal_id=proposal.id):
         outputs = llm_tasks.run_sequence(profile, [pricing_task], timeout=timeout)
-        cost_model, _text = _validated_pricing(profile, pricing_task, outputs, timeout=timeout, checks=_pricing_checks(request, proposal, pace=_check_pace(request, proposal, session), today=today))
+        checks = _pricing_checks(request, proposal, pace=_check_pace(request, proposal, session), today=today,
+                                 billing_rate=billing_rate, default_pace=commercial.weekly_pace_hours)
+        cost_model, _text = _validated_pricing(profile, pricing_task, outputs, timeout=timeout, checks=checks)
     return cost_model
 
 
@@ -2118,11 +2150,12 @@ def _checked_pricing_reply(model: PricingCostModel, text: str, problems: list[st
     if checks is not None and checks.billing_rate:
         checked = checked.model_copy(update={"billing_rate": checks.billing_rate})
     if checks is not None:
-        checked = _normalize_pricing_model(_method_fields(checked, checks.method), checked.billing_rate)
+        checked = _normalize_pricing_model(_method_fields(checked, checks.method), checks.fallback_rate,
+                                           default_pace=checks.default_pace)
         pace = checks.pace
         if pace is None and checks.method == "subscription":
             pace = opening_pace(None, checked, None)
-        checked = _normalize_pricing_model(checked, checked.billing_rate, pace=pace)
+        checked = _normalize_pricing_model(checked, checks.fallback_rate, pace=pace, default_pace=checks.default_pace)
     # Serialize the accepted representation on first success and after correction alike.
     return checked, checked.model_dump_json() if checked is not model else text
 
@@ -2169,8 +2202,8 @@ def _figures_from_milestone_hours(data: dict, checks: PricingChecks) -> dict:
     milestones = data.get("milestones")
     if not isinstance(milestones, list) or not all(isinstance(m, dict) for m in milestones):
         return data
-    rate = checks.billing_rate or number(data.get("billing_rate")) or DEFAULT_BILLING_RATE
-    if rate <= 0:
+    rate = checks.billing_rate or number(data.get("billing_rate")) or checks.fallback_rate
+    if rate is None or rate <= 0:
         return data
     repaired, hours = [], []
     for milestone in milestones:
@@ -2282,7 +2315,8 @@ def _planned_week_problems(data: dict, milestones: list, checks: PricingChecks) 
     # Validate against the same normalized hours and subscription money that finalisation uses.
     # Null/malformed figures remain the full model validator's responsibility.
     try:
-        normalized = _normalize_pricing_model(_method_fields(PricingCostModel.model_validate(data), checks.method), DEFAULT_BILLING_RATE)
+        normalized = _normalize_pricing_model(_method_fields(PricingCostModel.model_validate(data), checks.method),
+                                              checks.fallback_rate, default_pace=checks.default_pace)
     except ValidationError:
         normalized = None
     pace = checks.pace
@@ -2352,6 +2386,7 @@ def _proposal_context(
     engine_facts: str | None = None,
     *,
     session: Session,
+    billing_rate: float | None = None,
 ) -> str:
     """The writer's context. Agent settings and the company profile are read through `session`. excerpt_chars (the master revision only) cuts the long free text
     (proposal notes, the client's known context, Q&A answers) to bounded excerpts; campaign
@@ -2369,7 +2404,8 @@ def _proposal_context(
         )
     proposal_text = _proposal_json(proposal, proposal_exclude, session, excerpt_chars)
     pricing_text = pricing.model_dump_json() if pricing else "{}"
-    billing_rate = _effective_billing_rate(client, request, proposal)
+    if billing_rate is None:
+        billing_rate = _context_billing_rate(session, client, request, proposal)
     campaigns = _proposal_campaigns(proposal)
     private = proposal.membership_id is not None
     campaign_text = "" if private else _campaign_context_block(
@@ -2413,7 +2449,7 @@ Campaigns:
 Active proposal writer agent settings:
 {json.dumps(prompt_settings, indent=2)}
 Internal fallback pricing object: {pricing_text}
-Client blended billing rate: ${billing_rate:,.2f}/hour
+Client blended billing rate: {billing_rate_text(billing_rate)}
 Selected pricing method: {pricing_method}{planning_suffix}
 Research mode: {research_mode}
 {_pace_line(request, proposal, session)}
@@ -2434,12 +2470,16 @@ def _fallback_draft(
     pricing: PricingModel | None,
     request: ProposalWriterRequest,
     client: Client | None = None,
+    *,
+    billing_rate: float,
+    commercial: CommercialSettings,
 ) -> ProposalDraft:
+    """`billing_rate` is the run's resolved rate; a saved pricing record's own rate comes first."""
     budget = request.target_budget or (pricing.total_project_budget if pricing else 0)
     budget_text = f"${budget:,.0f}" if budget else "the approved first-phase budget"
     constraints_note = request.adversarial_constraints.strip() if request.adversarial_constraints else ""
-    billing_rate = pricing.hourly_rate if pricing else _effective_billing_rate(client, request)
-    cost_model = _fallback_cost_model(budget, billing_rate)
+    cost_model = _fallback_cost_model(budget, (pricing.hourly_rate if pricing else None) or billing_rate,
+                                      commercial.weekly_pace_hours)
     return ProposalDraft(
         overview_objectives=_answer(qa_records, "what_need_to_accomplish")
         or "The first phase should define a practical path around the client's current workflow.",
@@ -2478,15 +2518,17 @@ def _fallback_draft(
     )
 
 
-def _fallback_cost_model(budget: float, billing_rate: float) -> PricingCostModel:
-    rate = billing_rate or DEFAULT_BILLING_RATE
-    total_hours = round((budget / rate), 2) if budget else DEFAULT_WEEKLY_HOURS
+def _fallback_cost_model(budget: float, billing_rate: float, weekly_hours: float) -> PricingCostModel:
+    """The deterministic cost model of a fallback draft: `budget` at the resolved `billing_rate`, at the organization's
+    weekly pace (`weekly_hours`); with no budget, one week's hours."""
+    rate = billing_rate
+    total_hours = round((budget / rate), 2) if budget else weekly_hours
     total_budget = round(budget or (total_hours * rate), 2)
-    weekly_burn = round(DEFAULT_WEEKLY_HOURS * rate, 2)
-    timeline_weeks = max(1, math.ceil(total_hours / DEFAULT_WEEKLY_HOURS))
+    weekly_burn = round(weekly_hours * rate, 2)
+    timeline_weeks = max(1, math.ceil(total_hours / weekly_hours))
     return PricingCostModel(
         billing_rate=rate,
-        recommended_weekly_hours=DEFAULT_WEEKLY_HOURS,
+        recommended_weekly_hours=weekly_hours,
         weekly_burn=weekly_burn,
         timeline_weeks=timeline_weeks,
         total_hours=total_hours,
@@ -2699,11 +2741,21 @@ def _terms_for_draft(cost_model: PricingCostModel | None, request: ProposalWrite
 
 def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, request: ProposalWriterRequest | None = None, *,
                                   proposal: Proposal | None = None, session: Session | None = None, today: date | None = None,
-                                  qa_records: Sequence[QARecord] | None = None) -> ProposalDraft:
+                                  qa_records: Sequence[QARecord] | None = None, billing_rate: float | None = None,
+                                  commercial: CommercialSettings | None = None) -> ProposalDraft:
+    """`billing_rate` is the run's resolved rate and `commercial` the organization's group; each is read through
+    `session` when not given. Without a session, `commercial` must be given."""
     today = today or date.today()
     data = _strengthen_executive_summary(draft, client, request=request, proposal=proposal).model_dump()
     method = effective_pricing_method(request, proposal, _proposal_campaigns(proposal) if proposal else [])
-    pricing_model = _normalize_writer_pricing(draft.pricing_model, _client_billing_rate(client), request, method, session)
+    if commercial is None:
+        if session is None:
+            raise ValueError("_finalize_client_facing_draft needs a session or the commercial settings")
+        commercial = get_org_settings(session, proposal).commercial
+    if billing_rate is None:
+        billing_rate = _effective_billing_rate(commercial, client, request or ProposalWriterRequest(), proposal)
+    pricing_model = _normalize_writer_pricing(draft.pricing_model, billing_rate, request, method, session,
+                                              default_pace=commercial.weekly_pace_hours)
     if pricing_model and session is not None:
         pricing_model = _apply_calendar(pricing_model, request, today=today)
     payment_terms = _payment_terms_for_request(request)
@@ -2731,19 +2783,23 @@ def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, r
                                    include_signature=proposal is None or proposal.membership_id is None)
 
 
-def _normalize_writer_pricing(cost_model, fallback_rate, request, method, session):
-    model = _normalize_pricing_model(_method_fields(cost_model, method), fallback_rate)
+def _normalize_writer_pricing(cost_model, fallback_rate, request, method, session, *, default_pace: float):
+    model = _normalize_pricing_model(_method_fields(cost_model, method), fallback_rate, default_pace=default_pace)
     if model is None or session is None:
         return model
     # The fee may have changed when hours/rate were normalized. Derive pace only from the final money.
-    return _normalize_pricing_model(model, fallback_rate, pace=opening_pace(request, model, session))
+    return _normalize_pricing_model(model, fallback_rate, pace=opening_pace(request, model, session),
+                                    default_pace=default_pace)
 
 
-def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate: float, *, pace: float | None = None) -> PricingCostModel | None:
+def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate: float, *, pace: float | None = None,
+                             default_pace: float) -> PricingCostModel | None:
+    """The cost model with its figures recomputed: the model's own rate, else `fallback_rate` (the resolved billing
+    rate); `pace`, else the model's weekly hours, else `default_pace` (the organization's weekly pace)."""
     if cost_model is None or not cost_model.milestones:
         return None
-    rate = cost_model.billing_rate or fallback_rate or DEFAULT_BILLING_RATE
-    weekly_hours = pace if pace is not None else (cost_model.recommended_weekly_hours or DEFAULT_WEEKLY_HOURS)
+    rate = cost_model.billing_rate or fallback_rate
+    weekly_hours = pace if pace is not None else (cost_model.recommended_weekly_hours or default_pace)
     milestones = []
     for milestone in cost_model.milestones:
         hours = round(milestone.hours or sum(task.hours for task in milestone.tasks), 2)
@@ -3109,10 +3165,6 @@ def _contact_first_name(client: Client | None) -> str:
     return "Client"
 
 
-def _client_billing_rate(client: Client | None) -> float:
-    return float(client.billing_rate) if client and client.billing_rate else DEFAULT_BILLING_RATE
-
-
 def _active_agent_settings(session: Session, agent_key: str, organization_id: UUID | None = None) -> dict:
     """The newest active AgentConfig's settings for `agent_key`, read through the caller's session; {} when there is
     none or its JSON is not an object."""
@@ -3130,12 +3182,24 @@ def _active_agent_settings(session: Session, agent_key: str, organization_id: UU
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _effective_billing_rate(client: Client | None, request: ProposalWriterRequest, proposal: Proposal | None = None) -> float:
-    if request.billing_rate_override:
-        return float(request.billing_rate_override)
-    if proposal and proposal.billing_rate_override:
-        return float(proposal.billing_rate_override)
-    return _client_billing_rate(client)
+def _effective_billing_rate(commercial: CommercialSettings, client: Client | None, request: ProposalWriterRequest,
+                            proposal: Proposal | None = None) -> float:
+    return resolve_billing_rate(commercial, client, proposal, request.billing_rate_override)
+
+
+def _context_billing_rate(session: Session, client: Client | None, request: ProposalWriterRequest,
+                          proposal: Proposal | None) -> float | None:
+    """The rate the writer context states, or None when none applies: the context only describes the rate. A write
+    that prices is refused before it gets here (run_proposal_writer); a Thunderstaff or Gov draft prices without one."""
+    try:
+        return _effective_billing_rate(get_org_settings(session, proposal).commercial, client, request, proposal)
+    except BillingRateMissing:
+        return None
+
+
+def billing_rate_text(rate: float | None) -> str:
+    """The rate as the writer context and the review packet print it: "$125.00/hour", or "not set"."""
+    return f"${rate:,.2f}/hour" if rate is not None else "not set"
 
 
 def _proposal_campaigns(proposal: Proposal) -> list[Campaign]:

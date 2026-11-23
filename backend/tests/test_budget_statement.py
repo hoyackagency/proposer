@@ -9,6 +9,7 @@ from app.schemas.proposal_writer import PricingCostModel, PricingMilestoneEstima
 from app.services import llm_tasks
 import app.services.proposal_writer_service as pws
 from app.services.adversarial import revision
+from tests.settings_fixtures import HOYACK_SETTINGS
 
 REASON = "The ERP integration is protected scope and needs its own milestone."
 TASK = llm_tasks.TaskSpec("pricing", llm_tasks.Persona(role="r", goal="g", backstory="b"), "d", "o")
@@ -83,7 +84,7 @@ def test_budget_equal_is_not_over() -> None:   # Review Focus 4
 
 
 def test_zero_budget_prints_no_row() -> None:   # Review Focus 4
-    out = pws._finalize_client_facing_draft(draft(model()), None, ProposalWriterRequest(target_budget=0, pricing_method="fixed_price"))
+    out = pws._finalize_client_facing_draft(draft(model()), None, ProposalWriterRequest(target_budget=0, pricing_method="fixed_price"), commercial=HOYACK_SETTINGS.commercial)
     assert out.pricing_model.client_budget is None and "Your stated budget" not in out.pricing
     assert "Your stated budget" not in pws._render_pricing_model_markdown(model(client_budget=0), method="fixed_price")
 
@@ -112,7 +113,7 @@ def test_no_checks_keeps_todays_behaviour() -> None:
 
 def test_finalize_names_the_budget_in_pricing_and_the_executive_summary() -> None:
     out = pws._finalize_client_facing_draft(draft(model(budget_gap_reason=REASON)), None,
-                                            ProposalWriterRequest(target_budget=55000, pricing_method="fixed_price"))
+                                            ProposalWriterRequest(target_budget=55000, pricing_method="fixed_price"), commercial=HOYACK_SETTINGS.commercial)
     assert (out.pricing_model.client_budget, out.pricing_model.pricing_method, out.pricing_model.budget_gap_reason) == (55000, "fixed_price", REASON)
     sentence = f"This price is $11,500 (21%) above your stated budget of $55,000. {REASON}"
     assert sentence in out.pricing
@@ -136,7 +137,7 @@ def test_revision_conclude_restores_a_dropped_statement() -> None:
     from app.schemas.adversarial import MasterRevision
     from tests.test_adversarial import _live_prepared
     kept = pws._finalize_client_facing_draft(draft(model(budget_gap_reason=REASON)), None,
-                                             ProposalWriterRequest(target_budget=55000, pricing_method="fixed_price"))
+                                             ProposalWriterRequest(target_budget=55000, pricing_method="fixed_price"), commercial=HOYACK_SETTINGS.commercial)
     prepared = _live_prepared()
     prepared.raw = kept.model_dump(mode="json")
     candidate = {**prepared.raw, "executive_summary": f"Revised.\n\n{pws.EXECUTIVE_SIGNATURE_BLOCK}"}
@@ -234,7 +235,7 @@ def test_normalization_keeps_optional_model_and_milestone_fields():
     m = model(client_budget=55000, monthly_fee=20000, pricing_method="subscription", budget_gap_reason=REASON,
               start_date=date(2027, 1, 4), payment_terms=PaymentTerms(type="net"))
     m.milestones[0] = m.milestones[0].model_copy(update={"start_week": 0, "end_week": 5, "blackout_safe": True})
-    out = pws._normalize_pricing_model(m, 175)
+    out = pws._normalize_pricing_model(m, 175, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours)
     assert out.monthly_fee == 20000 and out.start_date == m.start_date and out.payment_terms == m.payment_terms
     assert (out.milestones[0].start_week, out.milestones[0].end_week, out.milestones[0].blackout_safe) == (0, 5, True)
 
@@ -264,7 +265,7 @@ def test_request_fields_reach_persisted_payload_and_context(db_session):
     db_session.add(proposal); db_session.commit()
     request = ProposalWriterRequest.model_validate({"target_budget": 55000, **RC3})
     context = pws._proposal_context(proposal, client, [], None, request, session=db_session)
-    audit = revision.audit_offer(proposal, client, None, request)
+    audit = revision.audit_offer(proposal, client, None, request, HOYACK_SETTINGS.commercial)
     for line in pws._request_fact_lines(request):
         assert line in context and line in audit
     assert pws._pricing_checks(request, proposal).method == "fixed_price"

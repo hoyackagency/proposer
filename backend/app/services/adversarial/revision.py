@@ -31,6 +31,8 @@ from app.schemas.adversarial import CommitmentAudit, MasterRevision, OwnerAnswer
 from app.schemas.proposal_writer import ProposalDraft, ProposalWriterRequest
 from app.services.adversarial import clusters as clusters_module
 from app.services.adversarial.packet import canonical
+from app.services.commercial import BillingRateMissing
+from app.services.settings_store import get_org_settings
 from app.services.document_profiles import GOV_RULES, parse_draft
 
 PROSE_FIELDS = (
@@ -648,7 +650,8 @@ def prepare(session, panel, round, report) -> RevisionInput:
         llm_configs=world.llm_configs,
         context_truncated=context.truncated,
         evidence=packet_evidence(round),
-        offer_context=audit_offer(world.proposal, world.client, world.pricing, world.request),
+        offer_context=audit_offer(world.proposal, world.client, world.pricing, world.request,
+                                  get_org_settings(session, world.proposal).commercial),
         client_asks=packet_client_asks(round),
     )
 
@@ -718,7 +721,8 @@ def prepare_answers(session, answer_pass, cap=None) -> RevisionInput:
         llm_configs=world.llm_configs,
         context_truncated=context.truncated,
         evidence=packet_evidence(round),
-        offer_context=audit_offer(world.proposal, world.client, world.pricing, world.request),
+        offer_context=audit_offer(world.proposal, world.client, world.pricing, world.request,
+                                  get_org_settings(session, world.proposal).commercial),
         client_asks=packet_client_asks(round),
         owner_answers={item["cluster_key"]: item["owner_answer"] for item in compact},
         output_schema=OwnerAnswersRevision,
@@ -2468,7 +2472,7 @@ def _commercial_terms(raw: dict) -> str:
     return _clip("\n".join(parts), AUDIT_TERMS_LIMIT)
 
 
-def audit_offer(proposal, client, pricing, request) -> str:
+def audit_offer(proposal, client, pricing, request, commercial) -> str:
     """Round 7 (A3): the offer half of the writer context: campaign deliverables, exclusions,
     tools and workflow, the owner's constraints, the target budget and the pricing method and
     rate (never the client's notes, Q&A or transcripts)."""
@@ -2477,7 +2481,10 @@ def audit_offer(proposal, client, pricing, request) -> str:
 
     campaigns = pws._proposal_campaigns(proposal) if proposal is not None else []
     method = pws._selected_pricing_method(request, proposal)
-    rate = pws._effective_billing_rate(client, request, proposal)
+    try:
+        rate = pws._effective_billing_rate(commercial, client, request, proposal)
+    except BillingRateMissing:
+        rate = None  # the packet describes the offer; the master revision never re-prices it
     budget = request.target_budget if request.target_budget is not None else "not provided"
     return "\n".join(
         [
@@ -2489,7 +2496,7 @@ def audit_offer(proposal, client, pricing, request) -> str:
             *pws._request_fact_lines(request),
             *(quote_service.writer_fact_lines(proposal) if proposal is not None and not pws._is_planning_request(request) else []),
             f"Pricing method: {method or 'not set'}",
-            f"Client blended billing rate: ${float(rate or 0):,.2f}/hour",
+            f"Client blended billing rate: {pws.billing_rate_text(rate)}",
             "Internal pricing object: " + (pricing.model_dump_json() if pricing else "{}"),
         ]
     )

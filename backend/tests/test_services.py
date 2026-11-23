@@ -18,6 +18,7 @@ import app.services.msa_template_service as msa_template_service
 from app.services.document_service import LOGO_PATH, _markdown_to_print_html, _populate_msa_customer_fields, generate_docx, generate_markdown
 from app.services.pricing_service import create_t_and_m_pricing
 import app.services.proposal_writer_service as proposal_writer_service
+from tests.settings_fixtures import HOYACK_SETTINGS
 
 
 def _no_gateway(_config):
@@ -351,7 +352,7 @@ def test_pricing_terms_are_added_once() -> None:
         research_plan=[],
     )
 
-    finalized = proposal_writer_service._finalize_client_facing_draft(draft, Client(company_name="Acme", contact_name="Alex"))
+    finalized = proposal_writer_service._finalize_client_facing_draft(draft, Client(company_name="Acme", contact_name="Alex"), commercial=HOYACK_SETTINGS.commercial)
 
     assert finalized.pricing.count("Payment terms:") == 1
     assert "20% of the approved project budget up front as a project deposit" in finalized.pricing
@@ -389,7 +390,7 @@ def test_pricing_model_renders_client_facing_milestone_table_and_stores_tasks() 
         ),
     )
 
-    finalized = proposal_writer_service._finalize_client_facing_draft(draft, Client(company_name="Acme", contact_name="Alex", billing_rate=150))
+    finalized = proposal_writer_service._finalize_client_facing_draft(draft, Client(company_name="Acme", contact_name="Alex", billing_rate=150), commercial=HOYACK_SETTINGS.commercial)
 
     assert "| Milestone | Scope | Hours | Estimate | Notes |" in finalized.pricing
     assert "| Workflow mapping | Confirm inputs, handoffs, and approval points. | 20 | $3,000 | First constrained milestone. |" in finalized.pricing

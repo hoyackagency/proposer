@@ -41,7 +41,8 @@ from app.services.pricing.planning import (
     review_row_hours,
     review_row_scope,
 )
-from app.services.pricing_service import resolve_planning_billing_rate, save_planning_pricing
+from app.services.commercial import billing_rate_for
+from app.services.pricing_service import save_planning_pricing
 
 CLIENT_FACING_FIELDS = (
     "overview_objectives", "issues_you_face", "solutions_that_define_success",
@@ -305,7 +306,7 @@ def run_planning_writer(
         if request.planning_tier:
             updates["tier"] = request.planning_tier
         scope = scope.model_copy(update=updates)
-        billing_rate = resolve_planning_billing_rate(client, proposal, request.billing_rate_override)
+        billing_rate = billing_rate_for(session, client, proposal, request.billing_rate_override)
         table = price_planning_scope(scope, billing_rate, billing=request.planning_billing or "catalog_tier")
         payment_terms = planning_payment_terms(table, pws._payment_terms_for_request(request))
         pricing_markdown = render_planning_pricing_markdown(table, payment_terms)

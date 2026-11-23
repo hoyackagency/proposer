@@ -237,11 +237,11 @@ def _explicit_amount_price(session, proposal, client, request, context, method):
     Amounts are never recomputed from hours: hours are informational hour-equivalents and the
     total is the exact cent sum of the row amounts."""
     from app.services import proposal_writer_service as pws
-    from app.services.pricing_service import resolve_billing_rate
+    from app.services.commercial import billing_rate_for
 
     if method != "fixed_price":
         raise ValueError("Explicit price item amounts require the fixed_price pricing method")
-    rate = resolve_billing_rate(client, proposal, request.billing_rate_override)
+    rate = billing_rate_for(session, client, proposal, request.billing_rate_override)
     amounts = [_cents(item.amount) for item in context.price_items]
     total = sum(amounts, Decimal("0.00"))
     hours = [round(item.hours if item.hours else float(a) / rate, 2) for item, a in zip(context.price_items, amounts)]
@@ -280,7 +280,9 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
     """Resolve existing calculators before composing a Gov narrative."""
     from app.services import proposal_writer_service as pws
     from app.services.variants.registry import variant_for_campaigns
-    from app.services.pricing_service import resolve_billing_rate, save_planning_pricing
+    from app.services.commercial import billing_rate_for
+    from app.services.pricing_service import save_planning_pricing
+    from app.services.settings_store import get_org_settings
     from app.services.pricing.planning import price_planning_scope
     from app.services import planning_writer_service as planning
     from app.services import thunderstaff_writer_service as thunder
@@ -312,7 +314,7 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
             json.dumps(evidence), request, request.engagement_kind, session=session
         )
         scope = scope.model_copy(update={"engagement_kind": request.engagement_kind, **({"tier": request.planning_tier} if request.planning_tier else {})})
-        table = price_planning_scope(scope, resolve_billing_rate(client, proposal, request.billing_rate_override))
+        table = price_planning_scope(scope, billing_rate_for(session, client, proposal, request.billing_rate_override))
         record = save_planning_pricing(session, proposal.id, table)
         snapshot = {"planning_table": table.model_dump(), "planning_scope": scope.model_dump()}
         rows = [dict(zip(GOV_BY_ID["price_cost"].columns, ["Item 1", f"{table.engagement_kind} planning ({table.tier})", "1 engagement", f"${table.fixed_fee:,.2f}", f"${table.fixed_fee:,.2f}", f"{table.timeline_weeks} weeks", table.implementation_pricing_note]))]
@@ -357,7 +359,7 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
         method = request.pricing_method or proposal.pricing_method
         if method not in {"auto", "t_and_m", "fixed_price"}:
             raise ValueError("Calculate and save pricing for this pricing method before generating Gov")
-        rate = resolve_billing_rate(client, proposal, request.billing_rate_override)
+        rate = billing_rate_for(session, client, proposal, request.billing_rate_override)
         from app.core.config import get_settings
 
         with llm_ledger.scope(caller="gov.cost"):
@@ -369,7 +371,8 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
                 reasoning_effort=get_settings().pricing_reasoning_effort or None,
             )
         cost.billing_rate = rate
-        cost = pws._normalize_pricing_model(cost, rate)
+        cost = pws._normalize_pricing_model(cost, rate,
+                                            default_pace=get_org_settings(session, proposal).commercial.weekly_pace_hours)
         if not cost or cost.total_hours <= 0 or any(m.hours < 0 for m in cost.milestones):
             raise ValueError("A positive, valid scope estimate is required")
         record = pws._save_ai_cost_model(session, proposal.id, cost)

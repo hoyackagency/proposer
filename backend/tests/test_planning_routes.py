@@ -112,8 +112,13 @@ def test_absurd_billing_rate_is_a_422_not_a_500(client) -> None:
 
 
 def test_proposal_without_any_rate_cannot_be_priced(client) -> None:
+    from app.services.commercial import BILLING_RATE_MISSING
+    from tests.settings_fixtures import seed_hoyack_settings, with_commercial
+
     api, _ = client
     db = next(app.dependency_overrides[get_session]())
+    seed_hoyack_settings(db)
+    with_commercial(db, default_billing_rate=None)  # no organization default either (step 5: it is a setting)
     owner = Client(company_name="No Rate Co", billing_rate=0)
     db.add(owner)
     db.commit()
@@ -121,7 +126,7 @@ def test_proposal_without_any_rate_cannot_be_priced(client) -> None:
     db.add(proposal)
     db.commit()
     response = api.post(f"/api/v1/proposals/{proposal.id}/pricing/planning", json={"scope": SAAS})
-    assert response.status_code == 422 and "billing rate" in response.text
+    assert response.status_code == 422 and response.json()["detail"] == BILLING_RATE_MISSING
     assert api.post(f"/api/v1/proposals/{proposal.id}/pricing/planning", json={"scope": SAAS, "billing_rate": 150}).status_code == 200
 
 
