@@ -2,7 +2,9 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import ForeignKeyConstraint, Text
+import sqlalchemy as sa
+from sqlalchemy import Column, ForeignKeyConstraint, Text
+from sqlalchemy.dialects import postgresql
 from sqlmodel import Field, Relationship, SQLModel
 
 if TYPE_CHECKING:
@@ -15,12 +17,16 @@ if TYPE_CHECKING:
     from app.models.qa_record import QARecord
     from app.models.quote import QuoteLine
     from app.models.transcript import Transcript
+    from app.schemas.defaults_snapshot import DefaultsSnapshot
     from app.schemas.quote import QuoteTerms
     from app.models.visual import ProposalVisualCandidate, ProposalVisualRequest, ProposalVisualSlot
 
 # Every child row goes with the proposal: ON DELETE CASCADE in the database does the deleting (passive_deletes: the ORM
 # never loads the children to delete them). The lists are for reading; the app writes children by proposal_id.
 CHILDREN = {"back_populates": "proposal", "cascade_delete": True, "passive_deletes": True}
+
+# jsonb on Postgres, JSON on SQLite; a None value is SQL NULL, never the JSON null.
+SNAPSHOT_JSON = sa.JSON(none_as_null=True).with_variant(postgresql.JSONB(none_as_null=True), "postgresql")
 
 
 class Proposal(SQLModel, table=True):
@@ -94,6 +100,11 @@ class Proposal(SQLModel, table=True):
         return QuoteTerms.model_validate_json(self.quote_terms_json) if self.quote_terms_json else None
 
     @property
+    def defaults(self) -> "DefaultsSnapshot | None":
+        from app.schemas.defaults_snapshot import DefaultsSnapshot
+        return DefaultsSnapshot.model_validate(self.defaults_snapshot) if self.defaults_snapshot is not None else None
+
+    @property
     def msa_fields(self) -> dict:
         import json
         return json.loads(self.msa_fields_json or "{}")
@@ -108,6 +119,8 @@ class Proposal(SQLModel, table=True):
     engine_offer_json: str | None = Field(default=None, sa_type=Text)
     # Quote terms (term, renewal, deposit basis) for a standard proposal's priced lines; null follows the defaults.
     quote_terms_json: str | None = Field(default=None, sa_type=Text)
+    # The organization defaults the proposal was written with (DefaultsSnapshot, spec 7.5); null until stamped.
+    defaults_snapshot: dict | None = Field(default=None, sa_column=Column(SNAPSHOT_JSON, nullable=True))
     # {"pinned": [...], "excluded": [...]} past performance ids (WS1).
     experience_json: str = Field(default="{}", sa_type=Text)
     campaign_ids_json: str = "[]"
