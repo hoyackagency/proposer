@@ -2570,7 +2570,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
         <HStack flexWrap="wrap">
           <Button onClick={() => action(() => api.crossExamine(proposalId), "Cross-examination complete")}>Cross-Examine</Button>
           <Button onClick={() => action(() => api.painChain(proposalId), "Pain chain generated")}>Pain Chain</Button>
-          <Button onClick={() => action(() => api.tAndM(proposalId, 1, billingRateOverride ? Number(billingRateOverride) : proposal.data?.client?.billing_rate ?? 125), "Pricing generated")}>T&M Pricing</Button>
+          <Button onClick={() => action(() => api.tAndM(proposalId, 1, billingRateOverride ? Number(billingRateOverride) : proposal.data?.client?.billing_rate ?? undefined), "Pricing generated")}>T&M Pricing</Button>
           <Button colorScheme="blue" onClick={() => exportMutation.mutate({ format: "md" })}>Generate Markdown</Button>
           <Button colorScheme="blue" variant="outline" onClick={() => exportMutation.mutate({ format: "pdf" })}>Generate PDF</Button>
           {layoutApplies && (

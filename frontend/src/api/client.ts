@@ -1809,10 +1809,10 @@ export const api = {
       { method: "POST", body: JSON.stringify(body) },
       WRITE_TIMEOUT_MS,
     ),
-  tAndM: (id: string, sprint_blocks = 1, hourlyRate = 125) =>
+  tAndM: (id: string, sprint_blocks = 1, hourlyRate?: number) =>
     request<Record<string, unknown>>(`/proposals/${id}/pricing/t-and-m`, {
       method: "POST",
-      body: JSON.stringify({ sprint_blocks, hourly_rate: hourlyRate, deposit_percentage: 0.25 }),
+      body: JSON.stringify({ sprint_blocks, hourly_rate: hourlyRate ?? null, deposit_percentage: 0.25 }),
     }),
   planningCatalog: () => request<Record<string, unknown>>("/pricing/planning/catalog"),
   planningQuote: (scope: PlanningScopeInputs, billing_rate: number) =>

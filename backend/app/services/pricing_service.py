@@ -12,6 +12,14 @@ from app.services.pricing.planning import DEPOSIT_PCT, PlanningRules, price_plan
 
 
 def create_t_and_m_pricing(session: Session, proposal_id: UUID, request: TAndMPricingRequest) -> PricingModel:
+    """T&M sprint pricing. Without a request rate the rate is the resolved one (app.services.commercial); with none
+    of them: BillingRateMissing, a 422."""
+    from app.services.commercial import billing_rate_for
+
+    if not request.hourly_rate:
+        proposal = session.get(Proposal, proposal_id)
+        client = session.get(Client, proposal.client_id) if proposal is not None else None
+        request = request.model_copy(update={"hourly_rate": billing_rate_for(session, client, proposal)})
     estimated_hours = request.sprint_blocks * 100
     total = estimated_hours * request.hourly_rate
     timeline_weeks = request.sprint_blocks * 2
