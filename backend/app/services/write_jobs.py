@@ -123,7 +123,10 @@ def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayloa
     else:
         upsert_input_record(session, proposal_id, request.input_text)
         LOGGER.info("write_from_input.input_saved proposal_id=%s", proposal_id)
-        if background:
+        proposal = session.get(Proposal, proposal_id)
+        if proposal is not None and proposal.membership_id is not None:
+            chain = ChainResult(status="skipped", reason="private_membership")
+        elif background:
             chain = _planning_chain(session, proposal_id)
             definition = _post_chain_definition(session, proposal_id, chain)
         else:
@@ -443,8 +446,15 @@ def execute(engine, job_id: UUID) -> None:
         proposal_id, kind = job.proposal_id, job.kind
         LOG.info("write_job.started job=%s proposal_id=%s kind=%s", job_id, proposal_id, kind)
         try:
-            if session.get(Proposal, proposal_id) is None:
+            proposal = session.get(Proposal, proposal_id)
+            if proposal is None:
                 raise ValueError("Proposal not found")
+            if proposal.membership_id is not None:
+                from app.core import tenancy
+
+                if kind not in ("write_proposal", "write_from_input"):
+                    raise ValueError("This workflow is unavailable for private drafts")
+                tenancy.scope(session, proposal.organization_id, proposal.membership_id, private_only=True)
             run = run_write(session, proposal_id, kind, json.loads(job.payload_json or "{}"), background=True,
                             on_run_created=lambda created: _record_run(engine, job_id, created.id))
         except Exception as exc:

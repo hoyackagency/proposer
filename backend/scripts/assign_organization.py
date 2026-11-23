@@ -15,6 +15,7 @@ from sqlmodel import Session
 
 from app.core import db
 from app.models import AgentConfig, Campaign, Client, Proposal
+from app.models.quote import CatalogItem
 
 
 def assign(session: Session, organization_id: UUID) -> dict[str, int]:
@@ -33,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="count the rows and change nothing")
     parser.add_argument("--campaigns", action="store_true", help="also assign legacy campaigns and offerings")
     parser.add_argument("--agent-configs", action="store_true", help="also assign legacy agent configuration")
+    parser.add_argument("--catalog", action="store_true", help="also assign the legacy catalog")
     args = parser.parse_args(argv)
     with Session(db.engine) as session:
         counts = assign(session, args.organization)
@@ -48,6 +50,12 @@ def main(argv: list[str] | None = None) -> int:
                 .values(organization_id=args.organization)
             )
             counts["agentconfig"] = result.rowcount
+        if args.catalog:
+            result = session.execute(
+                update(CatalogItem).where(CatalogItem.organization_id.is_(None))
+                .values(organization_id=args.organization)
+            )
+            counts["catalog_item"] = result.rowcount
         if args.dry_run:
             session.rollback()
         else:

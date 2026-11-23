@@ -21,6 +21,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from app.core.config import get_hermes_api_key, get_settings
+from app.services import private_runtime
 
 M = TypeVar("M", bound=BaseModel)
 
@@ -257,6 +258,9 @@ def preflight(profile: str, *, timeout: float = 10.0, transport: httpx.BaseTrans
     is not an object counts as enabled: the check fails closed). Memory is a profile setting the gateway does not
     expose; the provisioning script enforces it.
     """
+    if private_runtime.current.get() is not None:
+        private_runtime.preflight()
+        return "membership-ollama"
     key = _gateway_key()
     base = profile_url(profile)[: -len("/chat/completions")]
     headers = {"Authorization": f"Bearer {key}"}
@@ -301,6 +305,24 @@ def _gateway_key() -> str:
     return key
 
 
+def _private_completion(owner: private_runtime.Owner, profile: str, messages: list[dict], timeout: float) -> str:
+    from app.services import llm_ledger
+
+    handle = llm_ledger.open_call(profile=profile, requested_model="membership-ollama",
+                                  request_chars=sum(message_text_length(m.get("content")) for m in messages))
+    result = OUTCOME_ERROR
+    try:
+        with _counted_call():
+            reply = private_runtime.complete(owner, messages, timeout=timeout)
+        handle.response_chars = len(reply)
+        result = "ok"
+        return reply
+    except private_runtime.Unavailable as exc:
+        raise HermesError(str(exc), outcome=OUTCOME_REFUSED) from None
+    finally:
+        llm_ledger.close_call(handle, outcome=result, error=None)
+
+
 def new_session_id() -> str:
     """A fresh gateway session id, one per chat call. Without a session header the gateway derives the session from a
     fingerprint of the system prompt and first user message, so an identical re-sent prompt would land in the earlier
@@ -316,6 +338,9 @@ def chat_text(profile: str, messages: list[dict], *, timeout: float,
     The call runs in its own gateway session. reasoning_effort, when set, overrides the profile's effort for it.
     That session is new and the gateway takes history from its store, not from `messages`: only the system prompt and
     the last message reach the model, so fold any earlier context into the last message."""
+    owner = private_runtime.current.get()
+    if owner is not None:
+        return _private_completion(owner, profile, messages, timeout)
     key = _gateway_key()
     url = profile_url(profile)
     session_id = new_session_id()
@@ -358,15 +383,17 @@ def chat_json(profile: str, system: str, user: str | list[dict], model_cls: type
     The call runs in one gateway session, so the retry's correction continues the same conversation. reasoning_effort,
     when set, overrides the profile's effort on every post of the call.
     """
-    key = _gateway_key()
-    url = profile_url(profile)
+    owner = private_runtime.current.get()
+    key = _gateway_key() if owner is None else ""
+    url = profile_url(profile) if owner is None else ""
     session_id = new_session_id()
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     with httpx.Client(timeout=timeout, transport=transport) as http:
         attempts = 1 + max(0, retries)
         for attempt in range(1, attempts + 1):
-            raw = _complete(http, url, key, messages, profile, session_id=session_id,
-                            reasoning_effort=reasoning_effort).content
+            raw = (_complete(http, url, key, messages, profile, session_id=session_id,
+                             reasoning_effort=reasoning_effort).content if owner is None else
+                   _private_completion(owner, profile, messages, timeout))
             try:
                 text = extract_json(raw)
                 if repair is not None:

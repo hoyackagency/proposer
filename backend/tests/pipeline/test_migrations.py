@@ -245,12 +245,12 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
     assert _documents(postgres) == documents  # a second run changes nothing
 
     actions = _delete_actions(postgres)
-    assert len(actions) == 55
+    assert len(actions) == 56
     cascades = (CASCADE_FKS + CASCADE_FKS_0009 + CASCADE_FKS_0010 + CASCADE_FKS_0011 + CASCADE_FKS_0012 +
                 CASCADE_FKS_0013 + CASCADE_FKS_0014 + CASCADE_FKS_0015 + CASCADE_FKS_0017 + CASCADE_FKS_0019)
     set_null = SET_NULL_FKS + SET_NULL_FKS_0011 + SET_NULL_FKS_0015 + SET_NULL_FKS_0016 + SET_NULL_FKS_0019
     assert actions == {**{name: "c" for name in cascades}, **{name: "n" for name in set_null}, RESTRICT_FK: "r",
-                       RESTRICT_FK_0021: "r"}
+                       RESTRICT_FK_0021: "r", "fk_proposal_membership_client": "a"}
     with postgres.begin() as connection:  # the live rows cascade: proposal_a's agentrun, panel and round go with it
         connection.execute(text("DELETE FROM proposal WHERE id = :id"), {"id": ids["proposal_a"]})
     with postgres.connect() as connection:
@@ -529,7 +529,7 @@ def test_0016_offerings_up_down(postgres) -> None:
             "SELECT kind, offering_key, planning_json, review_gate_default FROM campaign")).one()
     assert tuple(row) == ("campaign", None, "{}", False)
     inspector = inspect(postgres)
-    for name, later in (("campaign", {"organization_id"}), ("proposal", {"quote_terms_json", "organization_id"})):  # later: added after 0016
+    for name, later in (("campaign", {"organization_id"}), ("proposal", {"quote_terms_json", "organization_id", "membership_id"})):  # later: added after 0016
         assert {c["name"] for c in inspector.get_columns(name)} == {
             c.name for c in SQLModel.metadata.tables[name].columns} - later
     assert {actions for actions in [_delete_actions(postgres)[n] for n in SET_NULL_FKS_0016]} == {"n"}
@@ -600,7 +600,7 @@ def test_0019_quote_lines_up_down(postgres) -> None:
     inspector = inspect(postgres)
     for name in ("catalog_item", "offering_item", "quote_line", "quote_version"):
         assert {c["name"] for c in inspector.get_columns(name)} == {
-            c.name for c in SQLModel.metadata.tables[name].columns}
+            c.name for c in SQLModel.metadata.tables[name].columns} - ({"organization_id"} if name == "catalog_item" else set())
     assert "quote_terms_json" in {c["name"] for c in inspector.get_columns("proposal")}
     actions = _delete_actions(postgres)
     assert {actions[n] for n in CASCADE_FKS_0019} == {"c"} and {actions[n] for n in SET_NULL_FKS_0019} == {"n"}
@@ -619,7 +619,7 @@ def test_0020_api_credentials_up_down(postgres) -> None:
     _alembic(postgres, "upgrade", "0020")
     inspector = inspect(postgres)
     assert {c["name"] for c in inspector.get_columns("api_credential")} == {
-        c.name for c in SQLModel.metadata.tables["api_credential"].columns}
+        c.name for c in SQLModel.metadata.tables["api_credential"].columns} - {"membership_id"}
     assert any(constraint["column_names"] == ["key_prefix"]
                for constraint in inspector.get_unique_constraints("api_credential"))
     insert = ("INSERT INTO api_credential (id, organization_id, name, key_prefix, secret_hash, role, created_at) "
@@ -644,7 +644,7 @@ def test_0021_organization_on_root_tables_up_down(postgres) -> None:
     inspector = inspect(postgres)
     for name in ("client", "proposal"):
         assert {c["name"] for c in inspector.get_columns(name)} == {
-            c.name for c in SQLModel.metadata.tables[name].columns}
+            c.name for c in SQLModel.metadata.tables[name].columns} - {"membership_id"}
         assert f"ix_{name}_organization_id" in {index["name"] for index in inspector.get_indexes(name)}
     assert _delete_actions(postgres)[RESTRICT_FK_0021] == "r"
     with postgres.connect() as connection:

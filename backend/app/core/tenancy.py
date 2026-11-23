@@ -20,12 +20,13 @@ is another organization's before the route runs, which is what guards the writes
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import event, select
+from sqlalchemy import and_, event, or_, select
 from sqlalchemy.orm import ORMExecuteState, with_loader_criteria
 from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import SQLModel
 
 from app.models import AgentConfig, Campaign, Client, Proposal
+from app.models.quote import CatalogItem, OfferingItem
 
 _ORGANIZATION = "organization_id"
 _CRITERIA = "organization_criteria"
@@ -37,16 +38,32 @@ def _proposal_children() -> list[type]:
             if mapper.class_ is not Proposal and "proposal_id" in mapper.columns]
 
 
-def scope(session: OrmSession, organization_id: UUID) -> None:
-    """Hold `session` to this organization from here on."""
-    theirs = select(Proposal.id).where(Proposal.organization_id == organization_id)
+def visibility(model, organization_id: UUID, membership_id: UUID | None, private_only: bool = False):
+    own = model.membership_id == membership_id
+    access = own if private_only else or_(model.membership_id.is_(None), own)
+    return and_(model.organization_id == organization_id, access)
+
+
+def scope(session: OrmSession, organization_id: UUID, membership_id: UUID | None = None,
+          *, private_only: bool = False) -> None:
+    """Hold a request session to one organization and its caller's private records."""
+    proposal_filter = visibility(Proposal, organization_id, membership_id, private_only)
+    proposals = select(Proposal.id).where(proposal_filter)
+    offerings = select(Campaign.id).where(Campaign.organization_id == organization_id)
+    items = select(CatalogItem.id).where(CatalogItem.organization_id == organization_id)
     session.info[_ORGANIZATION] = organization_id
+    session.info["membership_id"] = membership_id
+    session.info["private_only"] = private_only
     session.info[_CRITERIA] = [
-        with_loader_criteria(AgentConfig, AgentConfig.organization_id == organization_id, include_aliases=True),
-        with_loader_criteria(Campaign, Campaign.organization_id == organization_id, include_aliases=True),
-        with_loader_criteria(Client, Client.organization_id == organization_id, include_aliases=True),
-        with_loader_criteria(Proposal, Proposal.organization_id == organization_id, include_aliases=True),
-        *(with_loader_criteria(child, child.proposal_id.in_(theirs), include_aliases=True)
+        with_loader_criteria(model, model.organization_id == organization_id, include_aliases=True)
+        for model in (AgentConfig, Campaign, CatalogItem)
+    ] + [
+        with_loader_criteria(Client, visibility(Client, organization_id, membership_id, private_only),
+                             include_aliases=True),
+        with_loader_criteria(Proposal, proposal_filter, include_aliases=True),
+        with_loader_criteria(OfferingItem, and_(OfferingItem.offering_id.in_(offerings),
+                                               OfferingItem.item_id.in_(items)), include_aliases=True),
+        *(with_loader_criteria(child, child.proposal_id.in_(proposals), include_aliases=True)
           for child in _proposal_children()),
     ]
 
@@ -73,15 +90,26 @@ def _stamp_and_check(session: OrmSession, _context, _instances) -> None:
     organization_id = organization_of(session)
     if organization_id is None:
         return
+    roots = (AgentConfig, Campaign, CatalogItem, Client, Proposal)
+    membership_id = session.info["membership_id"]
+    private_only = session.info["private_only"]
     for row in session.new:
-        if isinstance(row, (AgentConfig, Campaign, Client, Proposal)) and row.organization_id is None:
+        if isinstance(row, roots) and row.organization_id is None:
             row.organization_id = organization_id
+        if private_only and isinstance(row, (Client, Proposal)):
+            row.membership_id = membership_id
     for row in list(session.new) + list(session.dirty):
-        if isinstance(row, (AgentConfig, Campaign, Client, Proposal)) and row.organization_id != organization_id:
+        if isinstance(row, roots) and row.organization_id != organization_id:
+            raise HTTPException(status_code=404, detail=f"{type(row).__name__} not found")
+        if isinstance(row, (Client, Proposal)) and (
+            row.membership_id not in (None, membership_id)
+            or (private_only and row.membership_id != membership_id)
+        ):
             raise HTTPException(status_code=404, detail=f"{type(row).__name__} not found")
         if isinstance(row, Proposal):
             with session.no_autoflush:
-                if session.get(Client, row.client_id) is None:  # another organization's, or none at all
+                client = session.get(Client, row.client_id)
+                if client is None or client.membership_id != row.membership_id:  # another organization's, or none at all
                     raise HTTPException(status_code=404, detail="Client not found")
 
 

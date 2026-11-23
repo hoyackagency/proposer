@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
 from app.core.db import get_session
-from app.models import GeneratedDocument, SalesFunnelHandoff
+from app.models import GeneratedDocument, Proposal, SalesFunnelHandoff
 from app.services import file_store, sales_funnel
 from app.services.document_storage import resolve
 
@@ -130,7 +130,13 @@ def handoff_document(
     document = session.get(GeneratedDocument, document_id)
     if document is None or document.proposal_id != handoff.proposal_id or document.superseded_by is not None:
         raise HTTPException(status_code=404, detail="Document not found")
-    path = resolve(document.storage_key)
+    proposal = session.get(Proposal, document.proposal_id)
+    if proposal is None or proposal.organization_id != organization_id or proposal.membership_id is not None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    try:
+        path = resolve(document.storage_key, proposal)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Document file not found") from None
     if not file_store.materialize(path):  # from the bucket when this machine's disk does not have it (NRST-33)
         raise HTTPException(status_code=404, detail="Document file not found")
     media_type = "application/pdf" if document.format == "pdf" else None

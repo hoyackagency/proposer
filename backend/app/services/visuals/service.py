@@ -15,7 +15,7 @@ from uuid import uuid4
 from sqlalchemy import func
 from sqlmodel import select
 
-from app.models import Client
+from app.models import Client, Proposal
 from app.models.visual import (CoverJudgeState, ProposalVisualCandidate, ProposalVisualJudgement, ProposalVisualRequest,
                                ProposalVisualSlot)
 from app.services.visuals import guard, prompts, slots, storage
@@ -280,6 +280,9 @@ def slot_row(session, proposal_id, key: str) -> ProposalVisualSlot:
 
 def queue_candidates(session, proposal_id, key: str, scene: str, cfg: VisualConfig) -> list[ProposalVisualCandidate]:
     """Queue cfg.candidates_per_slot candidates for one slot as one batch (one shared batch_id). The caller commits."""
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is not None and proposal.membership_id is not None:
+        raise VisualConflict("Cover generation is unavailable for private drafts")
     slot = slots.get(key)
     prompt = prompts.build(key, scene, cfg.style)
     batch_id = uuid4()
@@ -299,6 +302,8 @@ def start_generation(session, proposal, actor: str = "agent") -> ProposalVisualR
     once every check passed, starts a new budget (owner_reset_at)."""
     from app.services.proposal_writer_service import _latest_writer_run, lock_proposal_drafts
 
+    if proposal.membership_id is not None:
+        raise VisualConflict("Cover generation is unavailable for private drafts")
     _require_standard(session, proposal)
     _require_no_review(session, proposal)
     lock_proposal_drafts(session, proposal.id)  # simultaneous Generates queue here; the second then sees the first's request
@@ -487,7 +492,8 @@ def candidate_file(session, proposal_id, candidate_id, size: str) -> Path:
     if candidate is None or candidate.proposal_id != proposal_id or candidate.status != "ready":
         raise LookupError("Image not found")
     name = candidate.preview_file if size == "preview" else candidate.print_file
-    path = storage.file_path(proposal_id, name) if name else None
+    proposal = session.get(Proposal, proposal_id)
+    path = storage.file_path(proposal_id, name, owner=proposal) if name and proposal else None
     if path is None or not path.is_file():
         raise LookupError("Image not found")
     return path

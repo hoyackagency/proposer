@@ -218,9 +218,9 @@ def _pdf_toc_pages(path, parts):
 
 def export(session, proposal, draft, format, *, force=False, output_dir=None, persist=True):
     from app.services.document_service import _render_html_to_pdf
-    from app.services.document_storage import artifact_name, claim, discarded_on_failure
+    from app.services.document_storage import artifact_name, claim, discarded_on_failure, proposal_directory
     client = session.get(Client, proposal.client_id)
-    directory = Path(output_dir or get_settings().generated_documents_dir).resolve()
+    directory = proposal_directory(Path(output_dir or get_settings().generated_documents_dir).resolve(), proposal)
     directory.mkdir(parents=True, exist_ok=True)
     # Named by its row, and claimed: an export never writes over an earlier one.
     document_id = uuid4()

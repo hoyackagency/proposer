@@ -14,12 +14,13 @@ file.
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+import re
 from uuid import UUID
 
 from sqlmodel import Session, select
 
 from app.core.config import get_settings
-from app.models import GeneratedDocument
+from app.models import GeneratedDocument, Proposal
 from app.services import file_store
 
 
@@ -35,7 +36,9 @@ def _slug(value: str) -> str:
 
 def artifact_name(title: str, version: str, document_id: UUID, ext: str, *, kind: str | None = None) -> str:
     """The file name of the export whose row has document_id: <slug>-[<kind>-]<version>-<id8>.<ext>."""
-    return f"{_slug(title)}-{kind + '-' if kind else ''}{version}-{document_id.hex[:8]}.{ext}"
+    safe_title = re.sub(r"[^a-z0-9._-]", "-", _slug(title))[:150]
+    safe_version = re.sub(r"[^A-Za-z0-9._-]", "-", version)[:40]
+    return f"{safe_title}-{kind + '-' if kind else ''}{safe_version}-{document_id.hex[:8]}.{ext}"
 
 
 def claim(path: Path) -> Path:
@@ -56,11 +59,37 @@ def discarded_on_failure(*paths: Path) -> Iterator[None]:
         raise
 
 
-def resolve(storage_key: str) -> Path:
-    """The file a storage key names: a file of that name in the configured directory. export_check.gate.finish() stores
-    the bare name, and 0006_document_artifacts cut every older key (absolute or relative to the export's working
-    directory) down to its name, so only the name is read."""
-    return root() / Path(storage_key).name
+def proposal_directory(directory: Path, proposal: Proposal) -> Path:
+    if proposal.organization_id is None:
+        return directory
+    owned = directory / "organizations" / str(proposal.organization_id)
+    if proposal.membership_id is not None:
+        owned = owned / "memberships" / str(proposal.membership_id)
+    return owned / str(proposal.id)
+
+
+def key_for(path: Path) -> str:
+    path = path.resolve()
+    base = root()
+    return path.relative_to(base).as_posix() if path.is_relative_to(base) else path.name
+
+
+def resolve(storage_key: str, proposal: Proposal | None = None) -> Path:
+    """A stored legacy filename or a key below the verified proposal's directory."""
+    key = Path(storage_key)
+    base = root()
+    if key.name in {"", ".", ".."}:
+        raise ValueError("Invalid document key")
+    if key.parent == Path(".") or key.parent == Path(base.name):
+        parent = base
+    elif proposal is not None and key.parent == proposal_directory(base, proposal).relative_to(base):
+        parent = base / key.parent
+    else:
+        raise ValueError("Invalid document key")
+    path = (parent / key.name).resolve()
+    if path.parent != parent or not path.is_relative_to(base):
+        raise ValueError("Invalid document key")
+    return path
 
 
 def named_by_another_proposal(session: Session, document: GeneratedDocument, path: Path) -> bool:
@@ -74,7 +103,7 @@ def named_by_another_proposal(session: Session, document: GeneratedDocument, pat
             select(GeneratedDocument.id).where(
                 GeneratedDocument.proposal_id != document.proposal_id,
                 GeneratedDocument.superseded_by.is_(None),  # type: ignore[union-attr]
-                GeneratedDocument.storage_key == path.name,
+                GeneratedDocument.storage_key == key_for(path),
             )
         ).first() is not None
 
@@ -86,9 +115,12 @@ def files_to_remove(session: Session, document: GeneratedDocument) -> list[Path]
     are the standard export's .print.html and the Markdown it was rendered from (<slug>-<version>.md), and the Gov
     export's <slug>-gov-<hex>.html; each is kept while a live row of another proposal names it.
     """
-    path = resolve(document.storage_key)
+    try:
+        path = resolve(document.storage_key, session.get(Proposal, document.proposal_id))
+    except ValueError:
+        return []
     # A key of "" or ".." names no file in the directory. A file this disk lacks may still be in the bucket.
-    if path.parent != root() or not (path.is_file() or file_store.stored(path)):
+    if not (path.is_file() or file_store.stored(path)):
         return []
     if named_by_another_proposal(session, document, path):
         return []

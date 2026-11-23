@@ -201,19 +201,24 @@ def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str
 
 def _write_narrative_with_llm(context: str, request: ProposalWriterRequest, *, session: Session) -> ProposalDraft:
     """Stage 3: narrative only; pricing is overwritten by the rendered table. Replaced in tests."""
+    from app.services import private_runtime
+
+    private = private_runtime.current.get() is not None
     profiles = pws._prepared_profiles(request, ("estimator", "writer"), session=session)  # the memo and the write task
     estimator = llm_tasks.Persona(
         role="Adversarial Planning Estimator",
         goal="Challenge scope and assumptions so the planning engagement is honest about what it covers and what comes after.",
         backstory=(
-            "You are a pragmatic senior delivery lead. You protect both Hoyack and the client by keeping the planning "
+            f"You are a pragmatic senior delivery lead. You protect {'the applicant' if private else 'both Hoyack'} "
+            "and the client by keeping the planning "
             "scope bounded and by refusing to imply that planning includes or prices implementation."
         ),
     )
     writer = llm_tasks.Persona(
-        role="Hoyack Planning Proposal Writer",
+        role="Planning Proposal Writer" if private else "Hoyack Planning Proposal Writer",
         goal="Write a concise, founder-led proposal for a fixed-price planning engagement whose only price is the computed planning fee.",
-        backstory="You write in Brandon Cross's direct style: practical, specific, business-outcome driven, and honest about uncertainty.",
+        backstory=(pws.PRIVATE_VOICE_RULE if private else
+                   "You write in Brandon Cross's direct style: practical, specific, business-outcome driven, and honest about uncertainty."),
     )
     memo = llm_tasks.TaskSpec(
         name="memo",
@@ -248,9 +253,9 @@ def _write_narrative_with_llm(context: str, request: ProposalWriterRequest, *, s
                if request.short_bid else
                "Never write a dollar amount, an hour total, a phase duration or an implementation price anywhere; the only "
                "price the client sees is the fixed planning fee in the rendered table. The executive_summary must thank the "
-               "client contact by name when available, reassure them Hoyack is the right choice, make the planning outcome feel "
-               "concrete, and close with a direct call to action, ending with this exact "
-               f"signature block:\n{pws.EXECUTIVE_SIGNATURE_BLOCK}")
+               "client contact by name when available, make the planning outcome feel concrete, and close with a direct call to action. "
+               + ("Leave it unsigned." if private else
+                  f"Reassure them Hoyack is the right choice and use this signature block:\n{pws.EXECUTIVE_SIGNATURE_BLOCK}"))
             + "\n\n"
             f"{context}"
         ),

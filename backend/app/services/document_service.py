@@ -26,7 +26,7 @@ from sqlmodel import Session, select
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument, PricingModel, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalDraft
-from app.services import file_store
+from app.services import client_assets, file_store
 from app.services import charts as chart_service
 from app.services import design_tokens, docx_theme, engagement_binding
 from app.services.design_tokens import HOYACK, PLAIN, Theme
@@ -39,7 +39,7 @@ from app.services.engine_pricing import bind_standard, draft_run_mismatch, stale
 from app.services.engine_pricing_render import MARKER_RE as CHART_MARKER_RE
 from app.services.export_check.facts import priced_delivery_block_facts, standard_facts
 from app.services.export_check.gate import finish
-from app.services.document_storage import _slug, artifact_name, claim, discarded_on_failure
+from app.services.document_storage import _slug, artifact_name, claim, discarded_on_failure, proposal_directory
 from app.services.visuals import placement as visual_placement
 from app.services.export_check.patterns import CONTACT_PATTERNS, HOYACK_ADDRESSES, OFFICES_RE, address_pattern
 from app.services.layout import editor
@@ -221,7 +221,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
     draft = engagement_binding.bind(session, proposal, draft, charts=True, mask=mask)
     visuals = _export_visuals(session, proposal, client, draft)
 
-    output_dir = Path(output_dir or settings.generated_documents_dir)
+    output_dir = proposal_directory(Path(output_dir or settings.generated_documents_dir), proposal)
     output_dir.mkdir(parents=True, exist_ok=True)
     document_id = uuid4()
     filename = artifact_name(proposal.title, proposal.version, document_id, "docx")
@@ -413,7 +413,10 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
     if gov:
         from app.services.gov_document_service import export
         return export(session, *gov, "md", force=force, output_dir=output_dir, persist=persist)
-    directory = Path(output_dir or get_settings().generated_documents_dir)
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise ValueError("Proposal not found")
+    directory = proposal_directory(Path(output_dir or get_settings().generated_documents_dir), proposal)
     document_id = uuid4()
     proposal, client, pricing, draft, path, visuals = _write_markdown_file(session, proposal_id, directory, document_id, chart_links=True)
     with discarded_on_failure(path):
@@ -433,10 +436,11 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
     if gov:
         from app.services.gov_document_service import export
         return export(session, *gov, "pdf", force=force, output_dir=output_dir, persist=persist)
-    directory = Path(output_dir or get_settings().generated_documents_dir)
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise ValueError("Proposal not found")
+    directory = proposal_directory(Path(output_dir or get_settings().generated_documents_dir), proposal)
+    directory.mkdir(parents=True, exist_ok=True)
     document_id = uuid4()
     # The PDF and its intermediates share the Markdown's stem. All of them are claimed before anything is written, so
     # none replaces an existing file and a collision leaves nothing behind. Only the PDF stays: finish() removes the
@@ -671,9 +675,9 @@ def _render_markdown(
     author = prepared_by(proposal)
     client_name = client.company_name if client else "Client"
     logo_ref = _markdown_asset_ref(LOGO_PATH, output_dir)
-    if client and client.logo_path:
-        file_store.materialize(client.logo_path)  # a logo stored by another container
-    client_logo_ref = _markdown_asset_ref(client.logo_path, output_dir) if client and client.logo_path else None
+    client_logo = client_assets.logo_path(client) if client else None
+    client_logo_ref = (_markdown_asset_ref(client_logo, output_dir)
+                       if client_logo and file_store.materialize(client_logo) else None)
     lines = []
     if client_logo_ref:
         lines.extend([f'<p align="center"><img src="{client_logo_ref}" alt="Client Logo" width="260" /></p>', ""])
@@ -2303,7 +2307,7 @@ def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None, co
                               version=proposal.version, with_art=cover is not None)
     if cover is not None:
         _add_visual_picture(doc, cover, DECORATIVE)
-    client_logo = Path(client.logo_path) if client and client.logo_path else None
+    client_logo = client_assets.logo_path(client) if client else None
     if client_logo is not None:
         file_store.materialize(client_logo)  # a logo stored by another container
     url = "" if proposal.upwork_safe else "www.hoyack.com"

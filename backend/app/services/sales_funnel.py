@@ -19,6 +19,7 @@ from app.models import Client, GeneratedDocument, Proposal, SalesFunnelHandoff, 
 from app.services import write_jobs
 from app.services.adversarial.service import IN_PROGRESS, delivery_guard
 from app.services.document_service import generate_markdown, render_preview_html
+from app.services import file_store
 from app.services.document_storage import resolve
 from app.services.export_check.model import ExportBlocked
 
@@ -247,7 +248,8 @@ def receive(session: Session, raw: bytes, idempotency_key: str, brief: Discovery
 def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
     job = session.get(WriteJob, handoff.write_job_id)
     proposal = session.get(Proposal, handoff.proposal_id)
-    if job is None or proposal is None:
+    if (job is None or proposal is None or job.proposal_id != proposal.id
+            or str(proposal.organization_id) != str(handoff.organization_id) or proposal.membership_id is not None):
         raise SalesFunnelRejected(404, "Handoff not found")
     base = {**receipt(handoff), "title": proposal.title}
     if job.status in {"queued", "running"}:
@@ -273,7 +275,10 @@ def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
         ).first()
         if markdown_document is None:
             markdown_document = generate_markdown(session, proposal.id)
-        markdown = resolve(markdown_document.storage_key).read_text(encoding="utf-8")
+        markdown_path = resolve(markdown_document.storage_key, proposal)
+        if not file_store.materialize(markdown_path):
+            return {**base, "status": "failed", "error": ROOM_ERROR}
+        markdown = markdown_path.read_text(encoding="utf-8")
         html = render_preview_html(session, proposal.id)
         documents = session.exec(
             select(GeneratedDocument)

@@ -8,8 +8,10 @@
 """
 
 import argparse
+import os
 import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from uuid import UUID
 
 from sqlmodel import Session, select
@@ -31,6 +33,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m scripts.api_key", description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     create = commands.add_parser("create", help="make a key and print it once")
+    create.add_argument("--membership", type=UUID, help="bind this key to an Updraft membership")
+    create.add_argument("--key-file", type=Path, help="write the key to a new mode-0600 file")
     create.add_argument("--organization", type=UUID, required=True, help="the core.organizations id the key acts for")
     create.add_argument("--name", required=True, help="what uses the key, for the list")
     create.add_argument("--role", choices=API_CREDENTIAL_ROLES, default="member")
@@ -45,16 +49,30 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "create":
             expires_at = now + timedelta(days=args.days) if args.days else None
             try:
-                credential, key = api_credentials.create(session, args.organization, args.name, args.role, expires_at)
+                credential, key = api_credentials.create(session, args.organization, args.name, args.role, expires_at, membership_id=args.membership)
             except ValueError as error:
                 print(error, file=sys.stderr)
                 return 2
-            session.commit()
+            written = False
+            try:
+                if args.key_file is not None:
+                    fd = os.open(args.key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    written = True
+                    with os.fdopen(fd, "w") as handle:
+                        handle.write(key + "\n")
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                session.commit()
+            except BaseException:
+                if written:
+                    args.key_file.unlink(missing_ok=True)
+                raise
             print(f"id            {credential.id}")
             print(f"organization  {credential.organization_id}")
             print(f"role          {credential.role}")
-            print(f"key           {key}")
-            print("The key is shown this once. Send it as: Authorization: Bearer <key>", file=sys.stderr)
+            if args.key_file is None:
+                print(f"key           {key}")
+                print("The key is shown this once. Send it as: Authorization: Bearer <key>", file=sys.stderr)
             return 0
         if args.command == "list":
             rows = session.exec(select(ApiCredential).order_by(ApiCredential.created_at.desc())).all()  # type: ignore[attr-defined]

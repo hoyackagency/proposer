@@ -420,9 +420,13 @@ def _poll_one(engine, deps: Deps, comfy, candidate_id, proposal_id, slot_key, pr
     if outcome == "failed":
         _update(engine, candidate_id, status="failed", error=f"Comfy Cloud reported {raw or 'a failure'}", completed_at=now)
         return
+    with Session(engine) as session:
+        owner = session.get(Proposal, proposal_id)
+    if owner is None:
+        return
     try:
         processed = images.process(data, slots.get(slot_key).final_ratio)
-        names = storage.write_candidate(proposal_id, candidate_id, processed)
+        names = storage.write_candidate(proposal_id, candidate_id, processed, owner=owner)
     except Exception as exc:
         # An unreadable image or a full disk is expected. Anything else (say, Pillow's DecompressionBombError) is not,
         # but it must settle the candidate too. The partly written files go after that, so a cleanup error cannot
@@ -430,11 +434,11 @@ def _poll_one(engine, deps: Deps, comfy, candidate_id, proposal_id, slot_key, pr
         if not isinstance(exc, (ValueError, OSError)):
             LOG.exception("unexpected error processing the image for visual candidate %s", candidate_id)
         _update(engine, candidate_id, status="failed", error=f"Could not process the image: {exc}", completed_at=now)
-        storage.delete_candidate_files(proposal_id, candidate_id)
+        storage.delete_candidate_files(proposal_id, candidate_id, owner=owner)
         return
     if not _update(engine, candidate_id, status="ready", completed_at=now, width=processed.width, height=processed.height, **names):
-        storage.delete_candidate_files(proposal_id, candidate_id)
-        storage.remove_empty_proposal_dir(proposal_id)
+        storage.delete_candidate_files(proposal_id, candidate_id, owner=owner)
+        storage.remove_empty_proposal_dir(proposal_id, owner=owner)
 
 
 # --- the cover judge -------------------------------------------------------------------------------------------
@@ -575,7 +579,7 @@ def _judge_batch(engine, deps: Deps, proposal_id, batch_id) -> bool:
             return False
         context = judge_module.proposal_context(session, proposal)
         scene = ready[0].scene
-        paths = [storage.file_path(proposal_id, c.preview_file) if c.preview_file else None for c in ready]
+        paths = [storage.file_path(proposal_id, c.preview_file, owner=proposal) if c.preview_file else None for c in ready]
     try:
         if any(path is None for path in paths):
             raise judge_module.JudgeError("A cover candidate has no preview image")

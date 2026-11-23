@@ -5,10 +5,8 @@ to an organization, or one of this app's keys. Reading (GET, HEAD, OPTIONS) take
 takes member. With SUPABASE_URL unset the dependency lets every request through and gives None: the unit suite, a
 host dev server and the office host, none of which has the shared ``core`` schema the check reads.
 
-A signed-in caller works in one organization: app/core/tenancy.py holds the request's session to it, and a
-``proposal_id`` or ``client_id`` that is another organization's is a 404 here, before the route runs. The tables that
-belong to no proposal (campaigns, offerings, agent configs, the company profile, MSA templates, model settings) are
-shared by every organization, so keep the Supabase project invitation-only.
+A signed-in caller works in one organization. A membership-bound key can work only on its own Updraft drafts.
+Team settings belong to the organization and their writes require an owner.
 
 An organization also needs the ``proposer`` app (a platform admin turns it on in ``core.organization_apps``): a
 caller of one that lacks it, a key included, gets 403 ``app_not_enabled``. Open routes (/health, /openapi.json) and the
@@ -23,15 +21,29 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from northstar_auth import ROLE_RANK, AuthError, AuthSettings, InsufficientRole, NorthstarAuth, Principal
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
+from sqlmodel import Session
 
 from app.core import db
 from app.core.config import get_settings
-from app.services.api_credentials import KEY_PREFIX, resolve_key
+from app.services.api_credentials import KEY_PREFIX, bound_membership, resolve_key, resolve_membership
 
 LOGGER = logging.getLogger(__name__)
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 APP_KEY = "proposer"  # core.apps.key: the entitlement an organization needs to use this API
+UPDRAFT_WRITES = frozenset({
+    ("POST", "clients"), ("PATCH", "clients/{client_id}"),
+    ("POST", "proposals"), ("PATCH", "proposals/{proposal_id}"),
+    ("POST", "proposals/{proposal_id}/agents/write-from-input"),
+    ("POST", "proposals/{proposal_id}/agents/draft/regenerate-section"),
+})
+PRIVATE_PROPOSAL_WRITES = UPDRAFT_WRITES | frozenset({
+    ("DELETE", "proposals/{proposal_id}"),
+    ("POST", "proposals/{proposal_id}/agents/write-proposal"),
+    ("PATCH", "proposals/{proposal_id}/agents/draft"),
+    *(("POST", f"proposals/{{proposal_id}}/documents/{operation}")
+      for operation in ("docx", "markdown", "pdf", "check")),
+})
 
 
 def enabled() -> bool:
@@ -62,7 +74,8 @@ def require_caller(request: Request) -> Principal | None:
     if request.method not in READ_METHODS and any(
         request.url.path == f"{get_settings().api_v1_prefix}/{resource}"
         or request.url.path.startswith(f"{get_settings().api_v1_prefix}/{resource}/")
-        for resource in ("agent-configs", "company-profile", "adversarial/config")
+        for resource in ("agent-configs", "company-profile", "adversarial/config",
+                         "catalog", "offerings", "campaigns", "msa-templates")
     ):
         needed = "owner"
     if ROLE_RANK.get(principal.role, 0) < ROLE_RANK[needed]:
@@ -70,6 +83,25 @@ def require_caller(request: Request) -> Principal | None:
     # The organization must have the `proposer` app, for a person and for a machine key alike (AppNotEnabled, 403).
     # The lookup is live, so turning the app off applies to the next request.
     northstar.check_app(principal, APP_KEY)
+    private_only = principal.via == "api_key" and principal.person is not None
+    if private_only:
+        northstar.check_app(principal, "updraft", needed)
+        route = request.scope["route"].path.removeprefix(get_settings().api_v1_prefix).strip("/")
+        if request.method not in READ_METHODS and (request.method, route) not in UPDRAFT_WRITES:
+            raise InsufficientRole()
+    membership_id = None
+    if principal.person is not None:
+        with Session(db.engine) as session:
+            if private_only:
+                bearer = request.headers["Authorization"].split(None, 1)[1].strip()
+                membership = bound_membership(session, bearer, principal.organization_id, principal.person.person_id)
+            else:
+                membership = resolve_membership(session, principal.organization_id, person_id=principal.person.person_id)
+        if membership is None or ROLE_RANK.get(membership.role, 0) < ROLE_RANK[needed]:
+            raise InsufficientRole()
+        membership_id = membership.id
+    request.state.membership_id = membership_id
+    request.state.membership_key = private_only
     _refuse_another_organizations(request, principal)
     request.state.principal = principal
     return principal
@@ -78,9 +110,7 @@ def require_caller(request: Request) -> Principal | None:
 def _refuse_another_organizations(request: Request, principal: Principal) -> None:
     """404 for a proposal_id or client_id, in the path or the query, that is another organization's: the same answer
     as for one that does not exist. Every route under /proposals/{proposal_id} is covered here, whatever it reads or
-    writes; an id that is not a UUID, or that names nothing, is left to the route."""
-    from sqlmodel import Session
-
+    writes. Newly created private records carry the verified person's membership."""
     from app.core import tenancy
     from app.models import Client, Proposal
 
@@ -95,9 +125,20 @@ def _refuse_another_organizations(request: Request, principal: Principal) -> Non
                 row_id = UUID(str(value))
             except ValueError:
                 continue
-            exists, organization_id = tenancy.owner_of(session, model, row_id)
-            if exists and organization_id != principal.organization_id:
+            row = session.get(model, row_id)
+            if row is None:
+                continue
+            visible = session.execute(select(model.id).where(
+                model.id == row_id,
+                tenancy.visibility(model, principal.organization_id, request.state.membership_id,
+                                   request.state.membership_key),
+            )).scalar_one_or_none()
+            if visible is None:
                 raise HTTPException(status_code=404, detail=f"{model.__name__} not found")
+            if model is Proposal and row.membership_id is not None and request.method not in READ_METHODS:
+                path = request.scope["route"].path.removeprefix(get_settings().api_v1_prefix).strip("/")
+                if (request.method, path) not in PRIVATE_PROPOSAL_WRITES:
+                    raise HTTPException(status_code=409, detail="This workflow is unavailable for private drafts")
 
 
 Caller = Depends(require_caller)

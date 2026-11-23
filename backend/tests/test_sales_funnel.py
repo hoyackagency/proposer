@@ -347,7 +347,7 @@ def test_status_moves_from_generating_to_ready_and_serves_the_document(
 
     monkeypatch.setattr(sales_funnel, "generate_markdown", generate)
     monkeypatch.setattr(sales_funnel, "render_preview_html", lambda session, proposal_id: "<html><h1>Acme proposal</h1></html>")
-    monkeypatch.setattr(sales_funnel, "resolve", lambda key: markdown)
+    monkeypatch.setattr(sales_funnel, "resolve", lambda key, proposal=None: markdown)
     with Session(engine) as session:
         job = session.get(WriteJob, uuid.UUID(created["writeJobId"]))
         job.status = "completed"

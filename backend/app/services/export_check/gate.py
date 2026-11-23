@@ -8,7 +8,7 @@ from uuid import UUID
 
 from sqlmodel import Session
 
-from app.services import file_store
+from app.services import document_storage, file_store
 from app.models import GeneratedDocument, Proposal
 from app.services.export_check.model import ExportBlocked, ExportFacts, ExportText
 from app.services.export_check.runner import run
@@ -39,7 +39,7 @@ def finish(session: Session, *, proposal_id, document_id: UUID, fmt: str, path: 
             report = report.model_copy(update={"layout": layout})
         if (sink := check_timing.get()) is not None:
             sink[:] = [round((time.perf_counter() - check_started) * 1000), len(report.findings)]
-        fields = dict(id=document_id, proposal_id=proposal_id, format=fmt, storage_key=path.name, filename=filename,
+        fields = dict(id=document_id, proposal_id=proposal_id, format=fmt, storage_key=document_storage.key_for(path), filename=filename,
                       version=version)
         if not persist:
             saved = True  # the dry run's caller owns its directory

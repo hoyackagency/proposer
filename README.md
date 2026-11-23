@@ -1,5 +1,30 @@
 # Hoyack Proposer
 
+Northstar FE is the front door for signed-in commercial use. Owners manage
+catalog, offerings, campaigns, contracts and agent settings for their
+organization. Members can run entitled commercial proposal workflows.
+
+### Membership-private Updraft drafts
+
+In the shared database, apply Spine `membership_access_v1` before Proposer
+revision `0024`. Then apply Spine's `scripts/harness_worker.sql`,
+`scripts/credential_broker.sql`, `scripts/harness_runtime.sql`, and
+`scripts/proposer_runtime.sql`. Create the membership-bound key from the backend
+with `python -m scripts.api_key create --organization ORG_UUID --membership MEMBERSHIP_UUID --name updraft --key-file PRIVATE_DIR/proposer_api_key`.
+The key
+can create or update its membership's Updraft clients and drafts.
+
+Private drafting requires both app entitlements, a verified personal Ollama
+key and an allocated Hermes harness. The worker runs the existing text writer's
+steps in the membership's offline container. Independent reviewer families,
+layout generation and cover generation are disabled for private drafts. Check
+Spine's proxy and turn-worker journals if writes stall. Check source ownership
+before importing any historical draft.
+
+New artifacts use `documents/organizations/<org>/<proposal>/` for team work
+and `documents/organizations/<org>/memberships/<membership>/<proposal>/` for
+private work. The app checks the owning proposal before retrieving an artifact.
+
 Proposer writes Hoyack client proposals. It turns discovery material (an interview, pasted notes, a Fireflies
 meeting or a transcribed recording) into a priced, structured draft, has the draft attacked once by a 16-reviewer
 adversarial panel, lets the writer make one master revision, and exports the result as DOCX, PDF or Markdown with an

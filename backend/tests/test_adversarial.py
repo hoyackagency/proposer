@@ -4250,14 +4250,16 @@ def test_http_cancel_returns_the_cancelled_panel_and_releases_export(env):
         app.dependency_overrides.clear()
 
 
-def test_registry_change_stops_a_queued_panel_and_never_blocks_export(env):
+def test_registry_change_stops_a_queued_panel_and_never_blocks_export(env, monkeypatch):
+    from app.services import hermes_client
+
+    monkeypatch.setattr(hermes_client, "manifest_profile", lambda _: None)
     panel = launch(env)
     with Session(env[0]) as s:
         c = s.exec(select(AgentConfig)).first()
         cfg = json.loads(c.settings_json)
-        for r in cfg["reviewers"]:
-            if r["expected_model"] == "gpt-6-astra":
-                r["expected_model"] = "replacement-model"
+        reviewer = next(item for item in cfg["reviewers"] if item["profile"] == "adversary-cfo-astra")
+        reviewer["expected_model"] = "replacement-model"
         c.settings_json = canonical(cfg)
         s.add(c)
         s.commit()

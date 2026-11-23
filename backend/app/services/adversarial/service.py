@@ -109,6 +109,8 @@ def start(session, proposal_id, request, expected_run_id=None):
     proposal = session.get(Proposal, proposal_id)
     if not proposal:
         raise ValueError("Proposal not found")
+    if proposal.membership_id is not None:
+        raise ValueError("Independent reviewer families are unavailable for private drafts")
     cfg = store.config(session, proposal.organization_id)
     if not cfg.enabled:
         raise ValueError(

@@ -24,13 +24,18 @@ router = APIRouter(prefix="/proposals", tags=["proposals"])
 
 @router.post("", response_model=ProposalRead)
 def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRead:
+    if session.info.get("private_only"):
+        if payload.proposal_template != "default":
+            raise HTTPException(422, "Private drafts use the marketplace proposal template")
+        payload = payload.model_copy(update={"msa_template": "none", "upwork_safe": True, "gov_attach_msa": False,
+                                             "prepared_by": "Applicant", "include_visuals": False})
     _validate_msa_template(payload.msa_template, organization_of(session))
     if payload.offering_key is not None:
         _resolve_offering_or_422(session, payload.offering_key)  # before anything is written
     proposal = Proposal.model_validate(payload.model_dump(exclude={"bid_context", "planning_document_kinds", "offering_key"}))
     proposal.bid_context_json = payload.bid_context.model_dump_json()
     proposal.planning_document_kinds_json = json.dumps(payload.planning_document_kinds)
-    if "support_annual_percent" not in payload.model_fields_set:
+    if "support_annual_percent" not in payload.model_fields_set and not session.info.get("private_only"):
         from app.services.company_profile import get_profile
 
         proposal.support_annual_percent = get_profile(session).default_support_annual_percent
@@ -193,6 +198,11 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     data = payload.model_dump(exclude_unset=True)
+    if proposal.membership_id is not None:
+        invariant = {"msa_template": "none", "upwork_safe": True, "gov_attach_msa": False,
+                     "include_visuals": False, "proposal_template": "default"}
+        if any(key in data and data[key] != value for key, value in invariant.items()):
+            raise HTTPException(422, "Private drafts use the marketplace proposal template")
     offering_key = data.pop("offering_key", None)
     if offering_key is not None:
         _resolve_offering_or_422(session, offering_key)
@@ -291,7 +301,7 @@ def delete_proposal(proposal_id: UUID, session: SessionDep) -> dict:
     session.delete(proposal)
     session.commit()
     remove(paths)
-    visual_storage.delete_proposal_files(proposal_id)
+    visual_storage.delete_proposal_files(proposal_id, owner=proposal)
     return {"status": "deleted", "proposal_id": str(proposal_id)}
 
 

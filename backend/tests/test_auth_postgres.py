@@ -178,6 +178,42 @@ def test_a_member_is_known_by_name_and_reads_and_writes(client, world):
     assert [each["company_name"] for each in client.get("/api/v1/clients", headers=_bearer(ana)).json()] == ["Globex"]
 
 
+def test_membership_key_creates_only_private_records_and_stops_after_removal(client, world, app_engine):
+    from app.services.api_credentials import create
+
+    org = world.organization("private-bid", apps=("updraft", "proposer"))
+    person = world.member(org, "writer@private-bid.test", "member")
+    peer = world.member(org, "peer@private-bid.test", "member")
+    membership = world.run(
+        "SELECT id FROM core.memberships WHERE organization_id=:org AND person_id=:person", org=org, person=person,
+    )[0]["id"]
+    with Session(app_engine) as session:
+        _, raw = create(session, org, "Updraft test", membership_id=membership)
+        session.commit()
+    machine = {"Authorization": f"Bearer {raw}"}
+    org_header = _bearer(peer, org)
+    commercial = client.post("/api/v1/clients", headers=org_header, json={"company_name": "Shared"}).json()
+    own = client.post("/api/v1/clients", headers=machine, json={"company_name": "Private"}).json()
+    assert [row["id"] for row in client.get("/api/v1/clients", headers=machine).json()] == [own["id"]]
+    assert client.get(f"/api/v1/clients/{own['id']}", headers=org_header).status_code == 404
+    assert client.get(f"/api/v1/clients/{own['id']}", headers=_bearer(person, org)).status_code == 200
+    made = client.post("/api/v1/proposals", headers=machine, json={"client_id": own["id"], "title": "Private bid"})
+    assert made.status_code == 200, made.text
+    pid = made.json()["id"]
+    assert client.get(f"/api/v1/proposals/{pid}", headers=org_header).status_code == 404
+    assert client.post("/api/v1/proposals", headers=machine,
+                       json={"client_id": commercial["id"], "title": "Cannot attach"}).status_code == 404
+    assert client.post(f"/api/v1/proposals/{pid}/visuals/generate", headers=machine).status_code == 403
+    assert client.post(f"/api/v1/proposals/{pid}/visuals/generate", headers=_bearer(person, org)).status_code == 409
+    assert client.post("/api/v1/catalog/items", headers=_bearer(person, org), json={}).status_code == 403
+
+    world.run("DELETE FROM core.memberships WHERE id=:mid", mid=membership)
+    world.run("INSERT INTO core.memberships (organization_id,person_id,role) VALUES (:org,:person,'member')",
+              org=org, person=person)
+    assert client.get("/api/v1/clients", headers=machine).status_code == 401
+    assert client.get(f"/api/v1/proposals/{pid}", headers=_bearer(person, org)).status_code == 404
+
+
 def test_a_viewer_reads_and_cannot_write(client, world):
     acme = world.organization("acme")
     vera = world.member(acme, "vera@acme.test", "viewer")

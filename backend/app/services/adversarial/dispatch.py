@@ -65,7 +65,7 @@ def dispatch_pending(engine):
             if proposal is None:
                 continue
             cfg = store.config(s, proposal.organization_id)
-            if not cfg.enabled or not cfg.auto_review_on_draft:
+            if proposal.membership_id is not None or not cfg.enabled or not cfg.auto_review_on_draft:
                 item.status = "disabled"
                 item.error = DISABLED_NOTE
                 s.add(item)
@@ -285,7 +285,7 @@ def automatic_result(session, proposal_id, run_id=None):
     from app.services import model_rotation
 
     return dict(
-        automatic_enabled=cfg.enabled and cfg.auto_review_on_draft,
+        automatic_enabled=proposal.membership_id is None and cfg.enabled and cfg.auto_review_on_draft,
         writer_run_id=str(run.id) if run else None,
         status=status,
         terminal=terminal,
