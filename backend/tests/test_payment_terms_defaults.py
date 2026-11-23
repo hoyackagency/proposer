@@ -172,3 +172,38 @@ def test_company_profile_view_maps_hourly_terms(owner_client, db_session):
     assert refused.json()["detail"] == ("default_payment_terms must be deposit_monthly. "
                                         "Set payment terms by pricing method in Settings.")
     assert get_org_settings(db_session, ACME).commercial.payment_terms.hourly == HourlyTerms(advance_percent=25, net_days=10)
+
+
+def test_planning_guard_rechecks_a_stored_draft_at_the_deposit_it_states():
+    """Fix round 1: an edit, regeneration or revision rest re-checks a stored planning draft against the deposit its
+    own pricing sentence states, not today's fixed-price deposit; the live deposit is only for a draft that states none."""
+    from app.services.planning_writer_service import (
+        UNEXPECTED_PRICE_REASON, planning_payment_terms, render_planning_pricing_markdown, stated_deposit,
+    )
+    from app.services.pricing.planning import price_planning_scope
+    from tests.test_planning_writer import RULES, narrative, saas_scope
+
+    at_20 = HOYACK_SETTINGS.commercial
+    at_25 = at_20.model_copy(update={"payment_terms": at_20.payment_terms.model_copy(
+        update={"fixed_price": FixedPriceTerms(deposit_percent=25, net_days=30)})})
+    table = price_planning_scope(saas_scope(), 150, rules=RULES)
+    extra = {"planning_table": table.model_dump()}
+    written_at_20 = render_planning_pricing_markdown(table, planning_payment_terms(table, hourly_terms_sentence(at_20), at_20))
+    assert stated_deposit(table, written_at_20) == 3000
+
+    # Written at 20% ($3,000 / $12,000); the owner then moved the fixed-price deposit to 25%.
+    assert pws._planning_review(narrative(pricing=written_at_20), extra, at_25) == (None, None, {"review_reasons": []})
+    # The draft's own split is still the only one allowed: a stray figure, or today's 25% split, is flagged.
+    status, error, fields = pws._planning_review(
+        narrative(pricing=written_at_20, executive_summary="A $3,750 deposit starts the work."), extra, at_25)
+    assert (status, fields) == ("needs_review", {"review_reasons": ["executive_summary: $3,750"]})
+    assert error == f"{UNEXPECTED_PRICE_REASON}: executive_summary: $3,750"
+
+    # A draft whose terms the request replaced states no deposit: the live deposit applies, as for a new run.
+    custom = render_planning_pricing_markdown(table, "Payment terms: net 30 on delivery.")
+    assert stated_deposit(table, custom) is None
+    _, _, fields = pws._planning_review(narrative(pricing=custom, executive_summary="Deposit $3,750."), extra, at_25)
+    assert fields == {"review_reasons": []}
+    # A sentence whose amount does not match its own percent is not trusted either.
+    forged = written_at_20.replace("($3,000)", "($4,500)")
+    assert stated_deposit(table, forged) is None

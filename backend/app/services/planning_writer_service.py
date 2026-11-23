@@ -110,15 +110,42 @@ def planning_payment_terms(table: PlanningPricingTable, request_terms: str, comm
     )
 
 
-def allowed_amounts(table: PlanningPricingTable, commercial: CommercialSettings) -> set[float]:
-    """The only dollar figures a model-written field may carry: the fee and its deposit split."""
-    deposit = money(table.fixed_fee * planning_deposit_fraction(commercial))
+_STATED_DEPOSIT = re.compile(r"invoice (\d+(?:\.\d+)?)% of the fixed planning fee \(\$([\d,]+(?:\.\d{1,2})?)\)")
+
+
+def stated_deposit(table: PlanningPricingTable, pricing_text: str | None) -> float | None:
+    """The deposit a stored draft's own planning sentence (planning_payment_terms) prints, or None when the draft
+    states none (the request replaced the terms) or its amount does not match its own percent of the fee.
+
+    The draft records the deposit only in that sentence, so a re-check of a stored draft reads it here instead of
+    today's fixed-price deposit, which the owner may have changed since the draft was written. The percent is printed
+    rounded to a whole number, so the amount is trusted when it is within half a percent of the fee of it."""
+    match = _STATED_DEPOSIT.search(pricing_text or "")
+    if match is None:
+        return None
+    percent, amount = float(match.group(1)), money(float(match.group(2).replace(",", "")))
+    fee = money(table.fixed_fee)
+    if not 0 <= amount <= fee or abs(amount - fee * percent / 100) > fee * 0.005 + 0.01:
+        return None
+    return amount
+
+
+def allowed_amounts(table: PlanningPricingTable, commercial: CommercialSettings, *,
+                    pricing_text: str | None = None) -> set[float]:
+    """The only dollar figures a model-written field may carry: the fee and its deposit split.
+
+    `pricing_text`: a stored draft's rendered pricing section, whose stated deposit (stated_deposit) wins over the
+    organization's current fixed-price deposit; a new run passes none and splits at the current deposit."""
+    deposit = stated_deposit(table, pricing_text)
+    if deposit is None:
+        deposit = money(table.fixed_fee * planning_deposit_fraction(commercial))
     return {money(table.fixed_fee), deposit, money(table.fixed_fee - deposit)}
 
 
-def pricing_allowed_amounts(table: PlanningPricingTable, commercial: CommercialSettings) -> set[float]:
+def pricing_allowed_amounts(table: PlanningPricingTable, commercial: CommercialSettings, *,
+                            pricing_text: str | None = None) -> set[float]:
     """The rendered pricing section (never model-written) also prints the billing rate."""
-    return allowed_amounts(table, commercial) | {money(table.billing_rate)}
+    return allowed_amounts(table, commercial, pricing_text=pricing_text) | {money(table.billing_rate)}
 
 
 def unexpected_amounts(

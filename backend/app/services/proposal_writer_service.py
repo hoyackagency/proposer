@@ -577,8 +577,10 @@ def _planning_review(draft: ProposalDraft, extra_fields: dict | None,
                      commercial: CommercialSettings | None) -> tuple[str | None, str | None, dict]:
     """Re-run the planning price guard on a derived (edited or merged) draft.
 
-    `commercial` is the proposal's organization's group, for the deposit split the guard allows; None (a caller with
-    no store to read, such as a hand-built revision input) reads DEFAULT_SETTINGS, as a row in no session does.
+    The deposit split the guard allows is the one the draft's own planning sentence states (the draft was written at
+    the fixed-price deposit of its day). `commercial`, the proposal's organization's group, supplies the deposit only
+    for a draft that states none; None (a caller with no store to read, such as a hand-built revision input) reads
+    DEFAULT_SETTINGS, as a row in no session does.
 
     The fresh run's guard judged the fresh draft; an edit or a merge produces a new
     client-facing text, so the draft that is actually saved is what gets checked
@@ -598,8 +600,8 @@ def _planning_review(draft: ProposalDraft, extra_fields: dict | None,
         raise ValueError("stored planning table is invalid; regenerate the pricing section") from exc
     reasons = planning_writer_service.unexpected_amounts(
         draft,
-        planning_writer_service.allowed_amounts(table, commercial),
-        planning_writer_service.pricing_allowed_amounts(table, commercial),
+        planning_writer_service.allowed_amounts(table, commercial, pricing_text=draft.pricing),
+        planning_writer_service.pricing_allowed_amounts(table, commercial, pricing_text=draft.pricing),
         summary_allowed=set() if draft.short_upwork_summary else {table.fixed_fee} if draft.short_bid else None,
     )
     if reasons:
