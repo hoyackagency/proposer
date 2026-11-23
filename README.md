@@ -673,6 +673,8 @@ another organization. With sign-in off nothing is filtered and the column stays 
   `python -m scripts.assign_organization <organization id>` (in `backend/`; `--dry-run` counts first) gives them one.
 - **Still shared across organizations:** platform model and runtime settings. Keep the
   Supabase project invitation-only until they are split.
+- **Proposals settings** (the company profile) are stored per organization in `org_settings`; an organization
+  without its own row reads the deployment's null row.
 - The workers, the seeders and the scripts use sessions that see everything.
 
 Requirements when it is on: the backend's database is the shared Postgres at `core` revision 0008 or later, connected as

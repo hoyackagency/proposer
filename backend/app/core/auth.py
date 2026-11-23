@@ -98,7 +98,7 @@ def require_caller(request: Request) -> Principal | None:
     if request.method not in READ_METHODS and any(
         request.url.path == f"{get_settings().api_v1_prefix}/{resource}"
         or request.url.path.startswith(f"{get_settings().api_v1_prefix}/{resource}/")
-        for resource in ("agent-configs", "company-profile", "adversarial/config",
+        for resource in ("agent-configs", "adversarial/config",
                          "catalog", "offerings", "campaigns", "msa-templates")
     ):
         needed = "owner"
