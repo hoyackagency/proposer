@@ -69,7 +69,9 @@ def current_defaults(session: Session, organization_id: UUID | None) -> Defaults
     )
 
 
-DRAFTED_STATUSES = ("completed", "needs_review")  # a writer run in one of these is the proposal's current draft
+# A writer run in one of these is the proposal's current draft. "fallback" is the deterministic draft written when Hermes
+# fails; it is saved and becomes the current draft just like a completed one.
+DRAFTED_STATUSES = ("completed", "needs_review", "fallback")
 
 
 def refresh_for_redraft(session: Session, proposal_id: UUID) -> dict | None:

@@ -66,6 +66,15 @@ def test_a_redraft_that_needs_review_keeps_the_refreshed_snapshot(db_session):
     assert reloaded(db_session, p.id).defaults.payment_terms.advance_percent == 40
 
 
+def test_a_fallback_redraft_keeps_the_refreshed_snapshot(db_session):
+    # When Hermes fails the writer saves a deterministic draft with status "fallback"; it is the current draft.
+    p = stamped_proposal(db_session, payment=PaymentTerms(type="net", advance_percent=20, net_days=30))
+    bump_payment_terms(db_session, advance_percent=40)
+    write_jobs.call_writer(db_session, p.id, Prepared(None, None), writer=fake_writer(status="fallback"))
+    snap = reloaded(db_session, p.id).defaults
+    assert snap.payment_terms.advance_percent == 40 and snap.settings_version == settings_version(db_session, None)
+
+
 def test_failed_redraft_restores_the_previous_snapshot(db_session):
     p = stamped_proposal(db_session)
     before = dict(p.defaults_snapshot)
