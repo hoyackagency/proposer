@@ -8,6 +8,10 @@ host dev server and the office host, none of which has the shared ``core`` schem
 A signed-in caller works in one organization. A membership-bound key can work only on its own Updraft drafts.
 Team settings belong to the organization and their writes require an owner.
 
+The settings routes and ``PUT /company-profile`` take ``Owner``: an owner of the organization passes, a member or
+viewer gets 403 insufficient_role, and a machine key is never an owner (403 machine_key_read_only): a key reads
+settings and cannot change them. With sign-in off every caller passes.
+
 An organization also needs the ``proposer`` app (a platform admin turns it on in ``core.organization_apps``): a
 caller of one that lacks it, a key included, gets 403 ``app_not_enabled``. Open routes (/health, /openapi.json) and the
 signed integration routes (Sales-Funnel-Hub, Conch) are separate auth modes and do not make this check; see
@@ -162,6 +166,43 @@ def _refuse_another_organizations(request: Request, principal: Principal) -> Non
 
 
 Caller = Depends(require_caller)
+
+
+class MachineKeyReadOnly(AuthError):
+    status = 403
+    code = "machine_key_read_only"
+    default_message = "A machine key can read settings and cannot change them."
+
+
+def require_owner(principal: Principal | None = Caller) -> Principal | None:
+    """The caller of a settings write: an owner. None when sign-in is off, where every caller passes."""
+    if principal is None:
+        return None
+    if principal.via == "api_key":
+        raise MachineKeyReadOnly()
+    if principal.role != "owner":
+        raise InsufficientRole("Only an owner of the organization can change settings.")
+    return principal
+
+
+Owner = Depends(require_owner)
+
+
+def require_history_reader(principal: Principal | None = Caller) -> Principal | None:
+    """The caller of a read of the change history: an owner, never a key. The refusal says "read", not "change"."""
+    if principal is None:
+        return None
+    if principal.via == "api_key" or principal.role != "owner":
+        raise InsufficientRole("Only an owner of the organization can read the change history.")
+    return principal
+
+
+HistoryReader = Depends(require_history_reader)
+
+
+def sees_internal_pricing(principal: Principal | None) -> bool:
+    """Whether the caller may read the internal pricing values: sign-in off, a machine key, or an owner."""
+    return principal is None or principal.via == "api_key" or principal.role == "owner"
 
 
 def check_configuration(engine: Engine) -> None:
