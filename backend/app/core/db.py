@@ -103,6 +103,7 @@ def init_db(engine: Engine | None = None) -> None:
     _ensure_default_agent_configs()
     _ensure_visual_agent_config()
     _ensure_thunderstaff_seeds()
+    # After the agent configs: the settings seed reads the active proposal_writer config's pace and short-bid cutoff.
     _ensure_settings()
 
 

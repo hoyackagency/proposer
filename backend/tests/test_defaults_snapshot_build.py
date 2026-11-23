@@ -32,7 +32,7 @@ def test_current_defaults_equal_todays_values(db_session):
 
 def test_current_defaults_follow_the_profile_payment_terms(db_session):
     save_profile(db_session, get_profile(db_session, None).model_copy(update={
-        "default_payment_terms": PaymentTerms(type="net", advance_percent=30, net_days=45)}))
+        "default_payment_terms": PaymentTerms(type="deposit_monthly", advance_percent=30, net_days=45)}))
     assert current_defaults(db_session, None).payment_terms.net_days == 45
 
 

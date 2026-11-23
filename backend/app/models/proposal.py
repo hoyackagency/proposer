@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
@@ -114,6 +114,8 @@ class Proposal(SQLModel, table=True):
     msa_fields_json: str = Field(default="{}", sa_type=Text)
     # Optional ongoing support, % of the total project price per year (None/0 = not offered). New proposals: 15.
     support_annual_percent: float | None = 15.0
+    # The last day the proposal is valid; None: it states no validity.
+    valid_until: date | None = None
     # Structured PaymentTerms JSON; None keeps parsing the constraint text.
     payment_terms_json: str | None = Field(default=None, sa_type=Text)
     engine_offer_json: str | None = Field(default=None, sa_type=Text)

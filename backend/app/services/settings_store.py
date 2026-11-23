@@ -23,8 +23,9 @@ from app.core import auth
 from app.core.tenancy import organization_of
 from app.models import AgentConfig, OrgSettingsRow, Proposal, SettingsEvent
 from app.schemas.company_profile import CompanyProfile
-from app.schemas.org_settings import GROUPS, OrgSettings, from_profile
-from app.services.profile_defaults import DEFAULT_PROFILE, NEUTRAL_PROFILE
+from app.schemas.org_settings import GROUPS, CommercialSettings, HourlyTerms, OrgSettings, from_profile
+from app.services.org_settings_seed import seed_commercial, seed_settings
+from app.services.profile_defaults import NEUTRAL_PROFILE
 
 LOGGER = logging.getLogger(__name__)
 
@@ -47,8 +48,9 @@ class Actor:
 SYSTEM = Actor(SYSTEM_ACTOR_ID, SYSTEM_ACTOR_NAME)
 SIGN_IN_OFF = Actor("sign-in-off", "Sign-in off")
 
-DEFAULT_SETTINGS: OrgSettings = from_profile(DEFAULT_PROFILE)
-NEUTRAL_SETTINGS: OrgSettings = from_profile(NEUTRAL_PROFILE)
+DEFAULT_SETTINGS: OrgSettings = seed_settings(None)
+# A client or partner organization: the commercial seed with no support offered, and a rate floor of 0.
+NEUTRAL_SETTINGS: OrgSettings = from_profile(NEUTRAL_PROFILE, seed_commercial(None))
 
 
 class VersionConflict(Exception):
@@ -73,17 +75,47 @@ def _created(session: Session, organization_id, settings: dict) -> OrgSettingsRo
     return row
 
 
-def _known_fields(profile: AgentConfig) -> dict:
-    """A stored profile regrouped, with only the fields the groups have: alembic 0025's rule, on SQLite."""
+def _stored_hourly(terms) -> HourlyTerms | None:
+    """The hourly terms of a stored default_payment_terms of any type: its advance and due days, as alembic 0027 keeps
+    them; None when it holds none that are valid."""
+    if not isinstance(terms, dict):
+        return None
+    try:
+        return HourlyTerms(advance_percent=terms.get("advance_percent", 20), net_days=terms.get("net_days"))
+    except ValueError:
+        return None
+
+
+def _stored_commercial(session: Session, organization_id, stored: dict) -> dict:
+    """The commercial group of a stored profile: the organization's seed, with the profile's support percent and its
+    default payment terms (as the hourly terms) when it has them."""
+    commercial = seed_commercial(session, organization_id)
+    update: dict = {}
+    if "default_support_annual_percent" in stored:
+        update["default_support_annual_percent"] = stored["default_support_annual_percent"]
+    hourly = _stored_hourly(stored.get("default_payment_terms"))
+    if hourly is not None:
+        update["payment_terms"] = commercial.payment_terms.model_copy(update={"hourly": hourly}).model_dump()
+    return CommercialSettings.model_validate({**commercial.model_dump(), **update}).model_dump(mode="json")
+
+
+def _known_fields(session: Session, profile: AgentConfig) -> dict:
+    """A stored profile regrouped, with only the fields the groups have: alembic 0025's rule, on SQLite. The commercial
+    group is always whole: what the profile does not hold comes from the organization's seed (alembic 0027's rule)."""
     try:
         stored = json.loads(profile.settings_json)
     except (TypeError, ValueError):
         stored = None
     if not isinstance(stored, dict):
         LOGGER.warning("org_settings.copy_failed organization_id=%s", profile.organization_id or "none")
-        return {}
+        stored = {}
     grouped = {group: {name: stored[name] for name in model.model_fields if name in stored}
-               for group, model in GROUPS.items()}
+               for group, model in GROUPS.items() if group != "commercial"}
+    try:
+        grouped["commercial"] = _stored_commercial(session, profile.organization_id, stored)
+    except ValueError:
+        LOGGER.warning("org_settings.copy_failed organization_id=%s", profile.organization_id or "none")
+        grouped["commercial"] = seed_commercial(session, profile.organization_id).model_dump(mode="json")
     return {group: values for group, values in grouped.items() if values}
 
 
@@ -92,18 +124,19 @@ def _seed(session: Session) -> None:
     have = set(session.exec(select(OrgSettingsRow.organization_id)).all())
     for profile in profiles:
         if profile.organization_id not in have:
-            _created(session, profile.organization_id, _known_fields(profile))
+            _created(session, profile.organization_id, _known_fields(session, profile))
             have.add(profile.organization_id)
         session.delete(profile)
     if None not in have:
-        _created(session, None, from_profile(DEFAULT_PROFILE).model_dump(mode="json"))
+        _created(session, None, seed_settings(session).model_dump(mode="json"))
     session.commit()
 
 
 def ensure_null_row(session: Session) -> OrgSettingsRow:
     """The null row, after the startup seed: every `company_profile` agent-config row left (SQLite never runs 0025)
     is copied into its organization's row unless that row exists, and all of them are deleted; a missing null row is
-    created from the default profile. Each new row is version 1 with a "created" event. It commits.
+    created from the seed (app.services.org_settings_seed.seed_settings, which reads the active proposal_writer
+    config). Each new row is version 1 with a "created" event. It commits.
 
     Another process seeding at the same time wins the insert: this one rolls back and reads again. Where two null rows
     exist (SQLite does not hold NULLs unique) the oldest is the one.
@@ -211,7 +244,11 @@ def _write(session: Session, organization_id: UUID | None, change: Callable[[Org
         session.rollback()
         raise VersionConflict(row)
     old = OrgSettings.model_validate(row.settings)
-    new = change(old)
+    try:
+        new = change(old)
+    except ValueError:
+        session.rollback()
+        raise
     changes = [item for group in GROUPS for item in diff_group(group, getattr(old, group), getattr(new, group))]
     if not changes:
         session.rollback()
@@ -233,16 +270,17 @@ def write_group(session: Session, organization_id: UUID | None, group: str, valu
     """Replaces one group. KeyError for an unknown group, pydantic.ValidationError for a value the document refuses,
     VersionConflict when `expected_version` is given and is not the stored one. It commits."""
     GROUPS[group]  # noqa: B018  (an unknown group is a KeyError before anything is read or written)
-    replacement = getattr(OrgSettings.model_validate({group: value.model_dump(mode="json")}), group)
+    replacement = GROUPS[group].model_validate(value.model_dump(mode="json"))
     return _write(session, organization_id, lambda old: old.model_copy(update={group: replacement}), group,
                   expected_version=expected_version, actor=actor)
 
 
 def write_profile(session: Session, organization_id: UUID | None, profile: CompanyProfile, *,
                   expected_version: int | None, actor: Actor) -> OrgSettingsRow:
-    """Replaces every group from a company profile, as one version and one "company_profile" event. It commits."""
-    replacement = from_profile(profile)
-    return _write(session, organization_id, lambda _old: replacement, PROFILE_GROUP,
+    """Replaces every group from a company profile, as one version and one "company_profile" event. The commercial
+    fields a profile does not hold keep their stored values. ValueError for default payment terms other than
+    deposit_monthly (app.schemas.org_settings.hourly_from_profile). It commits."""
+    return _write(session, organization_id, lambda old: from_profile(profile, old.commercial), PROFILE_GROUP,
                   expected_version=expected_version, actor=actor)
 
 

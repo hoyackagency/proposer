@@ -22,7 +22,7 @@ from tests.test_proposal_sources import env, make_proposal  # noqa: F401  (env i
 def bump_payment_terms(session: Session, *, advance_percent: int) -> None:
     """Save today's payment-terms default with a new advance (the null row's version goes up)."""
     save_profile(session, get_profile(session, None).model_copy(update={
-        "default_payment_terms": PaymentTerms(type="net", advance_percent=advance_percent, net_days=30)}))
+        "default_payment_terms": PaymentTerms(type="deposit_monthly", advance_percent=advance_percent, net_days=30)}))
 
 
 def bump_payment_terms_in(engine, *, advance_percent: int) -> None:

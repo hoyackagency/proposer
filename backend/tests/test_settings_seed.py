@@ -6,16 +6,16 @@ import pytest
 from sqlmodel import select
 
 from app.models import AgentConfig, OrgSettingsRow, SettingsEventImmutable
-from app.schemas.org_settings import OrgSettings, from_profile
+from app.schemas.org_settings import OrgSettings
 from app.services import settings_store
-from app.services.profile_defaults import DEFAULT_PROFILE
+from app.services.org_settings_seed import seed_settings
 from tests.settings_fixtures import ACME, events
 
 
 def test_the_seeder_creates_the_null_row_from_the_default_profile(db_session):
     row = settings_store.ensure_null_row(db_session)
     assert (row.organization_id, row.version, row.updated_by) == (None, 1, "system")
-    assert OrgSettings.model_validate(row.settings) == from_profile(DEFAULT_PROFILE)
+    assert OrgSettings.model_validate(row.settings) == seed_settings(None)
     assert [(e.version, e.settings_group, e.actor_id) for e in events(db_session)] == [(1, "created", "system")]
 
 

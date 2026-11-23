@@ -43,7 +43,7 @@ def draft_with_term(months: int, then: str = "renew"):
 def test_export_reads_the_snapshot_not_the_live_defaults(db_session, monkeypatch):
     p = stamped_proposal(db_session, payment=PaymentTerms(type="deposit_monthly", advance_percent=20))
     save_profile(db_session, get_profile(db_session, None).model_copy(update={
-        "default_payment_terms": PaymentTerms(type="net", advance_percent=50, net_days=45)}))
+        "default_payment_terms": PaymentTerms(type="deposit_monthly", advance_percent=50, net_days=45)}))
     monkeypatch.setitem(msa_fields.DEFAULTS, "governing_law_state", "Ohio")
     assert resolve_terms(p, get_profile(db_session, None), None).advance_percent == 20
     assert quote.effective_terms(p, None) == QuoteTerms()                       # the snapshot's 12 / renew / labor_only

@@ -531,7 +531,7 @@ def test_0016_offerings_up_down(postgres) -> None:
             "SELECT kind, offering_key, planning_json, review_gate_default FROM campaign")).one()
     assert tuple(row) == ("campaign", None, "{}", False)
     inspector = inspect(postgres)
-    for name, later in (("campaign", {"organization_id"}), ("proposal", {"quote_terms_json", "organization_id", "membership_id", "defaults_snapshot"})):  # later: added after 0016
+    for name, later in (("campaign", {"organization_id"}), ("proposal", {"quote_terms_json", "organization_id", "membership_id", "defaults_snapshot", "valid_until"})):  # later: added after 0016
         assert {c["name"] for c in inspector.get_columns(name)} == {
             c.name for c in SQLModel.metadata.tables[name].columns} - later
     assert {actions for actions in [_delete_actions(postgres)[n] for n in SET_NULL_FKS_0016]} == {"n"}
@@ -646,7 +646,7 @@ def test_0021_organization_on_root_tables_up_down(postgres) -> None:
     inspector = inspect(postgres)
     for name in ("client", "proposal"):
         assert {c["name"] for c in inspector.get_columns(name)} == {
-            c.name for c in SQLModel.metadata.tables[name].columns} - {"membership_id", "defaults_snapshot"}
+            c.name for c in SQLModel.metadata.tables[name].columns} - {"membership_id", "defaults_snapshot", "valid_until"}
         assert f"ix_{name}_organization_id" in {index["name"] for index in inspector.get_indexes(name)}
     assert _delete_actions(postgres)[RESTRICT_FK_0021] == "r"
     with postgres.connect() as connection:
@@ -716,3 +716,106 @@ def test_0026_defaults_snapshot_up_down(postgres) -> None:
     assert column["nullable"] is True and type(column["type"]).__name__ == "JSONB"
     _alembic(postgres, "downgrade", "0025")
     assert "defaults_snapshot" not in {c["name"] for c in inspect(postgres).get_columns("proposal")}
+
+
+STEP3_COMMERCIAL_NULL = {"default_support_annual_percent": 15.0, "default_payment_terms": None}
+STEP3_COMMERCIAL_ORG = {"default_support_annual_percent": 10.0,
+                        "default_payment_terms": {"type": "net", "advance_percent": 30, "net_days": 45}}
+
+
+def _settings_rows(engine) -> dict:
+    with engine.connect() as c:
+        return {r[0]: (r[1], r[2]) for r in c.execute(text("SELECT organization_id, version, settings FROM org_settings"))}
+
+
+def _last_events(engine) -> dict:
+    with engine.connect() as c:
+        rows = c.execute(text("SELECT DISTINCT ON (organization_id) organization_id, version, actor_id, settings_group, "
+                              "changes FROM settings_event ORDER BY organization_id, version DESC")).all()
+    return {r[0]: r[1:] for r in rows}
+
+
+def test_0027_commercial_settings_up_down(postgres) -> None:
+    from app.schemas.org_settings import CommercialSettings
+
+    from app.services.org_settings_seed import seed_settings
+
+    _alembic(postgres, "upgrade", "0026")
+    org, done, client_id, proposal_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    final = seed_settings(None).model_dump(mode="json")
+    insert_row = text("INSERT INTO org_settings (id, organization_id, settings, version, updated_by, updated_at) "
+                      "VALUES (gen_random_uuid(), :o, CAST(:s AS jsonb), 1, 'system', now())")
+    with postgres.begin() as c:
+        c.execute(insert_row, {"o": None, "s": json.dumps({"commercial": STEP3_COMMERCIAL_NULL,
+                                                           "identity": {"prepared_by": "Brandon Cross"}})})
+        c.execute(insert_row, {"o": org, "s": json.dumps({"commercial": STEP3_COMMERCIAL_ORG})})
+        c.execute(insert_row, {"o": done, "s": json.dumps(final)})  # already in the final shape: left alone
+        c.execute(text("INSERT INTO agentconfig (id, name, agent_key, organization_id, settings_json, is_active, "
+                       "created_at, updated_at) VALUES (gen_random_uuid(), 'Writer', 'proposal_writer', NULL, :s, true, "
+                       "now(), now())"), {"s": json.dumps({"default_weekly_hours": 12})})
+        c.execute(text("INSERT INTO client (id, company_name, billing_rate, created_at, updated_at) "
+                       "VALUES (:id, 'Rate Co', 125, now(), now())"), {"id": client_id})
+        c.execute(text(
+            "INSERT INTO proposal (id, client_id, title, status, version, prepared_by, input_mode, msa_template, "
+            "campaign_ids_json, pricing_method, upwork_safe, include_visuals, created_at, updated_at) "
+            "VALUES (:id, :client, 'Kept', 'draft', 1, 'Brandon', 'manual', 'standard', '[]', 'hourly', false, false, "
+            "now(), now())"), {"id": proposal_id, "client": client_id})
+    _alembic(postgres, "upgrade", "0027")
+    rows = _settings_rows(postgres)
+    null_version, null_settings = rows[None]
+    org_version, org_settings = rows[org]
+    null_group = CommercialSettings.model_validate(null_settings["commercial"])
+    assert null_group.weekly_pace_hours == 12 and null_group.short_bid_budget_max == 10000
+    assert null_settings["commercial"]["payment_terms"]["hourly"] == {"advance_percent": 20, "net_days": None}
+    assert null_settings["identity"] == {"prepared_by": "Brandon Cross"}  # other groups untouched
+    org_group = CommercialSettings.model_validate(org_settings["commercial"])
+    assert org_settings["commercial"]["payment_terms"]["hourly"] == {"advance_percent": 30, "net_days": 45}
+    assert org_group.default_support_annual_percent == 10.0 and org_group.weekly_pace_hours == 15  # no config of its own
+    assert (null_version, org_version) == (2, 2)
+    events = _last_events(postgres)
+    for organization_id, old_terms in ((None, None), (org, STEP3_COMMERCIAL_ORG["default_payment_terms"])):
+        version, actor, group, changes = events[organization_id]
+        assert (version, actor, group) == (2, "system", "commercial")
+        removed = next(change for change in changes if change["field"] == "commercial.default_payment_terms")
+        assert removed["old"] == old_terms and removed["new"] is None
+        assert {change["field"] for change in changes} >= {
+            "commercial.payment_terms", "commercial.default_billing_rate", "commercial.weekly_pace_hours",
+            "commercial.max_pace_hours", "commercial.short_bid_budget_max", "commercial.quote_defaults",
+            "commercial.validity_days"}
+    inspector = inspect(postgres)
+    assert next(c for c in inspector.get_columns("client") if c["name"] == "billing_rate")["nullable"] is True
+    assert next(c for c in inspector.get_columns("proposal") if c["name"] == "valid_until")["nullable"] is True
+    with postgres.connect() as c:
+        assert c.execute(text("SELECT billing_rate FROM client WHERE id = :id"), {"id": client_id}).scalar() == 125
+        assert c.execute(text("SELECT valid_until FROM proposal WHERE id = :id"), {"id": proposal_id}).scalar() is None
+    assert rows[done] == (1, final) and done not in _last_events(postgres)
+
+    with postgres.begin() as c:
+        c.execute(text("UPDATE client SET billing_rate = NULL WHERE id = :id"), {"id": client_id})
+    _alembic(postgres, "downgrade", "0026")
+    inspector = inspect(postgres)
+    assert next(c for c in inspector.get_columns("client") if c["name"] == "billing_rate")["nullable"] is False
+    assert "valid_until" not in {c["name"] for c in inspector.get_columns("proposal")}
+    with postgres.connect() as c:
+        assert c.execute(text("SELECT billing_rate FROM client WHERE id = :id"), {"id": client_id}).scalar() == 125
+    rows = _settings_rows(postgres)
+    assert rows[None] == (3, {"commercial": STEP3_COMMERCIAL_NULL, "identity": {"prepared_by": "Brandon Cross"}})
+    assert rows[org] == (3, {"commercial": {"default_support_annual_percent": 10.0, "default_payment_terms": {
+        "type": "deposit_monthly", "advance_percent": 30, "net_days": 45}}})
+    assert _last_events(postgres)[org][:3] == (3, "system", "commercial")
+    assert rows[done][0] == 2  # the final shape goes back to step 3's too
+
+
+def test_0027_fills_a_commercial_group_step_3_left_out(postgres) -> None:
+    """0025 copied only the keys a profile had: a document with no commercial group reads the step 3 defaults."""
+    from app.schemas.org_settings import CommercialSettings
+
+    _alembic(postgres, "upgrade", "0026")
+    with postgres.begin() as c:
+        c.execute(text("INSERT INTO org_settings (id, organization_id, settings, version, updated_by, updated_at) "
+                       "VALUES (gen_random_uuid(), NULL, CAST(:s AS jsonb), 1, 'system', now())"),
+                  {"s": json.dumps({"identity": {"prepared_by": "Desk"}})})
+    _alembic(postgres, "upgrade", "0027")
+    version, settings = _settings_rows(postgres)[None]
+    group = CommercialSettings.model_validate(settings["commercial"])
+    assert (version, group.default_support_annual_percent, group.weekly_pace_hours) == (2, 15.0, 15)

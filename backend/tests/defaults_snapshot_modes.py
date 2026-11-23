@@ -11,7 +11,7 @@ from app.services import company_profile, defaults_snapshot, msa_fields
 
 MODES = ("unstamped", "backfilled", "backfilled_then_live_changed")
 
-CHANGED_PAYMENT_TERMS = PaymentTerms(type="net", advance_percent=50, net_days=45)
+CHANGED_PAYMENT_TERMS = PaymentTerms(type="deposit_monthly", advance_percent=50, net_days=45)
 CHANGED_MSA = {"governing_law_state": "Ohio", "initial_term_months": "six (6)"}
 
 

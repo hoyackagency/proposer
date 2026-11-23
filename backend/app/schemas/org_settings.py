@@ -10,15 +10,62 @@ from app.schemas.company_profile import (
     CompanyProfile, ExperienceEntry, known_checks, non_negative_rates, strip_policies, unique_ids,
 )
 from app.schemas.payment_terms import PaymentTerms
+from app.schemas.quote import QuoteTerms
 
 _STRICT = ConfigDict(extra="forbid")
 
 
-class CommercialSettings(BaseModel):
+class HourlyTerms(BaseModel):
+    """Time-and-materials work: the advance and the days an invoice is due (none: no due date)."""
+
     model_config = _STRICT
 
-    default_support_annual_percent: float | None = Field(default=15.0, ge=0, le=100)
-    default_payment_terms: PaymentTerms | None = None
+    advance_percent: float = Field(ge=0, le=100)
+    net_days: int | None = Field(ge=1, le=180)
+
+
+class FixedPriceTerms(BaseModel):
+    model_config = _STRICT
+
+    deposit_percent: float = Field(ge=0, le=100)
+    net_days: int = Field(ge=1, le=180)
+
+
+class SubscriptionTerms(BaseModel):
+    model_config = _STRICT
+
+    net_days: int = Field(ge=1, le=180)
+
+
+class MethodPaymentTerms(BaseModel):
+    """The organization's default payment terms, one set per pricing method."""
+
+    model_config = _STRICT
+
+    hourly: HourlyTerms
+    fixed_price: FixedPriceTerms
+    subscription: SubscriptionTerms
+
+
+class CommercialSettings(BaseModel):
+    """The commercial defaults. No field has a Python default: the values live in app.services.org_settings_seed."""
+
+    model_config = _STRICT
+
+    default_billing_rate: float | None = Field(gt=0, le=10000)
+    default_support_annual_percent: float | None = Field(ge=0, le=100)
+    payment_terms: MethodPaymentTerms
+    weekly_pace_hours: float = Field(gt=0, le=80)
+    max_pace_hours: float = Field(gt=0, le=80)
+    short_bid_budget_max: float = Field(ge=0)
+    quote_defaults: QuoteTerms
+    validity_days: int | None = Field(ge=1, le=365)
+
+    @model_validator(mode="after")
+    def _pace_within_maximum(self) -> "CommercialSettings":
+        if self.weekly_pace_hours > self.max_pace_hours:
+            raise ValueError("weekly_pace_hours must not be above max_pace_hours")
+        return self
 
 
 class InternalPricingSettings(BaseModel):
@@ -54,7 +101,7 @@ class WriterSettings(BaseModel):
 class OrgSettings(BaseModel):
     model_config = _STRICT
 
-    commercial: CommercialSettings = Field(default_factory=CommercialSettings)
+    commercial: CommercialSettings
     internal_pricing: InternalPricingSettings = Field(default_factory=InternalPricingSettings)
     identity: IdentitySettings = Field(default_factory=IdentitySettings)
     writer: WriterSettings = Field(default_factory=WriterSettings)
@@ -77,17 +124,56 @@ GROUPS: dict[str, type[BaseModel]] = {
 INTERNAL_PROFILE_FIELDS: frozenset[str] = frozenset(InternalPricingSettings.model_fields)
 
 
-def from_profile(profile: CompanyProfile) -> OrgSettings:
+# The profile fields of the commercial group; the profile's default_payment_terms is the group's hourly terms.
+PROFILE_COMMERCIAL_FIELDS: tuple[str, ...] = ("default_support_annual_percent", "default_payment_terms")
+
+
+def _profile_fields(group: str) -> list[str]:
+    return [name for name in GROUPS[group].model_fields if name in CompanyProfile.model_fields]
+
+
+def hourly_from_profile(terms: PaymentTerms | None) -> HourlyTerms:
+    """The hourly terms a profile's default_payment_terms stands for: none is the seed; deposit_monthly keeps its
+    advance and due days. Any other type has no place in the settings: ValueError."""
+    if terms is None:
+        from app.services.org_settings_seed import SEED_HOURLY_TERMS
+        return SEED_HOURLY_TERMS.model_copy()
+    if terms.type != "deposit_monthly":
+        raise ValueError("The default payment terms of a company profile can only be deposit_monthly; "
+                         "set the terms for each pricing method in Settings, under Proposals, Commercial.")
+    return HourlyTerms(advance_percent=terms.advance_percent, net_days=terms.net_days)
+
+
+def profile_payment_terms(hourly: HourlyTerms) -> PaymentTerms | None:
+    """The profile's default_payment_terms for the hourly terms: none at the seed (as the profile read before), else
+    deposit_monthly with their advance and due days."""
+    from app.services.org_settings_seed import SEED_HOURLY_TERMS
+    if hourly == SEED_HOURLY_TERMS:
+        return None
+    return PaymentTerms(type="deposit_monthly", advance_percent=hourly.advance_percent, net_days=hourly.net_days)
+
+
+def from_profile(profile: CompanyProfile, commercial: CommercialSettings) -> OrgSettings:
+    """The settings a company profile stands for. The profile holds only part of the commercial group: its support
+    percent and its default payment terms (the hourly terms) are laid over `commercial`, which gives the rest."""
     data = profile.model_dump()
-    return OrgSettings.model_validate({
-        group: {name: data[name] for name in model.model_fields} for group, model in GROUPS.items()
-    })
+    groups: dict[str, Any] = {group: {name: data[name] for name in _profile_fields(group)}
+                              for group in GROUPS if group != "commercial"}
+    payment_terms = commercial.payment_terms.model_copy(
+        update={"hourly": hourly_from_profile(profile.default_payment_terms)})
+    groups["commercial"] = commercial.model_copy(update={
+        "default_support_annual_percent": profile.default_support_annual_percent, "payment_terms": payment_terms,
+    }).model_dump()
+    return OrgSettings.model_validate(groups)
 
 
 def to_profile(settings: OrgSettings) -> CompanyProfile:
     merged: dict[str, Any] = {}
     for group in GROUPS:
-        merged.update(getattr(settings, group).model_dump())
+        if group != "commercial":
+            merged.update(getattr(settings, group).model_dump())
+    merged["default_support_annual_percent"] = settings.commercial.default_support_annual_percent
+    merged["default_payment_terms"] = profile_payment_terms(settings.commercial.payment_terms.hourly)
     return CompanyProfile.model_validate(merged)
 
 
