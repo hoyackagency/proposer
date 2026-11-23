@@ -1,10 +1,21 @@
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
+from sqlalchemy import Index, text
 from sqlmodel import Field, SQLModel
 
 
 class Campaign(SQLModel, table=True):
+    __table_args__ = (
+        Index("uq_campaign_org_offering_key", "organization_id", "offering_key", unique=True),
+        Index(
+            "uq_campaign_local_offering_key", "offering_key", unique=True,
+            postgresql_where=text("organization_id IS NULL"),
+            sqlite_where=text("organization_id IS NULL"),
+        ),
+    )
+
+    organization_id: UUID | None = None
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     name: str = Field(index=True)
     description: str | None = None
@@ -25,7 +36,7 @@ class Campaign(SQLModel, table=True):
     is_active: bool = True
     # Offerings (migration 0016): a line of business is a campaign with kind="offering" plus a validated profile.
     kind: str = Field(default="campaign", index=True)
-    offering_key: str | None = Field(default=None, index=True, unique=True)
+    offering_key: str | None = None
     match_criteria_json: str = "{}"
     planning_json: str = "{}"
     structure_json: str = "{}"

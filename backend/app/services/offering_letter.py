@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from sqlmodel import Session
 
-from app.models import Campaign, Proposal
+from app.core.tenancy import campaign_for_proposal
+from app.models import Proposal
 from app.schemas.proposal_writer import LetterStructure, SourcedExperience
 from app.services import company_profile, offerings
 
@@ -15,7 +16,7 @@ def offering_letter_structure(session: Session, proposal: Proposal) -> LetterStr
     """None without an offering or an offering structure. Client names never enter the sourced facts."""
     if proposal.offering_id is None:
         return None
-    campaign = session.get(Campaign, proposal.offering_id)
+    campaign = campaign_for_proposal(session, proposal, proposal.offering_id)
     if campaign is None:
         return None
     profile = offerings.offering_profile(campaign)

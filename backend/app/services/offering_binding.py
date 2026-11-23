@@ -8,6 +8,7 @@ from uuid import UUID
 
 from sqlmodel import Session, select
 
+from app.core.tenancy import campaign_for_proposal
 from app.models import Campaign, Proposal
 from app.services import offerings
 from app.services.planning_documents import service as planning
@@ -71,8 +72,9 @@ def _offering(session: Session, proposal: Proposal, preloaded: Mapping[UUID, Cam
     if proposal.offering_id is None:
         return None
     if preloaded is not None:
-        return preloaded.get(proposal.offering_id)
-    return session.get(Campaign, proposal.offering_id)
+        campaign = preloaded.get(proposal.offering_id)
+        return campaign if campaign and campaign.organization_id == proposal.organization_id else None
+    return campaign_for_proposal(session, proposal, proposal.offering_id)
 
 
 def offerings_for(session: Session, proposals: Iterable[Proposal]) -> dict[UUID, Campaign]:

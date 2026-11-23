@@ -224,7 +224,7 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
     campaign_ids = json.loads(proposal.campaign_ids_json or "[]")
     for cid in sorted(campaign_ids):
         c = session.get(Campaign, UUID(cid))
-        if c:
+        if c and c.organization_id == proposal.organization_id:
             documents.append(
                 document(
                     f"campaign-{c.id}", "campaign", canonical(c.model_dump(mode="json"))

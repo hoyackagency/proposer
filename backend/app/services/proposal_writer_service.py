@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import object_session
 from sqlmodel import Session, select
 
+from app.core.tenancy import campaign_for_proposal
 from app.core import config as app_config
 from app.core.config import get_settings
 from app.core.db import session_of
@@ -1003,7 +1004,7 @@ def _create_running_writer_run(
 
 
 def _proposal_offering_key(session: Session, proposal: Proposal) -> str | None:
-    campaign = session.get(Campaign, proposal.offering_id) if proposal.offering_id else None
+    campaign = campaign_for_proposal(session, proposal, proposal.offering_id)
     return campaign.offering_key if campaign is not None else None
 
 
@@ -3114,7 +3115,7 @@ def _proposal_campaigns(proposal: Proposal) -> list[Campaign]:
             campaign = session.get(Campaign, UUID(str(campaign_id)))  # the stored ids are strings; SQLite binds only UUIDs
         except ValueError:
             continue
-        if campaign:
+        if campaign and campaign.organization_id == proposal.organization_id:
             campaigns.append(campaign)
     return campaigns
 

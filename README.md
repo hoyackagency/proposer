@@ -643,8 +643,7 @@ another organization. With sign-in off nothing is filtered and the column stays 
 
 - Rows from before sign-in have no organization and are seen by no signed-in caller until
   `python -m scripts.assign_organization <organization id>` (in `backend/`; `--dry-run` counts first) gives them one.
-- **Shared by every organization, still:** campaigns, offerings, agent configs, the company profile, MSA templates
-  and the model settings belong to no proposal, so any member of any organization reads and changes them. Keep the
+- **Still shared across organizations:** agent configs, the company profile and model settings. Keep the
   Supabase project invitation-only until they are split.
 - The workers, the seeders and the scripts use sessions that see everything.
 
@@ -912,3 +911,11 @@ deployments use the matching `documents/organization-msa/` prefix. Set
 `LEGACY_MSA_ORGANIZATION_ID` to the single organization that owns the existing
 shared MSA files. The desktop override binds those files to Hoyack. A new
 organization uploads its own terms before attaching an MSA.
+
+Revision 0022 scopes campaigns and offerings to the signed-in organization.
+Offering keys are unique within each organization. For an existing single-tenant
+deployment, apply the migration, then run
+`python -m scripts.assign_organization <organization UUID> --campaigns --dry-run`
+from the backend with its database configuration. Review the counts, then rerun
+without `--dry-run` to assign legacy rows to their owner before reopening traffic.
+This command also assigns any previously unassigned clients and proposals.

@@ -12,8 +12,8 @@ Two tables say whose they are, ``client`` and ``proposal`` (``organization_id``)
 
 A session nobody scoped (sign-in off, the workers, the seeders, the scripts) sees and writes everything, as before.
 
-What is not covered: the tables that belong to no proposal (campaigns, offerings, agent configs, the company
-profile, MSA templates, model settings) are shared by every organization, and require separate ownership. ORM bulk updates and deletes use the same tenant filters as reads. ``app.core.auth.require_caller`` refuses a request whose ``proposal_id`` or ``client_id``
+What is not covered: the tables that belong to no proposal (agent configs, the company
+profile, model settings) are shared by every organization, and require separate ownership. ORM bulk updates and deletes use the same tenant filters as reads. ``app.core.auth.require_caller`` refuses a request whose ``proposal_id`` or ``client_id``
 is another organization's before the route runs, which is what guards the writes to the child tables.
 """
 
@@ -25,7 +25,7 @@ from sqlalchemy.orm import ORMExecuteState, with_loader_criteria
 from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import SQLModel
 
-from app.models import Client, Proposal
+from app.models import Campaign, Client, Proposal
 
 _ORGANIZATION = "organization_id"
 _CRITERIA = "organization_criteria"
@@ -42,6 +42,7 @@ def scope(session: OrmSession, organization_id: UUID) -> None:
     theirs = select(Proposal.id).where(Proposal.organization_id == organization_id)
     session.info[_ORGANIZATION] = organization_id
     session.info[_CRITERIA] = [
+        with_loader_criteria(Campaign, Campaign.organization_id == organization_id, include_aliases=True),
         with_loader_criteria(Client, Client.organization_id == organization_id, include_aliases=True),
         with_loader_criteria(Proposal, Proposal.organization_id == organization_id, include_aliases=True),
         *(with_loader_criteria(child, child.proposal_id.in_(theirs), include_aliases=True)
@@ -72,10 +73,10 @@ def _stamp_and_check(session: OrmSession, _context, _instances) -> None:
     if organization_id is None:
         return
     for row in session.new:
-        if isinstance(row, (Client, Proposal)) and row.organization_id is None:
+        if isinstance(row, (Campaign, Client, Proposal)) and row.organization_id is None:
             row.organization_id = organization_id
     for row in list(session.new) + list(session.dirty):
-        if isinstance(row, (Client, Proposal)) and row.organization_id != organization_id:
+        if isinstance(row, (Campaign, Client, Proposal)) and row.organization_id != organization_id:
             raise HTTPException(status_code=404, detail=f"{type(row).__name__} not found")
         if isinstance(row, Proposal):
             with session.no_autoflush:
@@ -87,3 +88,11 @@ def owner_of(session: OrmSession, model: type, row_id: UUID) -> tuple[bool, UUID
     """Whether the client or proposal exists, and its organization. Asked on a session that sees everything."""
     row = session.execute(select(model.organization_id).where(model.id == row_id)).first()
     return (row is not None, row[0] if row else None)
+
+
+def campaign_for_proposal(session: OrmSession, proposal: Proposal, campaign_id: UUID | None) -> Campaign | None:
+    """Resolve a campaign for a proposal, including from an unscoped worker session."""
+    if campaign_id is None:
+        return None
+    campaign = session.get(Campaign, campaign_id)
+    return campaign if campaign and campaign.organization_id == proposal.organization_id else None

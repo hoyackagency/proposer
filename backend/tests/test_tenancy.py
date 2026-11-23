@@ -9,7 +9,7 @@ from sqlalchemy import delete, func, update
 from sqlmodel import Session, select
 
 from app.core import db, tenancy
-from app.models import Client, Proposal, QARecord
+from app.models import Campaign, Client, Proposal, QARecord
 from scripts import assign_organization
 
 
@@ -128,3 +128,19 @@ def test_bulk_writes_do_not_touch_another_organization(scoped):
         assert all_rows.get(Proposal, ours.id).title == "Updated"
         assert all_rows.get(Proposal, theirs.id).title == "Theirs"
         assert all_rows.exec(select(QARecord.proposal_id)).all() == [theirs.id]
+
+
+def test_campaign_keys_are_unique_per_organization_and_workers_check_ownership(scoped):
+    ours, theirs = uuid4(), uuid4()
+    first, second = scoped(ours), scoped(theirs)
+    first.add(Campaign(name="Our offering", kind="offering", offering_key="standard"))
+    second.add(Campaign(name="Their offering", kind="offering", offering_key="standard"))
+    first.commit()
+    second.commit()
+    our_campaign = first.exec(select(Campaign)).one()
+    their_campaign = second.exec(select(Campaign)).one()
+    assert first.get(Campaign, their_campaign.id) is None
+    proposal = _proposal(first)
+    with Session(db.engine) as worker:
+        assert tenancy.campaign_for_proposal(worker, proposal, their_campaign.id) is None
+        assert tenancy.campaign_for_proposal(worker, proposal, our_campaign.id).id == our_campaign.id

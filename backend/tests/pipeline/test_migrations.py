@@ -527,7 +527,7 @@ def test_0016_offerings_up_down(postgres) -> None:
             "SELECT kind, offering_key, planning_json, review_gate_default FROM campaign")).one()
     assert tuple(row) == ("campaign", None, "{}", False)
     inspector = inspect(postgres)
-    for name, later in (("campaign", set()), ("proposal", {"quote_terms_json", "organization_id"})):  # later: added after 0016
+    for name, later in (("campaign", {"organization_id"}), ("proposal", {"quote_terms_json", "organization_id"})):  # later: added after 0016
         assert {c["name"] for c in inspector.get_columns(name)} == {
             c.name for c in SQLModel.metadata.tables[name].columns} - later
     assert {actions for actions in [_delete_actions(postgres)[n] for n in SET_NULL_FKS_0016]} == {"n"}
@@ -638,7 +638,7 @@ def test_0021_organization_on_root_tables_up_down(postgres) -> None:
     with postgres.begin() as connection:
         ids = live_shaped_rows(connection)
     _alembic(postgres, "upgrade", "0021")
-    assert _head() == _revision(postgres) == "0021"
+    assert _revision(postgres) == "0021"
     inspector = inspect(postgres)
     for name in ("client", "proposal"):
         assert {c["name"] for c in inspector.get_columns(name)} == {

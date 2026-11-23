@@ -13,7 +13,7 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, func, select
 
-from app.models import Campaign
+from app.core.tenancy import campaign_for_proposal
 from app.models.proposal import Proposal
 from app.models.quote import QuoteLine, QuoteVersion
 from app.schemas.quote import (
@@ -196,7 +196,7 @@ def set_terms(session: Session, proposal: Proposal, terms: QuoteTerms) -> None:
 
 
 def apply_offering(session: Session, proposal: Proposal) -> None:
-    offering = session.get(Campaign, proposal.offering_id) if proposal.offering_id else None
+    offering = campaign_for_proposal(session, proposal, proposal.offering_id)
     if offering is None:
         raise LookupError("This proposal has no offering")
     catalog.apply_offering_items(session, proposal, offering)
