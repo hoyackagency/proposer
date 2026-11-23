@@ -2063,7 +2063,7 @@ def _deterministic_executive_summary_markdown(client: Client | None, qa: list[QA
 
 
 def _msa_markdown(msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None, proposal: Proposal | None = None, draft: ProposalDraft | None = None) -> str:
-    filled = _fill_msa_template(read_msa_template(msa_template), proposal, client, draft)
+    filled = _fill_msa_template(read_msa_template(msa_template, proposal.organization_id if proposal else None), proposal, client, draft)
     return _upwork_safe_text(_populate_msa_customer_fields(filled, client), proposal, client)
 
 
@@ -2101,11 +2101,11 @@ def _schedules_bound(proposal: Proposal | None) -> bool:
     """True when the attached MSA has a Statement of Work that takes the exhibit tables as schedules."""
     if proposal is None or _msa_hidden(proposal):
         return False
-    if not resolve_msa_path(proposal.msa_template).exists():
+    if not file_store.materialize(resolve_msa_path(proposal.msa_template, proposal.organization_id)):
         return False
     from app.services.msa_fields import binds_schedules
 
-    return binds_schedules(read_msa_template(proposal.msa_template))
+    return binds_schedules(read_msa_template(proposal.msa_template, proposal.organization_id))
 
 
 def _body_exhibits(proposal: Proposal | None, draft) -> list:
@@ -2420,8 +2420,8 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
             kept_start, kept_level = len(doc.paragraphs), level
         _add_section_heading(doc, text, level=level, toc=toc)
 
-    msa_path = resolve_msa_path(msa_template)
-    if not msa_path.exists():
+    msa_path = resolve_msa_path(msa_template, proposal.organization_id if proposal else None)
+    if not file_store.materialize(msa_path):
         doc.add_paragraph("MSA template not found.")
         return
     filled = _fill_msa_template(msa_path.read_text(encoding="utf-8"), proposal, client, draft)

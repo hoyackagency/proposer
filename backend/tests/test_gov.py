@@ -399,7 +399,7 @@ def test_gov_docx_renders_attached_msa_headings_as_word_headings(session, monkey
     from app.services import msa_template_service
     msa = tmp_path / "msa.md"
     msa.write_text("# **Master Services Agreement**\n\n## **1  Definitions**\n\n### 1.1 Terms\n\nBetween Hoyack and {{client_legal_name}}.")
-    monkeypatch.setattr(msa_template_service, "resolve_msa_path", lambda _: msa)
+    monkeypatch.setattr(msa_template_service, "resolve_msa_path", lambda _filename, _organization=None: msa)
     proposal = seed(session); proposal.gov_attach_msa = True; proposal.msa_template = "msa.md"
     session.add(proposal); session.commit()
     generate(session, proposal)
@@ -537,7 +537,7 @@ def test_planning_and_thunderstaff_keep_calculator_totals(session, monkeypatch):
 def test_msa_requires_opt_in_and_is_snapshotted(session, monkeypatch, tmp_path):
     from app.services import msa_template_service
     msa = tmp_path / "msa.md"; msa.write_text("# Contract terms\n\nOriginal unchanged terms.")
-    monkeypatch.setattr(msa_template_service, "resolve_msa_path", lambda _: msa)
+    monkeypatch.setattr(msa_template_service, "resolve_msa_path", lambda _filename, _organization=None: msa)
     proposal = seed(session); proposal.gov_attach_msa = True; proposal.msa_template = "msa.md"
     session.add(proposal); session.commit()
     _, draft = generate(session, proposal)
@@ -653,7 +653,7 @@ def _gov_with_msa(session, monkeypatch, tmp_path, attach):
     from app.services import msa_template_service
     msa = tmp_path / "msa.md"
     msa.write_text("# Contract terms\n\nBetween Hoyack and {{client_legal_name}}, a {{client_entity_type}}.")
-    monkeypatch.setattr(msa_template_service, "resolve_msa_path", lambda _: msa)
+    monkeypatch.setattr(msa_template_service, "resolve_msa_path", lambda _filename, _organization=None: msa)
     proposal = seed(session); proposal.gov_attach_msa = attach; proposal.msa_template = "msa.md"
     session.add(proposal); session.commit()
     generate(session, proposal)

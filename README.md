@@ -905,3 +905,10 @@ override binds its existing signer to Hoyack. For multiple organizations, set
 keys named by canonical organization UUID. That directory takes precedence
 over the single signer for every handoff route. The sender and receiver must
 have the same key for each organization. An unknown tenant is refused.
+
+Signed-in organizations keep their MSA templates in their own directory under
+`GENERATED_DOCUMENTS_DIR/organization-msa/<organization UUID>`. Bucket-backed
+deployments use the matching `documents/organization-msa/` prefix. Set
+`LEGACY_MSA_ORGANIZATION_ID` to the single organization that owns the existing
+shared MSA files. The desktop override binds those files to Hoyack. A new
+organization uploads its own terms before attaching an MSA.

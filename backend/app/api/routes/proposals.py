@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 from sqlmodel import Session, select
 
 from app.api.deps import SessionDep
+from app.core.tenancy import organization_of
 from app.models import AgentRun, GeneratedDocument, Proposal, QARecord
 from app.schemas.proposal import ProposalCreate, ProposalImportRequest, ProposalRead, ProposalUpdate
 from app.schemas.qa import QARecordCreate, QARecordRead
@@ -14,7 +15,7 @@ from app.services.company_profile import get_profile
 from app.services.document_storage import files_to_remove, remove
 from app.services.msa_template_service import resolve_msa_path
 from app.services.offering_binding import bind_offering, read_many_with_offering, read_with_offering, resolve_offering
-from app.services import quote, quote_view
+from app.services import file_store, quote, quote_view
 from app.services.proposal_service import proposal_detail
 
 LOGGER = logging.getLogger(__name__)
@@ -23,7 +24,7 @@ router = APIRouter(prefix="/proposals", tags=["proposals"])
 
 @router.post("", response_model=ProposalRead)
 def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRead:
-    _validate_msa_template(payload.msa_template)
+    _validate_msa_template(payload.msa_template, organization_of(session))
     if payload.offering_key is not None:
         _resolve_offering_or_422(session, payload.offering_key)  # before anything is written
     proposal = Proposal.model_validate(payload.model_dump(exclude={"bid_context", "planning_document_kinds", "offering_key"}))
@@ -55,7 +56,7 @@ def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Prop
     the draft run for audit and never reaches a client-facing section; a new
     proposal recomputes its own pricing.
     """
-    _validate_msa_template(payload.msa_template)
+    _validate_msa_template(payload.msa_template, organization_of(session))
     report = payload.report
     proposal = Proposal(
         client_id=payload.client_id,
@@ -168,7 +169,7 @@ def get_msa_fields(proposal_id: UUID, session: SessionDep) -> dict:
         raise HTTPException(status_code=404, detail="Proposal not found")
     if document_service._msa_hidden(proposal):
         return {"template": None, "binds_schedules": False, "values": {}, "missing": [], "placeholders": []}
-    text = read_msa_template(proposal.msa_template)
+    text = read_msa_template(proposal.msa_template, proposal.organization_id)
     draft = document_service.latest_proposal_draft(session, proposal_id) if proposal.proposal_template != "gov" else None
     draft = bind_standard(session, proposal, draft)
     if isinstance(draft, ProposalDraft) and has_quote(proposal):
@@ -214,7 +215,7 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     if "msa_fields" in data:
         data["msa_fields_json"] = json.dumps(data.pop("msa_fields") or {})
     if "msa_template" in data:
-        _validate_msa_template(data["msa_template"])
+        _validate_msa_template(data["msa_template"], organization_of(session))
     status_before = proposal.status
     freeze_error = None
     if (data.get("status") in ("sent", "accepted") and data["status"] != status_before
@@ -322,14 +323,14 @@ def _resolve_offering_or_422(session: Session, key: str) -> None:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-def _validate_msa_template(filename: str | None) -> None:
+def _validate_msa_template(filename: str | None, organization_id: UUID | None = None) -> None:
     if (filename or "").strip().lower() in {"", "none"}:
         return
     try:
-        path = resolve_msa_path(filename)
+        path = resolve_msa_path(filename, organization_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if not path.exists():
+    if not path.is_file() and not file_store.stored(path):
         raise HTTPException(status_code=400, detail="MSA template not found")
 
 

@@ -540,13 +540,17 @@ def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, r
         msa_text = ""
         msa_placeholders: list[str] = []
         if proposal.gov_attach_msa:
+            from app.services import file_store
             from app.services.msa_template_service import resolve_msa_path
             if proposal.msa_template.lower() in {"none", ""}:
                 raise ValueError("Select an MSA before enabling its attachment")
             from app.services.document_service import _fill_msa_template
             from app.services.msa_fields import msa_values_and_gaps, used_keys
 
-            template = resolve_msa_path(proposal.msa_template).read_text(encoding="utf-8")
+            path = resolve_msa_path(proposal.msa_template, proposal.organization_id)
+            if not file_store.materialize(path):
+                raise ValueError("The selected MSA is unavailable")
+            template = path.read_text(encoding="utf-8")
             msa_text = _fill_msa_template(template, proposal, client, None)
             # Freeze the gaps with the text: the export warns about what this text printed, not what the client record says later.
             if "{{" in template:
