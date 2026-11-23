@@ -7,6 +7,7 @@ from uuid import UUID
 
 from sqlmodel import Session
 
+from app.models import Proposal
 from app.schemas.defaults_snapshot import DefaultsSnapshot, MsaFieldDefaults
 from app.schemas.quote import QuoteTerms
 from app.services import settings_store
@@ -47,3 +48,15 @@ def current_defaults(session: Session, organization_id: UUID | None) -> Defaults
         quote_terms=QuoteTerms(),
         msa_fields=LEGACY_MSA_DEFAULTS,
     )
+
+
+def stamp_new_proposal(session: Session, proposal: Proposal) -> None:
+    """Stamp a proposal that is about to be added with the defaults that apply today. A snapshot already present is kept.
+
+    A proposal not yet flushed has no organization when the session is scoped (the before-flush hook assigns the
+    session's), so a missing one resolves to the session's, as `organization_for` does for None. The whole dict is
+    assigned: the JSON column is not mutable in place.
+    """
+    if proposal.defaults_snapshot is None:
+        organization_id = settings_store.organization_for(session, proposal.organization_id)
+        proposal.defaults_snapshot = current_defaults(session, organization_id).model_dump(mode="json")
