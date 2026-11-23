@@ -63,7 +63,8 @@ def test_changed_payment_terms_after_the_draft_are_listed(db_session, http):
     assert body["fields"] == [{"path": "payment_terms", "label": "Payment terms"}]
 
 
-@pytest.mark.parametrize("status", ["edited", "fallback", "needs_review"])
+@pytest.mark.parametrize("status", ["edited", "fallback", "needs_review",
+                                    "Upwork summary must not carry a dollar amount: $5"])
 def test_an_edited_draft_and_a_fallback_draft_count(db_session, http, status):
     p = stamped_proposal(db_session, payment=PaymentTerms(type="net", advance_percent=20, net_days=30))
     add_writer_run(db_session, p, status=status)
@@ -71,9 +72,10 @@ def test_an_edited_draft_and_a_fallback_draft_count(db_session, http, status):
     assert get_drift(http, p)["changed"] is True
 
 
-def test_a_failed_run_is_not_a_draft(db_session, http):
+@pytest.mark.parametrize("status", ["failed", "running"])
+def test_a_failed_or_running_run_is_not_a_draft(db_session, http, status):
     p = stamped_proposal(db_session, payment=PaymentTerms(type="net", advance_percent=20, net_days=30))
-    add_writer_run(db_session, p, status="failed")
+    add_writer_run(db_session, p, status=status)
     bump_payment_terms(db_session, advance_percent=40)
     assert get_drift(http, p)["draft_settings_version"] is None
 

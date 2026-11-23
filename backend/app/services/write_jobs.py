@@ -225,7 +225,7 @@ def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writ
         if created:
             _record_chain_safely(session.get_bind(), created[0], chain)
         raise
-    if redraft and run.status not in defaults_snapshot.DRAFTED_STATUSES:
+    if redraft and run.status in defaults_snapshot.UNDRAFTED_STATUSES:
         defaults_snapshot.restore_snapshot(session, proposal_id, previous)
     if chain is not None:
         _record_chain(session, run, chain)

@@ -8,7 +8,7 @@ with no snapshot (created before the deploy and not yet backfilled) resolves exa
 
 A redraft (`write_jobs.call_writer`, never planning documents, a section regeneration, a draft edit or the adversarial
 revision) refreshes the snapshot to today's defaults before the writer runs, and puts the previous one back when the
-writer raises or ends in a status that is not a draft (`DRAFTED_STATUSES`), so a failed redraft leaves the existing
+writer raises or saves no draft (`UNDRAFTED_STATUSES`), so a failed redraft leaves the existing
 draft's export where it was. `snapshot["settings_version"]` is the version the current draft was written under; the
 definition manifests record the same version as their last entry.
 
@@ -69,9 +69,10 @@ def current_defaults(session: Session, organization_id: UUID | None) -> Defaults
     )
 
 
-# A writer run in one of these is the proposal's current draft. "fallback" is the deterministic draft written when Hermes
-# fails; it is saved and becomes the current draft just like a completed one.
-DRAFTED_STATUSES = ("completed", "needs_review", "fallback")
+# A writer run in one of these saved no draft. Every other status is a saved draft that becomes the proposal's current
+# draft: "completed", "needs_review", "edited", "fallback" (the deterministic draft written when Hermes fails) and the
+# free-form Upwork review error the writer stores as the status of a draft that failed that review.
+UNDRAFTED_STATUSES = ("failed", "running")
 
 
 def _leaf(snapshot: DefaultsSnapshot, path: str):
@@ -97,7 +98,7 @@ def drift(session: Session, proposal: Proposal) -> SettingsDrift:
     snapshot = proposal.defaults
     drafted = snapshot is not None and session.exec(
         select(AgentRun.id).where(AgentRun.proposal_id == proposal.id, AgentRun.agent_name == "proposal_writer",
-                                  AgentRun.status.in_((*DRAFTED_STATUSES, "edited")))  # type: ignore[attr-defined]
+                                  AgentRun.status.not_in(UNDRAFTED_STATUSES))  # type: ignore[attr-defined]
     ).first() is not None
     draft_version = snapshot.settings_version if drafted else None
     fields = changed_fields(snapshot, current) if drafted else []

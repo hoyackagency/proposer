@@ -75,6 +75,17 @@ def test_a_fallback_redraft_keeps_the_refreshed_snapshot(db_session):
     assert snap.payment_terms.advance_percent == 40 and snap.settings_version == settings_version(db_session, None)
 
 
+def test_a_redraft_with_a_review_error_keeps_the_refreshed_snapshot(db_session):
+    # The writer saves a draft that failed its Upwork review with the review error as its status; it is still the
+    # current draft (the latest writer run whatever its status), so it exports with the refreshed defaults.
+    p = stamped_proposal(db_session, payment=PaymentTerms(type="net", advance_percent=20, net_days=30))
+    bump_payment_terms(db_session, advance_percent=40)
+    write_jobs.call_writer(db_session, p.id, Prepared(None, None),
+                           writer=fake_writer(status="Upwork summary must not carry a dollar amount: $5"))
+    snap = reloaded(db_session, p.id).defaults
+    assert snap.payment_terms.advance_percent == 40 and snap.settings_version == settings_version(db_session, None)
+
+
 def test_failed_redraft_restores_the_previous_snapshot(db_session):
     p = stamped_proposal(db_session)
     before = dict(p.defaults_snapshot)
