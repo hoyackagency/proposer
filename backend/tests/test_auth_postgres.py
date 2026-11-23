@@ -372,7 +372,7 @@ def test_a_route_is_allowed_to_an_organization_with_the_proposer_app(client, wor
 
 
 def test_the_app_can_need_a_higher_role_than_the_one_the_route_needs(client, world):
-    acme = world.organization("acme")
+    acme = world.organization("acme", apps=())  # a fresh row, so the role is set whether or not set_app upserts
     world.set_app(acme, "proposer", "member")
     vera = world.member(acme, "vera@acme.test", "viewer")
     refused = client.get("/api/v1/clients", headers=_bearer(vera))
