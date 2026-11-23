@@ -805,6 +805,14 @@ Other backend settings (`backend/app/core/config.py`, set as env vars; `backend/
 | `CONCH_*` | see "Conch recordings"; off by default |
 | `GENERATED_DOCUMENTS_DIR`, `CLIENT_ASSETS_DIR`, `CONCH_SPOOL_DIR`, `CORS_ORIGIN_REGEX` | set by compose |
 
+`PROPOSER_STATUS_KEY_FILE` (compose: `/run/secrets/proposer/proposer_status_key`, delivered by the fleet as
+`PROPOSER_STATUS_KEY`) holds the platform status key. Only the fleet and the northstar-spine platform API hold it; it
+is not a sign-in and no person or `prop_` key can stand in for it. It opens two routes and nothing else:
+`GET /api/v1/integrations/status` (the state of the Fireflies and Comfy Cloud key files, and HMAC fingerprints keyed on
+the status key, never a value) and `POST /api/v1/integrations/status/{integration}/test` (one word: `working`,
+`refused`, `unreachable` or `not_set`). The file is re-read when it changes. It has no settings field, so a missing or
+empty file never stops startup; both routes then answer 404. Settings → Keys reads them through the platform API.
+
 Source is copied into the images at build time, so every code change needs a rebuild. Deploy only when no write,
 review or answer pass is running. Tag the current images for rollback first (existing tags look like
 `before-offerings-20261111`):

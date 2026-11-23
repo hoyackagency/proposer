@@ -66,3 +66,8 @@ api_router.include_router(recordings.router, dependencies=[Caller])
 # Signed by Sales-Funnel-Hub (HMAC over the request, with the organization id), like Conch's callback: no sign-in.
 from app.api.routes import sales_funnel
 api_router.include_router(sales_funnel.router)
+
+# Opened only by the platform status key (app/core/status_key.py), never by a sign-in or a machine key: no Caller, and
+# so no check of the `proposer` app, because key status is fleet-wide. Answers 404 when no status key is configured.
+from app.api.routes import integration_status
+api_router.include_router(integration_status.router)

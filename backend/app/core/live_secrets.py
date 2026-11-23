@@ -5,7 +5,8 @@ empty or unreadable one. A LiveSecret reads the same variable on each use. One o
 (inode, mtime in ns, size) with the last read, so an unchanged file is never read again and a file swapped by an atomic
 rename (new inode, same size, same mtime) is still seen. A file that turns empty, unreadable or missing while the app
 runs never raises: the last good value stays in effect and one WARNING names the variable (never the value) per change.
-When the variable is not set, the value is the cached settings field, read on every call.
+When the variable is not set, the value is the cached settings field, read on every call (None for a key with no
+settings field, such as the platform status key in app/core/status_key.py).
 """
 
 from __future__ import annotations
@@ -51,12 +52,12 @@ class LiveSecret:
     def snapshot(self) -> LiveSnapshot:
         path = os.environ.get(self._variable)
         if not path:
-            return LiveSnapshot("not_mounted", None, None, getattr(get_settings(), self._field))
+            return LiveSnapshot("not_mounted", None, None, getattr(get_settings(), self._field, None))
         with self._lock:
             if path != self._path:
                 # A new mount: until the file is read, the last good value is the one read at start.
                 self._path, self._seen, self._snapshot = path, None, None
-                self._loaded = getattr(get_settings(), self._field)
+                self._loaded = getattr(get_settings(), self._field, None)
             try:
                 stat = os.stat(path)
             except FileNotFoundError:
