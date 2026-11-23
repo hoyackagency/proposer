@@ -60,7 +60,7 @@ class ClientDates(BaseModel):
 
 
 class FasterOption(BaseModel):
-    # No pace up to MAX_WEEKLY_HOURS meets the date when weekly_hours is None.
+    # No pace up to the organization's maximum pace (Settings, Proposals, Commercial) meets the date when weekly_hours is None.
     weekly_hours: int | None
     weeks: int | None
     end_date: date | None

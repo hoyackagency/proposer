@@ -49,7 +49,6 @@ from app.services import exhibits as exhibits_service
 from app.services import greeting
 from app.services import quote as quote_service
 from app.services.support_pricing import support_line
-from app.services.variants.hoyack import AGENT_KEY
 from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks, private_runtime
 from app.services.commercial import (
     BillingRateMissing, hourly_terms_sentence, org_default_terms, plain_number, resolve_billing_rate,
@@ -258,16 +257,17 @@ PROMPT_EXCLUDED_SETTINGS = frozenset({"hermes_profile", "role_profiles", "llm_pr
 
 
 SHORT_BID_RE = re.compile(r"\b(?:one|1|single)[- ]page\b|\bwon'?t (?:be )?read (?:a )?long\b|\bkeep it (?:short|brief)\b", re.IGNORECASE)
-SHORT_BID_BUDGET_MAX = 10000
 MONTH_TO_MONTH_RE = re.compile(r"(?i)\bmonth[- ]to[- ]month\b")
 SUPPORT_UNSET_RE = re.compile(r"(?i)support.*not (?:been )?established")
 
 
-def short_bid_mode(request: ProposalWriterRequest, *, discovery: str, constraints: str, session: Session) -> bool:
+def short_bid_mode(request: ProposalWriterRequest, *, discovery: str, constraints: str,
+                   commercial: CommercialSettings) -> bool:
+    """Short mode: the request's explicit choice, else a target budget at or below the organization's short-bid cutoff
+    (Settings, Proposals, Commercial), else a brevity ask in the discovery text or the constraints."""
     if request.short_bid is not None:
         return request.short_bid
-    threshold = float(_active_agent_settings(session, AGENT_KEY).get("short_bid_budget_max", SHORT_BID_BUDGET_MAX))
-    if request.target_budget is not None and 0 < request.target_budget <= threshold:
+    if request.target_budget is not None and 0 < request.target_budget <= commercial.short_bid_budget_max:
         return True
     return bool(SHORT_BID_RE.search(discovery + "\n" + constraints))
 
@@ -411,10 +411,8 @@ def _apply_experience(draft: ProposalDraft, proposal: Proposal) -> ProposalDraft
 
 def _writer_exhibits_instruction(request: ProposalWriterRequest | None) -> str:
     return EXHIBITS_WRITER_RULE if request is not None and request.include_exhibits else ""
-DEFAULT_WEEKLY_HOURS = 15
 THUNDERSTAFF_VARIANT_KEY = "thunderstaff_subscription"
 
-MAX_WEEKLY_HOURS = 40
 PACE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:h|hrs?|hours)\s*(?:/|per|a)\s*week", re.I)
 PRICING_PACE_RULE = (
     "Set recommended_weekly_hours to the opening delivery pace from context; never raise it to meet a date. The app "
@@ -436,22 +434,31 @@ def explicit_pace(request: ProposalWriterRequest | None) -> float | None:
     return float(match[1]) if match and float(match[1]) > 0 else None
 
 
-def opening_pace(request: ProposalWriterRequest | None, cost_model: PricingCostModel | None, session: Session | None) -> float:
-    if (pace := explicit_pace(request)) is not None:
-        return pace
+def fee_pace(cost_model: PricingCostModel | None) -> float | None:
+    """The weekly hours a subscription's monthly fee buys at its billing rate, or None without a positive fee and rate."""
     if cost_model and (cost_model.monthly_fee or 0) > 0 and cost_model.billing_rate > 0:
         return round(cost_model.monthly_fee * 12 / 52 / cost_model.billing_rate, 2)
-    return float(_active_agent_settings(session, "proposal_writer").get("default_weekly_hours", DEFAULT_WEEKLY_HOURS)
-                 if session is not None else DEFAULT_WEEKLY_HOURS)
+    return None
 
 
-def _check_pace(request, proposal, session) -> float | None:
+def opening_pace(request: ProposalWriterRequest | None, cost_model: PricingCostModel | None,
+                 commercial: CommercialSettings) -> float:
+    """The opening delivery pace: the request's own, else what a monthly fee buys, else the organization's weekly pace
+    (Settings, Proposals, Commercial)."""
+    if (pace := explicit_pace(request)) is not None:
+        return pace
+    if (pace := fee_pace(cost_model)) is not None:
+        return pace
+    return float(commercial.weekly_pace_hours)
+
+
+def _check_pace(request, proposal, commercial: CommercialSettings) -> float | None:
     method = effective_pricing_method(request, proposal, _proposal_campaigns(proposal) if proposal else [])
-    return explicit_pace(request) if method == "subscription" else opening_pace(request, None, session)
+    return explicit_pace(request) if method == "subscription" else opening_pace(request, None, commercial)
 
 
-def _pace_line(request, proposal, session) -> str:
-    pace = _check_pace(request, proposal, session)
+def _pace_line(request, proposal, commercial: CommercialSettings) -> str:
+    pace = _check_pace(request, proposal, commercial)
     if pace is None:
         return "Opening delivery pace: the pace the monthly fee buys (monthly_fee × 12 / 52 / billing rate; fixed by the app)."
     return f"Opening delivery pace: {pace:g} hours/week (fixed by the app)."
@@ -463,7 +470,9 @@ def assumed_start(today: date) -> date:
 
 
 def faster_option(cost_model: PricingCostModel, *, start: date, target_date: date,
-                  target_milestone: str | None, pace: float) -> FasterOption | None:
+                  target_milestone: str | None, pace: float, max_pace: float) -> FasterOption | None:
+    """The slowest whole weekly pace above `pace`, up to `max_pace` (the organization's maximum pace), that meets
+    `target_date`; None when the opening pace meets it."""
     from app.services import engagement
     from app.services.engine_runs import calendar
 
@@ -487,7 +496,7 @@ def faster_option(cost_model: PricingCostModel, *, start: date, target_date: dat
     wait = max(0.0, due_week - hours_due / pace) if schedule.phase_basis == "planned" else 0.0
     available = float(calendar.working_weeks(start, target_date)) - wait
     fast = max(math.floor(pace) + 1, math.ceil(hours_due / available)) if available > 0 else None
-    while fast is not None and fast <= MAX_WEEKLY_HOURS:
+    while fast is not None and fast <= max_pace:
         weeks = math.ceil(cost_model.total_hours / fast + wait)
         # A derived option uses the same rounded horizon and proportional phase endpoints as export.
         due = (due_week / schedule.timeline_weeks * weeks if schedule.phase_basis == "derived"
@@ -499,7 +508,8 @@ def faster_option(cost_model: PricingCostModel, *, start: date, target_date: dat
     return FasterOption(weekly_hours=None, weeks=None, end_date=None, meets=target_date)
 
 
-def _apply_calendar(cost_model: PricingCostModel, request: ProposalWriterRequest | None, *, today: date) -> PricingCostModel:
+def _apply_calendar(cost_model: PricingCostModel, request: ProposalWriterRequest | None, *, today: date,
+                    max_pace: float) -> PricingCostModel:
     dates = cost_model.client_dates or ClientDates()
     start = (request.start_date if request else None) or dates.start_date
     target = (request.target_date if request else None) or dates.target_date
@@ -509,7 +519,7 @@ def _apply_calendar(cost_model: PricingCostModel, request: ProposalWriterRequest
     if assumed:
         start = assumed_start(today)
     faster = (faster_option(cost_model, start=start, target_date=target, target_milestone=milestone,
-                            pace=cost_model.recommended_weekly_hours) if start and target else None)
+                            pace=cost_model.recommended_weekly_hours, max_pace=max_pace) if start and target else None)
     return cost_model.model_copy(update={"start_date": start, "start_date_assumed": assumed,
                                          "blackouts": list(blackouts), "faster_option": faster})
 
@@ -679,7 +689,7 @@ def run_proposal_writer(
                 request,
                 discovery=discovery_text(proposal, qa_records),
                 constraints=request.adversarial_constraints or "",
-                session=session,
+                commercial=get_org_settings(session, proposal).commercial,
             )
         )
         request = request.model_copy(update={"payment_terms": _resolve_payment_terms(request, proposal), "short_bid": short,
@@ -1489,10 +1499,10 @@ def _regenerate_pricing_section(
         cost_model = _fallback_cost_model(target_budget, billing_rate, commercial.weekly_pace_hours)
     method = effective_pricing_method(writer_request, proposal, _proposal_campaigns(proposal))
     normalized = _normalize_writer_pricing(cost_model, billing_rate, writer_request, method, session,
-                                           default_pace=commercial.weekly_pace_hours)
+                                           commercial=commercial)
     if normalized:
         normalized = normalized.model_copy(update={"engagement_term": getattr(current.pricing_model, "engagement_term", None)})
-        normalized = _apply_calendar(normalized, writer_request, today=today)
+        normalized = _apply_calendar(normalized, writer_request, today=today, max_pace=commercial.max_pace_hours)
     normalized, resolved, method = _terms_for_draft(normalized, writer_request, proposal, session, qa_records=qa_records)
     data = current.model_dump()
     if normalized:
@@ -1941,10 +1951,10 @@ def _run_writer_tasks(
         else:
             # The pricing reply is checked before the writer copies it: the writer reads the checked JSON.
             outputs = llm_tasks.run_sequence(profile, [estimate_task, pricing_task], timeout=timeout)
-            checks = _pricing_checks(request, proposal, pace=_check_pace(request, proposal, session), today=today,
+            checks = _pricing_checks(request, proposal, pace=_check_pace(request, proposal, commercial), today=today,
                                      billing_rate=billing_rate, default_pace=commercial.weekly_pace_hours)
             cost_model, outputs["pricing"] = _validated_pricing(profile, pricing_task, outputs, timeout=timeout, checks=checks)
-            cost_model = _apply_calendar(cost_model, request, today=today)
+            cost_model = _apply_calendar(cost_model, request, today=today, max_pace=commercial.max_pace_hours)
             cost_model, _resolved, method = _terms_for_draft(cost_model, request, proposal, session, qa_records=qa_records)
             cost_model = cost_model.model_copy(update={"pricing_method": method, "client_budget": request.target_budget or None,
                                                        "client_monthly_budget": request.target_monthly_budget or None})
@@ -2046,7 +2056,7 @@ Existing structured pricing model: {current.pricing_model.model_dump_json() if c
     timeout = get_settings().hermes_timeout_seconds
     with llm_ledger.scope(caller="writer.pricing", proposal_id=proposal.id):
         outputs = llm_tasks.run_sequence(profile, [pricing_task], timeout=timeout)
-        checks = _pricing_checks(request, proposal, pace=_check_pace(request, proposal, session), today=today,
+        checks = _pricing_checks(request, proposal, pace=_check_pace(request, proposal, commercial), today=today,
                                  billing_rate=billing_rate, default_pace=commercial.weekly_pace_hours)
         cost_model, _text = _validated_pricing(profile, pricing_task, outputs, timeout=timeout, checks=checks)
     return cost_model
@@ -2165,7 +2175,7 @@ def _checked_pricing_reply(model: PricingCostModel, text: str, problems: list[st
                                            default_pace=checks.default_pace)
         pace = checks.pace
         if pace is None and checks.method == "subscription":
-            pace = opening_pace(None, checked, None)
+            pace = fee_pace(checked) or checks.default_pace
         checked = _normalize_pricing_model(checked, checks.fallback_rate, pace=pace, default_pace=checks.default_pace)
     # Serialize the accepted representation on first success and after correction alike.
     return checked, checked.model_dump_json() if checked is not model else text
@@ -2426,11 +2436,14 @@ def _proposal_context(
     # proposal's campaign names another variant (Thunderstaff).
     variant = variant_registry.get_variant(None) if _is_planning_request(request) else variant_registry.variant_for_campaigns(campaigns)
     agent_settings = _active_agent_settings(session, variant.agent_key, proposal.organization_id)
+    commercial = get_org_settings(session, proposal).commercial
     prompt_settings = {} if private else {k: v for k, v in agent_settings.items() if k not in PROMPT_EXCLUDED_SETTINGS}
+    if "default_weekly_hours" in prompt_settings:
+        # The stored key stays; the prompt states the pace the app applies (Settings, Proposals, Commercial).
+        prompt_settings["default_weekly_hours"] = plain_number(commercial.weekly_pace_hours)
     from app.services import company_profile, experience as experience_service
 
     standard_path = not _is_planning_request(request) and variant.key != THUNDERSTAFF_VARIANT_KEY
-    commercial = get_org_settings(session, proposal).commercial
     writing_rules = PRIVATE_VOICE_RULE if private else variant.render_writing_rules(
         resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "", commercial,
                               discovery=discovery_text(proposal, qa_records)).text if standard_path else _payment_terms_for_request(request, commercial),
@@ -2464,7 +2477,7 @@ Internal fallback pricing object: {pricing_text}
 Client blended billing rate: {billing_rate_text(billing_rate)}
 Selected pricing method: {pricing_method}{planning_suffix}
 Research mode: {research_mode}
-{_pace_line(request, proposal, session)}
+{_pace_line(request, proposal, commercial)}
 Target client budget: {request.target_budget if request.target_budget is not None else "not provided"}{request_facts}
 {support_fact}Adversarial constraints:
 {request.adversarial_constraints or "none provided"}
@@ -2766,9 +2779,9 @@ def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, r
     if billing_rate is None:
         billing_rate = _effective_billing_rate(commercial, client, request or ProposalWriterRequest(), proposal)
     pricing_model = _normalize_writer_pricing(draft.pricing_model, billing_rate, request, method, session,
-                                              default_pace=commercial.weekly_pace_hours)
+                                              commercial=commercial)
     if pricing_model and session is not None:
-        pricing_model = _apply_calendar(pricing_model, request, today=today)
+        pricing_model = _apply_calendar(pricing_model, request, today=today, max_pace=commercial.max_pace_hours)
     payment_terms = _payment_terms_for_request(request, commercial)
     if proposal is not None and session is not None:
         request = request or ProposalWriterRequest()
@@ -2794,12 +2807,13 @@ def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, r
                                    include_signature=proposal is None or proposal.membership_id is None)
 
 
-def _normalize_writer_pricing(cost_model, fallback_rate, request, method, session, *, default_pace: float):
+def _normalize_writer_pricing(cost_model, fallback_rate, request, method, session, *, commercial: CommercialSettings):
+    default_pace = commercial.weekly_pace_hours
     model = _normalize_pricing_model(_method_fields(cost_model, method), fallback_rate, default_pace=default_pace)
     if model is None or session is None:
         return model
     # The fee may have changed when hours/rate were normalized. Derive pace only from the final money.
-    return _normalize_pricing_model(model, fallback_rate, pace=opening_pace(request, model, session),
+    return _normalize_pricing_model(model, fallback_rate, pace=opening_pace(request, model, commercial),
                                     default_pace=default_pace)
 
 

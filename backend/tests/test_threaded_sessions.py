@@ -56,7 +56,8 @@ def test_profile_read_error_propagates_on_the_writer_path():
         proposal = Proposal(client_id=client.id, title="Pilot")
         session.add_all([client, proposal])
         session.commit()
-        session.exec(text("DROP TABLE agentconfig"))  # the profile read fails on this proposal's own session
+        # The settings read fails on this proposal's own session (the pace no longer reads the writer's agent config).
+        session.exec(text("DROP TABLE org_settings"))
         draft = ProposalDraft(overview_objectives="Plan.", issues_you_face="Manual.", solutions_that_define_success="Automate.",
                               scope_limitations=[], pricing="Rendered.", executive_summary="Pat, thank you.", adversarial_estimate_notes=[],
                               pricing_model=PricingCostModel(billing_rate=150, milestones=[dict(milestone="M1", scope="Pilot", hours=20, estimate=3000)]))

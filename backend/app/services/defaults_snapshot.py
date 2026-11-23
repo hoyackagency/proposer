@@ -1,7 +1,8 @@
 """Builds the defaults a proposal is stamped with (spec 7.5) from today's sources.
 
-Payment terms come from the organization's profile, quote terms from `QuoteTerms()` and the MSA part from today's
-literals; the settings version is the one the profile was read at. Later steps switch the sources to `OrgSettings`.
+Payment terms come from the organization's profile, quote terms from its commercial settings' quote defaults
+(Settings, Proposals, Commercial) and the MSA part from today's literals; the settings version is the one the
+settings were read at.
 
 The readers below give the payment, quote and MSA resolvers their bottom layer from the stored snapshot. A proposal
 with no snapshot (created before the deploy and not yet backfilled) resolves exactly as today, with a warning.
@@ -64,7 +65,7 @@ def current_defaults(session: Session, organization_id: UUID | None) -> Defaults
     return DefaultsSnapshot(
         settings_version=settings_version(session, organization_id),
         payment_terms=get_profile(session, organization_id).default_payment_terms,
-        quote_terms=QuoteTerms(),
+        quote_terms=settings_store.get_org_settings(session, organization_id).commercial.quote_defaults,
         msa_fields=LEGACY_MSA_DEFAULTS,
     )
 

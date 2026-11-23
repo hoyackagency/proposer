@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 from typing import Any, Literal
 from app.schemas.gov import BidContext
@@ -136,6 +136,7 @@ class ProposalRead(BaseModel):
     offering_key: str | None = None
     review_gate: bool | None = None
     effective_review_gate: bool = False
+    valid_until: date | None = None  # stamped at the first persisted export when the organization sets a validity period
     created_at: datetime
     updated_at: datetime
 

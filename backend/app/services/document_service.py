@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Callable
 from uuid import UUID, uuid4
-from datetime import datetime
+from datetime import date, datetime
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -33,6 +33,7 @@ from app.services.design_tokens import HOYACK, PLAIN, Theme
 from app.services import engagement, greeting
 from app.services.engagement import GLANCE_HEADING, OUT_OF_SCOPE_POINTER, glance_markdown
 from app.services import exhibits as exhibits_service
+from app.services.commercial import stamp_valid_until, validity_sentence
 from app.services.company_profile import get_profile, prepared_by
 from app.services.export_check import extract
 from app.services.engine_pricing import bind_standard, draft_run_mismatch, stale_reason
@@ -213,6 +214,8 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise ValueError("Proposal not found")
+    if persist:
+        stamp_valid_until(session, proposal, today=date.today())
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
@@ -416,6 +419,8 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise ValueError("Proposal not found")
+    if persist:
+        stamp_valid_until(session, proposal, today=date.today())
     directory = proposal_directory(Path(output_dir or get_settings().generated_documents_dir), proposal)
     document_id = uuid4()
     proposal, client, pricing, draft, path, visuals = _write_markdown_file(session, proposal_id, directory, document_id, chart_links=True)
@@ -439,6 +444,8 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise ValueError("Proposal not found")
+    if persist:
+        stamp_valid_until(session, proposal, today=date.today())
     directory = proposal_directory(Path(output_dir or get_settings().generated_documents_dir), proposal)
     directory.mkdir(parents=True, exist_ok=True)
     document_id = uuid4()
@@ -2078,17 +2085,22 @@ def _experience_markdown(draft) -> str:
 
 
 def _pricing_text(proposal: Proposal | None, draft: ProposalDraft) -> str:
-    """The draft's Pricing section plus the optional ongoing-support offer, computed from its total."""
+    """The draft's Pricing section plus the optional ongoing-support offer, computed from its total, and last the
+    validity sentence of a proposal stamped with a validity date."""
     from app.services.quote import quote_markdown
     from app.services.support_pricing import pricing_paragraph, support_terms
 
     terms = support_terms(proposal, draft)
     support = bool(terms) and "Ongoing support (optional):" not in draft.pricing
     block = quote_markdown(proposal, draft)
+    validity = validity_sentence(proposal)
     if block:
         parts = [draft.pricing.rstrip(), block] + ([pricing_paragraph(terms)] if support else [])
-        return "\n\n".join(parts)
-    return f"{draft.pricing.rstrip()}\n\n{pricing_paragraph(terms)}" if support else draft.pricing
+    elif support:
+        parts = [draft.pricing.rstrip(), pricing_paragraph(terms)]
+    else:
+        return draft.pricing if validity is None else f"{draft.pricing.rstrip()}\n\n{validity}"
+    return "\n\n".join(parts + ([validity] if validity else []))
 
 
 def _fill_msa_template(text: str, proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None) -> str:

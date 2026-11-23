@@ -3,7 +3,12 @@
 The billing rate a price uses is the request's override, then the proposal's override, then the client's rate, then
 the organization's default billing rate (Settings, Proposals, Commercial). When none of them applies the request is
 refused with BILLING_RATE_MISSING: no writer ever picks a rate of its own.
+
+A proposal's validity date is stamped once, at its first persisted export, when the organization sets a validity
+period; a preview, an export that is not persisted, a later export and a later change of the setting leave it as it is.
 """
+
+from datetime import date, timedelta
 
 from sqlmodel import Session
 
@@ -88,3 +93,22 @@ def subscription_prompt_sentence(commercial: CommercialSettings) -> str:
 def planning_deposit_fraction(commercial: CommercialSettings) -> float:
     """The planning engagement's deposit as a fraction of its fixed fee: the organization's fixed-price deposit."""
     return commercial.payment_terms.fixed_price.deposit_percent / 100
+
+
+def stamp_valid_until(session: Session, proposal: Proposal, *, today: date) -> date | None:
+    """The proposal's validity date. When it has none and its organization sets a validity period (Settings,
+    Proposals, Commercial), it becomes `today` plus that many days and is committed; otherwise nothing changes."""
+    if proposal.valid_until is None:
+        days = get_org_settings(session, proposal).commercial.validity_days
+        if days is not None:
+            proposal.valid_until = today + timedelta(days=days)
+            session.add(proposal)
+            session.commit()
+            session.refresh(proposal)
+    return proposal.valid_until
+
+
+def validity_sentence(proposal: Proposal | None) -> str | None:
+    """The sentence a stamped proposal's pricing ends on, or None when it has no validity date."""
+    day = getattr(proposal, "valid_until", None)
+    return None if day is None else f"This proposal is valid until {day:%B %-d, %Y}."
