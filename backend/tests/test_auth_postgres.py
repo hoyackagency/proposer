@@ -365,6 +365,7 @@ def test_the_signed_sfh_integration_route_does_not_check_the_app(client, world, 
 
     monkeypatch.setattr(get_settings(), "sales_funnel_hub_signing_secret", sfh.SECRET)
     bare = world.organization("bare", apps=())
+    monkeypatch.setattr(get_settings(), "sales_funnel_hub_organization_id", bare)
     body = sfh.brief(organization_id=bare)
     received = client.post("/api/v1/integrations/sales-funnel-hub/handoffs", content=body,
                            headers=sfh.headers(body, organization_id=bare))

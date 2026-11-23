@@ -25,6 +25,7 @@ services:
       FIREFLIES_API_KEY_FILE: /run/secrets/proposer/fireflies_api_key
       COMFY_CLOUD_API_KEY_FILE: /run/secrets/proposer/comfy_cloud_api_key
       CONCH_CALLBACK_SECRET_FILE: /run/secrets/proposer/conch_callback_secret
+      SALES_FUNNEL_HUB_ORGANIZATION_ID: ${SALES_FUNNEL_HUB_ORGANIZATION_ID:-d0d811e8-e598-436c-853f-ceae72e698b3}
       SALES_FUNNEL_HUB_SIGNING_SECRET_FILE: /run/secrets/proposer/sales_funnel_hub_signing_secret
       SUPABASE_JWT_SECRET_FILE: /run/secrets/proposer/supabase_jwt_secret
       STORAGE_S3_ACCESS_KEY_ID_FILE: /run/secrets/proposer/storage_s3_access_key_id

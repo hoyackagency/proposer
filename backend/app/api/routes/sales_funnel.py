@@ -37,6 +37,24 @@ def _organization_id(request: Request) -> UUID:
         raise HTTPException(status_code=400, detail="Invalid organization id") from None
 
 
+def _signer_for(organization_id: UUID) -> str | None:
+    settings = get_settings()
+    if settings.sales_funnel_hub_signers_dir is not None:
+        try:
+            # The validated UUID has a canonical spelling and cannot escape the private mount.
+            key = (settings.sales_funnel_hub_signers_dir / str(organization_id)).read_text().strip()
+        except FileNotFoundError:
+            raise HTTPException(status_code=401, detail="Invalid handoff signature") from None
+        except (OSError, UnicodeError):
+            raise HTTPException(status_code=503, detail="Signer unavailable") from None
+        return key
+    if settings.sales_funnel_hub_organization_id is None:
+        return None
+    if organization_id != settings.sales_funnel_hub_organization_id:
+        raise HTTPException(status_code=401, detail="Invalid handoff signature")
+    return settings.sales_funnel_hub_signing_secret
+
+
 def _verify(request: Request, raw: bytes, *, idempotency_key: str = "") -> UUID:
     organization_id = _organization_id(request)
     raw_path = request.scope.get("raw_path", request.url.path.encode()).decode("ascii")
@@ -47,7 +65,7 @@ def _verify(request: Request, raw: bytes, *, idempotency_key: str = "") -> UUID:
             raw,
             _single_header(request, "X-Sales-Funnel-Timestamp"),
             _single_header(request, "X-Sales-Funnel-Signature"),
-            get_settings().sales_funnel_hub_signing_secret,
+            _signer_for(organization_id),
             method=request.method,
             target=target,
             organization_id=organization_id,

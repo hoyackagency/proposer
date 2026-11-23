@@ -893,6 +893,15 @@ tool reference.
 
 For a fresh Northstar membership, export the versioned Proposer templates from
 the repository root with `python -m hermes.export_profiles`. The export reads
-the checked-in profile declaration and role instructions. Host overrides,
+the checked-in profile declaration and generates organization-neutral role instructions.
+The original Hoyack-specific prompts stay with the existing deployment. Host overrides,
 operator login files and running agent state are excluded. The Spine allocator
 uses this export only for memberships entitled to Proposer.
+
+On the membership pilot branch a single Sales handoff signer must be bound to
+its organization UUID through `SALES_FUNNEL_HUB_ORGANIZATION_ID`. The desktop
+override binds its existing signer to Hoyack. For multiple organizations, set
+`SALES_FUNNEL_HUB_SIGNERS_DIR` to a private read-only directory of raw signing
+keys named by canonical organization UUID. That directory takes precedence
+over the single signer for every handoff route. The sender and receiver must
+have the same key for each organization. An unknown tenant is refused.
