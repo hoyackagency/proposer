@@ -10,7 +10,7 @@ from app.schemas.company_profile import CompanyProfile
 from app.schemas.org_settings import INTERNAL_PROFILE_FIELDS
 from app.services import company_profile as cp
 from app.services import settings_store
-from tests.settings_fixtures import http, key, person, signed_in  # noqa: F401
+from tests.settings_fixtures import bound_key, http, key, person, signed_in  # noqa: F401
 
 
 @pytest.fixture
@@ -61,6 +61,13 @@ def test_a_member_reads_the_profile_without_internal_pricing(signed_in) -> None:
     body = signed_in(person("member")).get("/api/v1/company-profile").json()
     assert INTERNAL_PROFILE_FIELDS.isdisjoint(body) and body["prepared_by"] == "Brandon Cross"
     assert signed_in(key()).get("/api/v1/company-profile").json()["rate_floor"] == 175.0
+
+
+def test_a_bound_key_reads_internal_pricing_only_when_its_membership_is_an_owners(signed_in) -> None:
+    for membership_role in ("member", "viewer"):
+        read = signed_in(bound_key(), membership_role).get("/api/v1/company-profile")
+        assert read.status_code == 200 and INTERNAL_PROFILE_FIELDS.isdisjoint(read.json())
+    assert signed_in(bound_key(), "owner").get("/api/v1/company-profile").json()["rate_floor"] == 175.0
 
 
 def test_only_an_owner_replaces_the_profile(signed_in) -> None:

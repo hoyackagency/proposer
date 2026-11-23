@@ -1,10 +1,12 @@
 """The owner check of settings writes (Unified Settings step 3): an owner passes, a machine key never does."""
 
+from types import SimpleNamespace
+
 import pytest
 from northstar_auth import InsufficientRole
 
 from app.core import auth
-from tests.settings_fixtures import key, person
+from tests.settings_fixtures import bound_key, key, person
 
 
 def test_sign_in_off_passes_the_owner_check():
@@ -38,6 +40,17 @@ def test_a_key_reading_history_is_told_only_an_owner_can_read_it():
     assert auth.require_history_reader(None) is None
 
 
+def _request(membership_role: str | None = None):
+    return SimpleNamespace(state=SimpleNamespace(membership_role=membership_role))
+
+
 def test_who_sees_internal_pricing():
-    seen = [auth.sees_internal_pricing(p) for p in (None, key(), person("owner"), person("member"), person("viewer"))]
+    callers = (None, key(), person("owner"), person("member"), person("viewer"))
+    seen = [auth.sees_internal_pricing(p, _request()) for p in callers]
     assert seen == [True, True, True, False, False]
+
+
+def test_a_bound_key_sees_internal_pricing_only_through_an_owners_membership():
+    seen = [auth.sees_internal_pricing(bound_key(), _request(role)) for role in ("owner", "member", "viewer", None)]
+    assert seen == [True, False, False, False]
+    assert auth.sees_internal_pricing(bound_key("owner"), _request("member")) is False

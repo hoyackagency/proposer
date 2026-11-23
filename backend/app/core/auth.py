@@ -113,7 +113,7 @@ def require_caller(request: Request) -> Principal | None:
         route = request.scope["route"].path.removeprefix(get_settings().api_v1_prefix).strip("/")
         if request.method not in READ_METHODS and (request.method, route) not in UPDRAFT_WRITES:
             raise InsufficientRole()
-    membership_id = None
+    membership_id = membership_role = None
     if principal.person is not None:
         with Session(db.engine) as session:
             if private_only:
@@ -123,8 +123,9 @@ def require_caller(request: Request) -> Principal | None:
                 membership = resolve_membership(session, principal.organization_id, person_id=principal.person.person_id)
         if membership is None or ROLE_RANK.get(membership.role, 0) < ROLE_RANK[needed]:
             raise InsufficientRole()
-        membership_id = membership.id
+        membership_id, membership_role = membership.id, membership.role
     request.state.membership_id = membership_id
+    request.state.membership_role = membership_role
     request.state.membership_key = private_only
     _refuse_another_organizations(request, principal)
     request.state.principal = principal
@@ -200,9 +201,16 @@ def require_history_reader(principal: Principal | None = Caller) -> Principal | 
 HistoryReader = Depends(require_history_reader)
 
 
-def sees_internal_pricing(principal: Principal | None) -> bool:
-    """Whether the caller may read the internal pricing values: sign-in off, a machine key, or an owner."""
-    return principal is None or principal.via == "api_key" or principal.role == "owner"
+def sees_internal_pricing(principal: Principal | None, request: Request) -> bool:
+    """Whether the caller may read the internal pricing values: sign-in off, an organization-wide machine key, or an
+    owner. A membership-bound key acts as its person, so it sees them only when that membership (which require_caller
+    resolved and left on ``request.state``) is an owner's: a member's or a viewer's key is refused them, as that person
+    is in the browser."""
+    if principal is None:
+        return True
+    if principal.via == "api_key":
+        return principal.person is None or getattr(request.state, "membership_role", None) == "owner"
+    return principal.role == "owner"
 
 
 def check_configuration(engine: Engine) -> None:

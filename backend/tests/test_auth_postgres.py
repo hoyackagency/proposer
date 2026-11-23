@@ -446,6 +446,30 @@ def test_only_an_owner_changes_settings_and_a_key_only_reads_them(client, world,
     assert client.put("/api/v1/company-profile", headers=as_key, json={}).json()["code"] == "machine_key_read_only"
 
 
+def test_a_bound_key_reads_internal_pricing_only_through_an_owners_membership(client, world, app_engine):
+    from app.schemas.org_settings import INTERNAL_PROFILE_FIELDS
+    from app.services import api_credentials
+
+    org = world.organization("bound-keys", apps=("updraft", "proposer"))
+    olive, mo, vi = (world.member(org, f"{n}@bound-keys.test", r) for n, r in (("olive", "owner"), ("mo", "member"), ("vi", "viewer")))
+    keys = {}
+    for who, role in ((olive, "owner"), (mo, "member"), (vi, "viewer")):
+        membership = world.run("SELECT id FROM core.memberships WHERE organization_id=:org AND person_id=:person",
+                               org=org, person=who)[0]["id"]
+        with Session(app_engine) as session:
+            _, keys[role] = api_credentials.create(session, org, f"updraft {role}", "member", membership_id=membership)
+            session.commit()
+    for role in ("member", "viewer"):
+        as_key = {"Authorization": f"Bearer {keys[role]}"}
+        read = client.get("/api/v1/settings", headers=as_key)
+        assert read.status_code == 200 and read.json()["settings"]["internal_pricing"] is None, read.text
+        profile = client.get("/api/v1/company-profile", headers=as_key)
+        assert profile.status_code == 200 and INTERNAL_PROFILE_FIELDS.isdisjoint(profile.json()), profile.text
+    as_owner = {"Authorization": f"Bearer {keys['owner']}"}
+    assert client.get("/api/v1/settings", headers=as_owner).json()["settings"]["internal_pricing"]["rate_floor"] == 175.0
+    assert client.get("/api/v1/company-profile", headers=as_owner).json()["rate_floor"] == 175.0
+
+
 def test_one_organizations_settings_are_not_anothers(client, world):
     acme, globex = world.organization("acme"), world.organization("globex")
     olive = world.member(acme, "olive@acme.test", "owner"); gus = world.member(globex, "gus@globex.test", "owner")

@@ -1,7 +1,7 @@
 """GET /settings, PATCH /settings/{group} and GET /settings/history (Unified Settings step 3)."""
 
 from app.main import app
-from tests.settings_fixtures import ACME, http, key, person, signed_in  # noqa: F401
+from tests.settings_fixtures import ACME, bound_key, http, key, person, signed_in  # noqa: F401
 
 
 def test_sign_in_off_reads_and_writes_the_null_row_with_internal_pricing(http):
@@ -36,6 +36,15 @@ def test_a_machine_key_reads_internal_pricing_and_cannot_write(signed_in):
     refused = client.patch("/api/v1/settings/identity", json={"prepared_by": "X"}, headers={"If-Match": "1"})
     assert (refused.status_code, refused.json()["code"]) == (403, "machine_key_read_only")
     assert client.get("/api/v1/settings/history").status_code == 403
+
+
+def test_a_bound_key_reads_internal_pricing_only_when_its_membership_is_an_owners(signed_in):
+    for membership_role in ("member", "viewer"):
+        client = signed_in(bound_key("viewer" if membership_role == "viewer" else "member"), membership_role)
+        read = client.get("/api/v1/settings")
+        assert read.status_code == 200 and read.json()["settings"]["internal_pricing"] is None
+    owner = signed_in(bound_key("member"), membership_role="owner")
+    assert owner.get("/api/v1/settings").json()["settings"]["internal_pricing"]["rate_floor"] == 175.0
 
 
 def test_a_key_reads_settings_but_not_history_and_cannot_patch(signed_in):

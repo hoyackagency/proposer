@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Header
+from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse
 from northstar_auth import Principal
 
@@ -14,17 +14,17 @@ router = APIRouter(prefix="/company-profile", tags=["company-profile"])
 
 
 @router.get("", response_model=CompanyProfile)
-def read_company_profile(session: SessionDep, principal: Principal | None = Caller):
+def read_company_profile(request: Request, session: SessionDep, principal: Principal | None = Caller):
     """The organization's profile, read from its settings without writing. A member or a viewer gets no internal pricing."""
     profile = get_profile(session, principal.organization_id if principal else None)
-    if sees_internal_pricing(principal):
+    if sees_internal_pricing(principal, request):
         return profile
     return JSONResponse(profile.model_dump(mode="json", exclude=INTERNAL_PROFILE_FIELDS))
 
 
 @router.put("", response_model=CompanyProfile)
-def replace_company_profile(payload: CompanyProfile, session: SessionDep, if_match: str | None = Header(None),
-                            principal: Principal | None = Owner):
+def replace_company_profile(payload: CompanyProfile, request: Request, session: SessionDep,
+                            if_match: str | None = Header(None), principal: Principal | None = Owner):
     """Replaces the whole profile as one settings version. A stale If-Match is the 409 of PATCH /settings/{group}."""
     expected = None
     if if_match is not None:
@@ -37,7 +37,7 @@ def replace_company_profile(payload: CompanyProfile, session: SessionDep, if_mat
         write_profile(session, organization, payload, expected_version=expected, actor=actor_of(principal))
     except VersionConflict as conflict:
         body = SettingsConflict(detail="Someone else changed these settings.", code="settings_version_conflict",
-                                current=_document(conflict.current, principal))
+                                current=_document(conflict.current, principal, request))
         return JSONResponse(body.model_dump(mode="json"), status_code=409)
     return get_profile(session, organization)
 
