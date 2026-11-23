@@ -5,11 +5,17 @@ literals; the settings version is the one the profile was read at. Later steps s
 
 The readers below give the payment, quote and MSA resolvers their bottom layer from the stored snapshot. A proposal
 with no snapshot (created before the deploy and not yet backfilled) resolves exactly as today, with a warning.
+
+`backfill` gives every proposal with no snapshot the defaults that apply to its organization today
+(`python -m scripts.defaults_snapshot_backfill`). Step 5 must not make payment terms, quote defaults or MSA defaults
+editable until the backfill's `--check` reports `unfilled: 0` on the live database.
 """
 import logging
+from dataclasses import dataclass
 from uuid import UUID
 
-from sqlmodel import Session
+from sqlalchemy import func, update
+from sqlmodel import Session, select
 
 from app.models import Proposal
 from app.schemas.defaults_snapshot import DefaultsSnapshot, MsaFieldDefaults
@@ -93,3 +99,43 @@ def snapshot_msa_defaults(proposal: Proposal | None) -> MsaFieldDefaults:
     """The snapshot's MSA defaults, else today's literals. No proposal (a bare template fill) has no snapshot to read."""
     snapshot = _snapshot(proposal) if proposal is not None else None
     return LEGACY_MSA_DEFAULTS if snapshot is None else snapshot.msa_fields
+
+
+@dataclass(frozen=True)
+class BackfillResult:
+    """How many proposals a backfill gave a snapshot, and how many already had one."""
+    filled: int
+    already: int
+
+
+def _unstamped():
+    return Proposal.defaults_snapshot.is_(None)  # type: ignore[union-attr]
+
+
+def unfilled(session: Session) -> int:
+    """How many proposals have no snapshot (a SQL-null column)."""
+    return session.exec(select(func.count()).select_from(Proposal).where(_unstamped())).one()
+
+
+def backfill(session: Session, *, dry_run: bool = False) -> BackfillResult:
+    """Give every proposal with no snapshot the defaults that apply to its organization today; rows that have one are
+    not touched, so a second run fills none. The defaults are computed once per organization.
+
+    The session must be unscoped (`Session(db.engine)`), so it sees every organization's proposals. It commits, or,
+    with `dry_run`, counts the same rows and rolls back.
+    """
+    already = session.exec(select(func.count()).select_from(Proposal).where(~_unstamped())).one()
+    organizations = session.exec(select(Proposal.organization_id).where(_unstamped()).distinct()).all()
+    filled = 0
+    for organization_id in organizations:
+        snapshot = current_defaults(session, organization_id).model_dump(mode="json")
+        of_organization = Proposal.organization_id.is_(None) if organization_id is None \
+            else Proposal.organization_id == organization_id  # type: ignore[union-attr]
+        result = session.execute(update(Proposal).where(_unstamped(), of_organization).values(defaults_snapshot=snapshot)
+                                 .execution_options(synchronize_session=False))
+        filled += result.rowcount
+    if dry_run:
+        session.rollback()
+    else:
+        session.commit()
+    return BackfillResult(filled=filled, already=already)
