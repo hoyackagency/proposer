@@ -1,4 +1,5 @@
 """GET /proposals/{id}/settings-drift: which defaults changed since the current draft was written (spec 7.5)."""
+import pytest
 from pydantic import BaseModel
 from sqlmodel import Session
 
@@ -62,10 +63,10 @@ def test_changed_payment_terms_after_the_draft_are_listed(db_session, http):
     assert body["fields"] == [{"path": "payment_terms", "label": "Payment terms"}]
 
 
-def test_an_edited_draft_and_a_fallback_draft_count(db_session, http):
-    for status in ("edited", "fallback", "needs_review"):
-        p = stamped_proposal(db_session, payment=PaymentTerms(type="net", advance_percent=20, net_days=30))
-        add_writer_run(db_session, p, status=status)
+@pytest.mark.parametrize("status", ["edited", "fallback", "needs_review"])
+def test_an_edited_draft_and_a_fallback_draft_count(db_session, http, status):
+    p = stamped_proposal(db_session, payment=PaymentTerms(type="net", advance_percent=20, net_days=30))
+    add_writer_run(db_session, p, status=status)
     bump_payment_terms(db_session, advance_percent=40)
     assert get_drift(http, p)["changed"] is True
 
