@@ -43,7 +43,7 @@ def seed_standard(session: Session, *, draft: ProposalDraft | None = DRAFT) -> P
                     industry="Commercial electrical contracting", location="Maryland and Virginia")
     session.add(client)
     session.commit()
-    proposal = Proposal(client_id=client.id, title="LMI Automation")
+    proposal = Proposal(client_id=client.id, title="LMI Automation", support_annual_percent=15.0)
     session.add(proposal)
     session.commit()
     session.refresh(proposal)

@@ -39,7 +39,7 @@ class ProposalCreate(BaseModel):
     include_glance: bool = True
     include_visuals: bool = True
     hide_scope_limitations: bool = False
-    support_annual_percent: float | None = Field(default=15.0, ge=0, le=100)
+    support_annual_percent: float | None = Field(default=None, ge=0, le=100)
     offering_key: str | None = None
     review_gate: bool | None = None
 

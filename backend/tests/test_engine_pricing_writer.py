@@ -190,7 +190,8 @@ def fake_crew(monkeypatch, db_session):
     from app.models import Client, Proposal
 
     client = Client(id=CLIENT_ID, company_name="Golden Co", contact_name="Pat Golden", billing_rate=125, created_at=FIXED_TIME, updated_at=FIXED_TIME)
-    proposal = Proposal(id=PROPOSAL_ID, client_id=CLIENT_ID, title="Golden Proposal", created_at=FIXED_TIME, updated_at=FIXED_TIME)
+    proposal = Proposal(id=PROPOSAL_ID, client_id=CLIENT_ID, title="Golden Proposal", created_at=FIXED_TIME, updated_at=FIXED_TIME,
+                        support_annual_percent=15.0)
 
     def crew(**kwargs):
         captured.pop("crew", None)

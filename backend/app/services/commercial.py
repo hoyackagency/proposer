@@ -10,7 +10,7 @@ from sqlmodel import Session
 from app.models import Client, Proposal
 from app.schemas.org_settings import CommercialSettings
 from app.services.pricing.planning import PlanningPricingError
-from app.services.settings_store import get_org_settings
+from app.services.settings_store import get_org_settings, organization_for
 
 BILLING_RATE_MISSING = (
     "No billing rate applies to this proposal. Set the default billing rate in Settings, under Proposals, Commercial, "
@@ -46,3 +46,14 @@ def billing_rate_for(session: Session, client: Client | None, proposal: Proposal
 def plain_number(value: float) -> int | float:
     """A number as prompt text writes it: 125.0 is 125, 162.5 stays 162.5."""
     return int(value) if float(value).is_integer() else value
+
+
+def apply_support_default(session: Session, proposal: Proposal, *, sent: bool) -> None:
+    """Sets the proposal's support percent from its organization's default (Settings, Proposals, Commercial) unless the
+    request sent the field: an explicit null means "not offered" and a number is kept as sent. Call it before the first
+    commit, as stamp_new_proposal is. A proposal not yet flushed has no organization when the session is scoped (the
+    before-flush hook assigns the session's), so a missing one resolves to the session's."""
+    if sent:
+        return
+    organization_id = organization_for(session, proposal.organization_id)
+    proposal.support_annual_percent = get_org_settings(session, organization_id).commercial.default_support_annual_percent

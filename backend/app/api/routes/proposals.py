@@ -12,6 +12,7 @@ from app.models import AgentRun, GeneratedDocument, Proposal, QARecord
 from app.schemas.defaults_snapshot import SettingsDrift
 from app.schemas.proposal import ProposalCreate, ProposalImportRequest, ProposalRead, ProposalUpdate
 from app.schemas.qa import QARecordCreate, QARecordRead
+from app.services.commercial import apply_support_default
 from app.services.company_profile import get_profile
 from app.services.document_storage import files_to_remove, remove
 from app.services.msa_template_service import resolve_msa_path
@@ -36,10 +37,7 @@ def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRea
     proposal = Proposal.model_validate(payload.model_dump(exclude={"bid_context", "planning_document_kinds", "offering_key"}))
     proposal.bid_context_json = payload.bid_context.model_dump_json()
     proposal.planning_document_kinds_json = json.dumps(payload.planning_document_kinds)
-    if "support_annual_percent" not in payload.model_fields_set and not session.info.get("private_only"):
-        from app.services.company_profile import get_profile
-
-        proposal.support_annual_percent = get_profile(session).default_support_annual_percent
+    apply_support_default(session, proposal, sent="support_annual_percent" in payload.model_fields_set)
     defaults_snapshot.stamp_new_proposal(session, proposal)
     session.add(proposal)
     session.commit()
@@ -75,6 +73,7 @@ def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Prop
         gov_attach_msa=payload.gov_attach_msa,
         notes=payload.notes,
     )
+    apply_support_default(session, proposal, sent=False)
     defaults_snapshot.stamp_new_proposal(session, proposal)
     session.add(proposal)
     session.commit()
