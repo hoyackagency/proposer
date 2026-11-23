@@ -140,7 +140,8 @@ never expose the writer's internal error or accept a proposal id that belongs to
 terms Upwork allows: time and materials becomes hourly billing through Upwork (weekly, no advance, no escrow), any
 other method becomes escrow, and explicit Upwork terms are kept. The write request's `short_upwork_summary` shortens
 only the executive summary to a few sentences with no price; a dollar amount in it sets `needs_review`. `short_bid`
-shortens the whole bid, and applies on its own at a budget of 10,000 or less. Bids are written in the first person.
+shortens the whole bid, and applies on its own at a budget at or below the organization's short-bid cutoff
+(Settings → Proposals → Commercial; 10,000 at first). Bids are written in the first person.
 `letter_structure` and `style_exemplars` on the write request shape that summary's structure and tone.
 
 Every draft is an `AgentRun` (`proposal_writer`). Edits and section regenerations save new runs, so
@@ -259,7 +260,12 @@ The workspace panel is `frontend/src/PlanningDocuments.tsx`. Design notes: `docs
   planning, and value pricing (lost opportunity, revenue enablement, risk reduction, strategic data
   value). Pricing methods: `auto`, `t_and_m`, `fixed_price`, `value_pricing`, `subscription`, `license`.
 - **Default drafts:** a pricing model call produces a cost model (hours, billing rate, budget,
-  milestones, weekly burn), which is saved as a `PricingModel` with a 20% deposit.
+  milestones, weekly burn), which is saved as a `PricingModel` with the organization's payment terms.
+- **Commercial defaults are organization settings** (Settings → Proposals → Commercial): the default billing rate,
+  support percent, payment terms per pricing method, weekly and maximum pace, the short-bid cutoff and the quote
+  terms. A client without a rate uses the organization default; if neither is set, the write is refused with a
+  message naming the setting. The agent-config keys `default_weekly_hours` and `short_bid_budget_max` were read
+  once, when the setting was created, and are not read again.
 - **Planning and audit:** `GET /api/v1/pricing/planning/catalog` and `POST /api/v1/pricing/planning/quote`
   price a scope without a proposal, at the catalog tier. The `PLANNING_*` settings tune the catalog.
 - **Thunderstaff:** subscription and ROI calculators (`services/pricing/thunderstaff.py`, `roi.py`).

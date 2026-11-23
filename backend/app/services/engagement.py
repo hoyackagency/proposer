@@ -336,7 +336,7 @@ def pricing_terms_paragraph(text: str) -> str | None:
 
 
 # The payment sentences the writer printed from literals before they became settings (Unified Settings step 5): the
-# hourly sentence (PRICING_PAYMENT_TERMS) and the subscription sentence before pricing (SUBSCRIPTION_PROMPT_TERMS).
+# hourly sentence and the subscription sentence before pricing.
 # Frozen verbatim and read by nothing in the app: the parser's tests prove that drafts written with them still read.
 LEGACY_TERMS_SENTENCES: tuple[str, ...] = (
     "Payment terms: Hoyack will invoice 20% of the approved project budget up front as a project deposit. "
