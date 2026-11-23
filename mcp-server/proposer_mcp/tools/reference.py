@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..client import ProposerClient
+from ..client import ProposerClient, ProposerError
 
 
 def register(mcp: Any, client: ProposerClient) -> None:
@@ -14,7 +14,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         Upwork payment, staffing disclosure, no margins), the past performance library the writer picks
         relevant experience from, prepared_by (Hoyack's own name on every proposal cover), defaults
         (support %, payment terms), export check severities, and the
-        internal pricing settings upwork_fee_percent and rate_floor (never quote these to a client)."""
+        internal pricing settings upwork_fee_percent and rate_floor (never quote these to a client). The internal
+        pricing fields are present only for owners and machine keys."""
         return client.get("/company-profile")
 
     @mcp.tool()
@@ -25,8 +26,20 @@ def register(mcp: Any, client: ProposerClient) -> None:
         prepared_by (the name printed as "Prepared by" on every cover and as the version history author),
         default_support_annual_percent, default_payment_terms, and check_severities (export check id -> "block" | "warn" | "off"), upwork_fee_percent, rate_floor and labor_cost_rates (role -> hourly cost, internal). This is a
         full replace: send every field back, because an omitted field resets to its default. Policies override conflicting constraints in every
-        future proposal, so change them only on the owner's instruction."""
-        return client.put("/company-profile", json=profile)
+        future proposal, so change them only on the owner's instruction.
+        Only an owner of the organization can change these settings; this server's machine key is refused, and the
+        refusal comes back as changed false with the reason."""
+        try:
+            return client.put("/company-profile", json=profile)
+        except ProposerError as exc:
+            message = str(exc)
+            if "-> 403" not in message:
+                raise
+            return {
+                "changed": False,
+                "refusal": message.split("-> 403", 1)[1].lstrip(": ").strip(),
+                "who_can": "An owner of the organization changes these settings in Settings, Proposals.",
+            }
 
     @mcp.tool()
     def dashboard_summary() -> dict:
