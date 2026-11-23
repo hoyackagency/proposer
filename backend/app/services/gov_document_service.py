@@ -16,7 +16,7 @@ from pypdf import PdfReader
 
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument
-from app.services.commercial import stamp_valid_until
+from app.services.commercial import stamp_valid_until, unstamped_on_failure
 from app.services.document_profiles import GOV_SECTIONS, GOV_BY_ID
 
 GOV_SECTION_ID_RE = re.compile(r"\b(?:" + "|".join(re.escape(s.id) for s in GOV_SECTIONS if "_" in s.id) + r")\b")
@@ -221,6 +221,7 @@ def _pdf_toc_pages(path, parts):
     return pages
 
 
+@unstamped_on_failure
 def export(session, proposal, draft, format, *, force=False, output_dir=None, persist=True):
     from app.services.document_service import _render_html_to_pdf
     from app.services.document_storage import artifact_name, claim, discarded_on_failure, proposal_directory

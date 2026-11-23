@@ -33,7 +33,7 @@ from app.services.design_tokens import HOYACK, PLAIN, Theme
 from app.services import engagement, greeting
 from app.services.engagement import GLANCE_HEADING, OUT_OF_SCOPE_POINTER, glance_markdown
 from app.services import exhibits as exhibits_service
-from app.services.commercial import stamp_valid_until, validity_sentence
+from app.services.commercial import stamp_valid_until, unstamped_on_failure, validity_sentence
 from app.services.company_profile import get_profile, prepared_by
 from app.services.export_check import extract
 from app.services.engine_pricing import bind_standard, draft_run_mismatch, stale_reason
@@ -205,6 +205,7 @@ def _gov_export_context(session: Session, proposal_id: UUID):
     return None
 
 
+@unstamped_on_failure
 def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True) -> GeneratedDocument:
     gov = _gov_export_context(session, proposal_id)
     if gov:
@@ -411,6 +412,7 @@ def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path, 
     return proposal, client, pricing, draft, path, visuals
 
 
+@unstamped_on_failure
 def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True) -> GeneratedDocument:
     gov = _gov_export_context(session, proposal_id)
     if gov:
@@ -435,6 +437,7 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
                       force=force, persist=persist)
 
 
+@unstamped_on_failure
 def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True,
                  limits: Limits = LIMITS, capture_print: Callable[[str], None] | None = None) -> GeneratedDocument:
     gov = _gov_export_context(session, proposal_id)

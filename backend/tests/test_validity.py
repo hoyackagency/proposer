@@ -120,6 +120,67 @@ def test_clearing_the_setting_keeps_existing_stamps(out) -> None:
     assert proposal.valid_until == date(2026, 12, 31) and SENTENCE in text
 
 
+def blocked_at_the_gate(monkeypatch) -> None:
+    """The export check finds one blocking finding, so an unforced export is refused at the gate (finish)."""
+    from app.services.export_check import gate
+    from app.services.export_check.model import CheckReport, Finding
+
+    finding = Finding(id="test-block", severity="block", section="Pricing", message="blocked for the test")
+    monkeypatch.setattr(gate, "run", lambda text, facts, severities: CheckReport(format=facts.format, findings=[finding]))
+
+
+@pytest.mark.parametrize("generate_export", [docs_module.generate_markdown, docs_module.generate_docx])
+def test_a_blocked_export_does_not_stamp(out, monkeypatch, generate_export) -> None:
+    from app.services.export_check.model import ExportBlocked
+
+    _http, s, proposal = out
+    with_commercial(s, validity_days=30)
+    blocked_at_the_gate(monkeypatch)
+    with pytest.raises(ExportBlocked):
+        generate_export(s, proposal.id)
+    s.expire_all()
+    assert s.get(Proposal, proposal.id).valid_until is None
+    # Fixed a week later, the first export that is saved fixes the date from that day.
+    from app.services.export_check import gate, runner
+
+    monkeypatch.setattr(gate, "run", runner.run)
+    frozen(monkeypatch, date(2026, 12, 8))
+    text = markdown_of(s, proposal)
+    s.refresh(proposal)
+    assert proposal.valid_until == date(2027, 1, 7)
+    assert "This proposal is valid until January 7, 2027." in text
+
+
+def test_a_failed_render_does_not_stamp(out, monkeypatch) -> None:
+    _http, s, proposal = out
+    with_commercial(s, validity_days=30)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("render failed")
+
+    monkeypatch.setattr(docs_module, "_write_markdown_file", broken)
+    with pytest.raises(RuntimeError, match="render failed"):
+        docs_module.generate_markdown(s, proposal.id)
+    s.expire_all()
+    assert s.get(Proposal, proposal.id).valid_until is None
+
+
+def test_a_stamp_committed_before_the_failure_is_taken_back(out, monkeypatch) -> None:
+    """A commit between the stamp and the failure saved the date; the failed export still clears it."""
+    _http, s, proposal = out
+    with_commercial(s, validity_days=30)
+
+    def commits_then_fails(*args, **kwargs):
+        s.commit()
+        raise RuntimeError("render failed")
+
+    monkeypatch.setattr(docs_module, "_write_markdown_file", commits_then_fails)
+    with pytest.raises(RuntimeError):
+        docs_module.generate_markdown(s, proposal.id)
+    s.expire_all()
+    assert s.get(Proposal, proposal.id).valid_until is None
+
+
 def test_the_stamp_is_set_once_and_only_with_a_validity_period(db_session) -> None:
     client = Client(company_name="Acme")
     db_session.add(client)
@@ -165,3 +226,19 @@ def test_gov_cover_prints_valid_until_unless_the_bid_states_validity(session, mo
     stated = draft.model_copy(update={"bid_context": draft.bid_context.model_copy(update={"validity_period": "90 days"})})
     cover = gov_docs._cover(stated, proposal)
     assert "Offer validity: 90 days" in cover and not any(line.startswith("Valid until") for line in cover)
+
+
+def test_a_blocked_gov_export_does_not_stamp(session, monkeypatch) -> None:
+    from app.services.export_check.model import ExportBlocked
+
+    s = session
+    seed_hoyack_settings(s)
+    proposal = seed(s)
+    generate(s, proposal)
+    frozen(monkeypatch, date(2026, 12, 1))
+    with_commercial(s, validity_days=30)
+    blocked_at_the_gate(monkeypatch)
+    with pytest.raises(ExportBlocked):
+        docs_module.generate_markdown(s, proposal.id)
+    s.expire_all()
+    assert s.get(Proposal, proposal.id).valid_until is None

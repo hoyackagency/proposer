@@ -9,6 +9,8 @@ period; a preview, an export that is not persisted, a later export and a later c
 """
 
 from datetime import date, timedelta
+from functools import wraps
+from typing import Callable, TypeVar
 
 from sqlmodel import Session
 
@@ -17,6 +19,8 @@ from app.schemas.org_settings import CommercialSettings
 from app.schemas.payment_terms import PaymentTerms
 from app.services.pricing.planning import PlanningPricingError
 from app.services.settings_store import get_org_settings, organization_for
+
+T = TypeVar("T")
 
 BILLING_RATE_MISSING = (
     "No billing rate applies to this proposal. Set the default billing rate in Settings, under Proposals, Commercial, "
@@ -97,15 +101,44 @@ def planning_deposit_fraction(commercial: CommercialSettings) -> float:
 
 def stamp_valid_until(session: Session, proposal: Proposal, *, today: date) -> date | None:
     """The proposal's validity date. When it has none and its organization sets a validity period (Settings,
-    Proposals, Commercial), it becomes `today` plus that many days and is committed; otherwise nothing changes."""
+    Proposals, Commercial), it becomes `today` plus that many days, set and flushed but not committed: the export's
+    save (export_check.gate.finish) commits it with the document row, and an export that is blocked or fails takes it
+    back (unstamped_on_failure). Otherwise nothing changes."""
     if proposal.valid_until is None:
         days = get_org_settings(session, proposal).commercial.validity_days
         if days is not None:
             proposal.valid_until = today + timedelta(days=days)
             session.add(proposal)
-            session.commit()
-            session.refresh(proposal)
+            session.flush()
     return proposal.valid_until
+
+
+def unstamped_on_failure(export: Callable[..., T]) -> Callable[..., T]:
+    """Wraps an export taking (session, proposal or proposal id, ...): a validity date it stamped on a proposal that
+    had none is taken back when the export raises (a blocked export, a failed render, a failed save). Only a persisted
+    export fixes the date."""
+    @wraps(export)
+    def wrapper(session: Session, target, *args, **kwargs) -> T:
+        proposal = target if isinstance(target, Proposal) else session.get(Proposal, target)
+        unstamped = proposal is not None and proposal.valid_until is None
+        try:
+            return export(session, target, *args, **kwargs)
+        except BaseException:
+            if unstamped and proposal.valid_until is not None:
+                _take_back_stamp(session, proposal)
+            raise
+    return wrapper
+
+
+def _take_back_stamp(session: Session, proposal: Proposal) -> None:
+    """Clear a stamp the failed export set. Committed, since a commit between the stamp and the failure may have
+    saved it; when the session cannot commit, its rollback drops the uncommitted stamp instead."""
+    proposal.valid_until = None
+    try:
+        session.add(proposal)
+        session.commit()
+    except Exception:
+        session.rollback()
 
 
 def validity_sentence(proposal: Proposal | None) -> str | None:
