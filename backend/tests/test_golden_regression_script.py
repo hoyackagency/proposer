@@ -124,6 +124,7 @@ def test_missing_snapshot_exits_2(tmp_path) -> None:
     assert run("compare", str(tmp_path / "nothing")) == 2
 
 
+@pytest.mark.unseeded
 def test_read_only_without_a_company_profile(db_session, tmp_path, capsys) -> None:
     proposal = seed_proposal(db_session, "Gamma")
     assert db_session.exec(select(OrgSettingsRow)).first() is None

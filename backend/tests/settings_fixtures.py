@@ -11,13 +11,20 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from northstar_auth import Person, Principal
+from sqlalchemy.engine import Engine
 from sqlmodel import Session, select
 
 from app.core import auth
 from app.core.config import get_settings
 from app.main import app
 from app.models import Client, Proposal, SettingsEvent
-from app.services.settings_store import Actor
+from app.schemas.org_settings import (
+    CommercialSettings, FixedPriceTerms, HourlyTerms, InternalPricingSettings, MethodPaymentTerms, OrgSettings,
+    SubscriptionTerms, from_profile,
+)
+from app.schemas.quote import QuoteTerms
+from app.services.profile_defaults import DEFAULT_PROFILE
+from app.services.settings_store import Actor, ensure_null_row, ensure_org_row, get_org_settings, write_group
 
 ACME, GLOBEX, CLIENT_ORG = uuid4(), uuid4(), uuid4()
 KINDS: dict[UUID, str] = {ACME: "internal", GLOBEX: "internal", CLIENT_ORG: "client"}
@@ -136,3 +143,61 @@ def signed_in(http, monkeypatch):
 
     yield sign_in
     real_get_auth.cache_clear()
+
+
+# Today's values for every group, written out so a change to the seed shows up as a failing test, not a silent move of
+# the goldens (identity and writer come from the default profile). tests/test_settings_fixtures.py holds it equal to seed_settings().
+HOYACK_SETTINGS = from_profile(DEFAULT_PROFILE, CommercialSettings(
+        default_billing_rate=125,
+        default_support_annual_percent=15.0,
+        payment_terms=MethodPaymentTerms(
+            hourly=HourlyTerms(advance_percent=20, net_days=None),
+            fixed_price=FixedPriceTerms(deposit_percent=20, net_days=30),
+            subscription=SubscriptionTerms(net_days=15),
+        ),
+        weekly_pace_hours=15,
+        max_pace_hours=40,
+        short_bid_budget_max=10000,
+        quote_defaults=QuoteTerms(term_months=12, renewal="renew", deposit_basis="labor_only"),
+        validity_days=None,
+    )).model_copy(update={"internal_pricing": InternalPricingSettings(upwork_fee_percent=10.0, rate_floor=175.0,
+                                                                      labor_cost_rates=None)})
+
+_TEST_ACTOR = Actor("test", "Test")
+
+
+def seed_hoyack_settings(target: Session | Engine, organization_id: UUID | None = None) -> None:
+    """The settings row of the organization (None: the null row) at the seeded values, as init_db leaves it.
+
+    `target` is a session or an engine; an engine gets a session of its own. Tests that build their own engine call
+    this on it, since only the module engine is seeded for them (the autouse conftest fixture hoyack_settings).
+    """
+    if isinstance(target, Engine):
+        with Session(target) as session:
+            seed_hoyack_settings(session, organization_id)
+        return
+    ensure_null_row(target)  # an internal organization's row starts as a copy of it
+    if organization_id is not None:
+        ensure_org_row(target, organization_id)
+
+
+def with_commercial(session: Session, organization_id: UUID | None = None, **fields) -> CommercialSettings:
+    """The organization's commercial group with `fields` changed and the rest as stored (None: the null row)."""
+    current = get_org_settings(session, organization_id).commercial
+    changed = CommercialSettings.model_validate({**current.model_dump(), **fields})
+    write_group(session, organization_id, "commercial", changed, expected_version=None, actor=_TEST_ACTOR)
+    return get_org_settings(session, organization_id).commercial
+
+
+def with_internal_pricing(session: Session, organization_id: UUID | None = None, **fields) -> InternalPricingSettings:
+    """The organization's internal pricing group with `fields` changed and the rest as stored."""
+    current = get_org_settings(session, organization_id).internal_pricing
+    changed = InternalPricingSettings.model_validate({**current.model_dump(), **fields})
+    write_group(session, organization_id, "internal_pricing", changed, expected_version=None, actor=_TEST_ACTOR)
+    return get_org_settings(session, organization_id).internal_pricing
+
+
+@pytest.fixture
+def owner_client(signed_in) -> TestClient:
+    """A client signed in as an owner of ACME. A test module imports it with `http` and `signed_in`, which it needs."""
+    return signed_in(person("owner"))

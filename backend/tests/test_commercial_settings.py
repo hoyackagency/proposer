@@ -88,6 +88,7 @@ def test_patch_commercial_with_bad_pace_answers_422_and_keeps_the_document(signe
     assert after["version"] == version and after["settings"]["commercial"] == before.json()["settings"]["commercial"]
 
 
+@pytest.mark.unseeded
 def test_a_stored_profile_keeps_its_hand_set_terms_as_the_hourly_terms(db_session):
     """The SQLite copy of a leftover company profile row (0025 and 0027 on Postgres): a default_payment_terms of
     another type keeps its advance and due days, and the rest of the group is the seed."""

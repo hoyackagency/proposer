@@ -19,6 +19,7 @@ def test_the_seeder_creates_the_null_row_from_the_default_profile(db_session):
     assert [(e.version, e.settings_group, e.actor_id) for e in events(db_session)] == [(1, "created", "system")]
 
 
+@pytest.mark.unseeded
 def test_the_seeder_copies_known_fields_only_and_removes_the_old_rows(db_session):
     stored = {"prepared_by": "Hoyack Proposals Desk", "rate_floor": 180, "retired_setting": True}
     db_session.add(AgentConfig(name="p", agent_key="company_profile", settings_json=json.dumps(stored)))

@@ -55,6 +55,7 @@ def test_an_internal_organization_without_a_row_copies_the_null_row(db_session):
     assert row.settings == null.settings and row.version == 1
 
 
+@pytest.mark.unseeded
 def test_reading_never_writes(db_session):
     assert settings_store.get_org_settings(db_session, ACME) == settings_store.DEFAULT_SETTINGS  # internal, no null row
     assert db_session.exec(select(OrgSettingsRow)).all() == [] and set(db_session.new) == set()  # session.new is an IdentitySet, never == set()
@@ -132,6 +133,7 @@ def test_actor_of_a_key_names_its_organization():
     assert settings_store.actor_of(key()) == Actor("api-key", "acme")
 
 
+@pytest.mark.unseeded
 def test_an_unknown_group_is_a_key_error_and_writes_nothing(db_session):
     with pytest.raises(KeyError):
         settings_store.write_group(db_session, ACME, "branding", IdentitySettings(), expected_version=None, actor=OLIVE)
