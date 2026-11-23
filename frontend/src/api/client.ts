@@ -192,7 +192,7 @@ export type Client = {
   location?: string | null;
   known_context?: string | null;
   logo_path?: string | null;
-  billing_rate: number;
+  billing_rate: number | null;
   legal_name?: string | null;
   entity_type?: string | null;
   formation_jurisdiction?: string | null;

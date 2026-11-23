@@ -53,3 +53,14 @@ def test_delete_client_proxies_to_the_delete_route() -> None:
 def test_delete_client_description_warns() -> None:
     tool = next(t for t in asyncio.run(build_server(FakeClient()).list_tools()) if t.name == "delete_client")
     assert "cannot be undone" in tool.description and "proposals exist" in tool.description
+
+
+def test_create_client_sends_no_rate_by_default() -> None:
+    fake = FakeClient()
+    call(build_server(fake), "create_client", {"company_name": "Acme"})
+    assert "billing_rate" not in fake.calls[-1][3]
+
+
+def test_create_client_docstring_names_no_default_rate() -> None:
+    tool = next(t for t in asyncio.run(build_server(FakeClient()).list_tools()) if t.name == "create_client")
+    assert "125" not in tool.description and "organization default" in tool.description
