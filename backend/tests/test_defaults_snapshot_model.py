@@ -67,3 +67,26 @@ def test_a_null_snapshot_is_sql_null_and_round_trips(db_session):
     db_session.commit()
     db_session.refresh(p)
     assert p.defaults == DefaultsSnapshot.model_validate(VALID)
+
+
+@pytest.mark.parametrize("excerpt_chars", [None, 400])
+def test_snapshot_stays_out_of_review_binding_and_writer_context(db_session, monkeypatch, excerpt_chars):
+    """The snapshot must not reach the packet hash (a pre-0026 review baseline must still match) or the writer prompt."""
+    from app.models import Client
+    from app.schemas.proposal_writer import ProposalWriterRequest
+    from app.services import proposal_writer_service as pws
+    from app.services.adversarial.packet import proposal_binding
+
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {})
+    p = make_proposal(db_session, None)
+    p.defaults_snapshot = DefaultsSnapshot.model_validate(VALID).model_dump(mode="json")
+    db_session.commit()
+    db_session.refresh(p)
+    assert p.model_dump(mode="json")["defaults_snapshot"] is not None
+    assert "defaults_snapshot" not in proposal_binding(p)
+    context = pws._proposal_context(
+        p, db_session.get(Client, p.client_id), [], None, ProposalWriterRequest(), excerpt_chars=excerpt_chars,
+        session=db_session,
+    )
+    assert "defaults_snapshot" not in context
+    assert "settings_version" not in context
