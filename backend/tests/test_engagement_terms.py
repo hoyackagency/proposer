@@ -52,7 +52,8 @@ PROFILE = CompanyProfile()
 
 
 def proposal_ns(terms=None, upwork_safe=False):
-    return SimpleNamespace(payment_terms=terms, upwork_safe=upwork_safe)
+    # No defaults snapshot: the payment-terms chain falls back to the profile default, as it does today.
+    return SimpleNamespace(id=None, payment_terms=terms, upwork_safe=upwork_safe, defaults=None)
 
 
 def test_chain_prefers_stored():

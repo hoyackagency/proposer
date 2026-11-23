@@ -2,16 +2,23 @@
 
 Payment terms come from the organization's profile, quote terms from `QuoteTerms()` and the MSA part from today's
 literals; the settings version is the one the profile was read at. Later steps switch the sources to `OrgSettings`.
+
+The readers below give the payment, quote and MSA resolvers their bottom layer from the stored snapshot. A proposal
+with no snapshot (created before the deploy and not yet backfilled) resolves exactly as today, with a warning.
 """
+import logging
 from uuid import UUID
 
 from sqlmodel import Session
 
 from app.models import Proposal
 from app.schemas.defaults_snapshot import DefaultsSnapshot, MsaFieldDefaults
+from app.schemas.payment_terms import PaymentTerms
 from app.schemas.quote import QuoteTerms
 from app.services import settings_store
 from app.services.company_profile import get_profile
+
+logger = logging.getLogger(__name__)
 
 LEGACY_MSA_DEFAULTS = MsaFieldDefaults(
     effective_date="the date of the last signature below",
@@ -60,3 +67,29 @@ def stamp_new_proposal(session: Session, proposal: Proposal) -> None:
     if proposal.defaults_snapshot is None:
         organization_id = settings_store.organization_for(session, proposal.organization_id)
         proposal.defaults_snapshot = current_defaults(session, organization_id).model_dump(mode="json")
+
+
+def _snapshot(proposal: Proposal) -> DefaultsSnapshot | None:
+    """The proposal's snapshot; None, with a warning, when the column is null (the legacy fallback the readers take)."""
+    snapshot = proposal.defaults
+    if snapshot is None:
+        logger.warning("proposal %s has no defaults_snapshot; run python -m scripts.defaults_snapshot_backfill", proposal.id)
+    return snapshot
+
+
+def snapshot_payment_terms(proposal: Proposal, fallback: PaymentTerms | None) -> PaymentTerms | None:
+    """The snapshot's payment terms (before the Upwork conversion); `fallback` only when the proposal has no snapshot."""
+    snapshot = _snapshot(proposal)
+    return fallback if snapshot is None else snapshot.payment_terms
+
+
+def snapshot_quote_terms(proposal: Proposal) -> QuoteTerms:
+    """The snapshot's quote terms, else today's `QuoteTerms()`."""
+    snapshot = _snapshot(proposal)
+    return QuoteTerms() if snapshot is None else snapshot.quote_terms
+
+
+def snapshot_msa_defaults(proposal: Proposal | None) -> MsaFieldDefaults:
+    """The snapshot's MSA defaults, else today's literals. No proposal (a bare template fill) has no snapshot to read."""
+    snapshot = _snapshot(proposal) if proposal is not None else None
+    return LEGACY_MSA_DEFAULTS if snapshot is None else snapshot.msa_fields

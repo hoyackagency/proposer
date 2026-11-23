@@ -18,6 +18,7 @@ from app.models import Proposal
 from app.models.engine_run import EngineRun
 from app.models.estimation_evidence import EngineRunTrace
 from app.services.company_profile import get_profile
+from app.services.defaults_snapshot import snapshot_payment_terms
 from app.services.engine_runs.pipeline import run_engines
 from app.services.engine_runs.schemas import Commercial, EngineRunInput
 from app.services.pricing.sliding_rate import load_plan
@@ -78,7 +79,8 @@ def get_run(session: Session, proposal_id: UUID, run_id: UUID) -> EngineRun:
 
 def current_commercial(session: Session, proposal: Proposal) -> Commercial:
     profile = get_profile(session, proposal.organization_id)
-    terms = proposal.payment_terms or (profile.default_payment_terms.model_dump() if profile.default_payment_terms else None)
+    default = snapshot_payment_terms(proposal, profile.default_payment_terms)
+    terms = proposal.payment_terms or (default.model_dump() if default else None)
     advance = terms["advance_percent"] if terms and terms.get("advance_percent") is not None else 20
     override = proposal.billing_rate_override
     return Commercial(

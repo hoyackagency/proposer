@@ -4,11 +4,13 @@
 from app.schemas.company_profile import CompanyProfile
 from app.schemas.payment_terms import PaymentTerms, upwork_terms
 from app.schemas.proposal_writer import ProposalDraft
+from app.services.defaults_snapshot import snapshot_payment_terms
 from app.services.export_check.model import ExportFacts
 
 
 def resolve_terms(proposal, profile: CompanyProfile, draft=None) -> PaymentTerms | None:
-    """Proposal terms, then resolved draft terms/text, then the company default; Upwork-safe always means Upwork terms (as the writer resolves them)."""
+    """Proposal terms, then resolved draft terms/text, then the proposal's defaults snapshot (the company default when it
+    has none); Upwork-safe always means Upwork terms, converted once, last (as the writer resolves them)."""
     model = getattr(draft, "pricing_model", None)
     if proposal.payment_terms:
         terms = PaymentTerms.model_validate(proposal.payment_terms)
@@ -23,7 +25,7 @@ def resolve_terms(proposal, profile: CompanyProfile, draft=None) -> PaymentTerms
             # Older drafts and engine/Gov calls without a model keep the company-default precedence.
             terms = terms_from_pricing_text(pricing)
         else:
-            terms = profile.default_payment_terms
+            terms = snapshot_payment_terms(proposal, profile.default_payment_terms)
     if terms is not None and proposal.upwork_safe:
         terms = upwork_terms(terms, _hourly_method(draft), getattr(model, "recommended_weekly_hours", None))
     return terms
