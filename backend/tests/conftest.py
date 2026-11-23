@@ -37,6 +37,19 @@ def isolated_global_engine(monkeypatch):
     engine.dispose()
 
 
+@pytest.fixture(autouse=True)
+def _organization_kinds(monkeypatch):
+    """app.core.auth.organization_kind answers from tests.settings_fixtures.KINDS: the unit suite has no `core`.
+
+    ACME and GLOBEX are internal, CLIENT_ORG a client, any other organization unknown. tests/test_auth_postgres.py,
+    which has the real `core`, overrides this fixture with one of the same name that does nothing.
+    """
+    from app.core import auth
+    from tests.settings_fixtures import KINDS
+
+    monkeypatch.setattr(auth, "organization_kind", lambda organization_id: KINDS.get(organization_id))
+
+
 @pytest.fixture
 def db_session(isolated_global_engine):
     """A session on the test's module engine, for code that reads through the caller's session (WS15)."""

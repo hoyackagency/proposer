@@ -20,8 +20,9 @@ from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from northstar_auth import ROLE_RANK, AuthError, AuthSettings, InsufficientRole, NorthstarAuth, Principal
-from sqlalchemy import Engine, select
+from northstar_auth import (ROLE_RANK, AuthError, AuthSettings, InsufficientRole, NorthstarAuth, Principal,
+                            scope_to_organization)
+from sqlalchemy import Engine, select, text
 from sqlmodel import Session
 
 from app.core import db
@@ -52,6 +53,25 @@ def enabled() -> bool:
 
 def _connect():
     return db.engine.connect()  # the module engine as it is now, so a test that swaps it is honoured
+
+
+_ORGANIZATION_KIND = text("select kind from core.organizations where id = :organization_id")
+_kinds: dict[UUID, str] = {}  # an organization's kind does not change; only kinds found are kept
+
+
+def organization_kind(organization_id: UUID) -> str | None:
+    """The organization's kind in `core.organizations` (internal, client, partner), or None: sign-in is off, or no
+    such organization. It needs only the id, so a background job asks as a request does. A database error propagates."""
+    if not enabled():
+        return None
+    if organization_id in _kinds:
+        return _kinds[organization_id]
+    with _connect() as connection, connection.begin():
+        scope_to_organization(connection, organization_id)
+        kind = connection.execute(_ORGANIZATION_KIND, {"organization_id": organization_id}).scalar_one_or_none()
+    if kind is not None:
+        _kinds[organization_id] = kind
+    return kind
 
 
 @lru_cache

@@ -4,8 +4,10 @@ Each test migrates an empty per-test schema (the conftest's bare_engine; search_
 and alembic_version land there). Alembic owns the Postgres schema only; on SQLite these tests skip.
 """
 
+import json
 import logging
 import re
+import uuid
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
@@ -15,7 +17,7 @@ from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import event, inspect, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlmodel import SQLModel
 
 from app.core.db import alembic_config, run_migrations
@@ -666,3 +668,42 @@ def test_0021_organization_on_root_tables_up_down(postgres) -> None:
     for name in ("client", "proposal"):
         assert "organization_id" not in {c["name"] for c in inspector.get_columns(name)}
     assert RESTRICT_FK_0021 not in _delete_actions(postgres)
+
+
+def test_0025_copies_every_profile_row(postgres) -> None:
+    _alembic(postgres, "upgrade", "0024")
+    org = uuid.uuid4()
+    insert = text("INSERT INTO agentconfig (id, name, agent_key, organization_id, settings_json, is_active, created_at, updated_at) "
+                  "VALUES (gen_random_uuid(), 'p', 'company_profile', :o, :s, true, now(), now())")
+    with postgres.begin() as c:
+        c.execute(insert, {"o": None, "s": json.dumps({"policies": ["No warranty."], "prepared_by": "Hoyack Proposals Desk",
+                                                       "rate_floor": 180, "retired_setting": 1})})
+        c.execute(insert, {"o": org, "s": json.dumps({"prepared_by": "Acme Desk"})})
+    _alembic(postgres, "upgrade", "0025")
+    with postgres.connect() as c:
+        rows = {r[0]: r[1:] for r in c.execute(text("SELECT organization_id, version, updated_by, settings FROM org_settings"))}
+        assert rows[None][:2] == (1, "system") and rows[org][:2] == (1, "system")
+        assert rows[None][2] == {"writer": {"policies": ["No warranty."]}, "identity": {"prepared_by": "Hoyack Proposals Desk"},
+                                 "internal_pricing": {"rate_floor": 180}}
+        assert rows[org][2] == {"identity": {"prepared_by": "Acme Desk"}}
+        assert sorted(c.execute(text("SELECT organization_id IS NULL, version, actor_id, settings_group FROM settings_event")).all()) \
+            == [(False, 1, "system", "created"), (True, 1, "system", "created")]
+        assert c.execute(text("SELECT count(*) FROM agentconfig WHERE agent_key = 'company_profile'")).scalar() == 0
+    with pytest.raises(IntegrityError), postgres.begin() as c:   # one null row only
+        c.execute(text("INSERT INTO org_settings (id, organization_id, settings, version, updated_by, updated_at) "
+                       "VALUES (gen_random_uuid(), NULL, '{}', 1, 'x', now())"))
+    with pytest.raises(DBAPIError, match="append-only"), postgres.begin() as c:
+        c.execute(text("UPDATE settings_event SET actor_name = 'x'"))
+    with pytest.raises(DBAPIError, match="append-only"), postgres.begin() as c:
+        c.execute(text("DELETE FROM settings_event"))
+    _alembic(postgres, "downgrade", "0024")
+    assert {"org_settings", "settings_event"}.isdisjoint(inspect(postgres).get_table_names())
+    with postgres.connect() as c:
+        back = dict(c.execute(text("SELECT organization_id, settings_json FROM agentconfig WHERE agent_key = 'company_profile'")).all())
+    assert json.loads(back[None])["rate_floor"] == 180 and json.loads(back[org])["prepared_by"] == "Acme Desk"
+
+
+def test_0025_on_a_database_without_a_profile_creates_no_row(postgres) -> None:
+    _alembic(postgres, "upgrade", "0025")
+    with postgres.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM org_settings")).scalar() == 0
