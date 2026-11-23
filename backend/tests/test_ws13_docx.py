@@ -19,6 +19,7 @@ from app.services import document_storage, docx_theme
 from app.services.design_tokens import HOYACK
 from app.services.export_check import extract
 from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
+from tests.defaults_snapshot_modes import MODES, apply_mode
 from tests.test_charts_binding import fake_render  # noqa: F401
 from tests.test_engagement_binding import standard_bound  # noqa: F401
 from tests.test_engine_pricing_standard import offered  # noqa: F401
@@ -278,8 +279,11 @@ def _gov_docx(session, proposal):
     return document_storage.resolve(record.storage_key)
 
 
-def test_gov_docx_is_unchanged(session, pinned_day) -> None:
-    path = _gov_docx(session, seed(session))
+@pytest.mark.parametrize("mode", MODES)
+def test_gov_docx_is_unchanged(session, pinned_day, mode, monkeypatch) -> None:
+    proposal = seed(session)
+    apply_mode(session, proposal, mode, monkeypatch)
+    path = _gov_docx(session, proposal)
     xml, styles = _xml(path), _xml(path, "word/styles.xml")
     assert "Section Heading" not in xml and 'w:fill="EEF2FF"' in xml and "Teko" not in styles and "Open Sans" not in styles
     assert "Hoyack Table" not in styles and "Figure " not in xml
@@ -288,7 +292,8 @@ def test_gov_docx_is_unchanged(session, pinned_day) -> None:
     assert hashlib.sha256(styles.encode()).hexdigest() == GOV_STYLES_SHA
 
 
-def test_gov_docx_with_msa_is_unchanged(session, pinned_day, monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("mode", MODES)
+def test_gov_docx_with_msa_is_unchanged(session, pinned_day, mode, monkeypatch, tmp_path) -> None:
     from app.services import msa_template_service
 
     msa = tmp_path / "msa.md"
@@ -298,9 +303,18 @@ def test_gov_docx_with_msa_is_unchanged(session, pinned_day, monkeypatch, tmp_pa
     proposal = seed(session)
     proposal.gov_attach_msa, proposal.msa_template = True, "msa.md"
     session.add(proposal); session.commit()
+    apply_mode(session, proposal, mode, monkeypatch)
     xml = _xml(_gov_docx(session, proposal))
     assert "Section Heading" not in xml and "Payment terms: net 15." in xml
     assert hashlib.sha256(xml.encode()).hexdigest() == GOV_MSA_DOCUMENT_SHA
+
+
+@pytest.mark.parametrize("mode", MODES[1:])
+def test_standard_docx_is_unchanged_by_the_snapshot(fake_render, standard_bound, mode, monkeypatch) -> None:
+    s, p, tmp_path = standard_bound
+    before = _xml(_docx(s, p, tmp_path))  # unstamped
+    apply_mode(s, p, mode, monkeypatch)
+    assert _xml(_docx(s, p, tmp_path)) == before
 
 
 def test_declare_fonts_creates_a_missing_font_table(tmp_path) -> None:
