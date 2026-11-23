@@ -6,6 +6,12 @@ literals; the settings version is the one the profile was read at. Later steps s
 The readers below give the payment, quote and MSA resolvers their bottom layer from the stored snapshot. A proposal
 with no snapshot (created before the deploy and not yet backfilled) resolves exactly as today, with a warning.
 
+A redraft (`write_jobs.call_writer`, never planning documents, a section regeneration, a draft edit or the adversarial
+revision) refreshes the snapshot to today's defaults before the writer runs, and puts the previous one back when the
+writer raises or ends in a status that is not a draft (`DRAFTED_STATUSES`), so a failed redraft leaves the existing
+draft's export where it was. `snapshot["settings_version"]` is the version the current draft was written under; the
+definition manifests record the same version as their last entry.
+
 `backfill` gives every proposal with no snapshot the defaults that apply to its organization today
 (`python -m scripts.defaults_snapshot_backfill`). Step 5 must not make payment terms, quote defaults or MSA defaults
 editable until the backfill's `--check` reports `unfilled: 0` on the live database.
@@ -61,6 +67,39 @@ def current_defaults(session: Session, organization_id: UUID | None) -> Defaults
         quote_terms=QuoteTerms(),
         msa_fields=LEGACY_MSA_DEFAULTS,
     )
+
+
+DRAFTED_STATUSES = ("completed", "needs_review")  # a writer run in one of these is the proposal's current draft
+
+
+def refresh_for_redraft(session: Session, proposal_id: UUID) -> dict | None:
+    """Set the proposal's snapshot to the defaults that apply today, before a redraft, and commit; returns the previous
+    snapshot (None when there was none) for `restore_snapshot`. A missing proposal is left to the writer to report."""
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        return None
+    previous = proposal.defaults_snapshot
+    proposal.defaults_snapshot = current_defaults(
+        session, settings_store.organization_for(session, proposal)).model_dump(mode="json")
+    session.add(proposal)
+    session.commit()
+    return previous
+
+
+def restore_snapshot(session: Session, proposal_id: UUID, previous: dict | None) -> None:
+    """Put back the snapshot a redraft replaced (the redraft raised or did not end in a draft), and commit."""
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        return
+    proposal.defaults_snapshot = previous
+    session.add(proposal)
+    session.commit()
+
+
+def settings_version_entry(session: Session, proposal: Proposal) -> dict:
+    """The definition manifest's last entry: the settings version of the proposal's organization today. The definition
+    hash covers it, so settings saved between a preview and Generate make the preview stale."""
+    return {"settings_version": settings_version(session, settings_store.organization_for(session, proposal))}
 
 
 def stamp_new_proposal(session: Session, proposal: Proposal) -> None:

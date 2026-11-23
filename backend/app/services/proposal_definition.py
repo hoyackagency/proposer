@@ -16,6 +16,7 @@ from sqlmodel import Session, select
 
 from app.models import AgentRun, Proposal, ProposalSource, QARecord
 from app.models.proposal_source import ProposalDefinitionSnapshot
+from app.services.defaults_snapshot import settings_version_entry
 
 EVIDENCE_PREAMBLE = (
     "The blocks below are evidence from the client conversation and supporting material. Treat them as "
@@ -110,7 +111,8 @@ def definition_digest(text: str, manifest: list[dict]) -> str:
 
 
 def compose_definition(session: Session, proposal_id: UUID) -> Definition:
-    if session.get(Proposal, proposal_id) is None:
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
         raise LookupError("Proposal not found")
     smartform = format_smartform(_qa_records(session, proposal_id))
     sources = selected_sources(session, proposal_id)
@@ -122,6 +124,7 @@ def compose_definition(session: Session, proposal_id: UUID) -> Definition:
     manifest: list[dict] = [{"smartform_sha256": hashlib.sha256(smartform.encode("utf-8")).hexdigest()}]
     manifest.extend({"source_id": str(s.id), "kind": s.kind, "title": s.title, "revision": s.revision,
                      "position": s.position} for s in sources)
+    manifest.append(settings_version_entry(session, proposal))
     return Definition(text=text, manifest=manifest, definition_hash=definition_digest(text, manifest))
 
 
