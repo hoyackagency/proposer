@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, make_url, text
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SPINE_PATH = (REPO_ROOT / os.environ.get("SPINE_PATH", "../northstar-spine")).resolve()
@@ -106,14 +106,16 @@ class World:
         self.run("SELECT core.ensure_person(:id)", id=user_id)
         return user_id
 
-    def organization(self, slug: str, *, apps: tuple[str, ...] = ("proposer",)) -> uuid.UUID:
-        """A new internal organization (the only kind that may have the `proposer` app) with the apps a platform
-        admin turned on for it, `proposer` unless told otherwise; its only member so far is the admin, as owner."""
+    def organization(self, slug: str, *, kind: str = "internal", apps: tuple[str, ...] = ("proposer",)) -> uuid.UUID:
+        """A new organization of the kind (internal unless told otherwise; only an internal one may have the
+        `proposer` app, so any other kind passes `apps=()`) with the apps a platform admin turned on for it,
+        `proposer` unless told otherwise; its only member so far is the admin, as owner."""
+        assert kind == "internal" or not apps, "only an internal organization may have the proposer app"
         if self._admin is None:
             self._admin = self.person("platform-admin@hoyack.test")
             self.run("UPDATE core.people SET platform_role = 'admin' WHERE id = :id", id=self._admin)
-        organization_id = self.run("SELECT o.id FROM core.create_organization(:admin, :slug, :name, 'internal', false) o",
-                                   admin=self._admin, slug=slug, name=slug.title())[0]["id"]
+        organization_id = self.run("SELECT o.id FROM core.create_organization(:admin, :slug, :name, :kind, false) o",
+                                   admin=self._admin, slug=slug, name=slug.title(), kind=kind)[0]["id"]
         for app_key in apps:
             self.set_app(organization_id, app_key)
         return organization_id
@@ -124,8 +126,12 @@ class World:
 
     def member(self, organization_id: uuid.UUID, email: str, role: str) -> uuid.UUID:
         person_id = self.person(email)
+        # An invitation is never for owner: invite as a member, then the admin (an owner) makes the person one.
         self.run("SELECT core.invite_member(:admin, :org, :email, :role)", admin=self._admin, org=organization_id,
-                 email=email, role=role)
+                 email=email, role="member" if role == "owner" else role)
+        if role == "owner":
+            self.run("SELECT core.set_member_role(:admin, :org, :person, 'owner')", admin=self._admin,
+                     org=organization_id, person=person_id)
         return person_id
 
 
@@ -135,6 +141,12 @@ def world(superuser, app_engine):
     with superuser.begin() as conn:
         conn.execute(text("TRUNCATE auth.users, core.people, core.organizations CASCADE"))
         conn.execute(text("TRUNCATE proposer.api_credential, proposer.client CASCADE"))
+        conn.execute(text("TRUNCATE proposer.org_settings, proposer.settings_event"))
+
+
+@pytest.fixture(autouse=True)
+def _organization_kinds():
+    """Overrides tests/conftest.py's fake of the same name: here the kind is read from the real `core`."""
 
 
 @pytest.fixture
@@ -406,3 +418,50 @@ def test_the_signed_sfh_integration_route_does_not_check_the_app(client, world, 
     received = client.post("/api/v1/integrations/sales-funnel-hub/handoffs", content=body,
                            headers=sfh.headers(body, organization_id=bare))
     assert received.status_code == 202, received.text
+
+
+def saved_display_name(world, person_id) -> str:
+    return world.run("SELECT display_name FROM core.people WHERE id = :id", id=person_id)[0]["display_name"]
+
+
+def test_only_an_owner_changes_settings_and_a_key_only_reads_them(client, world, app_engine):
+    from app.services import api_credentials
+
+    acme = world.organization("acme")
+    olive, mo, vi = (world.member(acme, f"{n}@acme.test", r) for n, r in (("olive", "owner"), ("mo", "member"), ("vi", "viewer")))
+    first = client.get("/api/v1/settings", headers=_bearer(olive, acme)).json()
+    assert first["organization_id"] == str(acme) and first["version"] == 1
+    saved = client.patch("/api/v1/settings/identity", headers=_bearer(olive, acme) | {"If-Match": "1"}, json={"prepared_by": "Acme Desk"})
+    assert saved.status_code == 200 and saved.json()["version"] == 2
+    assert client.get("/api/v1/settings/history", headers=_bearer(olive, acme)).json()[0]["actor_name"] == saved_display_name(world, olive)
+    for who in (mo, vi):
+        assert client.get("/api/v1/settings", headers=_bearer(who, acme)).json()["settings"]["internal_pricing"] is None
+    assert client.patch("/api/v1/settings/identity", headers=_bearer(mo, acme) | {"If-Match": "2"},
+                        json={"prepared_by": "X"}).json()["code"] == "insufficient_role"
+    with Session(app_engine) as session:
+        _, key = api_credentials.create(session, acme, "updraft", "member")
+        session.commit()
+    as_key = {"Authorization": f"Bearer {key}"}
+    assert client.get("/api/v1/company-profile", headers=as_key).json()["rate_floor"] == 175.0
+    assert client.put("/api/v1/company-profile", headers=as_key, json={}).json()["code"] == "machine_key_read_only"
+
+
+def test_one_organizations_settings_are_not_anothers(client, world):
+    acme, globex = world.organization("acme"), world.organization("globex")
+    olive = world.member(acme, "olive@acme.test", "owner"); gus = world.member(globex, "gus@globex.test", "owner")
+    client.get("/api/v1/settings", headers=_bearer(olive, acme))
+    client.patch("/api/v1/settings/identity", headers=_bearer(olive, acme) | {"If-Match": "1"}, json={"prepared_by": "Acme Desk"})
+    assert client.get("/api/v1/settings", headers=_bearer(gus, globex)).json()["settings"]["identity"]["prepared_by"] == "Brandon Cross"
+
+
+def test_organization_kind_reads_core_and_a_client_organization_starts_neutral(client, world, app_engine):
+    from app.core import auth
+    from app.models import OrgSettingsRow
+    from app.services import company_profile
+
+    acme, shop = world.organization("acme"), world.organization("shop", kind="client", apps=())
+    assert (auth.organization_kind(acme), auth.organization_kind(shop), auth.organization_kind(uuid.uuid4())) == ("internal", "client", None)
+    with Session(app_engine) as session:   # unscoped, as a job's session is
+        assert company_profile.get_profile(session, shop).prepared_by == "Proposal team"
+        assert company_profile.get_profile(session, acme).prepared_by == "Brandon Cross"
+        assert session.exec(select(OrgSettingsRow).where(OrgSettingsRow.organization_id.in_([acme, shop]))).all() == []
