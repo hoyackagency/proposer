@@ -230,6 +230,22 @@ def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str
     return scope.model_copy(update={"engagement_kind": kind})
 
 
+def _writer_backstory(*, private: bool) -> str:
+    """The planning writer's voice: the signer's style (the bound identity), or the applicant's when there is none."""
+    if private:
+        return pws.PRIVATE_VOICE_RULE
+    name = pws._signer_name()
+    whose = f"{name}'s" if name else "the applicant's"
+    return f"You write in {whose} direct style: practical, specific, business-outcome driven, and honest about uncertainty."
+
+
+def _signature_instruction(*, private: bool) -> str:
+    block = pws.executive_signature()
+    if private or not block:
+        return "Leave it unsigned."
+    return f"Reassure them Hoyack is the right choice and use this signature block:\n{block}"
+
+
 def _write_narrative_with_llm(context: str, request: ProposalWriterRequest, *, session: Session) -> ProposalDraft:
     """Stage 3: narrative only; pricing is overwritten by the rendered table. Replaced in tests."""
     from app.services import private_runtime
@@ -248,8 +264,7 @@ def _write_narrative_with_llm(context: str, request: ProposalWriterRequest, *, s
     writer = llm_tasks.Persona(
         role="Planning Proposal Writer" if private else "Hoyack Planning Proposal Writer",
         goal="Write a concise, founder-led proposal for a fixed-price planning engagement whose only price is the computed planning fee.",
-        backstory=(pws.PRIVATE_VOICE_RULE if private else
-                   "You write in Brandon Cross's direct style: practical, specific, business-outcome driven, and honest about uncertainty."),
+        backstory=_writer_backstory(private=private),
     )
     memo = llm_tasks.TaskSpec(
         name="memo",
@@ -285,8 +300,7 @@ def _write_narrative_with_llm(context: str, request: ProposalWriterRequest, *, s
                "Never write a dollar amount, an hour total, a phase duration or an implementation price anywhere; the only "
                "price the client sees is the fixed planning fee in the rendered table. The executive_summary must thank the "
                "client contact by name when available, make the planning outcome feel concrete, and close with a direct call to action. "
-               + ("Leave it unsigned." if private else
-                  f"Reassure them Hoyack is the right choice and use this signature block:\n{pws.EXECUTIVE_SIGNATURE_BLOCK}"))
+               + _signature_instruction(private=private))
             + "\n\n"
             f"{context}"
         ),

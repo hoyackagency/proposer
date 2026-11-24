@@ -226,7 +226,7 @@ def test_try_enqueue_failure_never_aborts_the_panel_settle(env, monkeypatch):
 
 def test_kit_prompt_omits_template_blocks_and_keeps_prose():
     """P72/P89: the editor is shown a section's prose only: the signature block and the chart marker lines are template."""
-    from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
+    from tests.identity_fixtures import SEED_EXECUTIVE_SIGNATURE as EXECUTIVE_SIGNATURE_BLOCK
     from app.services.layout.kit import SECTION_KEYS
     from app.services.layout.overrides import split_prose_template
 

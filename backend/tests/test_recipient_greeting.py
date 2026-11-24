@@ -18,7 +18,7 @@ from app.services import proposal_writer_service as pws
 from app.services.pricing_service import create_t_and_m_pricing
 from tests.test_services import _no_gateway, msa_docs  # noqa: F401
 
-SIGNATURE = pws.EXECUTIVE_SIGNATURE_BLOCK
+from tests.identity_fixtures import SEED_EXECUTIVE_SIGNATURE as SIGNATURE
 # A letter that already thanks, reassures and closes: _strengthen_executive_summary adds nothing but the signature.
 REST = ("for considering Hoyack for this work. I'm the right partner for this project because I start with the real "
         "workflow.\n\nThe next step is to approve this proposal.")

@@ -54,7 +54,7 @@ from app.services.layout.repair import REPAGINATED_NOTE, TEXT_RULE, Redraw, fill
 from app.services.layout.table_measure import measure_tables
 from app.services.layout.report import KitState
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
-from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK, UPWORK_SIGNATURE_BLOCK
+from app.services.proposal_writer_service import executive_signature, upwork_signature
 from app.services.proposal_writer_service import _latest_writer_run, latest_proposal_draft
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -2072,7 +2072,7 @@ def _deterministic_executive_summary_markdown(client: Client | None, qa: list[QA
         "additional automation, integration, reporting, or product work as separate approved scope.\n\n"
         "To get started, we should confirm the kickoff date, required access, source materials, and acceptance criteria. "
         "After that, Hoyack can begin execution against the approved first-phase scope.\n\n"
-        f"{EXECUTIVE_SIGNATURE_BLOCK}"
+        f"{executive_signature()}"
     )
 
 
@@ -2190,7 +2190,7 @@ def _upwork_safe_text(value: str, proposal: Proposal | None, client: Client | No
     """
     if not proposal or not proposal.upwork_safe:
         return value
-    text = value.replace(EXECUTIVE_SIGNATURE_BLOCK, UPWORK_SIGNATURE_BLOCK)
+    text = value.replace(executive_signature(), upwork_signature()) if executive_signature() else value
     patterns = [OFFICES_RE, *(address_pattern(a) for a in (*HOYACK_ADDRESSES, client.address if client else None) if a),
                 *(pattern for _, pattern in CONTACT_PATTERNS)]
     spans = sorted((m.start(), m.end()) for pattern in patterns for m in pattern.finditer(text))
@@ -2701,7 +2701,7 @@ def _add_deterministic_executive_summary(doc: Document, client: Client | None, q
         "After that, Hoyack can begin execution against the approved first-phase scope."
     )
     signature = doc.add_paragraph()
-    for line in EXECUTIVE_SIGNATURE_BLOCK.splitlines():
+    for line in executive_signature().splitlines():
         signature.add_run(f"{line}\n")
 
 

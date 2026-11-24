@@ -314,6 +314,9 @@ def render_pricing_section(
 
 
 def render_writing_rules(payment_terms: str, signature_block: str, *, short: bool = False) -> str:
+    # With no signature block (an organization with no signature) the letter is left unsigned.
+    signature_rule = (f"  - End with this exact signature block:\n{signature_block}" if signature_block else
+                      "  - Leave the executive summary unsigned.")
     return f"""Writing rules:
 - Write for a ThunderStaff subscription engagement, not a consulting project. The client is buying an operated system, not a block of hours.
 - Never write a dollar amount, a percentage, a monthly fee, a contract total, a term discount, or an hour estimate anywhere in any section. All pricing is computed separately and appended after you finish. Writing any figure yourself will contradict the computed pricing.
@@ -335,8 +338,7 @@ def render_writing_rules(payment_terms: str, signature_block: str, *, short: boo
   - State plainly what the subscription operates on their behalf and why that is worth more than the manual process it replaces.
   - Describe the commitment in words only — the reader will see the computed figures in the pricing section.
   - End with a direct call to action, such as approving the proposal, confirming the kickoff session, or authorizing the environment setup.
-  - End with this exact signature block:
-{signature_block}
+{signature_rule}
 - Pricing section requirements:
   - Leave the pricing field as an empty string. The pricing section is generated deterministically and will replace whatever you put there.
   - Payment terms are handled by the generated section: {payment_terms}

@@ -55,6 +55,9 @@ from app.services.commercial import (
     subscription_prompt_sentence,
 )
 from app.services.settings_store import get_org_settings
+from app.services.identity import (
+    current_identity, executive_signature_re, render_signature, render_upwork_signature, with_export_identity,
+)
 from app.schemas.org_settings import CommercialSettings
 from app.services.proposal_definition import DefinitionInput, definition_qa_records
 
@@ -68,28 +71,49 @@ EDITABLE_DRAFT_FIELDS = {
     "executive_summary",
 }
 
-EXECUTIVE_SIGNATURE_BLOCK = """-Brandon Cross
-CEO, Hoyack LLC
-brandon@hoyack.com
-(210)639-8324 - Cell
-(512) 967-3270 - Office
-
-Schedule a meeting:
-https://calendly.com/hoyack"""
-
-UPWORK_SIGNATURE_BLOCK = "-Brandon Cross\nCEO, Hoyack LLC"
-
-# The client-facing voice of every writer pass (draft, section regeneration, master revision).
-FIRST_PERSON_VOICE_RULE = (
-    "Write in the first person singular as Brandon Cross: I, me, my. Never narrate as we, us, our or "
-    "the team; say my team only where delivery by others matters. Hoyack appears only in the signature "
-    "block, payment terms and legal wording. State plainly that I can do this work and how I will "
-    "approach it; do not walk the client through every part of the task."
-)
 PRIVATE_VOICE_RULE = (
     "Write in first person singular for the applicant. Use only supplied evidence. "
     "Leave the proposal unsigned and omit identity, contact and payment details from the letter."
 )
+
+
+# The signature and the signer's name come from the identity the write runs under (run_proposal_writer and
+# regenerate_proposal_section bind the proposal's; unbound, the seed). An identity with no signature block (a client or
+# partner organization) signs nothing and writes for the applicant, naming no one.
+def _signer_name() -> str | None:
+    signature = current_identity().settings.signature
+    return signature.name if signature is not None else None
+
+
+def executive_signature() -> str:
+    """The bound identity's executive signature block; "" when it has none."""
+    return render_signature(current_identity().settings.signature)
+
+
+def upwork_signature() -> str:
+    """The bound identity's short Upwork signature; "" when it has none."""
+    return render_upwork_signature(current_identity().settings.signature)
+
+
+def first_person_voice_rule() -> str:
+    """The client-facing voice of every writer pass (draft, section regeneration, master revision)."""
+    name = _signer_name()
+    return (
+        f"Write in the first person singular {f'as {name}' if name else 'for the applicant'}: I, me, my. Never narrate "
+        "as we, us, our or the team; say my team only where delivery by others matters. Hoyack appears only in the "
+        "signature block, payment terms and legal wording. State plainly that I can do this work and how I will "
+        "approach it; do not walk the client through every part of the task."
+    )
+
+
+def _writer_backstory(*, private: bool) -> str:
+    name = None if private else _signer_name()
+    return (
+        (f"You write as {name} in the first person singular " if name else
+         "You write for the applicant in the first person singular ")
+        + "(I, me, my; never we, us or our): direct, practical, "
+        "specific, business-outcome driven, and honest about uncertainty. You say plainly that you can do the work."
+    )
 
 
 @dataclass(frozen=True)
@@ -125,8 +149,9 @@ def short_bid_summary_instruction(proposal: Proposal, *, voice_structure: bool =
     """The short executive-summary rules. voice_structure=False drops the rotated voice structure line: the
     Updraft letter structure (letter_structure_instruction) takes its place."""
     voice = _short_bid_voice(proposal)
-    signature = "" if proposal.upwork_safe or proposal.membership_id is not None else (
-        f" After the CTA, end with this exact signature block:\n{EXECUTIVE_SIGNATURE_BLOCK}"
+    block = executive_signature()
+    signature = "" if proposal.upwork_safe or proposal.membership_id is not None or not block else (
+        f" After the CTA, end with this exact signature block:\n{block}"
     )
     structure_line = f"- Use this deterministic voice structure: {voice.structure}\n" if voice_structure else ""
     return (
@@ -653,6 +678,7 @@ _generation_log_lock = threading.Lock()
 _generation_log_state: tuple[Path, logging.handlers.RotatingFileHandler] | None = None
 
 
+@with_export_identity
 def run_proposal_writer(
     session: Session,
     proposal_id: UUID,
@@ -1259,6 +1285,7 @@ def update_latest_proposal_draft(
     )
 
 
+@with_export_identity
 def regenerate_proposal_section(
     session: Session,
     proposal_id: UUID,
@@ -1805,12 +1832,7 @@ def _run_writer_tasks(
         role="Proposal Writer" if private else "Hoyack Proposal Writer",
         goal=("Write a concise proposal using the approved scope and pricing constraint." if private else
               "Write a concise, founder-led Hoyack proposal using the approved scope and pricing constraint."),
-        backstory=(
-            ("You write for the applicant in the first person singular " if private else
-             "You write as Brandon Cross in the first person singular ")
-            + "(I, me, my; never we, us or our): direct, practical, "
-            "specific, business-outcome driven, and honest about uncertainty. You say plainly that you can do the work."
-        ),
+        backstory=_writer_backstory(private=private),
     )
     pricing_model_expert = llm_tasks.Persona(
         role="Pricing Model Expert",
@@ -1896,7 +1918,7 @@ def _run_writer_tasks(
                 "The pricing field will be deterministically rendered from pricing_model after generation, so keep it brief if needed. "
                 "If target_budget is present, keep the full scope and price it at the approved rate; never discount or shrink to fit. You may acknowledge the client's figure once, plainly and without apology, and say what the work costs and why. "))
             + (FIXED_PRICE_WRITER_RULE if fixed_price else "")
-            + (PRIVATE_VOICE_RULE if private else FIRST_PERSON_VOICE_RULE) + " "
+            + (PRIVATE_VOICE_RULE if private else first_person_voice_rule()) + " "
             "If adversarial constraints are present, apply them faithfully as controlling facts in pricing and scope. "
             "Explicit In Scope, required, critical, must include, or most important items are protected scope. Do not put protected scope in scope_limitations or pricing_model.deferred_items unless the user explicitly removes it. "
             "The client's budget never reduces the scope or the price; if the client must choose, the client chooses, not the proposal. "
@@ -1911,9 +1933,9 @@ def _run_writer_tasks(
                 "make the benefits of the proposed scope feel exciting, concrete, and valuable; "
                 "define the scope in confident business language; "
                 "and close with a true call to action telling the client exactly what to do next to start. "
-                + ("Leave the executive_summary unsigned. " if private else
+                + ("Leave the executive_summary unsigned. " if private or not executive_signature() else
                    "After the call to action, the executive_summary must end with this exact signature block:\n"
-                   f"{EXECUTIVE_SIGNATURE_BLOCK}\n") +
+                   f"{executive_signature()}\n") +
                 "Keep the excitement credible and grounded in the provided facts. "
                 "Write the client-facing sections as full proposal pages, not short section summaries."))
             + (
@@ -2447,7 +2469,7 @@ def _proposal_context(
     writing_rules = PRIVATE_VOICE_RULE if private else variant.render_writing_rules(
         resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "", commercial,
                               discovery=discovery_text(proposal, qa_records)).text if standard_path else _payment_terms_for_request(request, commercial),
-        EXECUTIVE_SIGNATURE_BLOCK,
+        executive_signature(),
         short=bool(request.short_bid),
     )
     research_mode = (request.research_mode or ("plan" if request.allow_research_plan else "off")).lower().strip()
@@ -3159,24 +3181,25 @@ def _ensure_pricing_payment_terms(pricing: str, payment_terms: str) -> str:
     return f"{without_duplicate_terms}\n\n{payment_terms}"
 
 
-EXECUTIVE_SIGNATURE_RE = re.compile(r"(?is)(warm regards,?\s*)?[-\s]*Brandon Cross.*?(https?://calendly\.com/hoyack|$)")
-
-
 def _strip_executive_signature(summary: str) -> str:
-    """Remove a trailing executive signature block; the text is returned unchanged when none is present."""
+    """Remove a trailing executive signature block (the bound identity's, an earlier one or the legacy Hoyack block);
+    the text is returned unchanged when none is present."""
     tail = summary[-900:]
-    match = EXECUTIVE_SIGNATURE_RE.search(tail)
+    match = executive_signature_re(current_identity()).search(tail)
     if match:
         summary = (summary[: len(summary) - len(tail)] + tail[: match.start()]).strip()
     return summary
 
 
 def _has_executive_signature(summary: str) -> bool:
-    return bool(EXECUTIVE_SIGNATURE_RE.search(summary[-900:]))
+    return bool(executive_signature_re(current_identity()).search(summary[-900:]))
 
 
 def _ensure_executive_signature(summary: str) -> str:
-    return f"{_strip_executive_signature(summary)}\n\n{EXECUTIVE_SIGNATURE_BLOCK}"
+    """The summary ending with the bound identity's block, once; with no block, the summary without any known one."""
+    body = _strip_executive_signature(summary)
+    block = executive_signature()
+    return f"{body}\n\n{block}" if block else body
 
 
 def _with_executive_signature(draft: ProposalDraft) -> ProposalDraft:

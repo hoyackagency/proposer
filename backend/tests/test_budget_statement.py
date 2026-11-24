@@ -10,6 +10,7 @@ from app.services import llm_tasks
 import app.services.proposal_writer_service as pws
 from app.services.adversarial import revision
 from app.services.commercial import hourly_terms_sentence
+from tests.identity_fixtures import SEED_EXECUTIVE_SIGNATURE as EXECUTIVE_SIGNATURE_BLOCK
 from tests.settings_fixtures import HOYACK_SETTINGS
 
 REASON = "The ERP integration is protected scope and needs its own milestone."
@@ -30,7 +31,7 @@ def model(split=(35000, 31500), rate=175, **kw) -> PricingCostModel:
 
 def draft(cost_model=None, summary="Thank you, Pat.") -> ProposalDraft:
     return ProposalDraft(overview_objectives="o", issues_you_face="i", solutions_that_define_success="s", scope_limitations=[],
-                         pricing="p", executive_summary=f"{summary}\n\n{pws.EXECUTIVE_SIGNATURE_BLOCK}",
+                         pricing="p", executive_summary=f"{summary}\n\n{EXECUTIVE_SIGNATURE_BLOCK}",
                          adversarial_estimate_notes=[], pricing_model=cost_model)
 
 
@@ -124,7 +125,7 @@ def test_finalize_names_the_budget_in_pricing_and_the_executive_summary() -> Non
     sentence = f"This price is $11,500 (21%) above your stated budget of $55,000. {REASON}"
     assert sentence in out.pricing
     # _strengthen_executive_summary may add its partner and next-step paragraphs first; the statement sits just above the signature.
-    assert out.executive_summary.endswith(f"\n\n{sentence}\n\n{pws.EXECUTIVE_SIGNATURE_BLOCK}")
+    assert out.executive_summary.endswith(f"\n\n{sentence}\n\n{EXECUTIVE_SIGNATURE_BLOCK}")
     assert pws.ensure_budget_statement(out) == out
 
 
@@ -146,11 +147,11 @@ def test_revision_conclude_restores_a_dropped_statement() -> None:
                                              ProposalWriterRequest(target_budget=55000, pricing_method="fixed_price"), commercial=HOYACK_SETTINGS.commercial)
     prepared = _live_prepared()
     prepared.raw = kept.model_dump(mode="json")
-    candidate = {**prepared.raw, "executive_summary": f"Revised.\n\n{pws.EXECUTIVE_SIGNATURE_BLOCK}"}
+    candidate = {**prepared.raw, "executive_summary": f"Revised.\n\n{EXECUTIVE_SIGNATURE_BLOCK}"}
     screened = revision.Screened(revision=MasterRevision(summary="s", edits=[]), candidate=candidate, applied=[], dropped=[])
     result = revision.conclude(prepared, screened, None, None)
     summary = result.candidate["executive_summary"]
-    assert summary.startswith("Revised.") and summary.endswith(pws.EXECUTIVE_SIGNATURE_BLOCK)
+    assert summary.startswith("Revised.") and summary.endswith(EXECUTIVE_SIGNATURE_BLOCK)
     assert "This price is $11,500 (21%) above your stated budget of $55,000." in summary
     assert result.record["changed"] is result.changed is True
     gov = revision.Screened(revision=MasterRevision(summary="s", edits=[]), candidate={**candidate, "template_key": "gov"},
@@ -218,12 +219,12 @@ def test_mixed_budgets_restore_each_figure_and_gap_reason(total, monthly, expect
     over = expected_total if total == 55000 else expected_monthly
     prepared = _live_prepared()
     prepared.raw = out.model_dump(mode="json")
-    candidate = {**prepared.raw, "executive_summary": f"Revised. {over}\n\n{pws.EXECUTIVE_SIGNATURE_BLOCK}"}
+    candidate = {**prepared.raw, "executive_summary": f"Revised. {over}\n\n{EXECUTIVE_SIGNATURE_BLOCK}"}
     screened = revision.Screened(revision=MasterRevision(summary="s", edits=[]), candidate=candidate, applied=[], dropped=[])
     result = revision.conclude(prepared, screened, None, None)
     summary = result.candidate["executive_summary"]
     assert expected_total in summary and expected_monthly in summary and REASON in summary
-    assert summary.count(over) == 1 and summary.endswith(pws.EXECUTIVE_SIGNATURE_BLOCK)
+    assert summary.count(over) == 1 and summary.endswith(EXECUTIVE_SIGNATURE_BLOCK)
     assert result.changed and result.record["changed"]
 
 
@@ -319,7 +320,7 @@ def test_noncanonical_equal_budget_mentions_do_not_name_the_other_budget(
         out = pws.ensure_budget_statement(candidate)
     assert restored in out.executive_summary
     assert summary in out.executive_summary
-    assert out.executive_summary.endswith(pws.EXECUTIVE_SIGNATURE_BLOCK)
+    assert out.executive_summary.endswith(EXECUTIVE_SIGNATURE_BLOCK)
     if pws.budget_over(m, "subscription"):
         assert REASON in out.executive_summary
     assert pws.ensure_budget_statement(out) == out

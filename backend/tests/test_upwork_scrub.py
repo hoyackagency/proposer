@@ -4,7 +4,7 @@ import app.services.document_service as docs
 from app.services.export_check.checks import check_upwork_leak
 from app.services.export_check.model import ExportFacts, ExportText, Section
 from app.services.export_check.patterns import PHONE_RE, address_pattern
-from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK, UPWORK_SIGNATURE_BLOCK
+from tests.identity_fixtures import SEED_EXECUTIVE_SIGNATURE as EXECUTIVE_SIGNATURE_BLOCK, SEED_UPWORK_SIGNATURE as UPWORK_SIGNATURE_BLOCK
 
 SAFE = SimpleNamespace(upwork_safe=True)
 
