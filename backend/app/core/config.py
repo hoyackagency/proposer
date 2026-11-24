@@ -3,6 +3,7 @@ from functools import lru_cache
 import logging
 import os
 from pathlib import Path
+from uuid import UUID
 
 from dotenv import dotenv_values
 from pydantic import Field, field_validator
@@ -26,6 +27,14 @@ class Settings(BaseSettings):
     # Shared with the Sales-Funnel-Hub workspace whose signed handoffs this instance accepts.
     # Unset leaves the integration routes closed; no proposal is created without a valid signature.
     sales_funnel_hub_signing_secret: str | None = None
+    legacy_msa_organization_id: UUID | None = None
+    sales_funnel_hub_organization_id: UUID | None = None
+    sales_funnel_hub_signers_dir: Path | None = None
+
+    @field_validator("sales_funnel_hub_organization_id", "legacy_msa_organization_id", mode="before")
+    @classmethod
+    def empty_organization_id(cls, value):
+        return None if value == "" else value
 
     # Planning-engagement pricing (docs/planning-audit-pricing.md 3.10). Catalog
     # hours are stated at factor 5; the factor is applied as 5.0 / this value.

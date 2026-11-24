@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Optional
 from uuid import UUID, uuid4
 
-from sqlalchemy import Numeric, Text, UniqueConstraint
+from sqlalchemy import Index, Numeric, Text, UniqueConstraint, text
 from sqlmodel import Field, Relationship, SQLModel
 
 if TYPE_CHECKING:
@@ -29,9 +29,17 @@ def _quantity() -> Numeric:
 
 class CatalogItem(SQLModel, table=True):
     __tablename__ = "catalog_item"
+    __table_args__ = (
+        Index("uq_catalog_org_sku", "organization_id", "sku", unique=True),
+        Index("uq_catalog_local_sku", "sku", unique=True,
+              postgresql_where=text("organization_id IS NULL"),
+              sqlite_where=text("organization_id IS NULL")),
+    )
+
+    organization_id: UUID | None = None
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
-    sku: str | None = Field(default=None, unique=True, index=True)
+    sku: str | None = None
     name: str
     description: str = ""
     kind: str

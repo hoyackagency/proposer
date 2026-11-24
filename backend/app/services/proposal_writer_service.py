@@ -19,6 +19,8 @@ from pydantic import ValidationError
 from sqlalchemy.orm import object_session
 from sqlmodel import Session, select
 
+from app.core.tenancy import organization_of
+from app.core.tenancy import campaign_for_proposal
 from app.core import config as app_config
 from app.core.config import get_settings
 from app.core.db import session_of
@@ -49,7 +51,7 @@ from app.services import greeting
 from app.services import quote as quote_service
 from app.services.support_pricing import support_line
 from app.services.variants.hoyack import AGENT_KEY
-from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks
+from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks, private_runtime
 from app.services.proposal_definition import DefinitionInput, definition_qa_records
 
 
@@ -79,6 +81,10 @@ FIRST_PERSON_VOICE_RULE = (
     "the team; say my team only where delivery by others matters. Hoyack appears only in the signature "
     "block, payment terms and legal wording. State plainly that I can do this work and how I will "
     "approach it; do not walk the client through every part of the task."
+)
+PRIVATE_VOICE_RULE = (
+    "Write in first person singular for the applicant. Use only supplied evidence. "
+    "Leave the proposal unsigned and omit identity, contact and payment details from the letter."
 )
 
 
@@ -115,7 +121,7 @@ def short_bid_summary_instruction(proposal: Proposal, *, voice_structure: bool =
     """The short executive-summary rules. voice_structure=False drops the rotated voice structure line: the
     Updraft letter structure (letter_structure_instruction) takes its place."""
     voice = _short_bid_voice(proposal)
-    signature = "" if proposal.upwork_safe else (
+    signature = "" if proposal.upwork_safe or proposal.membership_id is not None else (
         f" After the CTA, end with this exact signature block:\n{EXECUTIVE_SIGNATURE_BLOCK}"
     )
     structure_line = f"- Use this deterministic voice structure: {voice.structure}\n" if voice_structure else ""
@@ -393,7 +399,9 @@ def _resolve_payment_terms(request: ProposalWriterRequest, proposal: Proposal) -
 def _apply_experience(draft: ProposalDraft, proposal: Proposal) -> ProposalDraft:
     from app.services import company_profile, experience as experience_service
 
-    return experience_service.apply_experience(draft, company_profile.get_profile(session_of(proposal)), proposal.experience)
+    if proposal.membership_id is not None:
+        return draft.model_copy(update={"relevant_experience": [], "relevant_experience_ids": []})
+    return experience_service.apply_experience(draft, company_profile.get_profile(session_of(proposal), proposal.organization_id), proposal.experience)
 
 
 def _writer_exhibits_instruction(request: ProposalWriterRequest | None) -> str:
@@ -641,6 +649,8 @@ def run_proposal_writer(
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise ValueError("Proposal not found")
+    if proposal.membership_id is not None:
+        request = request.model_copy(update={"force_llm": True, "research_mode": "off", "allow_research_plan": False})
     client = session.get(Client, proposal.client_id)
     if definition is None:
         qa_records = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
@@ -681,9 +691,15 @@ def run_proposal_writer(
         _link_definition_snapshot(session, snapshot_id, run)
     # Every model call below is ledgered against this proposal and run (WS14); each call site names its caller.
     try:
-        with llm_ledger.scope(proposal_id=proposal.id, agent_run_id=run.id):
+        with private_runtime.scope(session, proposal), llm_ledger.scope(proposal_id=proposal.id, agent_run_id=run.id):
             result = _write_run(session, proposal_id, proposal, client, qa_records, pricing, request, run, started,
                                 requested_terms=requested_terms, definition_snapshot_id=snapshot_id)
+    except private_runtime.Unavailable as exc:
+        run.status, run.error_message = "failed", str(exc)
+        run.completed_at = datetime.now(timezone.utc)
+        session.add(run)
+        session.commit()
+        raise
     except BaseException:
         if snapshot_id is not None:
             # Drop whatever the failed writer left pending (never commit it), then keep the run's snapshot record.
@@ -1003,7 +1019,7 @@ def _create_running_writer_run(
 
 
 def _proposal_offering_key(session: Session, proposal: Proposal) -> str | None:
-    campaign = session.get(Campaign, proposal.offering_id) if proposal.offering_id else None
+    campaign = campaign_for_proposal(session, proposal, proposal.offering_id)
     return campaign.offering_key if campaign is not None else None
 
 
@@ -1565,6 +1581,12 @@ def _resolve_llm_config(request: ProposalWriterRequest, *, role: str = "writer",
     """
     settings = get_settings()
     profile = llm_roles.profile_for(role, request, session=session)
+    if private_runtime.current.get() is not None:
+        return {
+            "provider": "hermes", "hermes_profile": profile, "model_name": profile,
+            "model_string": "ollama/membership", "timeout": settings.hermes_timeout_seconds,
+            "model_used": "hermes/membership-ollama",
+        }
     if not HERMES_PROFILE_RE.match(profile):
         raise RuntimeError(invalid_profile_message(profile))
     allowed = app_config.writer_profiles()
@@ -1643,6 +1665,9 @@ def _prepare_hermes(llm_config: dict[str, object]) -> None:
     """
     settings = get_settings()
     profile = str(llm_config["hermes_profile"])
+    if private_runtime.current.get() is not None:
+        private_runtime.preflight()
+        return
     _hermes_base_url(settings.hermes_api_base, profile)
     if not app_config.get_hermes_api_key():
         raise RuntimeError("Hermes is not configured: HERMES_API_KEY / API_SERVER_KEY not found.")
@@ -1719,19 +1744,24 @@ def _run_writer_tasks(
         qa_count=len(qa_records),
     )
 
+    private = proposal.membership_id is not None
     adversarial_estimator = llm_tasks.Persona(
         role="Adversarial Proposal Estimator",
         goal="Challenge scope and assumptions so the proposal prices the real work honestly at the approved rate; the client's budget is their wish, not our constraint.",
         backstory=(
-            "You are a pragmatic senior delivery lead. You protect both Hoyack and the client by shrinking scope, "
+            f"You are a pragmatic senior delivery lead. You protect {'the applicant' if private else 'both Hoyack'} "
+            "and the client by shrinking scope, "
             "calling out integration risk, and refusing to imply that a small budget can buy a large automation platform."
         ),
     )
     proposal_writer = llm_tasks.Persona(
-        role="Hoyack Proposal Writer",
-        goal="Write a concise, founder-led Hoyack proposal using the approved scope and pricing constraint.",
+        role="Proposal Writer" if private else "Hoyack Proposal Writer",
+        goal=("Write a concise proposal using the approved scope and pricing constraint." if private else
+              "Write a concise, founder-led Hoyack proposal using the approved scope and pricing constraint."),
         backstory=(
-            "You write as Brandon Cross in the first person singular (I, me, my; never we, us or our): direct, practical, "
+            ("You write for the applicant in the first person singular " if private else
+             "You write as Brandon Cross in the first person singular ")
+            + "(I, me, my; never we, us or our): direct, practical, "
             "specific, business-outcome driven, and honest about uncertainty. You say plainly that you can do the work."
         ),
     )
@@ -1819,7 +1849,7 @@ def _run_writer_tasks(
                 "The pricing field will be deterministically rendered from pricing_model after generation, so keep it brief if needed. "
                 "If target_budget is present, keep the full scope and price it at the approved rate; never discount or shrink to fit. You may acknowledge the client's figure once, plainly and without apology, and say what the work costs and why. "))
             + (FIXED_PRICE_WRITER_RULE if fixed_price else "")
-            + FIRST_PERSON_VOICE_RULE + " "
+            + (PRIVATE_VOICE_RULE if private else FIRST_PERSON_VOICE_RULE) + " "
             "If adversarial constraints are present, apply them faithfully as controlling facts in pricing and scope. "
             "Explicit In Scope, required, critical, must include, or most important items are protected scope. Do not put protected scope in scope_limitations or pricing_model.deferred_items unless the user explicitly removes it. "
             "The client's budget never reduces the scope or the price; if the client must choose, the client chooses, not the proposal. "
@@ -1834,8 +1864,9 @@ def _run_writer_tasks(
                 "make the benefits of the proposed scope feel exciting, concrete, and valuable; "
                 "define the scope in confident business language; "
                 "and close with a true call to action telling the client exactly what to do next to start. "
-                "After the call to action, the executive_summary must end with this exact signature block:\n"
-                f"{EXECUTIVE_SIGNATURE_BLOCK}\n"
+                + ("Leave the executive_summary unsigned. " if private else
+                   "After the call to action, the executive_summary must end with this exact signature block:\n"
+                   f"{EXECUTIVE_SIGNATURE_BLOCK}\n") +
                 "Keep the excitement credible and grounded in the provided facts. "
                 "Write the client-facing sections as full proposal pages, not short section summaries."))
             + (
@@ -2303,8 +2334,8 @@ def _proposal_json(proposal: Proposal, exclude: set[str], session: Session, exce
     profile's name: the row's own column is legacy and its value is never passed on."""
     from app.services import company_profile
 
-    data = proposal.model_dump(mode="json", exclude=exclude)
-    data["prepared_by"] = company_profile.prepared_by(session)
+    data = proposal.model_dump(mode="json", exclude=exclude | {"membership_id", "organization_id"})
+    data["prepared_by"] = "Applicant" if proposal.membership_id is not None else company_profile.prepared_by(proposal)
     if excerpt_chars is not None:
         data["notes"] = context_excerpt(data.get("notes"), excerpt_chars)
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
@@ -2340,25 +2371,26 @@ def _proposal_context(
     pricing_text = pricing.model_dump_json() if pricing else "{}"
     billing_rate = _effective_billing_rate(client, request, proposal)
     campaigns = _proposal_campaigns(proposal)
-    campaign_text = _campaign_context_block(
+    private = proposal.membership_id is not None
+    campaign_text = "" if private else _campaign_context_block(
         campaigns, rate_approved=bool(request.billing_rate_override or proposal.billing_rate_override))
     pricing_method = _selected_pricing_method(request, proposal)
     # A planning request is one path: the Hoyack rules carry it even when the
     # proposal's campaign names another variant (Thunderstaff).
     variant = variant_registry.get_variant(None) if _is_planning_request(request) else variant_registry.variant_for_campaigns(campaigns)
-    agent_settings = _active_agent_settings(session, variant.agent_key)
-    prompt_settings = {k: v for k, v in agent_settings.items() if k not in PROMPT_EXCLUDED_SETTINGS}
+    agent_settings = _active_agent_settings(session, variant.agent_key, proposal.organization_id)
+    prompt_settings = {} if private else {k: v for k, v in agent_settings.items() if k not in PROMPT_EXCLUDED_SETTINGS}
     from app.services import company_profile, experience as experience_service
 
     standard_path = not _is_planning_request(request) and variant.key != THUNDERSTAFF_VARIANT_KEY
-    writing_rules = variant.render_writing_rules(
-        resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "", company_profile.get_profile(session),
+    writing_rules = PRIVATE_VOICE_RULE if private else variant.render_writing_rules(
+        resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "", company_profile.get_profile(session, proposal.organization_id),
                               discovery=discovery_text(proposal, qa_records)).text if standard_path else _payment_terms_for_request(request),
         EXECUTIVE_SIGNATURE_BLOCK,
         short=bool(request.short_bid),
     )
     research_mode = (request.research_mode or ("plan" if request.allow_research_plan else "off")).lower().strip()
-    experience_block = "\n\n" + experience_service.prompt_block(company_profile.get_profile(session), proposal.experience, _proposal_offering_key(session, proposal)) if standard_path else ""
+    experience_block = "\n\n" + experience_service.prompt_block(company_profile.get_profile(session, proposal.organization_id), proposal.experience, _proposal_offering_key(session, proposal)) if standard_path and not private else ""
     planning_suffix = ""
     planning_rules = ""
     if _is_planning_request(request):
@@ -2509,6 +2541,8 @@ def _strengthen_executive_summary(
     """Preserve concise short-summary copy; strengthen and sign normal-bid copy."""
     data = draft.model_dump()
     summary = str(data["executive_summary"]).strip()
+    if proposal is not None and proposal.membership_id is not None:
+        return draft.model_copy(update={"executive_summary": _strip_executive_signature(summary)})
     if request is not None and (request.short_bid or request.short_upwork_summary):
         data["executive_summary"] = (
             summary if proposal is not None and proposal.upwork_safe else _ensure_executive_signature(summary)
@@ -2590,7 +2624,8 @@ def budget_statement(cost_model: PricingCostModel, method: str, *, within: bool 
     return text + (f" {reason}" if reason and any(over for _, _, over in parts) else "")
 
 
-def ensure_budget_statement(draft: ProposalDraft, *, previous: PricingCostModel | None = None) -> ProposalDraft:
+def ensure_budget_statement(draft: ProposalDraft, *, previous: PricingCostModel | None = None,
+                            include_signature: bool = True) -> ProposalDraft:
     m = draft.pricing_model
     if m is None:
         return draft
@@ -2630,7 +2665,9 @@ def ensure_budget_statement(draft: ProposalDraft, *, previous: PricingCostModel 
         return draft
     statement = " ".join(missing)
     if _has_executive_signature(summary):
-        summary = _ensure_executive_signature(f"{_strip_executive_signature(summary)}\n\n{statement}")
+        summary = f"{_strip_executive_signature(summary)}\n\n{statement}"
+        if include_signature:
+            summary = _ensure_executive_signature(summary)
     else:
         summary = f"{summary.rstrip()}\n\n{statement}"
     return draft.model_copy(update={"executive_summary": summary})
@@ -2652,7 +2689,7 @@ def _terms_for_draft(cost_model: PricingCostModel | None, request: ProposalWrite
     method = effective_pricing_method(request, proposal, campaigns)
     qa = qa_records if qa_records is not None else session.exec(select(QARecord).where(QARecord.proposal_id == proposal.id)).all()
     resolved = resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "",
-                                     company_profile.get_profile(session), cost_model=cost_model, discovery=discovery_text(proposal, qa))
+                                     company_profile.get_profile(session, proposal.organization_id), cost_model=cost_model, discovery=discovery_text(proposal, qa))
     if cost_model is not None:
         from app.services.engagement import validate_monthly_payment_terms
 
@@ -2678,6 +2715,8 @@ def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, r
         else:
             from app.services import engine_pricing
             payment_terms = engine_pricing.payment_terms_text(session, proposal)
+        if proposal.membership_id is not None:
+            payment_terms = "Payment follows the contract terms shown on Upwork."
     if pricing_model:
         if proposal is None or session is None:
             from app.services.engagement import validate_monthly_payment_terms
@@ -2688,7 +2727,8 @@ def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, r
         data["pricing"] = _render_pricing_model_markdown(pricing_model, payment_terms, method=method)
     else:
         data["pricing"] = _ensure_pricing_payment_terms(str(data["pricing"]).strip(), payment_terms)
-    return ensure_budget_statement(ProposalDraft.model_validate(data))
+    return ensure_budget_statement(ProposalDraft.model_validate(data),
+                                   include_signature=proposal is None or proposal.membership_id is None)
 
 
 def _normalize_writer_pricing(cost_model, fallback_rate, request, method, session):
@@ -3073,12 +3113,12 @@ def _client_billing_rate(client: Client | None) -> float:
     return float(client.billing_rate) if client and client.billing_rate else DEFAULT_BILLING_RATE
 
 
-def _active_agent_settings(session: Session, agent_key: str) -> dict:
+def _active_agent_settings(session: Session, agent_key: str, organization_id: UUID | None = None) -> dict:
     """The newest active AgentConfig's settings for `agent_key`, read through the caller's session; {} when there is
     none or its JSON is not an object."""
     config = session.exec(
         select(AgentConfig)
-        .where(AgentConfig.agent_key == agent_key, AgentConfig.is_active == True)  # noqa: E712
+        .where(AgentConfig.organization_id == (organization_id or organization_of(session)), AgentConfig.agent_key == agent_key, AgentConfig.is_active == True)  # noqa: E712
         .order_by(AgentConfig.updated_at.desc())
     ).first()
     if not config:
@@ -3114,7 +3154,7 @@ def _proposal_campaigns(proposal: Proposal) -> list[Campaign]:
             campaign = session.get(Campaign, UUID(str(campaign_id)))  # the stored ids are strings; SQLite binds only UUIDs
         except ValueError:
             continue
-        if campaign:
+        if campaign and campaign.organization_id == proposal.organization_id:
             campaigns.append(campaign)
     return campaigns
 

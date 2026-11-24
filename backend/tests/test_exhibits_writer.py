@@ -32,7 +32,7 @@ def writer_draft(exhibits=None) -> ProposalDraft:
 
 @pytest.fixture
 def session(monkeypatch):
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: FIXED_SETTINGS)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: FIXED_SETTINGS)
     monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request, role="writer", **_: dict(FAKE_LLM))
     monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})

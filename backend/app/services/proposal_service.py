@@ -24,7 +24,7 @@ def proposal_detail(session: Session, proposal: Proposal) -> dict:
             campaign = session.get(Campaign, UUID(str(campaign_id)))  # a junk stored id is skipped, as in the writer
         except ValueError:
             continue
-        if campaign:
+        if campaign and campaign.organization_id == proposal.organization_id:
             campaigns.append(campaign.model_dump(mode="json"))
     return {
         **proposal.model_dump(exclude={

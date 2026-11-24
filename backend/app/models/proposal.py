@@ -29,12 +29,17 @@ class Proposal(SQLModel, table=True):
     __table_args__ = (
         ForeignKeyConstraint(["organization_id", "client_id"], ["client.organization_id", "client.id"],
                              name="fk_proposal_organization_client", ondelete="RESTRICT"),
+        ForeignKeyConstraint(
+            ["organization_id", "membership_id", "client_id"], ["client.organization_id", "client.membership_id", "client.id"],
+            name="fk_proposal_membership_client", deferrable=True, initially="DEFERRED",
+        ),
     )
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     # The organization of the shared `core` schema this proposal belongs to (alembic 0021, app/core/tenancy.py).
     # Every other proposal table is reached through proposal_id and carries no organization of its own.
     organization_id: UUID | None = Field(default=None, index=True)
+    membership_id: UUID | None = Field(default=None, index=True)
     # RESTRICT, and no Client.proposals: a client with proposals is never deleted, and the database is what refuses.
     client_id: UUID = Field(foreign_key="client.id", ondelete="RESTRICT", index=True)
     title: str

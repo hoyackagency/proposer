@@ -70,7 +70,7 @@ from app.schemas.proposal_writer import ProposalWriterRequest
 
 @pytest.fixture
 def session(monkeypatch):
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {"hermes_profile": "proposal-writer", "default_weekly_hours": 15})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {"hermes_profile": "proposal-writer", "default_weekly_hours": 15})
     monkeypatch.setattr(pws, "_resolve_llm_config", lambda _r, role="writer", **_: {"provider": "hermes", "hermes_profile": "test-profile", "model_name": "test-profile", "model_string": "openai/hermes-agent", "base_url": "http://gateway.test:8643/p/test-profile/v1", "api_key": "test-hermes-key", "timeout": 900.0, "model_used": "hermes/test-profile"})
     monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})

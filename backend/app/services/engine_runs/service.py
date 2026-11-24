@@ -77,7 +77,7 @@ def get_run(session: Session, proposal_id: UUID, run_id: UUID) -> EngineRun:
 
 
 def current_commercial(session: Session, proposal: Proposal) -> Commercial:
-    profile = get_profile(session)
+    profile = get_profile(session, proposal.organization_id)
     terms = proposal.payment_terms or (profile.default_payment_terms.model_dump() if profile.default_payment_terms else None)
     advance = terms["advance_percent"] if terms and terms.get("advance_percent") is not None else 20
     override = proposal.billing_rate_override
@@ -90,9 +90,9 @@ def current_commercial(session: Session, proposal: Proposal) -> Commercial:
     )
 
 
-def current_labor_cost(session: Session) -> LaborCostBasis:
+def current_labor_cost(session: Session, organization_id: UUID | None = None) -> LaborCostBasis:
     """Hoyack's labor cost rates from the company profile (ECO-01); ``rates`` is None when none are set."""
-    rates = get_profile(session).labor_cost_rates
+    rates = get_profile(session, organization_id).labor_cost_rates
     return LaborCostBasis(rates=None if not rates else {role: Decimal(str(rate)) for role, rate in rates.items()})
 
 
@@ -105,7 +105,7 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
     # Public runs never trust caller commercials or labor rates. Comparisons preserve the base's already-stamped values.
     stamped = inputs.model_copy(update={
         "commercial": current_commercial(session, proposal),
-        "labor_cost": current_labor_cost(session) if inputs.packages else None,
+        "labor_cost": current_labor_cost(session, proposal.organization_id) if inputs.packages else None,
         "delivery_block_cap_hours": (
             Decimal(proposal.max_block_hours) if proposal.max_block_hours is not None else inputs.delivery_block_cap_hours
         ),

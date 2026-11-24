@@ -109,7 +109,9 @@ def start(session, proposal_id, request, expected_run_id=None):
     proposal = session.get(Proposal, proposal_id)
     if not proposal:
         raise ValueError("Proposal not found")
-    cfg = store.config(session)
+    if proposal.membership_id is not None:
+        raise ValueError("Independent reviewer families are unavailable for private drafts")
+    cfg = store.config(session, proposal.organization_id)
     if not cfg.enabled:
         raise ValueError(
             "Adversarial review is disabled. Validate reviewer routes and enable the dedicated panel configuration first."
@@ -492,7 +494,10 @@ def review_in_progress(session, proposal_id):
         return True
     dispatch = session.get(ReviewDispatch, latest.id)
     if dispatch and dispatch.status == "queued" and not dispatch.panel_id:
-        cfg = store.config(session)
+        proposal = session.get(Proposal, proposal_id)
+        if proposal is None:
+            return False
+        cfg = store.config(session, proposal.organization_id)
         return bool(cfg.enabled and cfg.auto_review_on_draft)
     return False
 

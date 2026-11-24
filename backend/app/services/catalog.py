@@ -170,13 +170,16 @@ def apply_offering_items(session: Session, proposal, offering: Campaign) -> list
     Each line snapshots its item; the mapping may override the price and the term. The lines are added to the session
     but not committed: the caller owns the transaction. Returns only the lines added by this call.
     """
+    if offering.organization_id != proposal.organization_id:
+        raise LookupError("Offering unavailable")
     held = set(session.exec(select(QuoteLine.item_id).where(QuoteLine.proposal_id == proposal.id)).all())
     last = session.exec(select(func.max(QuoteLine.position)).where(QuoteLine.proposal_id == proposal.id)).one()
     position = 0 if last is None else last + 1
     rows = session.exec(
         select(OfferingItem, CatalogItem)
         .join(CatalogItem, CatalogItem.id == OfferingItem.item_id)
-        .where(OfferingItem.offering_id == offering.id, OfferingItem.requirement == "required")
+        .where(OfferingItem.offering_id == offering.id, OfferingItem.requirement == "required",
+               CatalogItem.organization_id == proposal.organization_id)
         .order_by(OfferingItem.position, OfferingItem.created_at)
     ).all()
     added: list[QuoteLine] = []

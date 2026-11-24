@@ -48,7 +48,7 @@ def proposal_binding(proposal: Proposal) -> dict:
     binding = proposal.model_dump(mode="json", exclude={
         "updated_at", "status", "created_at", "engine_offer_json", "include_charts", "include_glance", "include_visuals",
         "source_backed", "document_profile", "planning_document_kinds_json", "bidding_methodology", "max_block_hours",
-        "offering_id", "review_gate", "quote_terms_json", "organization_id",
+        "offering_id", "review_gate", "quote_terms_json", "organization_id", "membership_id",
     })
     # The name the cover prints is the company profile's; the row's own column is legacy. The key stays, so the binding of
     # every proposal whose column holds the profile's name (all but a hand-edited row) hashes as it did.
@@ -224,7 +224,7 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
     campaign_ids = json.loads(proposal.campaign_ids_json or "[]")
     for cid in sorted(campaign_ids):
         c = session.get(Campaign, UUID(cid))
-        if c:
+        if c and c.organization_id == proposal.organization_id:
             documents.append(
                 document(
                     f"campaign-{c.id}", "campaign", canonical(c.model_dump(mode="json"))

@@ -26,7 +26,7 @@ from sqlmodel import Session, select
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument, PricingModel, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalDraft
-from app.services import file_store
+from app.services import client_assets, file_store
 from app.services import charts as chart_service
 from app.services import design_tokens, docx_theme, engagement_binding
 from app.services.design_tokens import HOYACK, PLAIN, Theme
@@ -39,7 +39,7 @@ from app.services.engine_pricing import bind_standard, draft_run_mismatch, stale
 from app.services.engine_pricing_render import MARKER_RE as CHART_MARKER_RE
 from app.services.export_check.facts import priced_delivery_block_facts, standard_facts
 from app.services.export_check.gate import finish
-from app.services.document_storage import _slug, artifact_name, claim, discarded_on_failure
+from app.services.document_storage import _slug, artifact_name, claim, discarded_on_failure, proposal_directory
 from app.services.visuals import placement as visual_placement
 from app.services.export_check.patterns import CONTACT_PATTERNS, HOYACK_ADDRESSES, OFFICES_RE, address_pattern
 from app.services.layout import editor
@@ -221,7 +221,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
     draft = engagement_binding.bind(session, proposal, draft, charts=True, mask=mask)
     visuals = _export_visuals(session, proposal, client, draft)
 
-    output_dir = Path(output_dir or settings.generated_documents_dir)
+    output_dir = proposal_directory(Path(output_dir or settings.generated_documents_dir), proposal)
     output_dir.mkdir(parents=True, exist_ok=True)
     document_id = uuid4()
     filename = artifact_name(proposal.title, proposal.version, document_id, "docx")
@@ -345,7 +345,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
             _append_msa(doc, proposal.msa_template, client, proposal, draft)
         doc.save(path)
 
-        facts = standard_facts(proposal, client, pricing, draft, "docx", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
+        facts = standard_facts(proposal, client, pricing, draft, "docx", get_profile(session, proposal.organization_id), engine_stale=stale_reason(session, proposal, draft),
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
                               chart_omissions=(charts or {}).get("omitted", []),
                               visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None,
@@ -413,11 +413,14 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
     if gov:
         from app.services.gov_document_service import export
         return export(session, *gov, "md", force=force, output_dir=output_dir, persist=persist)
-    directory = Path(output_dir or get_settings().generated_documents_dir)
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise ValueError("Proposal not found")
+    directory = proposal_directory(Path(output_dir or get_settings().generated_documents_dir), proposal)
     document_id = uuid4()
     proposal, client, pricing, draft, path, visuals = _write_markdown_file(session, proposal_id, directory, document_id, chart_links=True)
     with discarded_on_failure(path):
-        facts = standard_facts(proposal, client, pricing, draft, "md", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
+        facts = standard_facts(proposal, client, pricing, draft, "md", get_profile(session, proposal.organization_id), engine_stale=stale_reason(session, proposal, draft),
                                engine_run_changed=draft_run_mismatch(session, proposal, draft),
                                chart_omissions=(_guard_chart_text(_draft_charts(draft)) or {}).get("omitted", []),
                                visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None,
@@ -433,10 +436,11 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
     if gov:
         from app.services.gov_document_service import export
         return export(session, *gov, "pdf", force=force, output_dir=output_dir, persist=persist)
-    directory = Path(output_dir or get_settings().generated_documents_dir)
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise ValueError("Proposal not found")
+    directory = proposal_directory(Path(output_dir or get_settings().generated_documents_dir), proposal)
+    directory.mkdir(parents=True, exist_ok=True)
     document_id = uuid4()
     # The PDF and its intermediates share the Markdown's stem. All of them are claimed before anything is written, so
     # none replaces an existing file and a collision leaves nothing behind. Only the PDF stays: finish() removes the
@@ -534,7 +538,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
         if capture_print is not None:
             capture_print(print_html)
 
-        facts = standard_facts(proposal, client, pricing, draft, "pdf", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
+        facts = standard_facts(proposal, client, pricing, draft, "pdf", get_profile(session, proposal.organization_id), engine_stale=stale_reason(session, proposal, draft),
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
                               chart_omissions=(charts or {}).get("omitted", []),
                               visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None,
@@ -671,9 +675,9 @@ def _render_markdown(
     author = prepared_by(proposal)
     client_name = client.company_name if client else "Client"
     logo_ref = _markdown_asset_ref(LOGO_PATH, output_dir)
-    if client and client.logo_path:
-        file_store.materialize(client.logo_path)  # a logo stored by another container
-    client_logo_ref = _markdown_asset_ref(client.logo_path, output_dir) if client and client.logo_path else None
+    client_logo = client_assets.logo_path(client) if client else None
+    client_logo_ref = (_markdown_asset_ref(client_logo, output_dir)
+                       if client_logo and file_store.materialize(client_logo) else None)
     lines = []
     if client_logo_ref:
         lines.extend([f'<p align="center"><img src="{client_logo_ref}" alt="Client Logo" width="260" /></p>', ""])
@@ -2063,7 +2067,7 @@ def _deterministic_executive_summary_markdown(client: Client | None, qa: list[QA
 
 
 def _msa_markdown(msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None, proposal: Proposal | None = None, draft: ProposalDraft | None = None) -> str:
-    filled = _fill_msa_template(read_msa_template(msa_template), proposal, client, draft)
+    filled = _fill_msa_template(read_msa_template(msa_template, proposal.organization_id if proposal else None), proposal, client, draft)
     return _upwork_safe_text(_populate_msa_customer_fields(filled, client), proposal, client)
 
 
@@ -2101,11 +2105,11 @@ def _schedules_bound(proposal: Proposal | None) -> bool:
     """True when the attached MSA has a Statement of Work that takes the exhibit tables as schedules."""
     if proposal is None or _msa_hidden(proposal):
         return False
-    if not resolve_msa_path(proposal.msa_template).exists():
+    if not file_store.materialize(resolve_msa_path(proposal.msa_template, proposal.organization_id)):
         return False
     from app.services.msa_fields import binds_schedules
 
-    return binds_schedules(read_msa_template(proposal.msa_template))
+    return binds_schedules(read_msa_template(proposal.msa_template, proposal.organization_id))
 
 
 def _body_exhibits(proposal: Proposal | None, draft) -> list:
@@ -2303,7 +2307,7 @@ def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None, co
                               version=proposal.version, with_art=cover is not None)
     if cover is not None:
         _add_visual_picture(doc, cover, DECORATIVE)
-    client_logo = Path(client.logo_path) if client and client.logo_path else None
+    client_logo = client_assets.logo_path(client) if client else None
     if client_logo is not None:
         file_store.materialize(client_logo)  # a logo stored by another container
     url = "" if proposal.upwork_safe else "www.hoyack.com"
@@ -2420,8 +2424,8 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
             kept_start, kept_level = len(doc.paragraphs), level
         _add_section_heading(doc, text, level=level, toc=toc)
 
-    msa_path = resolve_msa_path(msa_template)
-    if not msa_path.exists():
+    msa_path = resolve_msa_path(msa_template, proposal.organization_id if proposal else None)
+    if not file_store.materialize(msa_path):
         doc.add_paragraph("MSA template not found.")
         return
     filled = _fill_msa_template(msa_path.read_text(encoding="utf-8"), proposal, client, draft)

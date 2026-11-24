@@ -103,7 +103,7 @@ def test_writer_prompt_and_review_binding_carry_the_profile_name(db, monkeypatch
     from app.services.adversarial.packet import proposal_binding
 
     s, _ = db
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {"hermes_profile": "proposal-writer"})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {"hermes_profile": "proposal-writer"})
     cp.save_profile(s, cp.DEFAULT_PROFILE.model_copy(update={"prepared_by": "Hoyack Proposals Desk"}))
     proposal = _stale_proposal(s)
     client = s.get(Client, proposal.client_id)

@@ -191,7 +191,7 @@ def payment_terms_text(session, proposal) -> str:
     from app.services.export_check.facts import resolve_terms
     from app.services.proposal_writer_service import PRICING_PAYMENT_TERMS, _structured_payment_terms
 
-    terms = resolve_terms(proposal, get_profile(session))
+    terms = resolve_terms(proposal, get_profile(session, proposal.organization_id))
     return _structured_payment_terms(terms) if terms else PRICING_PAYMENT_TERMS
 
 

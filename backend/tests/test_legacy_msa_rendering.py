@@ -16,7 +16,7 @@ def test_legacy_contract_pdf_keeps_article_numbers_and_omits_empty_headings(tmp_
 def test_legacy_contract_word_uses_existing_numbers_without_a_second_counter(tmp_path, monkeypatch):
     path = tmp_path / 'MSA-2024.md'
     path.write_text('# Master Services Agreement\n\n3. FEES\n\n24. BENEFICIARIES')
-    monkeypatch.setattr(docs, 'resolve_msa_path', lambda _: path)
+    monkeypatch.setattr(docs, 'resolve_msa_path', lambda _filename, _organization=None: path)
     doc = Document()
     docs.docx_theme.apply_styles(doc, docs.HOYACK)
     docs._append_msa(doc, 'MSA-2024.md')

@@ -5,11 +5,11 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import func
+from sqlalchemy import delete, func, update
 from sqlmodel import Session, select
 
 from app.core import db, tenancy
-from app.models import Client, Proposal, QARecord
+from app.models import Campaign, Client, Proposal, QARecord
 from scripts import assign_organization
 
 
@@ -115,3 +115,45 @@ def test_every_table_with_a_proposal_id_is_filtered():
     covered = {child.__tablename__ for child in tenancy._proposal_children()}
     assert len(covered) >= 25 and {"qarecord", "write_job"} <= covered  # a new table with a proposal_id joins by itself
     assert "proposal" not in covered and "client" not in covered
+
+def test_bulk_writes_do_not_touch_another_organization(scoped):
+    our_org, their_org = uuid4(), uuid4()
+    ours = _proposal(scoped(our_org), "Ours")
+    theirs = _proposal(scoped(their_org), "Theirs")
+    session = scoped(our_org)
+    session.execute(update(Proposal).values(title="Updated"))
+    session.execute(delete(QARecord))
+    session.commit()
+    with Session(db.engine) as all_rows:
+        assert all_rows.get(Proposal, ours.id).title == "Updated"
+        assert all_rows.get(Proposal, theirs.id).title == "Theirs"
+        assert all_rows.exec(select(QARecord.proposal_id)).all() == [theirs.id]
+
+
+def test_campaign_keys_are_unique_per_organization_and_workers_check_ownership(scoped):
+    ours, theirs = uuid4(), uuid4()
+    first, second = scoped(ours), scoped(theirs)
+    first.add(Campaign(name="Our offering", kind="offering", offering_key="standard"))
+    second.add(Campaign(name="Their offering", kind="offering", offering_key="standard"))
+    first.commit()
+    second.commit()
+    our_campaign = first.exec(select(Campaign)).one()
+    their_campaign = second.exec(select(Campaign)).one()
+    assert first.get(Campaign, their_campaign.id) is None
+    proposal = _proposal(first)
+    with Session(db.engine) as worker:
+        assert tenancy.campaign_for_proposal(worker, proposal, their_campaign.id) is None
+        assert tenancy.campaign_for_proposal(worker, proposal, our_campaign.id).id == our_campaign.id
+
+
+def test_company_profiles_follow_organization_even_in_unscoped_workers(scoped):
+    from app.schemas.company_profile import CompanyProfile
+    from app.services.company_profile import get_profile, save_profile
+
+    ours, theirs = uuid4(), uuid4()
+    save_profile(scoped(ours), CompanyProfile(prepared_by="Our team"))
+    save_profile(scoped(theirs), CompanyProfile(prepared_by="Their team"))
+    with Session(db.engine) as worker:
+        assert get_profile(worker, ours).prepared_by == "Our team"
+        assert get_profile(worker, theirs).prepared_by == "Their team"
+        assert get_profile(worker, uuid4()).past_performance == []

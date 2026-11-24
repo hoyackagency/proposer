@@ -342,7 +342,10 @@ def get_session(request: Request) -> Generator[Session, None, None]:
         if principal is not None:
             from app.core import tenancy
 
-            tenancy.scope(session, principal.organization_id)
+            tenancy.scope(
+                session, principal.organization_id, getattr(request.state, "membership_id", None),
+                private_only=getattr(request.state, "membership_key", False),
+            )
         yield session
 
 
@@ -357,7 +360,8 @@ def session_of(obj) -> Session:
 
 
 def _ensure_company_profile() -> None:
-    from app.services.company_profile import get_profile
+    from app.services.company_profile import DEFAULT_PROFILE, save_profile
 
     with Session(engine) as session:
-        get_profile(session)
+        if session.exec(select(AgentConfig).where(AgentConfig.agent_key == "company_profile")).first() is None:
+            save_profile(session, DEFAULT_PROFILE)

@@ -106,7 +106,7 @@ def proposal_context(session, proposal) -> dict:
     client = session.get(Client, proposal.client_id)
     draft = service.standard_draft(session, proposal)
     try:
-        style = load_config(session).style
+        style = load_config(session, proposal.organization_id).style
     except (ValueError, RuntimeError):
         style = VisualConfig().style
     return {

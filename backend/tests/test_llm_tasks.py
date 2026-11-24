@@ -179,7 +179,7 @@ def test_follow_up_passes_the_timeout_and_no_effort_override(monkeypatch, task_p
 
 @pytest.fixture
 def writer_env(fake_gateway, monkeypatch):
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {})
 
     def respond(path, body):
         system = body["messages"][0]["content"]

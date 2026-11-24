@@ -1,5 +1,30 @@
 # Hoyack Proposer
 
+Northstar FE is the front door for signed-in commercial use. Owners manage
+catalog, offerings, campaigns, contracts and agent settings for their
+organization. Members can run entitled commercial proposal workflows.
+
+### Membership-private Updraft drafts
+
+In the shared database, apply Spine `membership_access_v1` before Proposer
+revision `0024`. Then apply Spine's `scripts/harness_worker.sql`,
+`scripts/credential_broker.sql`, `scripts/harness_runtime.sql`, and
+`scripts/proposer_runtime.sql`. Create the membership-bound key from the backend
+with `python -m scripts.api_key create --organization ORG_UUID --membership MEMBERSHIP_UUID --name updraft --key-file PRIVATE_DIR/proposer_api_key`.
+The key
+can create or update its membership's Updraft clients and drafts.
+
+Private drafting requires both app entitlements, a verified personal Ollama
+key and an allocated Hermes harness. The worker runs the existing text writer's
+steps in the membership's offline container. Independent reviewer families,
+layout generation and cover generation are disabled for private drafts. Check
+Spine's proxy and turn-worker journals if writes stall. Check source ownership
+before importing any historical draft.
+
+New artifacts use `documents/organizations/<org>/<proposal>/` for team work
+and `documents/organizations/<org>/memberships/<membership>/<proposal>/` for
+private work. The app checks the owning proposal before retrieving an artifact.
+
 Proposer writes Hoyack client proposals. It turns discovery material (an interview, pasted notes, a Fireflies
 meeting or a transcribed recording) into a priced, structured draft, has the draft attacked once by a 16-reviewer
 adversarial panel, lets the writer make one master revision, and exports the result as DOCX, PDF or Markdown with an
@@ -643,8 +668,7 @@ another organization. With sign-in off nothing is filtered and the column stays 
 
 - Rows from before sign-in have no organization and are seen by no signed-in caller until
   `python -m scripts.assign_organization <organization id>` (in `backend/`; `--dry-run` counts first) gives them one.
-- **Shared by every organization, still:** campaigns, offerings, agent configs, the company profile, MSA templates
-  and the model settings belong to no proposal, so any member of any organization reads and changes them. Keep the
+- **Still shared across organizations:** platform model and runtime settings. Keep the
   Supabase project invitation-only until they are split.
 - The workers, the seeders and the scripts use sessions that see everything.
 
@@ -890,3 +914,39 @@ The old one-off SQLite-to-Postgres copy script is retired; git history keeps it.
 doc there, use `git add -f`. [AGENT.md](AGENT.md) is the founding brief with a current implementation summary;
 [hermes/README.md](hermes/README.md) is the Hermes runbook and [mcp-server/README.md](mcp-server/README.md) the MCP
 tool reference.
+
+For a fresh Northstar membership, export the versioned Proposer templates from
+the repository root with `python -m hermes.export_profiles`. The export reads
+the checked-in profile declaration and generates organization-neutral role instructions.
+The original Hoyack-specific prompts stay with the existing deployment. Host overrides,
+operator login files and running agent state are excluded. The Spine allocator
+uses this export only for memberships entitled to Proposer.
+
+On the membership pilot branch a single Sales handoff signer must be bound to
+its organization UUID through `SALES_FUNNEL_HUB_ORGANIZATION_ID`. The desktop
+override binds its existing signer to Hoyack. For multiple organizations, set
+`SALES_FUNNEL_HUB_SIGNERS_DIR` to a private read-only directory of raw signing
+keys named by canonical organization UUID. That directory takes precedence
+over the single signer for every handoff route. The sender and receiver must
+have the same key for each organization. An unknown tenant is refused.
+
+Signed-in organizations keep their MSA templates in their own directory under
+`GENERATED_DOCUMENTS_DIR/organization-msa/<organization UUID>`. Bucket-backed
+deployments use the matching `documents/organization-msa/` prefix. Set
+`LEGACY_MSA_ORGANIZATION_ID` to the single organization that owns the existing
+shared MSA files. The desktop override binds those files to Hoyack. A new
+organization uploads its own terms before attaching an MSA.
+
+Revision 0022 scopes campaigns and offerings to the signed-in organization.
+Offering keys are unique within each organization. For an existing single-tenant
+deployment, apply the migration, then run
+`python -m scripts.assign_organization <organization UUID> --campaigns --dry-run`
+from the backend with its database configuration. Review the counts, then rerun
+without `--dry-run` to assign legacy rows to their owner before reopening traffic.
+This command also assigns any previously unassigned clients and proposals.
+
+Revision 0023 scopes company profiles and agent configurations to the owning
+organization. Organization owners write these settings. New organization
+profiles start without historical experience. Add `--agent-configs` to the
+legacy ownership command to assign the existing profile and agent settings
+during cutover.

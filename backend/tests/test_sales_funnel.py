@@ -30,6 +30,7 @@ def engine(tmp_path, monkeypatch):
     SQLModel.metadata.create_all(item)
     monkeypatch.setattr(db, "engine", item)
     monkeypatch.setattr(get_settings(), "sales_funnel_hub_signing_secret", SECRET)
+    monkeypatch.setattr(get_settings(), "sales_funnel_hub_organization_id", ORGANIZATION_ID)
     yield item
     item.dispose()
 
@@ -236,10 +237,13 @@ def test_idempotency_key_is_nonblank_ascii_and_bounded(api, engine):
         assert len(session.exec(select(SalesFunnelHandoff)).all()) == 1
 
 
-def test_organization_scopes_keys_sources_and_resource_reads(api, engine):
+def test_organization_scopes_keys_sources_and_resource_reads(api, engine, tmp_path, monkeypatch):
+    other_organization = uuid.uuid4()
+    (tmp_path / str(ORGANIZATION_ID)).write_text(SECRET)
+    (tmp_path / str(other_organization)).write_text("second-test-signer")
+    monkeypatch.setattr(get_settings(), "sales_funnel_hub_signers_dir", tmp_path)
     first = receive(api, brief())
     assert first.status_code == 202
-    other_organization = uuid.uuid4()
     same_key = f"sales-funnel-hub:{SOURCE_ID}:1:abc"
     other_body = brief(organization_id=other_organization)
     second = api.post(
@@ -248,7 +252,7 @@ def test_organization_scopes_keys_sources_and_resource_reads(api, engine):
         headers=headers(
             other_body,
             idempotency_key=same_key,
-            organization_id=other_organization,
+            organization_id=other_organization, secret="second-test-signer",
         ),
     )
     assert second.status_code == 202, second.text
@@ -257,7 +261,7 @@ def test_organization_scopes_keys_sources_and_resource_reads(api, engine):
     hidden = api.get(
         path,
         headers=headers(
-            b"", method="GET", path=path, idempotency=False, organization_id=other_organization
+            b"", method="GET", path=path, idempotency=False, organization_id=other_organization, secret="second-test-signer"
         ),
     )
     assert hidden.status_code == 404
@@ -343,7 +347,7 @@ def test_status_moves_from_generating_to_ready_and_serves_the_document(
 
     monkeypatch.setattr(sales_funnel, "generate_markdown", generate)
     monkeypatch.setattr(sales_funnel, "render_preview_html", lambda session, proposal_id: "<html><h1>Acme proposal</h1></html>")
-    monkeypatch.setattr(sales_funnel, "resolve", lambda key: markdown)
+    monkeypatch.setattr(sales_funnel, "resolve", lambda key, proposal=None: markdown)
     with Session(engine) as session:
         job = session.get(WriteJob, uuid.UUID(created["writeJobId"]))
         job.status = "completed"
@@ -382,3 +386,17 @@ def test_failed_generation_does_not_publish_the_writer_error(api, engine):
     assert response.json()["status"] == "failed"
     assert response.json()["error"] == sales_funnel.ROOM_ERROR
     assert "internal writer error" not in response.text
+
+def test_signer_selection_is_bound_to_organization(api, engine, tmp_path, monkeypatch):
+    other = uuid.uuid4()
+    body = brief(organization_id=other)
+    route = "/api/v1/integrations/sales-funnel-hub/handoffs"
+
+    def send(secret):
+        return api.post(route, content=body, headers=headers(body, organization_id=other, secret=secret))
+
+    assert send(SECRET).status_code == 401
+    (tmp_path / str(other)).write_text("tenant-two-test-signer")
+    monkeypatch.setattr(get_settings(), "sales_funnel_hub_signers_dir", tmp_path)
+    assert send(SECRET).status_code == 401
+    assert send("tenant-two-test-signer").status_code == 202

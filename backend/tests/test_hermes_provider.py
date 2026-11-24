@@ -25,7 +25,7 @@ FAKE_KEY = "test-hermes-key"
 @pytest.fixture
 def hermes_env(monkeypatch, tmp_path):
     """Hermes configured through env vars; no agent config row."""
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {})
     monkeypatch.setenv("HERMES_API_BASE", "http://gateway.test:8643")
     monkeypatch.setenv("HERMES_API_KEY", FAKE_KEY)
     monkeypatch.setenv("HERMES_API_KEY_FILE", str(tmp_path / "missing.env"))
@@ -78,11 +78,11 @@ def test_profile_resolution_order(hermes_env, db_session) -> None:
     hermes_env.setenv("HERMES_PROFILE", "envprofile")
     config.get_settings.cache_clear()
     assert pws._resolve_llm_config(ProposalWriterRequest(), session=db_session)["hermes_profile"] == "envprofile"
-    hermes_env.setattr(pws, "_active_agent_settings", lambda _session, _key: {"hermes_profile": "agentprofile", "llm_provider": "openai", "llm_model": "gpt-5.6-sol"})
+    hermes_env.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {"hermes_profile": "agentprofile", "llm_provider": "openai", "llm_model": "gpt-5.6-sol"})
     assert pws._resolve_llm_config(ProposalWriterRequest(), session=db_session)["hermes_profile"] == "agentprofile"
     assert pws._resolve_llm_config(profile("ceo"), session=db_session)["hermes_profile"] == "ceo"
     assert pws._resolve_llm_config(hermes(llm_model="ceo"), session=db_session)["hermes_profile"] == "ceo"
-    hermes_env.setattr(pws, "_active_agent_settings", lambda _session, _key: {"llm_provider": "openai", "llm_model": "gpt-5.6-sol", "reasoning_effort": "medium"})
+    hermes_env.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {"llm_provider": "openai", "llm_model": "gpt-5.6-sol", "reasoning_effort": "medium"})
     assert pws._resolve_llm_config(ProposalWriterRequest(), session=db_session)["hermes_profile"] == "envprofile"  # old keys are ignored
 
 
@@ -91,7 +91,7 @@ def test_invalid_profile_name_is_rejected(hermes_env, db_session) -> None:
 
     with pytest.raises(ValidationError, match="Hermes profile"):
         profile("../admin")
-    hermes_env.setattr(pws, "_active_agent_settings", lambda _session, _key: {"hermes_profile": "../admin"})
+    hermes_env.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {"hermes_profile": "../admin"})
     with pytest.raises(RuntimeError, match="Hermes profile"):
         pws._resolve_llm_config(ProposalWriterRequest(), session=db_session)
 

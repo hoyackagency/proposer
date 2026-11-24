@@ -3,6 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 
 from app.api.deps import SessionDep
+from app.core.tenancy import organization_of
 from app.models import Client
 from app.schemas.msa_template import MSATemplateCreate, MSATemplateRead, MSATemplateRename
 from app.services.document_service import _populate_msa_customer_fields
@@ -23,14 +24,14 @@ _SAMPLE_CLIENT = Client(
 
 
 @router.get("", response_model=list[MSATemplateRead])
-def list_templates() -> list[MSATemplateRead]:
-    return list_msa_templates()
+def list_templates(session: SessionDep) -> list[MSATemplateRead]:
+    return list_msa_templates(organization_of(session))
 
 
 @router.get("/{filename}")
-def get_template(filename: str) -> dict:
+def get_template(filename: str, session: SessionDep) -> dict:
     try:
-        return {"filename": filename, "content": read_msa_template(filename)}
+        return {"filename": filename, "content": read_msa_template(filename, organization_of(session))}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -38,7 +39,7 @@ def get_template(filename: str) -> dict:
 @router.get("/{filename}/preview")
 def preview_template(filename: str, session: SessionDep, client_id: UUID | None = None) -> dict:
     try:
-        raw = read_msa_template(filename)
+        raw = read_msa_template(filename, organization_of(session))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     client = session.get(Client, client_id) if client_id else _SAMPLE_CLIENT
@@ -56,9 +57,9 @@ def preview_template(filename: str, session: SessionDep, client_id: UUID | None 
 
 
 @router.post("/{filename}/rename", response_model=MSATemplateRead)
-def rename_template(filename: str, payload: MSATemplateRename) -> MSATemplateRead:
+def rename_template(filename: str, payload: MSATemplateRename, session: SessionDep) -> MSATemplateRead:
     try:
-        return rename_msa_template(filename, payload.new_filename)
+        return rename_msa_template(filename, payload.new_filename, organization_of(session))
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="MSA template not found") from exc
     except ValueError as exc:
@@ -66,17 +67,17 @@ def rename_template(filename: str, payload: MSATemplateRename) -> MSATemplateRea
 
 
 @router.post("", response_model=MSATemplateRead)
-def create_template(payload: MSATemplateCreate) -> MSATemplateRead:
+def create_template(payload: MSATemplateCreate, session: SessionDep) -> MSATemplateRead:
     try:
-        return save_msa_template(payload.filename, payload.content)
+        return save_msa_template(payload.filename, payload.content, organization_of(session))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.delete("/{filename}")
-def delete_template(filename: str) -> dict:
+def delete_template(filename: str, session: SessionDep) -> dict:
     try:
-        delete_msa_template(filename)
+        delete_msa_template(filename, organization_of(session))
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail="MSA template not found") from exc
     except ValueError as exc:

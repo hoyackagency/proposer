@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from northstar_auth import ResolvedKey
+from sqlalchemy import text
 from sqlmodel import Session, select
 
 from app.core import db
@@ -29,17 +30,27 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def resolve_membership(session: Session, organization_id: UUID, *,
+                       person_id: UUID | None = None, membership_id: UUID | None = None):
+    return session.execute(
+        text("SELECT * FROM core.active_membership(:org, :person, :membership)"),
+        {"org": organization_id, "person": person_id, "membership": membership_id},
+    ).one_or_none()
+
+
 def create(session: Session, organization_id: UUID, name: str, role: str = "member",
-           expires_at: datetime | None = None) -> tuple[ApiCredential, str]:
+           expires_at: datetime | None = None, *, membership_id: UUID | None = None) -> tuple[ApiCredential, str]:
     """A new key for the organization, and the key itself, which is not kept. The caller commits."""
     name = name.strip()
     if not name:
         raise ValueError("A key needs a name")
     if role not in API_CREDENTIAL_ROLES:
         raise ValueError(f"A key's role is one of {', '.join(API_CREDENTIAL_ROLES)}, not {role!r}")
+    if membership_id is not None and not resolve_membership(session, organization_id, membership_id=membership_id):
+        raise ValueError("Membership is unavailable in the selected organization")
     key = KEY_PREFIX + secrets.token_urlsafe(_RANDOM_BYTES)
     credential = ApiCredential(organization_id=organization_id, name=name, key_prefix=key[:LOOKUP_LENGTH],
-                               secret_hash=_digest(key), role=role, expires_at=expires_at)
+                               secret_hash=_digest(key), role=role, expires_at=expires_at, membership_id=membership_id)
     session.add(credential)
     session.flush()
     return credential, key
@@ -55,20 +66,41 @@ def revoke(session: Session, credential_id: UUID) -> ApiCredential | None:
     return credential
 
 
+def _valid_key(session: Session, key: str, now: datetime) -> ApiCredential | None:
+    credential = session.exec(
+        select(ApiCredential).where(ApiCredential.key_prefix == key[:LOOKUP_LENGTH],
+                                    ApiCredential.revoked_at.is_(None))  # type: ignore[union-attr]
+    ).first()
+    if credential is None or not hmac.compare_digest(_digest(key), credential.secret_hash):
+        return None
+    if credential.expires_at is not None and credential.expires_at <= now:
+        return None
+    return credential
+
+
+def bound_membership(session: Session, key: str, org: UUID, person: UUID):
+    credential = _valid_key(session, key, _now())
+    if credential is None or credential.organization_id != org or credential.membership_id is None:
+        return None
+    return resolve_membership(session, org, person_id=person, membership_id=credential.membership_id)
+
+
 def resolve_key(key: str) -> ResolvedKey | None:
-    """What northstar-auth asks about a bearer that starts with `prop_`: the key's organization and role, or None
-    when it is unknown, revoked or expired. A key that is accepted has last_used_at set to now."""
+    """Resolve an active key and update its last-used time."""
     with Session(db.engine) as session:
-        credential = session.exec(
-            select(ApiCredential).where(ApiCredential.key_prefix == key[:LOOKUP_LENGTH],
-                                        ApiCredential.revoked_at.is_(None))  # type: ignore[union-attr]
-        ).first()
-        if credential is None or not hmac.compare_digest(_digest(key), credential.secret_hash):
-            return None
         now = _now()
-        if credential.expires_at is not None and credential.expires_at <= now:
+        credential = _valid_key(session, key, now)
+        if credential is None:
             return None
-        resolved = ResolvedKey(organization_id=credential.organization_id, role=credential.role)
+        person_id, role = None, credential.role
+        if credential.membership_id is not None:
+            current = resolve_membership(session, credential.organization_id, membership_id=credential.membership_id)
+            if current is None:
+                return None
+            person_id = current.person_id
+            if current.role == "viewer":
+                role = "viewer"
+        resolved = ResolvedKey(organization_id=credential.organization_id, role=role, person_id=person_id)
         credential.last_used_at = now
         session.add(credential)
         session.commit()

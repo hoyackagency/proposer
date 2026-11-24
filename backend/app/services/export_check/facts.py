@@ -52,13 +52,16 @@ def pricing_total(pricing, draft) -> float | None:
 
 def _msa_gaps(proposal, client, draft) -> tuple[list[str], list[str]]:
     """(keys with no value at all, client keys printed as generic words) for the attached MSA; both empty when hidden."""
+    from app.services import file_store
     from app.services.document_service import _msa_hidden
     from app.services.msa_fields import fill_msa, msa_values_and_gaps, used_keys
     from app.services.msa_template_service import read_msa_template, resolve_msa_path
 
-    if _msa_hidden(proposal) or not resolve_msa_path(proposal.msa_template).exists():
+    if _msa_hidden(proposal) or not file_store.materialize(
+        resolve_msa_path(proposal.msa_template, proposal.organization_id)
+    ):
         return [], []
-    template = read_msa_template(proposal.msa_template)
+    template = read_msa_template(proposal.msa_template, proposal.organization_id)
     if "{{" not in template:
         return [], []
     values, gaps = msa_values_and_gaps(proposal, client, draft if isinstance(draft, ProposalDraft) else None)

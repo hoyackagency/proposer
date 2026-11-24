@@ -58,7 +58,7 @@ def test_include_visuals_stays_out_of_review_binding_and_writer_context(visual_d
     from app.services.adversarial.packet import proposal_binding
 
     # Pin the agent settings so the context does not depend on stored config.
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {})
     p = visual_db.proposal
     # Seeding commits after its refresh, which expires p, and a dump of an expired row is empty: reload it so the
     # absence checks below can fail.

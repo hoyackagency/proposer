@@ -24,7 +24,7 @@ def test_facts_extend_the_context_only_when_given(monkeypatch) -> None:
     from app.services import proposal_writer_service as pws
     from tests.test_golden_hoyack import FIXED_AGENT_SETTINGS, build_fixture_prompt
 
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: FIXED_AGENT_SETTINGS)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: FIXED_AGENT_SETTINGS)
     base = build_fixture_prompt()
     original = pws._proposal_context
     monkeypatch.setattr(pws, "_proposal_context", lambda *a, **k: original(*a, **{**k, "engine_facts": "FACTS LINE"}))
@@ -107,7 +107,7 @@ from app.models import PricingModel
 def writer_stubs(monkeypatch):
     from tests.test_exhibits_writer import FAKE_LLM, FIXED_SETTINGS, writer_draft
 
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: FIXED_SETTINGS)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: FIXED_SETTINGS)
     monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request, role="writer", **_: dict(FAKE_LLM))
     monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
     from app.services import engine_pricing as ep
@@ -183,7 +183,7 @@ def fake_crew(monkeypatch, db_session):
         return {t.name: (cost_model() if t.name == "pricing" else writer_draft()).model_dump_json() for t in tasks}
 
     monkeypatch.setattr(llm_tasks, "run_sequence", run_sequence)
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: FIXED_SETTINGS)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: FIXED_SETTINGS)
     monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request, role="writer", **_: dict(FAKE_LLM))
     monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
     from tests.test_golden_hoyack import CLIENT_ID, FIXED_TIME, PROPOSAL_ID

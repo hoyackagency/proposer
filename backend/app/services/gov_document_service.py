@@ -218,9 +218,9 @@ def _pdf_toc_pages(path, parts):
 
 def export(session, proposal, draft, format, *, force=False, output_dir=None, persist=True):
     from app.services.document_service import _render_html_to_pdf
-    from app.services.document_storage import artifact_name, claim, discarded_on_failure
+    from app.services.document_storage import artifact_name, claim, discarded_on_failure, proposal_directory
     client = session.get(Client, proposal.client_id)
-    directory = Path(output_dir or get_settings().generated_documents_dir).resolve()
+    directory = proposal_directory(Path(output_dir or get_settings().generated_documents_dir).resolve(), proposal)
     directory.mkdir(parents=True, exist_ok=True)
     # Named by its row, and claimed: an export never writes over an earlier one.
     document_id = uuid4()
@@ -267,7 +267,7 @@ def export(session, proposal, draft, format, *, force=False, output_dir=None, pe
         # On the engine path the price section prints authored payment text beside a structured advance table:
         # hand the check the structured terms so a conflicting percentage or net-days wording is flagged.
         on_engine = offer_applies(session, proposal, draft) and engine_offer_view(session, proposal) is not None
-        terms = resolve_terms(proposal, get_profile(session)) if on_engine else None
+        terms = resolve_terms(proposal, get_profile(session, proposal.organization_id)) if on_engine else None
         engine_fee = float(draft.pricing_snapshot["engine_fee"]) if draft.pricing_snapshot.get("engine_fee") else None
         # The gaps frozen with the printed text (a draft that predates the field has none).
         msa_placeholders = list(draft.msa_placeholders) if draft.attach_msa else []

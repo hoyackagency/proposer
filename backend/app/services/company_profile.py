@@ -1,10 +1,12 @@
 """The Hoyack company profile: policies, past performance library and defaults (one AgentConfig row)."""
 
 import json
+from uuid import UUID
 
 from sqlalchemy import inspect
 from sqlmodel import Session, select
 
+from app.core.tenancy import organization_of
 from app.models import AgentConfig
 from app.schemas.company_profile import CompanyProfile, ExperienceEntry
 
@@ -48,32 +50,40 @@ DEFAULT_PROFILE = CompanyProfile(
 )
 
 
-def _stored(session: Session) -> AgentConfig | None:
-    return session.exec(select(AgentConfig).where(AgentConfig.agent_key == AGENT_KEY)).first()
+def _stored(session: Session, organization_id: UUID | None) -> AgentConfig | None:
+    return session.exec(select(AgentConfig).where(
+        AgentConfig.agent_key == AGENT_KEY,
+        AgentConfig.organization_id == organization_id,
+    )).first()
 
 
-def get_profile(session: Session) -> CompanyProfile:
-    row = _stored(session)
-    if row is None:
-        return save_profile(session, DEFAULT_PROFILE)
-    return CompanyProfile.model_validate_json(row.settings_json)
+def _default(organization_id: UUID | None) -> CompanyProfile:
+    if organization_id is None:
+        return DEFAULT_PROFILE.model_copy(deep=True)
+    return CompanyProfile(prepared_by="Proposal team", default_support_annual_percent=None, rate_floor=0)
+
+
+def get_profile(session: Session, organization_id: UUID | None = None) -> CompanyProfile:
+    organization_id = organization_of(session) if organization_id is None else organization_id
+    row = _stored(session, organization_id)
+    return CompanyProfile.model_validate_json(row.settings_json) if row else _default(organization_id)
 
 
 def prepared_by(source) -> str:
-    """The name printed as "Prepared by" on every cover and as the version history's Author: the profile's, the one place it
-    is stated (owner 2026-11-17). `source` is a session, or a stored row of the export (its proposal) whose session is used.
-    A render never writes, so a missing profile is not seeded here: it, a row in no session and None read the default."""
     session = source if isinstance(source, Session) else getattr(inspect(source, raiseerr=False), "session", None)
-    row = _stored(session) if session is not None else None
-    return (CompanyProfile.model_validate_json(row.settings_json) if row is not None else DEFAULT_PROFILE).prepared_by
+    organization_id = getattr(source, "organization_id", None)
+    if session is None:
+        return _default(organization_id).prepared_by
+    return get_profile(session, organization_id).prepared_by
 
 
 def save_profile(session: Session, profile: CompanyProfile) -> CompanyProfile:
-    row = _stored(session)
+    organization_id = organization_of(session)
+    row = _stored(session, organization_id)
     if row is None:
-        row = AgentConfig(name="Hoyack company profile", agent_key=AGENT_KEY, description="Policies, past performance and defaults.")
+        row = AgentConfig(name="Company profile", agent_key=AGENT_KEY, organization_id=organization_id,
+                          description="Policies, past performance and defaults.")
     row.settings_json = json.dumps(profile.model_dump(mode="json"), indent=2)
     session.add(row)
     session.commit()
     return profile
-

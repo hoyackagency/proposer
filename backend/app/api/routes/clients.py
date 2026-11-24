@@ -8,8 +8,9 @@ from sqlalchemy import func
 from sqlmodel import select
 
 from app.api.deps import SessionDep
-from app.services import file_store
+from app.services import client_assets, file_store
 from app.core.config import get_settings
+from app.core.tenancy import organization_of
 from app.models import Client, Proposal
 from app.schemas.client import ClientCreate, ClientRead, ClientUpdate
 
@@ -18,6 +19,8 @@ router = APIRouter(prefix="/clients", tags=["clients"])
 
 @router.post("", response_model=ClientRead)
 def create_client(payload: ClientCreate, session: SessionDep) -> Client:
+    if organization_of(session) is not None and payload.logo_path is not None:
+        raise HTTPException(status_code=422, detail="Upload a logo through the logo endpoint")
     client = Client.model_validate(payload)
     session.add(client)
     session.commit()
@@ -56,6 +59,8 @@ def update_client(client_id: UUID, payload: ClientUpdate, session: SessionDep) -
     client = session.get(Client, client_id)
     if client is None:
         raise HTTPException(status_code=404, detail="Client not found")
+    if organization_of(session) is not None and payload.logo_path is not None:
+        raise HTTPException(status_code=422, detail="Upload a logo through the logo endpoint")
     for key, value in payload.model_dump(exclude_unset=True).items():
         setattr(client, key, value)
     client.updated_at = datetime.now(timezone.utc)
@@ -74,7 +79,7 @@ def delete_client(client_id: UUID, session: SessionDep) -> Response:
     count = session.exec(select(func.count()).select_from(Proposal).where(Proposal.client_id == client_id)).one()
     if count:
         raise HTTPException(status_code=409, detail=f"The client still has {count} proposal(s); delete them first")
-    logo_path = client.logo_path
+    logo_path = client_assets.logo_path(client)
     session.delete(client)
     session.commit()
     if logo_path:
@@ -95,14 +100,14 @@ async def upload_client_logo(client_id: UUID, session: SessionDep, logo: UploadF
         raise HTTPException(status_code=404, detail="Client not found")
 
     suffix = Path(logo.filename or "").suffix.lower()
-    if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
+    if suffix not in client_assets.LOGO_SUFFIXES:
         raise HTTPException(status_code=400, detail="Client logo must be a PNG, JPG, JPEG, or WEBP file")
 
     content = await logo.read()
     if len(content) > 2_500_000:
         raise HTTPException(status_code=400, detail="Client logo must be smaller than 2.5MB")
 
-    output_dir = Path(get_settings().client_assets_dir)
+    output_dir = client_assets.logo_directory(client)
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / f"{client_id}{suffix}"
     path.write_bytes(content)

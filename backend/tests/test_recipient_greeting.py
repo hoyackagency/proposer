@@ -85,7 +85,7 @@ def test_the_short_bid_path_is_unchanged() -> None:
     written = f"James, thank you {REST}"
     for request in (ProposalWriterRequest(short_bid=True), ProposalWriterRequest(short_upwork_summary=True)):
         assert _strengthen(written, JAMES, request=request) == f"{written}\n\n{SIGNATURE}"
-        assert _strengthen(written, JAMES, request=request, proposal=SimpleNamespace(upwork_safe=True)) == written
+        assert _strengthen(written, JAMES, request=request, proposal=SimpleNamespace(upwork_safe=True, membership_id=None)) == written
 
 
 def test_greeting_helpers() -> None:

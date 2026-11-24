@@ -125,6 +125,8 @@ def enqueue_layout_kit(session: Session, proposal_id: UUID, *, reason: str) -> A
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise ValueError(NO_DRAFT)
+    if proposal.membership_id is not None:
+        raise ValueError("Generated layout is unavailable for private drafts")
     if not engine_pricing.standard_template(session, proposal, parse_draft(raw)):
         raise ValueError(NOT_STANDARD)
     for queued in session.exec(select(AgentRun).where(AgentRun.proposal_id == proposal_id, AgentRun.agent_name == AGENT_NAME,

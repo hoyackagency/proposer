@@ -294,7 +294,7 @@ def test_gov_docx_with_msa_is_unchanged(session, pinned_day, monkeypatch, tmp_pa
     msa = tmp_path / "msa.md"
     msa.write_text("# **Master Services Agreement**\n\n## **1  Definitions**\n\n### 1.1 Terms\n\nBetween Hoyack and "
                    "{{client_legal_name}}.\n\n- Payment terms: net 15.\n\n| A | B |\n| --- | --- |\n| Total | 2 |\n")
-    monkeypatch.setattr(msa_template_service, "resolve_msa_path", lambda _: msa)
+    monkeypatch.setattr(msa_template_service, "resolve_msa_path", lambda _filename, _organization=None: msa)
     proposal = seed(session)
     proposal.gov_attach_msa, proposal.msa_template = True, "msa.md"
     session.add(proposal); session.commit()

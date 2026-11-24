@@ -39,6 +39,10 @@ def test_0016_downgrade_then_upgrade_on_real_tables_sqlite(tmp_path):
         return {c["name"] for c in inspect(engine).get_columns(table)}
 
     assert CAMPAIGN_NEW <= columns("campaign") and PROPOSAL_NEW <= columns("proposal")
+    with engine.begin() as conn:  # back to the 0016 index shape, as 0022's downgrade leaves it
+        conn.execute(text("DROP INDEX uq_campaign_local_offering_key"))
+        conn.execute(text("DROP INDEX uq_campaign_org_offering_key"))
+        conn.execute(text("CREATE UNIQUE INDEX ix_campaign_offering_key ON campaign (offering_key)"))
     migrate(migration.downgrade)  # to the 0015 shape
     assert not CAMPAIGN_NEW & columns("campaign") and not PROPOSAL_NEW & columns("proposal")
     assert "client_id" in columns("proposal")  # the batch rebuild kept the rest
