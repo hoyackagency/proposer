@@ -146,8 +146,8 @@ def seed_settings(session: Session | None = None) -> OrgSettings:
 
 
 def _seed_colors() -> BrandColors:
-    return BrandColors(primary=design_tokens.COLORS["navy"], accent=design_tokens.COLORS["blue"],
-                       highlight=design_tokens.COLORS["orange"])
+    return BrandColors(primary=design_tokens.BASE_COLORS["navy"], accent=design_tokens.BASE_COLORS["blue"],
+                       highlight=design_tokens.BASE_COLORS["orange"])
 
 
 def seed_identity() -> IdentitySettings:

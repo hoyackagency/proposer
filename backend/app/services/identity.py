@@ -13,12 +13,14 @@ from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
+from pathlib import Path
 from typing import ParamSpec, TypeVar
 from uuid import UUID
 
 from sqlalchemy.engine import Engine
 from sqlmodel import Session
 
+from app.core.config import get_settings
 from app.models import Proposal
 from app.schemas.org_settings import IdentitySettings, SignatureBlock
 from app.services.org_settings_seed import HOYACK_SIGNATURE, LEGACY_ADDRESS_VARIANTS, seed_identity
@@ -176,3 +178,34 @@ def cover_url(identity: ExportIdentity) -> str:
     if not website:
         return ""
     return website if re.match(r"(?i)^https?://", website) else f"http://{website}/"
+
+
+def _uploaded(value: str | None) -> Path | None:
+    """An uploaded logo's file: the setting is its path under client_assets_dir (app.services.settings_store.store_logo).
+    A value that leads outside that directory is no logo."""
+    if not value:
+        return None
+    root = Path(get_settings().client_assets_dir)
+    path = root / value
+    try:
+        inside = path.resolve().is_relative_to(root.resolve())
+    except (OSError, RuntimeError):
+        inside = False
+    return path if inside else None
+
+
+def logo_paths(identity: ExportIdentity) -> tuple[Path | None, Path | None]:
+    """The (light, dark) logo files of an export: each uploaded file under client_assets_dir; else, only under Hoyack's
+    legal name (the seed's), the bundled document_service.LOGO_PATH and its logo-dark.png sibling when it exists;
+    otherwise None, and the export prints no logo. An uploaded file may still have to be fetched from the bucket
+    (file_store.materialize) before it is read."""
+    from app.services import document_service  # document_service imports this module
+
+    settings = identity.settings
+    light, dark = _uploaded(settings.logo_light), _uploaded(settings.logo_dark)
+    if settings.legal_name == seed_identity().legal_name:
+        bundled = Path(document_service.LOGO_PATH)
+        bundled_dark = bundled.with_name("logo-dark.png")
+        light = light or bundled
+        dark = dark or (bundled_dark if bundled_dark.exists() else None)
+    return light, dark

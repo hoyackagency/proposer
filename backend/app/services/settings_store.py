@@ -12,6 +12,8 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 from northstar_auth import Principal
@@ -20,12 +22,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.core import auth
+from app.core.config import get_settings
 from app.core.tenancy import organization_of
 from app.models import AgentConfig, OrgSettingsRow, Proposal, SettingsEvent
 from app.schemas.company_profile import CompanyProfile
 from app.schemas.org_settings import (
     GROUPS, CommercialSettings, HourlyTerms, IdentitySettings, OrgSettings, from_profile,
 )
+from app.services import file_store
 from app.services.org_settings_seed import (
     NEUTRAL_PROFILE, neutral_contract, neutral_identity, seed_commercial, seed_contract, seed_document_defaults,
     seed_identity, seed_settings,
@@ -253,9 +257,10 @@ def diff_group(group: str, old: BaseModel, new: BaseModel) -> list[dict]:
 
 
 def _write(session: Session, organization_id: UUID | None, change: Callable[[OrgSettings], OrgSettings],
-           settings_group: str, *, expected_version: int | None, actor: Actor) -> OrgSettingsRow:
-    """Applies `change` to the locked row: a conflict on a stale version, nothing on no change, else one version and
-    one event."""
+           settings_group: str, *, expected_version: int | None, actor: Actor,
+           unchanged: list[dict] | None = None) -> OrgSettingsRow:
+    """Applies `change` to the locked row: a conflict on a stale version, nothing on no change (unless `unchanged`
+    gives the changes to record then), else one version and one event. An exception from `change` rolls back."""
     row_id = ensure_org_row(session, organization_id).id
     row = session.exec(select(OrgSettingsRow).where(OrgSettingsRow.id == row_id).with_for_update()
                        .execution_options(populate_existing=True)).one()
@@ -265,10 +270,11 @@ def _write(session: Session, organization_id: UUID | None, change: Callable[[Org
     old = OrgSettings.model_validate(row.settings)
     try:
         new = change(old)
-    except ValueError:
+    except Exception:
         session.rollback()
         raise
     changes = [item for group in GROUPS for item in diff_group(group, getattr(old, group), getattr(new, group))]
+    changes = changes or list(unchanged or [])
     if not changes:
         session.rollback()
         return row
@@ -328,6 +334,58 @@ def write_profile(session: Session, organization_id: UUID | None, profile: Compa
     deposit_monthly (app.schemas.org_settings.hourly_from_profile). It commits."""
     return _write(session, organization_id, lambda old: from_profile(profile, old.commercial, base=old), PROFILE_GROUP,
                   expected_version=expected_version, actor=actor)
+
+
+LogoVariant = Literal["light", "dark"]
+LogoSuffix = Literal[".png", ".svg"]
+
+
+def logo_file(organization_id: UUID | None, variant: LogoVariant, suffix: LogoSuffix) -> str:
+    """Where an uploaded logo lives, relative to client_assets_dir: the value its identity setting holds."""
+    return f"branding/{organization_id or 'default'}/logo-{variant}{suffix}"
+
+
+def _remove(path: Path) -> None:
+    path.unlink(missing_ok=True)
+    file_store.discard(path)
+
+
+def store_logo(session: Session, *, organization_id: UUID | None, variant: LogoVariant, content: bytes,
+               suffix: LogoSuffix, actor: Actor, expected_version: int) -> OrgSettingsRow:
+    """Stores an uploaded logo (content already checked) and points the identity's logo_{variant} at it, as one
+    version and one "identity" event, even when the path is the one already stored (a new file under the same name).
+
+    The file is written and put in the bucket only once the version is known to be current, so a VersionConflict
+    writes nothing. file_store.StorageError when the bucket refuses: the file on disk is put back as it was and the
+    row is unchanged. A logo of the variant stored under the other suffix is removed (disk and bucket) once the new one
+    is saved. It commits."""
+    root = Path(get_settings().client_assets_dir)
+    relative = logo_file(organization_id, variant, suffix)
+    field = f"logo_{variant}"
+    target = root / relative
+    replaced: list[str | None] = []
+
+    def change(old: OrgSettings) -> OrgSettings:
+        replaced.append(getattr(old.identity, field))
+        before = target.read_bytes() if target.is_file() else None
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+        try:
+            file_store.publish(target)
+        except file_store.StorageError:
+            if before is None:
+                target.unlink(missing_ok=True)
+            else:
+                target.write_bytes(before)
+            raise
+        return old.model_copy(update={"identity": old.identity.model_copy(update={field: relative})})
+
+    row = _write(session, organization_id, change, "identity", expected_version=expected_version, actor=actor,
+                 unchanged=[{"field": f"identity.{field}", "old": relative, "new": relative}])
+    previous = replaced[0] if replaced else None
+    if previous and previous != relative and previous.startswith(f"branding/{organization_id or 'default'}/logo-"):
+        _remove(root / previous)
+    return row
 
 
 def history(session: Session, organization_id: UUID | None, limit: int = 50) -> list[SettingsEvent]:

@@ -43,9 +43,8 @@ from app.services.export_check.gate import finish
 from app.services.document_storage import _slug, artifact_name, claim, discarded_on_failure, proposal_directory
 from app.services.visuals import placement as visual_placement
 from app.services.export_check.patterns import CONTACT_PATTERNS, OFFICES_RE, address_pattern
-from app.services.identity import (cover_lines, cover_url, current_identity, known_signatures, render_signature,
-                                   render_upwork_signature, scrub_addresses, with_export_identity)
-from app.services.org_settings_seed import seed_identity
+from app.services.identity import (cover_lines, cover_url, current_identity, known_signatures, logo_paths,
+                                   render_signature, render_upwork_signature, scrub_addresses, with_export_identity)
 from app.services.layout import editor
 from app.services.layout.holes import LIMITS, Limits
 from app.services.layout.measure import LayoutMeasure, PageFill, measure_pdf, sentinel_html
@@ -143,10 +142,16 @@ def footer_left() -> str:
     return current_identity().settings.footer
 
 
-def _bundled_logo_applies() -> bool:
-    """The bundled logo (LOGO_PATH and its dark sibling) is Hoyack's brand file: it prints only for an identity under
-    Hoyack's legal name, so another organization's export carries no logo."""
-    return current_identity().settings.legal_name == seed_identity().legal_name
+def _logo_files() -> tuple[Path | None, Path | None]:
+    """The export identity's (light, dark) logos (identity.logo_paths: an uploaded file, else the bundled Hoyack file
+    under Hoyack's legal name only), an uploaded one fetched from the bucket first and left out when it is not there.
+    The bundled light logo is named as today even when the checkout lacks the file."""
+    light, dark = logo_paths(current_identity())
+
+    def present(path: Path | None) -> Path | None:
+        return path if path is not None and (path == Path(LOGO_PATH) or file_store.materialize(path)) else None
+
+    return present(light), present(dark)
 
 
 def _scope_hidden(proposal: Proposal | None) -> bool:
@@ -701,8 +706,11 @@ def _render_markdown(
     stamp = prepared_at or datetime.now()
     author = prepared_by(proposal)
     client_name = client.company_name if client else "Client"
-    logo_ref = _markdown_asset_ref(LOGO_PATH, output_dir) if _bundled_logo_applies() else ""
     identity = current_identity()
+    logo, _dark = _logo_files()
+    logo_ref = _markdown_asset_ref(logo, output_dir) if logo is not None else ""
+    # The bundled file keeps today's alt text; an uploaded logo is named by the legal name.
+    logo_alt = "Hoyack" if logo == Path(LOGO_PATH) else html.escape(identity.settings.legal_name)
     website, link = identity.settings.website or "", cover_url(identity)
     client_logo = client_assets.logo_path(client) if client else None
     client_logo_ref = (_markdown_asset_ref(client_logo, output_dir)
@@ -711,7 +719,7 @@ def _render_markdown(
     if client_logo_ref:
         lines.extend([f'<p align="center"><img src="{client_logo_ref}" alt="Client Logo" width="260" /></p>', ""])
     if logo_ref:
-        lines.extend([f'<p align="center"><img src="{logo_ref}" alt="Hoyack" width="520" /></p>', ""])
+        lines.extend([f'<p align="center"><img src="{logo_ref}" alt="{logo_alt}" width="520" /></p>', ""])
     lines.extend([
         *visual_placement.cover_lines(visuals),
         f"# {proposal.title}",
@@ -1595,12 +1603,13 @@ def _parse_markdown(
         if image_match:
             flush_all()
             src, alt, _width = image_match.groups()
-            logo_class = "client-logo" if "client" in alt.lower() else "logo"
+            logo_class = "client-logo" if alt == "Client Logo" else "logo"  # the cover's own logo: alt is a legal name
             if logo_class == "logo":
-                src = _band_logo_src(src, base_dir)
+                src = _band_logo_src()
                 if src is None:
                     continue
-            output.append(f'<img class="{logo_class}" src="{_asset_uri(src, base_dir)}" alt="{html.escape(alt)}">')
+            output.append(f'<img class="{logo_class}" src="{_asset_uri(src, base_dir)}" '
+                          f'alt="{html.escape(html.unescape(alt))}">')
             continue
 
         if line.strip().startswith("<!--"):
@@ -1668,7 +1677,7 @@ def _parse_markdown(
                 else:
                     continue  # a sub-heading, or an authored heading, inside the replaced prose
             if glance_fit >= 2 and level == 1 and class_name == "section glance":
-                class_name += " glance-compact"  # the fit's second step: tighter spacing (design_tokens.LAYOUT_CSS)
+                class_name += " glance-compact"  # the fit's second step: tighter spacing (design_tokens.layout_css)
             number = numbers.get(text) if level == 1 and not in_msa else None
             if level == 1 and class_name:
                 # A section (or the cover) opens: the one closing is finished first, so the figures the layout pass adds to
@@ -1801,13 +1810,11 @@ def _version_history_version(lines: list[str]) -> str | None:
     return None
 
 
-def _band_logo_src(src: str, base_dir: Path) -> str | None:
-    """The cover band is navy, so it takes the white-text logo (logo-dark.png) when it sits beside the light one.
-    Without it the band carries no logo (None), as in Word, rather than black text on navy."""
-    dark = Path(src).with_name("logo-dark.png")
-    if Path(src).name == "logo-light.png" and (base_dir / dark).exists():
-        return dark.as_posix()
-    return None
+def _band_logo_src() -> str | None:
+    """The cover band is navy, so the cover's logo line takes the export identity's dark (white-text) logo
+    (identity.logo_paths). Without one the band carries no logo (None), as in Word, rather than dark text on navy."""
+    _light, dark = _logo_files()
+    return str(dark) if dark is not None else None
 
 
 # The cover title is 40pt capitals: about 30 characters a line in the band. Past these lengths it steps down a size
@@ -2369,10 +2376,10 @@ def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None, co
     """The cover: the navy band, the WS5 cover art under it when approved, the prepared-for block and the foot. The
     prepared-by lines and the URL go through the same Upwork-safe helpers as the Markdown cover."""
     title, client_name = _print_header(proposal, client)
-    # The band is navy: only the white-text logo (logo-dark.png beside logo-light.png) goes on it. Without it the band
-    # carries no logo rather than black text on navy.
-    dark = LOGO_PATH.with_name("logo-dark.png")
-    logo = _docx_safe_image(dark) if _bundled_logo_applies() and dark.exists() else None
+    # The band is navy: only the identity's dark (white-text) logo goes on it (identity.logo_paths). Without it the band
+    # carries no logo rather than dark text on navy; Word cannot embed an SVG, so an SVG one is left out (logged).
+    _light, dark = _logo_files()
+    logo = _docx_safe_image(dark) if dark is not None else None
     docx_theme.add_cover_band(doc, logo=logo, title=title,
                               version=proposal.version, with_art=cover is not None)
     if cover is not None:

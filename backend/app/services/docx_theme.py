@@ -24,7 +24,7 @@ from docx.shared import Inches, Pt, RGBColor
 from docx.text.paragraph import Paragraph
 from lxml import etree
 
-from app.services.design_tokens import (COLORS, FONT_BODY, FONT_DISPLAY, HOYACK, NUMBER_ALPHA, PAGE, PLAIN,
+from app.services.design_tokens import (BASE_COLORS, COLORS, FONT_BODY, FONT_DISPLAY, HOYACK, NUMBER_ALPHA, PAGE, PLAIN,
                                         TILE_LONG_VALUE, TILE_LONG_WEIGHT, TYPE, Theme, fill, rgb, split_callout, tint, Callout)
 
 LOGGER = logging.getLogger("app.docx_theme")
@@ -46,8 +46,16 @@ DENSE_STYLE = "Dense"  # the glance page, Appendices and Scope Limitations (type
 # as 1.05 in Word, 1.35 as 0.98 and 1.3 as 0.94.
 WORD_LINE_SPACING = {"body": 1.05, "dense": 0.98, "legal": 0.94}
 TOC_INSTRUCTION = 'TOC \\t "Section Heading,1" \\h \\z'
-# The section number in a heading is the heading blue at 55 % over white, as the print HTML's .num (rgba, alpha 0.55).
-NUMBER_COLOR = tint(COLORS["blue"], NUMBER_ALPHA).lstrip("#")
+# The section number in a heading is the heading blue at 55 % over white, as the print HTML's .num (rgba, alpha 0.55);
+# NUMBER_COLOR is it at the base palette.
+NUMBER_COLOR = tint(BASE_COLORS["blue"], NUMBER_ALPHA).lstrip("#")
+
+
+def number_color() -> str:
+    """The section number's colour for the export identity's accent (hex without "#")."""
+    return tint(COLORS["blue"], NUMBER_ALPHA).lstrip("#")
+
+
 # Font table entries: Word substitutes the alternate (never Calibri) on a machine without the vendored fonts.
 FONT_SUBSTITUTES = {
     FONT_DISPLAY: {"altName": "Arial Narrow", "panose1": None},
@@ -597,7 +605,7 @@ def add_section_heading(doc: Document, text: str, *, number: int | None, theme: 
     if level == 1 and toc:
         heading = doc.add_paragraph(style=SECTION_HEADING)
         if number is not None:
-            heading.add_run(str(number)).font.color.rgb = RGBColor.from_string(NUMBER_COLOR)
+            heading.add_run(str(number)).font.color.rgb = RGBColor.from_string(number_color())
             heading.add_run("\t")
         heading.add_run(text)
     else:
