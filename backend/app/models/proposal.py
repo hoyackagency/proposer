@@ -52,7 +52,7 @@ class Proposal(SQLModel, table=True):
     project_name: str | None = None
     status: str = Field(default="draft", index=True)
     version: str = "1.0"
-    prepared_by: str = "Brandon Cross"  # legacy, unread (the name is company_profile.prepared_by); drop it in a later migration
+    prepared_by: str = ""  # legacy, unread (the name is company_profile.prepared_by); drop it in a later migration
     input_mode: str = "interactive"
     notes: str | None = None
     proposal_template: str = "default"

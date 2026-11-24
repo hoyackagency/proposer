@@ -28,7 +28,7 @@ def finish(session: Session, *, proposal_id, document_id: UUID, fmt: str, path: 
     outcome, and the file itself goes with any failure before its row is saved. layout (a PDF export's layout report) is
     attached to the report as data: it is never a finding, so it neither blocks nor changes the checks.
     """
-    from app.services.company_profile import get_profile
+    from app.services.company_profile import get_profile, prepared_by
 
     saved = False
     try:
@@ -40,7 +40,7 @@ def finish(session: Session, *, proposal_id, document_id: UUID, fmt: str, path: 
         if (sink := check_timing.get()) is not None:
             sink[:] = [round((time.perf_counter() - check_started) * 1000), len(report.findings)]
         fields = dict(id=document_id, proposal_id=proposal_id, format=fmt, storage_key=document_storage.key_for(path), filename=filename,
-                      version=version)
+                      version=version, created_by=prepared_by(proposal))
         if not persist:
             saved = True  # the dry run's caller owns its directory
             return GeneratedDocument(**fields, check_report_json=report.model_dump_json())

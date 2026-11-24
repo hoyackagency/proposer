@@ -134,6 +134,15 @@ def _milestone_evidence(m: dict, row: dict) -> dict:
 
 
 def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: str):
+    """The review packet, rendered under the proposal's identity: the reviewers read (and the packet hashes) what the
+    export prints."""
+    from app.services.identity import identity_for, identity_scope
+
+    with identity_scope(identity_for(session, proposal=proposal)):
+        return _build_packet(session, proposal, raw, revision_id)
+
+
+def _build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: str):
     from app.services import document_service as docs
     from app.services.gov_document_service import markdown as gov_markdown
 

@@ -42,19 +42,22 @@ from app.services.export_check.facts import priced_delivery_block_facts, standar
 from app.services.export_check.gate import finish
 from app.services.document_storage import _slug, artifact_name, claim, discarded_on_failure, proposal_directory
 from app.services.visuals import placement as visual_placement
-from app.services.export_check.patterns import CONTACT_PATTERNS, HOYACK_ADDRESSES, OFFICES_RE, address_pattern
+from app.services.export_check.patterns import CONTACT_PATTERNS, OFFICES_RE, address_pattern
+from app.services.identity import (cover_lines, cover_url, current_identity, known_signatures, render_signature,
+                                   render_upwork_signature, scrub_addresses, with_export_identity)
+from app.services.org_settings_seed import seed_identity
 from app.services.layout import editor
 from app.services.layout.holes import LIMITS, Limits
 from app.services.layout.measure import LayoutMeasure, PageFill, measure_pdf, sentinel_html
-from app.services.layout.overrides import (CALENDLY_LINE, SIGNATURE_LINE, LayoutOverrides, SectionInsert, SectionReplace,
-                                           survives_replacement)
+from app.services.layout.overrides import (LayoutOverrides, SectionInsert, SectionReplace, is_signature_end,
+                                           is_signature_start, survives_replacement)
 from app.services.layout.kit import LayoutKit, _cells, _text_rule_hits
 from app.services.layout.registry import variety_seed
 from app.services.layout.repair import REPAGINATED_NOTE, TEXT_RULE, Redraw, filler_candidates, run_layout_pass, table_figures
 from app.services.layout.table_measure import measure_tables
 from app.services.layout.report import KitState
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
-from app.services.proposal_writer_service import executive_signature, upwork_signature
+from app.services.proposal_writer_service import executive_signature
 from app.services.proposal_writer_service import _latest_writer_run, latest_proposal_draft
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -133,7 +136,17 @@ GLANCE_TAIL_LABELS = ("Assumptions", "Out of scope")
 SCOPE_INTRO = "Phase 1 covers the smallest useful version of the work:"
 CHART_FIGURE_CSS = design_tokens.CHART_FIGURE_CSS  # Gov imports it from here
 VISUAL_CSS = design_tokens.VISUAL_CSS
-FOOTER_LEFT = "Hoyack, LLC · Confidential"
+
+
+def footer_left() -> str:
+    """The running footer's left text: the export identity's footer ("" leaves the footer's left cell empty)."""
+    return current_identity().settings.footer
+
+
+def _bundled_logo_applies() -> bool:
+    """The bundled logo (LOGO_PATH and its dark sibling) is Hoyack's brand file: it prints only for an identity under
+    Hoyack's legal name, so another organization's export carries no logo."""
+    return current_identity().settings.legal_name == seed_identity().legal_name
 
 
 def _scope_hidden(proposal: Proposal | None) -> bool:
@@ -205,6 +218,7 @@ def _gov_export_context(session: Session, proposal_id: UUID):
     return None
 
 
+@with_export_identity
 @unstamped_on_failure
 def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True) -> GeneratedDocument:
     gov = _gov_export_context(session, proposal_id)
@@ -250,7 +264,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
         docx_theme.declare_fonts(doc)
         docx_theme.set_update_fields(doc)
         docx_theme.add_header_footer(doc, header_left=title, header_right=f"Confidential · Prepared for {client_label}",
-                                     footer_left=FOOTER_LEFT)
+                                     footer_left=footer_left())
         _add_cover_page(doc, proposal, client, cover=visuals.placed.get("cover") if visuals else None)
         _add_table_of_contents(doc, [(numbers.get(item), item) for item in toc_items])
         _add_version_history(doc, proposal)
@@ -358,6 +372,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
                       version=proposal.version, text=extract.from_docx(path), facts=facts, force=force, persist=persist)
 
 
+@with_export_identity
 def render_preview_html(session: Session, proposal_id: UUID) -> str:
     gov = _gov_export_context(session, proposal_id)
     if gov:
@@ -412,6 +427,7 @@ def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path, 
     return proposal, client, pricing, draft, path, visuals
 
 
+@with_export_identity
 @unstamped_on_failure
 def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True) -> GeneratedDocument:
     gov = _gov_export_context(session, proposal_id)
@@ -437,6 +453,7 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
                       force=force, persist=persist)
 
 
+@with_export_identity
 @unstamped_on_failure
 def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True,
                  limits: Limits = LIMITS, capture_print: Callable[[str], None] | None = None) -> GeneratedDocument:
@@ -684,16 +701,18 @@ def _render_markdown(
     stamp = prepared_at or datetime.now()
     author = prepared_by(proposal)
     client_name = client.company_name if client else "Client"
-    logo_ref = _markdown_asset_ref(LOGO_PATH, output_dir)
+    logo_ref = _markdown_asset_ref(LOGO_PATH, output_dir) if _bundled_logo_applies() else ""
+    identity = current_identity()
+    website, link = identity.settings.website or "", cover_url(identity)
     client_logo = client_assets.logo_path(client) if client else None
     client_logo_ref = (_markdown_asset_ref(client_logo, output_dir)
                        if client_logo and file_store.materialize(client_logo) else None)
     lines = []
     if client_logo_ref:
         lines.extend([f'<p align="center"><img src="{client_logo_ref}" alt="Client Logo" width="260" /></p>', ""])
+    if logo_ref:
+        lines.extend([f'<p align="center"><img src="{logo_ref}" alt="Hoyack" width="520" /></p>', ""])
     lines.extend([
-        f'<p align="center"><img src="{logo_ref}" alt="Hoyack" width="520" /></p>',
-        "",
         *visual_placement.cover_lines(visuals),
         f"# {proposal.title}",
         "",
@@ -703,12 +722,10 @@ def _render_markdown(
         *([f'<p class="cover-contact">Attention: {html.escape(client.contact_name)}</p>']
           if client and client.contact_name else []),
         f'<p class="cover-prepared"><strong>Prepared by: {html.escape(author)}</strong></p>',
-        '<p class="cover-contact">Hoyack, LLC</p>',
-        *([] if proposal.upwork_safe else [
-            '<p class="cover-contact">118 Broadway</p>',
-            '<p class="cover-contact">Suite 221</p>',
-            '<p class="cover-contact">San Antonio, Texas 78205</p>',
-            '<p class="cover-url"><a href="http://www.hoyack.com/">www.hoyack.com</a></p>']),
+        *[f'<p class="cover-contact">{html.escape(line)}</p>'
+          for line in cover_lines(identity, upwork_safe=proposal.upwork_safe)],
+        *([] if proposal.upwork_safe or not link else [
+            f'<p class="cover-url"><a href="{html.escape(link)}">{html.escape(website)}</a></p>']),
         "",
         f"Prepared {stamp.strftime('%B %-d, %Y')}",
         "",
@@ -1123,7 +1140,7 @@ def _markdown_text_to_print_html(
     figures = bool(charts and charts.get("images")) or bool(layout is not None and any(insert.kind for insert in layout.inserts))
     css = design_tokens.print_css(preview=preview, charts=figures,
                                   visuals=bool(visuals and visuals.placed), header_left=header_left,
-                                  header_right=header_right, footer_left=FOOTER_LEFT, fonts=fonts)
+                                  header_right=header_right, footer_left=footer_left(), fonts=fonts)
     return f"""<!doctype html>
 <html>
 <head>
@@ -1549,7 +1566,7 @@ def _parse_markdown(
         if signature_open:
             if line.strip():
                 output.append(f"<p>{_inline_markdown(line.strip(), base_dir)}</p>")
-                if line.strip() == CALENDLY_LINE:
+                if is_signature_end(line):
                     close_signature()
             else:
                 output.append('<div class="signature-spacer"></div>')
@@ -1727,11 +1744,11 @@ def _parse_markdown(
             block_landed()
             continue
 
-        if line.strip() == SIGNATURE_LINE:
+        if is_signature_start(line):
             flush_all()
             signature_start = len(output)
             output.append('<div class="signature-block keep-together">')
-            output.append("<p>-Brandon Cross</p>")
+            output.append(f"<p>{html.escape(line.strip())}</p>")
             signature_open = True
             continue
 
@@ -2071,8 +2088,8 @@ def _deterministic_executive_summary_markdown(client: Client | None, qa: list[QA
         f"The reason to do this now is straightforward: {outcome}. Once the first phase is accepted, we can evaluate "
         "additional automation, integration, reporting, or product work as separate approved scope.\n\n"
         "To get started, we should confirm the kickoff date, required access, source materials, and acceptance criteria. "
-        "After that, Hoyack can begin execution against the approved first-phase scope.\n\n"
-        f"{executive_signature()}"
+        "After that, Hoyack can begin execution against the approved first-phase scope."
+        + (f"\n\n{signature}" if (signature := executive_signature()) else "")
     )
 
 
@@ -2182,16 +2199,53 @@ def _tidy_line(line: str) -> str:
     return (lead + rest).rstrip()
 
 
+_WARM_REGARDS_RE = re.compile(r"(?i)^\s*warm regards,?\s*$")
+
+
+def _without_unsigned_blocks(value: str) -> str:
+    """An identity with no signature block of its own signs nothing: every known block (an earlier one, or the legacy
+    Hoyack block of a draft written before identity was a setting) leaves the text, from its first line through its
+    closing line, or up to a rule or heading as the parser ends it, with a "Warm regards" line just above it. Any other
+    identity's text is returned as it is."""
+    if current_identity().settings.signature is not None:
+        return value
+    lines = value.split("\n")
+    if not any(is_signature_start(line) for line in lines):
+        return value
+    kept: list[str] = []
+    in_signature = False
+    for line in lines:
+        if in_signature:
+            if line.strip() == "---" or re.match(r"^#{1,6}\s", line):
+                in_signature = False  # the block ended without its closing line: this line is judged afresh
+            else:
+                in_signature = not is_signature_end(line)
+                continue
+        if is_signature_start(line):
+            while kept and not kept[-1].strip():
+                kept.pop()
+            if kept and _WARM_REGARDS_RE.match(kept[-1]):
+                kept.pop()
+            in_signature = True
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def _upwork_safe_text(value: str, proposal: Proposal | None, client: Client | None = None) -> str:
     """Omit contacts, tidying only touched lines; preserve all other bytes.
 
     Match spans before splitting lines so reformatted multiline addresses and
     whitespace-separated client IDs obey the same rules as the leak check.
     """
+    value = _without_unsigned_blocks(value)
     if not proposal or not proposal.upwork_safe:
         return value
-    text = value.replace(executive_signature(), upwork_signature()) if executive_signature() else value
-    patterns = [OFFICES_RE, *(address_pattern(a) for a in (*HOYACK_ADDRESSES, client.address if client else None) if a),
+    identity = current_identity()
+    text = value
+    for block in known_signatures(identity):  # each known block to its own short form, the current one and any earlier
+        text = text.replace(render_signature(block), render_upwork_signature(block))
+    patterns = [OFFICES_RE, *(address_pattern(a) for a in (*scrub_addresses(identity), client.address if client else None) if a),
                 *(pattern for _, pattern in CONTACT_PATTERNS)]
     spans = sorted((m.start(), m.end()) for pattern in patterns for m in pattern.finditer(text))
     if not spans:
@@ -2318,18 +2372,20 @@ def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None, co
     # The band is navy: only the white-text logo (logo-dark.png beside logo-light.png) goes on it. Without it the band
     # carries no logo rather than black text on navy.
     dark = LOGO_PATH.with_name("logo-dark.png")
-    docx_theme.add_cover_band(doc, logo=_docx_safe_image(dark) if dark.exists() else None, title=title,
+    logo = _docx_safe_image(dark) if _bundled_logo_applies() and dark.exists() else None
+    docx_theme.add_cover_band(doc, logo=logo, title=title,
                               version=proposal.version, with_art=cover is not None)
     if cover is not None:
         _add_visual_picture(doc, cover, DECORATIVE)
     client_logo = client_assets.logo_path(client) if client else None
     if client_logo is not None:
         file_store.materialize(client_logo)  # a logo stored by another container
-    url = "" if proposal.upwork_safe else "www.hoyack.com"
-    address = [] if proposal.upwork_safe else ["118 Broadway", "Suite 221", "San Antonio, Texas 78205"]
+    identity = current_identity()
+    url = "" if proposal.upwork_safe else (identity.settings.website or "")
     docx_theme.add_cover_body(doc, client_name=client_name,
                               client_logo=_docx_safe_image(client_logo) if client_logo and client_logo.exists() else None,
-                              lines=[f"Prepared by: {prepared_by(proposal)}", "Hoyack, LLC", *address], url_line=url,
+                              lines=[f"Prepared by: {prepared_by(proposal)}",
+                                     *cover_lines(identity, upwork_safe=proposal.upwork_safe)], url_line=url,
                               date_line=f"Prepared {datetime.now().strftime('%B %-d, %Y')}",
                               attention=client.contact_name if client else None)
     docx_theme.add_cover_foot(doc, left=url, right=f"Confidential · Prepared for {client_name}")
@@ -2583,7 +2639,7 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
     pending_table: list[list[str]] = []
     in_signature = False
     # HOYACK keeps two blocks on one page (spec §5.2): the glance tail from its first run-in label to the end of the
-    # body, and the signature from "-Brandon Cross" to its last line. Each start is the paragraph count at that point.
+    # body, and a known signature block from its first line to its last. Each start is the paragraph count at that point.
     tail_start: int | None = None
     signature_start: int | None = None
     # A letter's greeting line ("James,") that opens the text stays on the page of the paragraph under it (HOYACK).
@@ -2622,7 +2678,7 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
             else:
                 doc.add_paragraph()
             continue
-        if stripped == "-Brandon Cross":
+        if is_signature_start(stripped):
             flush_table()
             if theme == HOYACK:
                 signature_start = len(doc.paragraphs)
@@ -2700,9 +2756,10 @@ def _add_deterministic_executive_summary(doc: Document, client: Client | None, q
         "To get started, we should confirm the kickoff date, required access, source materials, and acceptance criteria. "
         "After that, Hoyack can begin execution against the approved first-phase scope."
     )
-    signature = doc.add_paragraph()
-    for line in executive_signature().splitlines():
-        signature.add_run(f"{line}\n")
+    if executive_signature():
+        signature = doc.add_paragraph()
+        for line in executive_signature().splitlines():
+            signature.add_run(f"{line}\n")
 
 
 def _executive_pain_summary(answer: str | None) -> str:

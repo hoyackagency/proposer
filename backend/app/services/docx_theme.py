@@ -474,8 +474,9 @@ def _clear_style_tabs(paragraph) -> None:
 
 
 def add_header_footer(doc: Document, *, header_left: str, header_right: str, footer_left: str) -> None:
-    """Pages 2+: title and "Confidential · Prepared for {client}" over a 0.75 pt navy rule; "Hoyack, LLC · Confidential"
-    and "Page n of N" under a hairline. The cover (different first page) has neither. All strings arrive Upwork-safe."""
+    """Pages 2+: title and "Confidential · Prepared for {client}" over a 0.75 pt navy rule; the organization's footer
+    (footer_left, none when empty) and "Page n of N" under a hairline. The cover (different first page) has neither. All
+    strings arrive Upwork-safe."""
     section = doc.sections[0]
     section.different_first_page_header_footer = True
     small, grey = TYPE["small"].size_pt, "grey"
@@ -488,7 +489,8 @@ def add_header_footer(doc: Document, *, header_left: str, header_right: str, foo
 
     footer = section.footer.paragraphs[0]
     _clear_style_tabs(footer)
-    _run(footer, footer_left, size=small, color=grey)
+    if footer_left:
+        _run(footer, footer_left, size=small, color=grey)
     _run(footer, "\tPage ", size=small, color=grey)
     add_styled_field(footer, "PAGE", size=small, color=grey)
     _run(footer, " of ", size=small, color=grey)

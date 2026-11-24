@@ -3,7 +3,8 @@ the stored Markdown are never touched, and a default LayoutOverrides leaves the 
 
 sentinels switches on the invisible page-measurement marks of a measuring render (never in a final HTML); the other
 fields are the levers the pass pulls. Imports stdlib only, so the document renderer can import it without a cycle (prose_html
-reaches the renderer's inline transform inside the function, when it is called)."""
+reaches the renderer's inline transform, and the signature matchers the export identity, inside the function, when it is
+called)."""
 
 import re
 from dataclasses import dataclass, field
@@ -60,8 +61,20 @@ class LayoutOverrides:
     remove_spans: dict[str, list[str]] = field(default_factory=dict)  # heading -> prose spans to drop, only while they still match
 
 
-SIGNATURE_LINE = "-Brandon Cross"
-CALENDLY_LINE = "https://calendly.com/hoyack"
+def is_signature_start(line: str) -> bool:
+    """True for the first line of a signature block the export identity knows: its own, an earlier one or the legacy
+    Hoyack block (a draft written under any of them is still recognised)."""
+    from app.services.identity import current_identity, signature_first_lines
+
+    return line.strip() in signature_first_lines(current_identity())
+
+
+def is_signature_end(line: str) -> bool:
+    """True for the closing line of a known signature block (the scheduling link, or the last line of a block without
+    one)."""
+    from app.services.identity import current_identity, signature_closing_lines
+
+    return line.strip() in signature_closing_lines(current_identity())
 
 
 def survives_replacement(line: str) -> bool:
@@ -69,13 +82,13 @@ def survives_replacement(line: str) -> bool:
     signature block's first line and a rule are not prose and stay (the rest of the signature block follows the parser's own
     signature state)."""
     stripped = line.strip()
-    return line.startswith("#") or stripped.startswith("<!--") or stripped in (SIGNATURE_LINE, "---")
+    return line.startswith("#") or stripped.startswith("<!--") or stripped == "---" or is_signature_start(line)
 
 
 def split_prose_template(text: str, tail_labels: tuple[str, ...] = ()) -> tuple[str, str]:
     """(prose, template) of one section's text, split as the parser splits a replaced section (spec §5.6, ruling P72): the
-    template blocks are the `<!--` marker lines, the signature block (from its first line through the Calendly link, or up to a
-    rule or heading), any rule, and, with tail_labels, the glance tail from its first label to the end. Everything else is
+    template blocks are the `<!--` marker lines, a known signature block (from its first line through its closing line, or up
+    to a rule or heading), any rule, and, with tail_labels, the glance tail from its first label to the end. Everything else is
     the section's prose. Both halves are stripped; the layout kit's tightened text replaces the prose and the template stays."""
     prose: list[str] = []
     template: list[str] = []
@@ -87,13 +100,13 @@ def split_prose_template(text: str, tail_labels: tuple[str, ...] = ()) -> tuple[
                 in_signature = False  # the signature ended without its link (Upwork-safe masking): this line is judged afresh
             else:
                 template.append(line)
-                in_signature = stripped != CALENDLY_LINE
+                in_signature = not is_signature_end(line)
                 continue
         label = re.fullmatch(r"\*\*(.+?)\*\*", stripped)
         if in_tail or (label and label.group(1) in tail_labels):
             in_tail = True
             template.append(line)
-        elif stripped == SIGNATURE_LINE:
+        elif is_signature_start(line):
             in_signature = True
             template.append(line)
         elif stripped.startswith("<!--") or stripped == "---":

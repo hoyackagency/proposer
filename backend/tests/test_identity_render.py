@@ -132,3 +132,183 @@ def test_cover_lines_and_url_of_the_seed():
     assert cover_url(seed) == "http://www.hoyack.com/"
     with_scheme = ExportIdentity(identity(website="https://example.com/x"), None)
     assert cover_url(with_scheme) == "https://example.com/x"
+
+
+# --- Task 5: exports print the organization's identity and recognise every saved signature -------------------------
+
+import json  # noqa: E402
+import shutil  # noqa: E402
+import tempfile  # noqa: E402
+import zipfile  # noqa: E402
+from pathlib import Path  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from fastapi.testclient import TestClient  # noqa: E402
+from sqlmodel import select  # noqa: E402
+
+import app.services.document_service as docs  # noqa: E402
+from app.core.db import get_session  # noqa: E402
+from app.main import app  # noqa: E402
+from app.models import AgentRun, Client  # noqa: E402
+from app.services.company_profile import prepared_by  # noqa: E402
+from app.services.export_check import extract  # noqa: E402
+from app.services.export_check import gate  # noqa: E402
+from app.services.layout.overrides import (  # noqa: E402
+    is_signature_end, is_signature_start, split_prose_template, survives_replacement,
+)
+from tests.settings_fixtures import seed_hoyack_settings  # noqa: E402
+from tests.test_charts_binding import fake_render  # noqa: E402,F401
+from tests.test_engagement_binding import standard_bound  # noqa: E402,F401
+from tests.visual_fixtures import visual_db  # noqa: E402,F401
+
+SEED_ADDRESS = "118 Broadway, Suite 221, San Antonio, Texas 78205"
+HOYACK_LITERALS = ("Hoyack, LLC", "Hoyack LLC", "Brandon Cross", "118 Broadway", "brandon@", "639-8324", "calendly.com",
+                   "www.hoyack.com")
+
+
+def _move_to(s, proposal, organization_id) -> None:
+    """The proposal and its client belong to the organization (fk_proposal_organization_client)."""
+    seed_hoyack_settings(s)
+    client = s.get(Client, proposal.client_id)
+    client.organization_id = organization_id
+    proposal.organization_id = organization_id
+    s.add(client); s.add(proposal); s.commit(); s.refresh(proposal)
+
+
+def _as_other(s, proposal) -> None:
+    """The proposal in ACME, whose identity is then saved as other_identity() (the seed block and address go to history)."""
+    _move_to(s, proposal, ACME)
+    seed_hoyack_settings(s, ACME)
+    write_group(s, ACME, "identity", other_identity(), expected_version=None, actor=OLIVE)
+
+
+def _store_summary(s, proposal, summary: str) -> None:
+    run = s.exec(select(AgentRun).where(AgentRun.proposal_id == proposal.id)).first()
+    raw = json.loads(run.output_json)
+    raw["executive_summary"] = summary
+    run.output_json = json.dumps(raw)
+    s.add(run); s.commit()
+
+
+def _markdown(s, proposal, directory: Path) -> str:
+    record = docs.generate_markdown(s, proposal.id, output_dir=directory, persist=False, force=True)
+    return next(directory.rglob(record.filename)).read_text(encoding="utf-8")
+
+
+def _docx(s, proposal, directory: Path) -> tuple[str, Path]:
+    record = docs.generate_docx(s, proposal.id, output_dir=directory, persist=False, force=True)
+    path = next(directory.rglob(record.filename))
+    return "\n".join(section.text for section in extract.from_docx(path).sections), path
+
+
+def _print_html(s, proposal, monkeypatch, request) -> str:
+    # Snap Chromium cannot see pytest's private /tmp, so the PDF renders under tests/ and is removed afterwards.
+    directory = Path(tempfile.mkdtemp(prefix="pdf-out-", dir=Path(__file__).resolve().parent))
+    request.addfinalizer(lambda: shutil.rmtree(directory, ignore_errors=True))
+    monkeypatch.setattr(docs, "get_settings", lambda: SimpleNamespace(generated_documents_dir=str(directory)))
+    captured: list[str] = []
+    docs.generate_pdf(s, proposal.id, force=True, persist=False, capture_print=captured.append)
+    return captured[-1]
+
+
+def test_markdown_docx_and_print_html_use_the_bound_identity(fake_render, standard_bound, monkeypatch, request):
+    s, proposal, tmp_path = standard_bound
+    _as_other(s, proposal)
+    other = other_identity()
+    markdown = _markdown(s, proposal, tmp_path / "md")
+    docx_text, _ = _docx(s, proposal, tmp_path / "docx")
+    print_html = _print_html(s, proposal, monkeypatch, request)
+    for label, text in (("markdown", markdown), ("docx", docx_text), ("print html", print_html)):
+        for value in (other.legal_name, *other.address_lines, other.website):
+            assert value in text, (label, value)
+        assert "Prepared by: Nora West" in text, label
+        assert "Hoyack, LLC" not in text and "118 Broadway" not in text, label
+    assert '<a href="http://www.northwind.example/">www.northwind.example</a>' in markdown
+    assert other.footer in docx_text and f'content: "{other.footer}"' in print_html
+    assert 'alt="Hoyack"' not in markdown  # the bundled logo is Hoyack's: it prints only for Hoyack's legal name
+
+
+def test_upwork_safe_export_drops_a_superseded_signature_and_address(fake_render, standard_bound):
+    s, proposal, tmp_path = standard_bound
+    _store_summary(s, proposal, "Michael,\n\nI can start Monday. Visit us at " + SEED_ADDRESS + " or 40 Harbor Street, "
+                   "Portland, Maine 04101.\n\n" + SEED_EXECUTIVE_SIGNATURE)  # written under the seed signature
+    _as_other(s, proposal)
+    proposal.upwork_safe = True
+    s.add(proposal); s.commit()
+    markdown = _markdown(s, proposal, tmp_path / "md")
+    docx_text, _ = _docx(s, proposal, tmp_path / "docx")
+    for label, text in (("markdown", markdown), ("docx", docx_text)):
+        assert "-Brandon Cross\nCEO, Hoyack LLC" in text, label
+        for leaked in ("brandon@", "639-8324", "967-3270", "calendly.com", "118 Broadway", "40 Harbor Street"):
+            assert leaked not in text, (label, leaked)
+    for export in (docs.generate_markdown, docs.generate_docx):
+        report = json.loads(export(s, proposal.id, output_dir=tmp_path / "check", persist=False).check_report_json)
+        assert "upwork_leak" not in {finding["id"] for finding in report["findings"]}
+
+
+def test_layout_pass_keeps_an_earlier_signature_as_template():
+    section = "I can start Monday.\n\nThe work takes six weeks.\n\n" + SEED_EXECUTIVE_SIGNATURE
+    with identity_scope(_other()):
+        assert is_signature_start("-Brandon Cross") and is_signature_start("  -Nora West ")
+        assert is_signature_end("https://calendly.com/hoyack") and is_signature_end("(207) 555-0142 - Office")
+        assert survives_replacement("-Brandon Cross") and not survives_replacement("I can start Monday.")
+        prose, template = split_prose_template(section)
+    assert prose == "I can start Monday.\n\nThe work takes six weeks."
+    assert template == SEED_EXECUTIVE_SIGNATURE
+
+
+def test_preview_and_dry_run_check_see_the_proposals_identity(fake_render, standard_bound, monkeypatch):
+    s, proposal, tmp_path = standard_bound
+    _as_other(s, proposal)
+    monkeypatch.setattr(docs, "get_settings", lambda: SimpleNamespace(generated_documents_dir=str(tmp_path / "out")))
+    preview = docs.render_preview_html(s, proposal.id)
+    assert "Northwind Consulting, LLC" in preview and "Hoyack, LLC" not in preview
+    seen: list = []
+    real_run = gate.run
+
+    def run(text, facts, severities):
+        seen.append(current_identity().organization_id)
+        return real_run(text, facts, severities)
+
+    monkeypatch.setattr(gate, "run", run)
+    app.dependency_overrides[get_session] = lambda: s
+    try:
+        http = TestClient(app)
+        assert "Northwind Consulting, LLC" in http.get(f"/api/v1/proposals/{proposal.id}/documents/preview").text
+        assert http.post(f"/api/v1/proposals/{proposal.id}/documents/check?format=markdown").status_code == 200
+    finally:
+        app.dependency_overrides.clear()
+    assert seen == [ACME]
+    assert current_identity() == seed_identity_scope()
+
+
+def test_generated_document_records_the_prepared_by_name(fake_render, standard_bound):
+    s, proposal, tmp_path = standard_bound
+    _as_other(s, proposal)
+    record = docs.generate_markdown(s, proposal.id, output_dir=tmp_path / "md", force=True)
+    assert record.created_by == prepared_by(proposal) == "Nora West"
+
+
+def test_client_export_prints_no_hoyack_identity(fake_render, standard_bound, monkeypatch, request):
+    s, proposal, tmp_path = standard_bound
+    _store_summary(s, proposal, "Michael,\n\nI can start Monday.\n\nWarm regards,\n\n" + SEED_EXECUTIVE_SIGNATURE)
+    _move_to(s, proposal, CLIENT_ORG)
+    proposal.msa_template = "none"  # the neutral contract default: Hoyack's MSA never attaches
+    s.add(proposal); s.commit()
+    (docs.LOGO_PATH.parent / "logo-dark.png").write_bytes(docs.LOGO_PATH.read_bytes())  # the band's logo, were it Hoyack's
+    markdown = _markdown(s, proposal, tmp_path / "md")
+    docx_text, docx_path = _docx(s, proposal, tmp_path / "docx")
+    print_html = _print_html(s, proposal, monkeypatch, request)
+    for label, text in (("markdown", markdown), ("docx", docx_text), ("print html", print_html)):
+        for literal in HOYACK_LITERALS:
+            assert literal not in text, (label, literal)
+        assert "Proposal team" in text, label
+        assert "Warm regards" not in text and "I can start Monday." in text, label
+    assert 'alt="Hoyack"' not in markdown and '<img class="logo"' not in print_html
+    assert '<p class="cover-contact"></p>' not in print_html and '<p class="cover-url">' not in print_html
+    assert '@bottom-left { content: "";' in print_html
+    with zipfile.ZipFile(docx_path) as archive:
+        band = archive.read("word/document.xml").decode().split("</w:tbl>", 1)[0]
+        footers = [archive.read(name).decode() for name in archive.namelist() if name.startswith("word/footer")]
+    assert "<w:drawing" not in band
+    assert all("Confidential" not in footer for footer in footers)

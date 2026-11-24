@@ -53,9 +53,19 @@ def test_seed_contract_and_document_defaults_are_todays():
 
 
 def test_legacy_address_variants_are_todays_ten_in_order():
-    from app.services.export_check.patterns import HOYACK_ADDRESSES
-
-    assert LEGACY_ADDRESS_VARIANTS == HOYACK_ADDRESSES and len(LEGACY_ADDRESS_VARIANTS) == 10
+    # The ten the scrubber and the leak check used before identity was a setting (export_check/patterns.py), in order.
+    assert LEGACY_ADDRESS_VARIANTS == (
+        "118 Broadway, \\#221, San Antonio, TX 78205",
+        "118 Broadway, #221, San Antonio, TX 78205",
+        "118 Broadway, #221, San Antonio TX 78205",
+        "118 Broadway, Suite 221, San Antonio, Texas 78205",
+        "118 Broadway, Suite 221 San Antonio, Texas 78205",
+        "118 Broadway",
+        "Suite 221",
+        "San Antonio, Texas 78205",
+        "San Antonio TX 78205",
+        "San Antonio, TX 78205",
+    )
 
 
 def test_neutral_settings_are_blank_identity_with_their_own_name():

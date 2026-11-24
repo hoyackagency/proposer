@@ -63,7 +63,7 @@ def _cover(title: str, *, art: bool, client_logo: bool, attention: bool = False)
 
 def _document(title: str, *, art: bool, client_logo: bool, attention: bool = False) -> str:
     css = dt.print_css(preview=False, charts=False, visuals=art, header_left="Proposal", header_right=CLIENT,
-                       footer_left=docs.FOOTER_LEFT, fonts=dt.font_face_css("data"))
+                       footer_left=docs.footer_left(), fonts=dt.font_face_css("data"))
     rows = "".join(f"<tr><td>{n}  Section {n}</td><td>{n + 3}</td></tr>" for n in range(1, 9))
     body = "".join(f"<section><h1>Section {n}</h1>" + "<p>Body text for the section. " * 40 + "</p></section>" for n in range(1, 4))
     return (f'<!doctype html><html><head><meta charset="utf-8"><title>t</title><style>{css}</style></head><body>'
