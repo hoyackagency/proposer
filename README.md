@@ -653,6 +653,9 @@ needs a caller, checked by [northstar-auth](https://github.com/hoyackagency/nort
   hash is kept); `list` and `revoke <id>` do the rest. The MCP server reads its key from `PROPOSER_API_KEY`.
 - Reading (GET) takes the role `viewer`; anything else takes `member`. A refusal is `{"detail", "code"}` with 401,
   403 or 409; the codes are northstar-auth's.
+- Settings writes (`PATCH /api/v1/settings/{group}`) and `PUT /company-profile` take `owner`, and so does reading
+  `GET /api/v1/settings/history`. A machine key reads settings and cannot write them (403 `machine_key_read_only`);
+  a member or a viewer reads them without the internal pricing.
 - Three routes take no caller: `GET /health`, the fonts under `/api/v1/assets/fonts` (a stylesheet cannot send a
   header), Conch's signed callback and the Sales-Funnel-Hub handoff routes, which carry their own signature. A
   handoff's client and proposal are given the organization its signature names, so that organization's signed-in
@@ -670,6 +673,8 @@ another organization. With sign-in off nothing is filtered and the column stays 
   `python -m scripts.assign_organization <organization id>` (in `backend/`; `--dry-run` counts first) gives them one.
 - **Still shared across organizations:** platform model and runtime settings. Keep the
   Supabase project invitation-only until they are split.
+- **Proposals settings** (the company profile) are stored per organization in `org_settings`; an organization
+  without its own row reads the deployment's null row.
 - The workers, the seeders and the scripts use sessions that see everything.
 
 Requirements when it is on: the backend's database is the shared Postgres at `core` revision 0008 or later, connected as
@@ -799,6 +804,14 @@ Other backend settings (`backend/app/core/config.py`, set as env vars; `backend/
 | `FIREFLIES_API_KEY` | unset |
 | `CONCH_*` | see "Conch recordings"; off by default |
 | `GENERATED_DOCUMENTS_DIR`, `CLIENT_ASSETS_DIR`, `CONCH_SPOOL_DIR`, `CORS_ORIGIN_REGEX` | set by compose |
+
+`PROPOSER_STATUS_KEY_FILE` (compose: `/run/secrets/proposer/proposer_status_key`, delivered by the fleet as
+`PROPOSER_STATUS_KEY`) holds the platform status key. Only the fleet and the northstar-spine platform API hold it; it
+is not a sign-in and no person or `prop_` key can stand in for it. It opens two routes and nothing else:
+`GET /api/v1/integrations/status` (the state of the Fireflies and Comfy Cloud key files, and HMAC fingerprints keyed on
+the status key, never a value) and `POST /api/v1/integrations/status/{integration}/test` (one word: `working`,
+`refused`, `unreachable` or `not_set`). The file is re-read when it changes. It has no settings field, so a missing or
+empty file never stops startup; both routes then answer 404. Settings → Keys reads them through the platform API.
 
 Source is copied into the images at build time, so every code change needs a rebuild. Deploy only when no write,
 review or answer pass is running. Tag the current images for rollback first (existing tags look like

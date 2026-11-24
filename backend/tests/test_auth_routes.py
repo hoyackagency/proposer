@@ -24,6 +24,9 @@ PUBLIC = {
     ("POST", "/api/v1/integrations/sales-funnel-hub/handoffs"),
     ("GET", "/api/v1/integrations/sales-funnel-hub/handoffs/{handoff_id}"),
     ("GET", "/api/v1/integrations/sales-funnel-hub/handoffs/{handoff_id}/documents/{document_id}"),
+    # Authenticated by the platform status key, app/core/status_key.py.
+    ("GET", "/api/v1/integrations/status"),
+    ("POST", "/api/v1/integrations/status/{integration}/test"),
 }
 
 

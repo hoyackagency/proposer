@@ -1,89 +1,50 @@
-"""The Hoyack company profile: policies, past performance library and defaults (one AgentConfig row)."""
+"""The company profile: policies, past performance library and defaults, as a view over the settings store.
 
-import json
+The profile is an organization's settings document (app.services.settings_store) in the shape CompanyProfile has
+always had. Reading it never writes; saving it writes every group as one version by the system.
+"""
+
 from uuid import UUID
 
 from sqlalchemy import inspect
-from sqlmodel import Session, select
+from sqlmodel import Session
 
+from app.core import auth
 from app.core.tenancy import organization_of
-from app.models import AgentConfig
-from app.schemas.company_profile import CompanyProfile, ExperienceEntry
+from app.models import Proposal
+from app.schemas.company_profile import CompanyProfile, ExperienceEntry  # noqa: F401
+from app.schemas.org_settings import to_profile
+from app.services.profile_defaults import DEFAULT_PROFILE, NEUTRAL_PROFILE, UPWORK_PAYMENT_POLICY  # noqa: F401  (re-exported)
+from app.services.settings_store import DEFAULT_SETTINGS, NEUTRAL_SETTINGS, SYSTEM, get_org_settings, write_profile
 
-AGENT_KEY = "company_profile"
-# Alembic 0008 rewrites the previous sentence in stored profiles to this one; keep the two in step.
-UPWORK_PAYMENT_POLICY = (
-    "When the proposal is Upwork-safe, all payments run through Upwork: time-and-materials work is billed weekly through an "
-    "Upwork hourly contract with no advance and no escrow, and fixed-price work is funded per milestone in Upwork milestone "
-    "escrow; never ask for payment outside Upwork."
-)
-DEFAULT_PROFILE = CompanyProfile(
-    policies=[
-        "Never offer, promise or describe a warranty or warranty period; Hoyack provides no warranty.",
-        "Ongoing support is offered only through the support setting; do not invent other support or maintenance terms.",
-        UPWORK_PAYMENT_POLICY,
-        "Do not name team members other than Brandon Cross; their names are disclosed after the MSA is executed.",
-        "Never mention margins, cost rates, utilization, platform fees, financing, rate floors or internal pricing mechanics.",
-    ],
-    past_performance=[
-        ExperienceEntry(
-            id="fintech-platform", title="Fintech platform build", client_type="a fintech company",
-            summary="Led a multi-million-dollar fintech build that raised $50 million and has moved several billion dollars across its rails.",
-            tags=["fintech", "payments", "platform", "integration"],
-        ),
-        ExperienceEntry(
-            id="pharma-dea-automation", title="Controlled-substance automation", client_type="a large pharmaceutical company",
-            summary="Built automation that moves DEA controlled-substance transactions between providers and pharmacies through API interfaces wrapped around applications that had no APIs of their own.",
-            tags=["healthcare", "compliance", "rpa", "integration", "api"],
-        ),
-        ExperienceEntry(
-            id="sage-expertise", title="Sage expertise", client_type="Sage customers",
-            summary="Has worked with Sage since the 1990s, built a perception-loop skill for operating Sage, and is a partner in a Sage reseller.",
-            tags=["sage", "accounting", "erp", "integration"],
-        ),
-        ExperienceEntry(
-            id="local-service-automation", title="Local service automation", client_type="small local service companies",
-            summary="Delivered automation for small local service companies.",
-            tags=["field-service", "smb", "automation"],
-        ),
-    ],
-)
-
-
-def _stored(session: Session, organization_id: UUID | None) -> AgentConfig | None:
-    return session.exec(select(AgentConfig).where(
-        AgentConfig.agent_key == AGENT_KEY,
-        AgentConfig.organization_id == organization_id,
-    )).first()
-
-
-def _default(organization_id: UUID | None) -> CompanyProfile:
-    if organization_id is None:
-        return DEFAULT_PROFILE.model_copy(deep=True)
-    return CompanyProfile(prepared_by="Proposal team", default_support_annual_percent=None, rate_floor=0)
+AGENT_KEY = "company_profile"  # the agent-config key the profile was stored under; /agent-configs refuses it
 
 
 def get_profile(session: Session, organization_id: UUID | None = None) -> CompanyProfile:
-    organization_id = organization_of(session) if organization_id is None else organization_id
-    row = _stored(session, organization_id)
-    return CompanyProfile.model_validate_json(row.settings_json) if row else _default(organization_id)
+    """The organization's profile; None means the session's organization, then the null row. It never writes."""
+    return to_profile(get_org_settings(session, organization_id))
 
 
-def prepared_by(source) -> str:
-    session = source if isinstance(source, Session) else getattr(inspect(source, raiseerr=False), "session", None)
+def prepared_by(source: Proposal | Session | None) -> str:
+    """The "Prepared by" name for a proposal (its organization's) or a session (the session's organization).
+
+    A row in no session, or None, has no store to read: no organization reads the defaults, an internal organization
+    the defaults too, and any other organization the neutral defaults.
+    """
+    if isinstance(source, Session):
+        return get_profile(source).prepared_by
+    session = getattr(inspect(source, raiseerr=False), "session", None) if source is not None else None
     organization_id = getattr(source, "organization_id", None)
-    if session is None:
-        return _default(organization_id).prepared_by
-    return get_profile(session, organization_id).prepared_by
+    if session is not None:
+        return get_profile(session, organization_id).prepared_by
+    if organization_id is None or auth.organization_kind(organization_id) == "internal":
+        return DEFAULT_SETTINGS.identity.prepared_by
+    return NEUTRAL_SETTINGS.identity.prepared_by
 
 
-def save_profile(session: Session, profile: CompanyProfile) -> CompanyProfile:
-    organization_id = organization_of(session)
-    row = _stored(session, organization_id)
-    if row is None:
-        row = AgentConfig(name="Company profile", agent_key=AGENT_KEY, organization_id=organization_id,
-                          description="Policies, past performance and defaults.")
-    row.settings_json = json.dumps(profile.model_dump(mode="json"), indent=2)
-    session.add(row)
-    session.commit()
+def save_profile(session: Session, profile: CompanyProfile, *, organization_id: UUID | None = None) -> CompanyProfile:
+    """Writes the profile to the organization's settings (None: the session's), recorded as the system. For seeders,
+    scripts and tests; it commits."""
+    write_profile(session, organization_id if organization_id is not None else organization_of(session), profile,
+                  expected_version=None, actor=SYSTEM)
     return profile

@@ -230,9 +230,8 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     freeze_error = None
     if (data.get("status") in ("sent", "accepted") and data["status"] != status_before
             and data.get("proposal_template", proposal.proposal_template) == "default"):
-        # Binding the draft seeds the company profile (and commits) the first time it is read; do that before the
-        # proposal is touched so the freeze below never commits the status change early. Only a proposal the hook can
-        # freeze reads it; a failure here is part of the freeze (409 with stored lines, otherwise skipped).
+        # The read no longer seeds; it is made before the proposal is touched so an unreadable settings document is
+        # part of the freeze (409 with stored lines, otherwise skipped). Only a proposal the hook can freeze reads it.
         try:
             get_profile(session)
         except Exception as exc:

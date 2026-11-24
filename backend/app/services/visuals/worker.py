@@ -34,6 +34,7 @@ from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from sqlmodel import Session, func, select
 
 from app.core.config import get_settings
+from app.core.live_secrets import COMFY_CLOUD
 from app.models import Client, Proposal
 from app.models.visual import (ProposalVisualCandidate as Candidate, ProposalVisualJudgement as Judgement,
                                ProposalVisualRequest as Request, ProposalVisualSlot as Slot)
@@ -67,10 +68,10 @@ def _now() -> datetime:
 
 
 def _comfy() -> ComfyClient | None:
-    settings = get_settings()
-    if not settings.comfy_cloud_api_key:
+    key = COMFY_CLOUD.value()
+    if not key:
         return None
-    return ComfyClient(settings.comfy_cloud_base_url, settings.comfy_cloud_api_key)
+    return ComfyClient(get_settings().comfy_cloud_base_url, key)
 
 
 @dataclass

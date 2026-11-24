@@ -1,12 +1,16 @@
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 
 from app.core.db import get_session
 from app.main import app
+from app.models import OrgSettingsRow
 from app.schemas.company_profile import CompanyProfile
+from app.schemas.org_settings import INTERNAL_PROFILE_FIELDS
 from app.services import company_profile as cp
+from app.services import settings_store
+from tests.settings_fixtures import bound_key, http, key, person, signed_in  # noqa: F401
 
 
 @pytest.fixture
@@ -43,13 +47,34 @@ def test_default_profile_has_the_owner_entries_and_policies() -> None:
     assert profile.default_support_annual_percent == 15.0
 
 
-def test_get_seeds_and_put_replaces(db) -> None:
+def test_get_reads_without_writing_and_put_writes_one_version(db) -> None:
     s, http = db
-    body = http.get("/api/v1/company-profile").json()
-    assert body["policies"] == cp.DEFAULT_PROFILE.policies
-    body["policies"] = ["Only this policy."]
+    assert http.get("/api/v1/company-profile").json()["policies"] == cp.DEFAULT_PROFILE.policies
+    assert s.exec(select(OrgSettingsRow)).first() is None
+    body = cp.DEFAULT_PROFILE.model_dump(mode="json") | {"policies": ["Only this policy."]}
     assert http.put("/api/v1/company-profile", json=body).status_code == 200
-    assert cp.get_profile(s).policies == ["Only this policy."]
+    assert cp.get_profile(s, None).policies == ["Only this policy."]
+    assert settings_store.history(s, None)[0].settings_group == "company_profile"
+
+
+def test_a_member_reads_the_profile_without_internal_pricing(signed_in) -> None:
+    body = signed_in(person("member")).get("/api/v1/company-profile").json()
+    assert INTERNAL_PROFILE_FIELDS.isdisjoint(body) and body["prepared_by"] == "Brandon Cross"
+    assert signed_in(key()).get("/api/v1/company-profile").json()["rate_floor"] == 175.0
+
+
+def test_a_bound_key_reads_internal_pricing_only_when_its_membership_is_an_owners(signed_in) -> None:
+    for membership_role in ("member", "viewer"):
+        read = signed_in(bound_key(), membership_role).get("/api/v1/company-profile")
+        assert read.status_code == 200 and INTERNAL_PROFILE_FIELDS.isdisjoint(read.json())
+    assert signed_in(bound_key(), "owner").get("/api/v1/company-profile").json()["rate_floor"] == 175.0
+
+
+def test_only_an_owner_replaces_the_profile(signed_in) -> None:
+    body = cp.DEFAULT_PROFILE.model_dump(mode="json")
+    assert signed_in(person("member")).put("/api/v1/company-profile", json=body).json()["code"] == "insufficient_role"
+    assert signed_in(key()).put("/api/v1/company-profile", json=body).json()["code"] == "machine_key_read_only"
+    assert signed_in(person("owner")).put("/api/v1/company-profile", json=body | {"prepared_by": "Desk"}).status_code == 200
 
 
 def test_duplicate_ids_are_rejected(db) -> None:

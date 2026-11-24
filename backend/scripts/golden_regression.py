@@ -32,10 +32,9 @@ from uuid import UUID
 from sqlmodel import Session, select
 
 from app.core import db as app_db
-from app.models import AgentConfig, Client, PricingModel, Proposal, QARecord
+from app.models import Client, OrgSettingsRow, PricingModel, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalDraft
 from app.services import document_service, engagement_binding
-from app.services.company_profile import AGENT_KEY
 from app.services.engine_pricing import bind_standard
 from app.services.proposal_writer_service import latest_proposal_draft
 
@@ -95,9 +94,9 @@ def render_all(ids: list[str]) -> tuple[dict[str, tuple[str, dict]], dict[str, s
 
         session.commit = refuse_commit  # type: ignore[method-assign]
         try:
-            # get_profile seeds and commits a default profile when none exists; refuse that instead of writing.
-            if session.exec(select(AgentConfig).where(AgentConfig.agent_key == AGENT_KEY)).first() is None:
-                return {}, {pid: "the database has no company profile row (rendering would create one)" for pid in ids}
+            # Without the null settings row every render would read the code defaults, not the stored profile.
+            if session.exec(select(OrgSettingsRow).where(OrgSettingsRow.organization_id.is_(None))).first() is None:
+                return {}, {pid: "the database has no settings row (rendering would read the code defaults)" for pid in ids}
             for proposal_id in ids:
                 try:
                     rendered[proposal_id] = render(session, proposal_id)

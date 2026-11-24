@@ -8,6 +8,10 @@ host dev server and the office host, none of which has the shared ``core`` schem
 A signed-in caller works in one organization. A membership-bound key can work only on its own Updraft drafts.
 Team settings belong to the organization and their writes require an owner.
 
+The settings routes and ``PUT /company-profile`` take ``Owner``: an owner of the organization passes, a member or
+viewer gets 403 insufficient_role, and a machine key is never an owner (403 machine_key_read_only): a key reads
+settings and cannot change them. With sign-in off every caller passes.
+
 An organization also needs the ``proposer`` app (a platform admin turns it on in ``core.organization_apps``): a
 caller of one that lacks it, a key included, gets 403 ``app_not_enabled``. Open routes (/health, /openapi.json) and the
 signed integration routes (Sales-Funnel-Hub, Conch) are separate auth modes and do not make this check; see
@@ -20,8 +24,9 @@ from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from northstar_auth import ROLE_RANK, AuthError, AuthSettings, InsufficientRole, NorthstarAuth, Principal
-from sqlalchemy import Engine, select
+from northstar_auth import (ROLE_RANK, AuthError, AuthSettings, InsufficientRole, NorthstarAuth, Principal,
+                            scope_to_organization)
+from sqlalchemy import Engine, select, text
 from sqlmodel import Session
 
 from app.core import db
@@ -54,6 +59,25 @@ def _connect():
     return db.engine.connect()  # the module engine as it is now, so a test that swaps it is honoured
 
 
+_ORGANIZATION_KIND = text("select kind from core.organizations where id = :organization_id")
+_kinds: dict[UUID, str] = {}  # an organization's kind does not change; only kinds found are kept
+
+
+def organization_kind(organization_id: UUID) -> str | None:
+    """The organization's kind in `core.organizations` (internal, client, partner), or None: sign-in is off, or no
+    such organization. It needs only the id, so a background job asks as a request does. A database error propagates."""
+    if not enabled():
+        return None
+    if organization_id in _kinds:
+        return _kinds[organization_id]
+    with _connect() as connection, connection.begin():
+        scope_to_organization(connection, organization_id)
+        kind = connection.execute(_ORGANIZATION_KIND, {"organization_id": organization_id}).scalar_one_or_none()
+    if kind is not None:
+        _kinds[organization_id] = kind
+    return kind
+
+
 @lru_cache
 def get_auth() -> NorthstarAuth:
     settings = get_settings()
@@ -74,7 +98,7 @@ def require_caller(request: Request) -> Principal | None:
     if request.method not in READ_METHODS and any(
         request.url.path == f"{get_settings().api_v1_prefix}/{resource}"
         or request.url.path.startswith(f"{get_settings().api_v1_prefix}/{resource}/")
-        for resource in ("agent-configs", "company-profile", "adversarial/config",
+        for resource in ("agent-configs", "adversarial/config",
                          "catalog", "offerings", "campaigns", "msa-templates")
     ):
         needed = "owner"
@@ -89,7 +113,7 @@ def require_caller(request: Request) -> Principal | None:
         route = request.scope["route"].path.removeprefix(get_settings().api_v1_prefix).strip("/")
         if request.method not in READ_METHODS and (request.method, route) not in UPDRAFT_WRITES:
             raise InsufficientRole()
-    membership_id = None
+    membership_id = membership_role = None
     if principal.person is not None:
         with Session(db.engine) as session:
             if private_only:
@@ -99,8 +123,9 @@ def require_caller(request: Request) -> Principal | None:
                 membership = resolve_membership(session, principal.organization_id, person_id=principal.person.person_id)
         if membership is None or ROLE_RANK.get(membership.role, 0) < ROLE_RANK[needed]:
             raise InsufficientRole()
-        membership_id = membership.id
+        membership_id, membership_role = membership.id, membership.role
     request.state.membership_id = membership_id
+    request.state.membership_role = membership_role
     request.state.membership_key = private_only
     _refuse_another_organizations(request, principal)
     request.state.principal = principal
@@ -142,6 +167,50 @@ def _refuse_another_organizations(request: Request, principal: Principal) -> Non
 
 
 Caller = Depends(require_caller)
+
+
+class MachineKeyReadOnly(AuthError):
+    status = 403
+    code = "machine_key_read_only"
+    default_message = "A machine key can read settings and cannot change them."
+
+
+def require_owner(principal: Principal | None = Caller) -> Principal | None:
+    """The caller of a settings write: an owner. None when sign-in is off, where every caller passes."""
+    if principal is None:
+        return None
+    if principal.via == "api_key":
+        raise MachineKeyReadOnly()
+    if principal.role != "owner":
+        raise InsufficientRole("Only an owner of the organization can change settings.")
+    return principal
+
+
+Owner = Depends(require_owner)
+
+
+def require_history_reader(principal: Principal | None = Caller) -> Principal | None:
+    """The caller of a read of the change history: an owner, never a key. The refusal says "read", not "change"."""
+    if principal is None:
+        return None
+    if principal.via == "api_key" or principal.role != "owner":
+        raise InsufficientRole("Only an owner of the organization can read the change history.")
+    return principal
+
+
+HistoryReader = Depends(require_history_reader)
+
+
+def sees_internal_pricing(principal: Principal | None, request: Request) -> bool:
+    """Whether the caller may read the internal pricing values: sign-in off, an organization-wide machine key, or an
+    owner. A membership-bound key acts as its person, so it sees them only when that membership (which require_caller
+    resolved and left on ``request.state``) is an owner's: a member's or a viewer's key is refused them, as that person
+    is in the browser."""
+    if principal is None:
+        return True
+    if principal.via == "api_key":
+        return principal.person is None or getattr(request.state, "membership_role", None) == "owner"
+    return principal.role == "owner"
 
 
 def check_configuration(engine: Engine) -> None:

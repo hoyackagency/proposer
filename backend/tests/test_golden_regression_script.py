@@ -8,7 +8,7 @@ import pytest
 from sqlmodel import Session, select
 
 import app.core.db as db
-from app.models import AgentConfig, AgentRun, Client, Proposal
+from app.models import AgentConfig, AgentRun, Client, OrgSettingsRow, Proposal
 from app.services.company_profile import DEFAULT_PROFILE, save_profile
 from scripts import golden_regression
 from tests.quote_fixtures import draft_with, pricing_model
@@ -126,10 +126,11 @@ def test_missing_snapshot_exits_2(tmp_path) -> None:
 
 def test_read_only_without_a_company_profile(db_session, tmp_path, capsys) -> None:
     proposal = seed_proposal(db_session, "Gamma")
-    assert db_session.exec(select(AgentConfig).where(AgentConfig.agent_key == "company_profile")).first() is None
+    assert db_session.exec(select(OrgSettingsRow)).first() is None
     assert run("snapshot", str(tmp_path / "snap"), "--ids", str(proposal.id)) == 2
-    assert "no company profile row" in capsys.readouterr().out
+    assert "the database has no settings row (rendering would read the code defaults)" in capsys.readouterr().out
     with Session(db.engine) as fresh:
+        assert fresh.exec(select(OrgSettingsRow)).first() is None
         assert fresh.exec(select(AgentConfig).where(AgentConfig.agent_key == "company_profile")).first() is None
 
 

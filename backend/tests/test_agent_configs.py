@@ -64,3 +64,10 @@ def test_seeder_matches_on_key_only(monkeypatch) -> None:
     finally:
         engine.dispose()
     assert [r.name for r in rows] == ["Renamed By The Owner"]
+
+
+def test_company_profile_is_not_an_agent_config(session) -> None:
+    client = api(session)
+    assert client.post("/api/v1/agent-configs", json={"name": "P", "agent_key": "company_profile"}).status_code == 400
+    other = client.post("/api/v1/agent-configs", json={"name": "W", "agent_key": "writer"}).json()
+    assert client.patch(f"/api/v1/agent-configs/{other['id']}", json={"agent_key": "company_profile"}).status_code == 400

@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from app.core.config import get_settings
+from app.core.live_secrets import FIREFLIES
 
 
 class FirefliesError(RuntimeError):
@@ -56,7 +57,7 @@ query Detail($id: String!) {
 
 
 def _api_key() -> str:
-    key = get_settings().fireflies_api_key
+    key = FIREFLIES.value()
     if not key:
         raise FirefliesError(
             "Fireflies is not configured. Set FIREFLIES_API_KEY in the backend .env."
