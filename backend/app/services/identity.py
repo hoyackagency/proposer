@@ -216,8 +216,9 @@ def in_export_voice(text: str, identity: ExportIdentity | None = None) -> str:
 
 def _uploaded(value: str | None) -> Path | None:
     """An uploaded logo's file: the setting is its path under client_assets_dir (app.services.settings_store.store_logo).
-    A value that leads outside that directory is no logo."""
-    if not value:
+    A value that leads outside that directory is no logo, and so is a stored SVG: uploads are PNG only now, and an SVG
+    stored before that passed only a pattern check, so it is never embedded."""
+    if not value or not value.lower().endswith(".png"):
         return None
     root = Path(get_settings().client_assets_dir)
     path = root / value

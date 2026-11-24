@@ -3,7 +3,7 @@
 Every caller reads; internal pricing is left out for a member or a viewer, and for a key bound to one. A write takes
 an owner (a machine key is never one), the whole group object and ``If-Match`` with the version the caller started
 from. A stale version is 409 with the current document. History is an owner's. ``PUT /settings/identity/logo`` stores
-the identity's light or dark logo (a PNG or a script-free SVG) the same way.
+the identity's light or dark logo (a PNG; an SVG is refused) the same way.
 """
 
 import re
@@ -146,49 +146,30 @@ def update_settings_group(group: str, request: Request, response: Response, sess
 
 LOGO_MAX_BYTES = 2_500_000  # a logo must be smaller than this
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-_LOGO_TYPE = "The logo must be a PNG or SVG file."
+_LOGO_TYPE = "The logo must be a PNG file."
 _LOGO_SIZE = "The logo must be smaller than 2.5 MB."
-_LOGO_UNSAFE = "The SVG logo may not contain scripts or external references."
-# What an SVG logo starts with before its root element: an XML declaration, comments, a doctype, whitespace.
-_SVG_PROLOGUE = re.compile(r"\A(?:\s+|<\?xml[^>]*\?>|<!--.*?-->|<!DOCTYPE[^>\[]*(?:\[.*?\])?\s*>)*", re.S | re.I)
-_SVG_ROOT = re.compile(r"<svg[\s>/]")
-_INTERNAL = r"(?:#|data:)"  # a reference to the document itself or to inline data
-_SVG_UNSAFE = re.compile(
-    r"<script"  # a script element
-    r"|[\s\"'/]on[a-z]+\s*="  # an event-handler attribute (onload=, onclick=, ...)
-    r"|javascript:"
-    r"|<!ENTITY"  # an entity (an external one reads a file or a URL)
-    r"|@import"
-    rf"|\b(?:href|src)\s*=\s*(?:\"(?!\s*{_INTERNAL})|'(?!\s*{_INTERNAL})|(?![\"'\s]|{_INTERNAL}))"  # href, xlink:href, src
-    rf"|url\(\s*(?:[\"']\s*)?(?!{_INTERNAL}|[\"'\s])",  # a CSS url() that leaves the document
-    re.I,
-)
+_LOGO_SVG = "SVG logos are not accepted; upload the logo as a PNG file."
 
 
-def _logo_refusal(suffix: str, content: bytes) -> str | None:
-    """Why an uploaded logo is refused (None when it is not): PNG by its eight-byte signature; SVG as UTF-8 whose
-    root element is svg and which holds no script, event handler, javascript: link, entity, or reference outside
-    the document."""
+def _logo_refusal(suffix: str, content: bytes) -> tuple[int, str, str] | None:
+    """Why an uploaded logo is refused, as (status, detail, code); None when it is not. Only a PNG (by its eight-byte
+    signature) is accepted. An SVG is refused outright (415): a pattern check over SVG markup can be bypassed (entity
+    encoding, namespace prefixes, animation elements), and no hardened XML parser is a backend dependency to
+    parse-and-rebuild one safely."""
     if len(content) >= LOGO_MAX_BYTES:
-        return _LOGO_SIZE
-    if suffix == ".png":
-        return None if content.startswith(_PNG_SIGNATURE) else _LOGO_TYPE
-    if suffix != ".svg":
-        return _LOGO_TYPE
-    try:
-        text = content.decode("utf-8").lstrip("\ufeff")
-    except UnicodeDecodeError:
-        return _LOGO_TYPE
-    if not _SVG_ROOT.match(text, _SVG_PROLOGUE.match(text).end()):
-        return _LOGO_TYPE
-    return _LOGO_UNSAFE if _SVG_UNSAFE.search(text) else None
+        return 400, _LOGO_SIZE, "logo_too_large"
+    if suffix == ".svg" or content.lstrip(b"\xef\xbb\xbf \t\r\n")[:5].lower() in (b"<?xml", b"<svg ", b"<svg>"):
+        return 415, _LOGO_SVG, "logo_svg_unsupported"
+    if suffix == ".png" and content.startswith(_PNG_SIGNATURE):
+        return None
+    return 400, _LOGO_TYPE, "logo_type"
 
 
 @router.put("/identity/logo", response_model=SettingsDocument, responses={409: {"model": SettingsConflict}})
 def upload_identity_logo(request: Request, response: Response, session: SessionDep,
                          variant: Literal["light", "dark"] = Form(...), logo: UploadFile = File(...),
                          if_match: str | None = Header(None), principal: Principal | None = Owner):
-    """Stores the identity's light or dark logo: a PNG or SVG smaller than 2.5 MB, under the organization's id. One
+    """Stores the identity's light or dark logo: a PNG smaller than 2.5 MB (an SVG is 415), under the organization's id. One
     version and one identity event; a stale If-Match is 409 with the current document."""
     expected = _expected_version(if_match)
     if isinstance(expected, JSONResponse):
@@ -197,8 +178,7 @@ def upload_identity_logo(request: Request, response: Response, session: SessionD
     content = logo.file.read(LOGO_MAX_BYTES)  # at most the limit: a longer file is refused as too large
     refusal = _logo_refusal(suffix, content)
     if refusal is not None:
-        code = {_LOGO_SIZE: "logo_too_large", _LOGO_UNSAFE: "logo_unsafe"}.get(refusal, "logo_type")
-        return _refusal(400, refusal, code)
+        return _refusal(*refusal)
     try:
         row = store_logo(session, organization_id=_organization(principal), variant=variant, content=content,
                          suffix=suffix, actor=actor_of(principal), expected_version=expected)

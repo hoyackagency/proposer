@@ -2,8 +2,8 @@
 
 The palette's navy, blue and orange follow the export identity's primary, accent and highlight; every other token is
 the base palette, and the seed's colours are the base ones, so the goldens do not move. PUT /settings/identity/logo
-stores an owner's PNG or SVG logo under the organization's id and records it as one identity version. The cover prints
-the uploaded logo (light on the page, dark on the navy band); Word leaves an SVG out without failing.
+stores an owner's PNG logo (an SVG is refused) under the organization's id and records it as one identity version. The cover prints
+the uploaded logo (light on the page, dark on the navy band); an SVG stored before uploads became PNG-only is never embedded.
 """
 
 import logging
@@ -157,8 +157,10 @@ def test_logo_paths_of_the_seed_are_the_bundled_files(tmp_path, monkeypatch):
 
 
 def test_logo_paths_prefer_an_uploaded_file(assets_dir):
-    ident = ExportIdentity(other_identity().model_copy(update={"logo_dark": f"branding/{ACME}/logo-dark.svg"}), ACME)
-    assert logo_paths(ident) == (None, assets_dir / "branding" / str(ACME) / "logo-dark.svg")
+    ident = ExportIdentity(other_identity().model_copy(update={"logo_dark": f"branding/{ACME}/logo-dark.png"}), ACME)
+    assert logo_paths(ident) == (None, assets_dir / "branding" / str(ACME) / "logo-dark.png")
+    stored_svg = ExportIdentity(other_identity().model_copy(update={"logo_dark": f"branding/{ACME}/logo-dark.svg"}), ACME)
+    assert logo_paths(stored_svg) == (None, None)  # an SVG stored before the PNG-only rule is never embedded
     escaping = ExportIdentity(other_identity().model_copy(update={"logo_light": "../../etc/passwd"}), ACME)
     assert logo_paths(escaping) == (None, None)
 
@@ -192,13 +194,15 @@ def test_a_logo_uploaded_again_is_a_new_version(owner_client, assets_dir):
 def test_a_variant_with_the_other_suffix_replaces_the_old_file(owner_client, assets_dir, monkeypatch):
     discarded: list[Path] = []
     monkeypatch.setattr("app.services.file_store.discard", lambda path: discarded.append(Path(path)))
-    assert _put(owner_client, variant="dark").status_code == 200
-    saved = _put(owner_client, variant="dark", name="logo.svg", content=SVG)
-    assert saved.status_code == 200
-    assert saved.json()["settings"]["identity"]["logo_dark"] == f"branding/{ACME}/logo-dark.svg"
     folder = assets_dir / "branding" / str(ACME)
-    assert not (folder / "logo-dark.png").exists() and (folder / "logo-dark.svg").read_bytes() == SVG
-    assert discarded == [folder / "logo-dark.png"]
+    _version(owner_client)  # the organization's settings row exists
+    with Session(db.engine) as session:  # an SVG stored before uploads became PNG-only
+        _upload(session, "dark", SVG, ".svg")
+    saved = _put(owner_client, variant="dark")
+    assert saved.status_code == 200
+    assert saved.json()["settings"]["identity"]["logo_dark"] == f"branding/{ACME}/logo-dark.png"
+    assert not (folder / "logo-dark.svg").exists() and (folder / "logo-dark.png").read_bytes() == PNG
+    assert discarded == [folder / "logo-dark.svg"]
 
 
 def test_sign_in_off_stores_under_default(http, assets_dir):
@@ -210,11 +214,10 @@ def test_sign_in_off_stores_under_default(http, assets_dir):
 def test_logo_upload_refuses_other_types_and_large_files(owner_client, assets_dir):
     version = _version(owner_client)
     for name, content, detail in (
-        ("logo.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 16, "The logo must be a PNG or SVG file."),
-        ("logo.png", b"\xff\xd8\xff\xe0" + b"\x00" * 16, "The logo must be a PNG or SVG file."),  # a JPEG named .png
-        ("logo.svg", PNG, "The logo must be a PNG or SVG file."),
-        ("logo.svg", b"<html><body/></html>", "The logo must be a PNG or SVG file."),
-        ("logo", PNG, "The logo must be a PNG or SVG file."),
+        ("logo.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 16, "The logo must be a PNG file."),
+        ("logo.png", b"\xff\xd8\xff\xe0" + b"\x00" * 16, "The logo must be a PNG file."),  # a JPEG named .png
+        ("logo.html", b"<html><body/></html>", "The logo must be a PNG file."),
+        ("logo", PNG, "The logo must be a PNG file."),
         ("logo.png", PNG + b"\x00" * (2_500_000 - len(PNG)), "The logo must be smaller than 2.5 MB."),
     ):
         refused = _put(owner_client, name=name, content=content, version=version)
@@ -222,30 +225,41 @@ def test_logo_upload_refuses_other_types_and_large_files(owner_client, assets_di
     assert _version(owner_client) == version and not assets_dir.exists()
 
 
+SVG_REFUSED = "SVG logos are not accepted; upload the logo as a PNG file."
+
+
 @pytest.mark.parametrize("svg", [
+    # the old denylist's cases
     "<svg><script>alert(1)</script></svg>",
-    "<svg><SCRIPT/></svg>",
     '<svg onload="alert(1)"/>',
-    '<svg><rect onclick = "x()"/></svg>',
-    '<svg><a href="javascript:alert(1)"><text>x</text></a></svg>',
     '<svg><image href="https://x.example/a.png"/></svg>',
-    "<svg><image xlink:href='http://x.example/a.png'/></svg>",
-    "<svg><use href=//x.example/a.svg#b /></svg>",
-    '<svg><style>@import url("https://x.example/a.css");</style></svg>',
-    '<svg><rect style="fill: url(https://x.example/a)"/></svg>',
     '<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/passwd">]><svg>&x;</svg>',
+    # known bypasses of a pattern check
+    '<svg xmlns="http://www.w3.org/2000/svg"><a href="&#106;avascript:alert(1)"><text>x</text></a></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><iframe src="&#x6a;avascript:alert(1)"/></foreignObject></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><a><set attributeName="href" to="javascript:alert(1)"/><text>x</text></a></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><a><animate attributeName="href" values="javascript:alert(1)"/></a></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xlink"><use x:href="https://x.example/a.svg#b"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill: u\\72l(https://x.example/a)"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:e="http://www.w3.org/2001/xml-events"><rect e:onload="alert(1)"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><script><![CDATA[alert(1)]]></script></svg>',
+    # a normal logo SVG is refused as well: uploads are PNG only
+    SVG.decode(),
 ])
-def test_logo_upload_refuses_an_svg_with_a_script(owner_client, assets_dir, svg):
-    refused = _put(owner_client, name="logo.svg", content=svg.encode())
-    assert refused.status_code == 400 and refused.json()["detail"] == "The SVG logo may not contain scripts or external references."
+def test_logo_upload_refuses_every_svg(owner_client, assets_dir, svg):
+    version = _version(owner_client)
+    for name in ("logo.svg", "Logo.SVG", "logo.png"):  # an SVG named .png is refused the same way
+        refused = _put(owner_client, name=name, content=svg.encode(), version=version)
+        assert refused.status_code in (400, 415), (name, refused.text)
+        if name != "logo.png" or svg.startswith(("<?xml", "<svg")):
+            assert refused.status_code == 415 and refused.json() == {"detail": SVG_REFUSED, "code": "logo_svg_unsupported"}
+    assert _version(owner_client) == version and not assets_dir.exists()
 
 
-def test_an_svg_with_internal_references_is_accepted(owner_client, assets_dir):
-    svg = ('<?xml version="1.0" encoding="UTF-8"?>\n<!-- logo -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" '
-           '"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg xmlns="http://www.w3.org/2000/svg" '
-           'xmlns:xlink="http://www.w3.org/1999/xlink"><defs><linearGradient id="g"/></defs>'
-           '<rect fill="url(#g)"/><use xlink:href="#g"/><image href="data:image/png;base64,AAAA"/></svg>')
-    assert _put(owner_client, name="Logo.SVG", content=svg.encode()).status_code == 200
+def test_a_normal_png_logo_is_accepted(owner_client, assets_dir):
+    saved = _put(owner_client, name="Logo.PNG")
+    assert saved.status_code == 200
+    assert (assets_dir / "branding" / str(ACME) / "logo-light.png").read_bytes() == PNG
 
 
 def test_logo_upload_is_owner_only_and_checks_the_version(signed_in, owner_client, assets_dir):
@@ -315,17 +329,16 @@ def test_uploaded_dark_logo_goes_on_the_cover_band(fake_render, standard_bound, 
     assert f'<img class="logo" src="data:image/png;base64,{base64.b64encode(dark).decode()}"' in print_html
 
 
-def test_docx_export_omits_an_svg_logo(fake_render, standard_bound, monkeypatch, request, caplog):
+def test_a_stored_svg_logo_is_left_out_of_every_export(fake_render, standard_bound, monkeypatch, request):
+    """An SVG stored before uploads became PNG-only passed only a pattern check: no export embeds it."""
     s, proposal, tmp_path = standard_bound
     _as_other(s, proposal)
     _upload(s, "light", SVG, ".svg")
     _upload(s, "dark", SVG, ".svg")
-    with caplog.at_level(logging.WARNING, logger="app.document_service"):
-        path = _docx(s, proposal, tmp_path / "docx")
-    assert "<w:drawing" not in _band(path)
-    assert any("logo-dark.svg" in record.getMessage() for record in caplog.records)
-    assert "logo-light.svg" in _markdown(s, proposal, tmp_path / "md")
-    assert '<img class="logo" src="data:image/svg+xml;base64,' in _print_html(s, proposal, monkeypatch, request)
+    assert "<w:drawing" not in _band(_docx(s, proposal, tmp_path / "docx"))
+    assert "logo-light.svg" not in _markdown(s, proposal, tmp_path / "md")
+    print_html = _print_html(s, proposal, monkeypatch, request)
+    assert "image/svg+xml" not in print_html and "logo-light.svg" not in print_html
 
 
 def test_a_client_organization_prints_no_logo_even_with_the_bundled_files(fake_render, standard_bound, monkeypatch, request):
