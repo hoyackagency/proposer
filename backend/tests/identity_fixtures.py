@@ -6,8 +6,14 @@ JSON (a whole PATCH /settings/identity body), and ``other_identity()`` a made-up
 the seed.
 """
 
-from app.schemas.org_settings import BrandColors, IdentitySettings, PhoneLine, SignatureBlock
+from uuid import UUID
+
+from sqlmodel import Session
+
+from app.schemas.org_settings import BrandColors, ContractSettings, IdentitySettings, PhoneLine, SignatureBlock
 from app.services.org_settings_seed import seed_identity
+from app.services.settings_store import get_org_settings, write_group
+from tests.settings_fixtures import _TEST_ACTOR
 
 SEED_EXECUTIVE_SIGNATURE = """-Brandon Cross
 CEO, Hoyack LLC
@@ -47,3 +53,11 @@ def other_identity() -> IdentitySettings:
         signature_history=[],
         address_history=[],
     )
+
+
+def with_contract(session: Session, organization_id: UUID | None = None, **fields) -> ContractSettings:
+    """The organization's contract group with `fields` changed and the rest as stored (None: the null row)."""
+    current = get_org_settings(session, organization_id).contract
+    changed = ContractSettings.model_validate({**current.model_dump(), **fields})
+    write_group(session, organization_id, "contract", changed, expected_version=None, actor=_TEST_ACTOR)
+    return get_org_settings(session, organization_id).contract

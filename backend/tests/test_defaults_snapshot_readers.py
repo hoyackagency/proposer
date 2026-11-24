@@ -16,7 +16,30 @@ from app.services.defaults_snapshot import current_defaults
 from app.services.engine_runs.service import current_commercial
 from app.services.export_check.facts import resolve_terms
 from app.services.msa_fields import msa_values_and_gaps
+from app.services.settings_store import get_org_settings
+from tests.identity_fixtures import with_contract
 from tests.settings_fixtures import make_proposal
+
+TODAYS_MSA_VALUES = {
+    "effective_date": "the date of the last signature below",
+    "sow_date": "the Effective Date",
+    "governing_law_state": "Texas",
+    "forum_location": "Bexar County, Texas",
+    "initial_term_months": "twelve (12)",
+    "renewal_term_months": "twelve (12)",
+    "termination_notice_days": "thirty (30)",
+    "transition_assistance_days": "thirty (30)",
+    "early_termination_payment_days": "thirty (30)",
+    "strategic_extension_months": "six (6)",
+    "material_transition_percent": "25",
+    "hoyack_project_manager": "Brandon Cross",
+    "development_price_definition": "the total fees paid and payable under all Statements of Work issued under this Agreement",
+    "hoyack_content_definition": (
+        "the Development Tools and any other software, data, materials or content that Hoyack owns or licenses "
+        "independently of this Agreement and provides in connection with the Services"
+    ),
+    "client_content_definition": "all data, content, materials, trademarks and information that Client or its agents provide to Hoyack in connection with this Agreement",
+}
 
 
 def stamped_proposal(session: Session, payment: PaymentTerms | None = None, msa: dict | None = None,
@@ -44,7 +67,9 @@ def test_export_reads_the_snapshot_not_the_live_defaults(db_session, monkeypatch
     p = stamped_proposal(db_session, payment=PaymentTerms(type="deposit_monthly", advance_percent=20))
     save_profile(db_session, get_profile(db_session, None).model_copy(update={
         "default_payment_terms": PaymentTerms(type="deposit_monthly", advance_percent=50, net_days=45)}))
-    monkeypatch.setitem(msa_fields.DEFAULTS, "governing_law_state", "Ohio")
+    contract = get_org_settings(db_session, None).contract
+    with_contract(db_session, None, msa_field_defaults={**contract.msa_field_defaults.model_dump(),
+                                                        "governing_law_state": "Ohio"})
     assert resolve_terms(p, get_profile(db_session, None), None).advance_percent == 20
     assert quote.effective_terms(p, None) == QuoteTerms()                       # the snapshot's 12 / renew / labor_only
     assert msa_values_and_gaps(p, None, None)[0]["governing_law_state"] == "Texas"
@@ -107,5 +132,5 @@ def test_a_null_snapshot_resolves_as_today_and_warns(db_session, caplog):
 def test_msa_without_a_proposal_prints_the_legacy_defaults_without_a_warning(caplog):
     with caplog.at_level(logging.WARNING, logger="app.services.defaults_snapshot"):
         values = msa_values_and_gaps(None, None, None)[0]
-    assert {key: values[key] for key in msa_fields.DEFAULTS} == msa_fields.DEFAULTS
+    assert {key: values[key] for key in TODAYS_MSA_VALUES} == TODAYS_MSA_VALUES
     assert "defaults_snapshot" not in caplog.text

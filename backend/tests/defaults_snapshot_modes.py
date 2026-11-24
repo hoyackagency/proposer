@@ -7,12 +7,14 @@ decides what prints).
 from app.models import Proposal
 from app.schemas.defaults_snapshot import DefaultsSnapshot
 from app.schemas.payment_terms import PaymentTerms
-from app.services import company_profile, defaults_snapshot, msa_fields
+from app.services import company_profile, defaults_snapshot
+from app.services.settings_store import get_org_settings
+from tests.identity_fixtures import with_contract
 
 MODES = ("unstamped", "backfilled", "backfilled_then_live_changed")
 
 CHANGED_PAYMENT_TERMS = PaymentTerms(type="deposit_monthly", advance_percent=50, net_days=45)
-CHANGED_MSA = {"governing_law_state": "Ohio", "initial_term_months": "six (6)"}
+CHANGED_MSA = {"governing_law_state": "Ohio", "initial_term_months": 6}
 
 
 def _clear_snapshot(session, proposal: Proposal) -> None:
@@ -40,12 +42,13 @@ def apply_mode(session, proposal: Proposal, mode: str, monkeypatch) -> None:
     company_profile.save_profile(
         session, profile.model_copy(update={"default_payment_terms": CHANGED_PAYMENT_TERMS}),
         organization_id=proposal.organization_id)
-    for key, value in CHANGED_MSA.items():
-        monkeypatch.setitem(msa_fields.DEFAULTS, key, value)
+    contract = get_org_settings(session, proposal.organization_id).contract
+    with_contract(session, proposal.organization_id,
+                  msa_field_defaults={**contract.msa_field_defaults.model_dump(), **CHANGED_MSA})
 
     def changed_defaults(_session, organization_id) -> DefaultsSnapshot:
         stamped = original(_session, organization_id)
-        msa = stamped.msa_fields.model_copy(update={"governing_law_state": "Ohio", "initial_term_months": 6})
+        msa = stamped.msa_fields.model_copy(update=CHANGED_MSA)
         return stamped.model_copy(update={"payment_terms": CHANGED_PAYMENT_TERMS, "msa_fields": msa})
 
     original = defaults_snapshot.current_defaults

@@ -5,7 +5,7 @@ import re
 from app.models import Client, Proposal
 from app.schemas.defaults_snapshot import MsaFieldDefaults
 from app.schemas.proposal_writer import EngagementTerm, Exhibit, ProposalDraft
-from app.services.defaults_snapshot import snapshot_msa_defaults
+from app.services import defaults_snapshot
 from app.services.quote import quote_markdown
 
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_\\]+)\s*\}\}")
@@ -23,19 +23,11 @@ COMMITMENT_OFF_CLAUSE = (
     "Termination Fee or Transition Services Fee is payable."
 )
 COMMITMENT_ON_CLAUSE = "The commitment provisions in Sections 2.8(b), 3.2.1 and 3.6 apply to this Agreement."
+# The placeholder values no setting owns (the nine that do come from the organization's contract settings).
 DEFAULTS = {
     "effective_date": "the date of the last signature below",
     "sow_date": "the Effective Date",
-    "governing_law_state": "Texas",
-    "forum_location": "Bexar County, Texas",
-    "initial_term_months": "twelve (12)",
-    "renewal_term_months": "twelve (12)",
-    "termination_notice_days": "thirty (30)",
-    "transition_assistance_days": "thirty (30)",
     "early_termination_payment_days": "thirty (30)",
-    "strategic_extension_months": "six (6)",
-    "material_transition_percent": "25",
-    "hoyack_project_manager": "Brandon Cross",
     "development_price_definition": "the total fees paid and payable under all Statements of Work issued under this Agreement",
     "hoyack_content_definition": (
         "the Development Tools and any other software, data, materials or content that Hoyack owns or licenses "
@@ -69,7 +61,7 @@ def number_words(n: int) -> str:
 
 def msa_default_values(defaults: MsaFieldDefaults) -> dict[str, str]:
     """The placeholder strings of an MSA defaults record: the term and notice numbers in words, the transition percent
-    as a bare number, every string as is. With today's values this equals `DEFAULTS`."""
+    as a bare number, every string as is. With the seed contract this is today's fifteen strings."""
     values = defaults.model_dump()
     return {key: number_words(value) if key in _WORDED_KEYS else str(value) for key, value in values.items()}
 
@@ -238,7 +230,7 @@ def msa_values_and_gaps(proposal: Proposal | None, client: Client | None, draft:
     """Every placeholder value (later sources winning: the proposal's defaults snapshot, client, proposal, commitment,
     Upwork, SOW, overrides), plus the client keys that print a generic word because nothing supplied them."""
     overrides = proposal.msa_fields if proposal else {}
-    values = msa_default_values(snapshot_msa_defaults(proposal))
+    values = msa_default_values(defaults_snapshot.snapshot_msa_defaults(proposal))
     if client:
         for key, value in (
             ("client_legal_name", (client.legal_name or "").strip() or client.company_name),

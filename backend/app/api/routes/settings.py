@@ -22,8 +22,9 @@ from app.core.auth import Caller, HistoryReader, Owner, sees_internal_pricing
 from app.models import OrgSettingsRow
 from app.schemas.org_settings import GROUPS, OrgSettingsRead, SettingsDocument, SettingsEventRead
 from app.services import file_store
+from app.services.msa_template_service import NO_MSA, resolve_msa_path
 from app.services.settings_store import (
-    VersionConflict, actor_of, ensure_org_row, history, store_logo, write_group,
+    VersionConflict, actor_of, ensure_org_row, get_org_settings, history, store_logo, write_group,
 )
 
 router = APIRouter(prefix="/settings", tags=["settings"])
@@ -87,6 +88,18 @@ def _invalid_body(error: ValidationError, group: str | None = None) -> RequestVa
     return RequestValidationError(errors)
 
 
+def _missing_template(session, organization_id: UUID | None, contract) -> RequestValidationError | None:
+    """The 422 for a default MSA template that does not exist. Only a name that differs from the stored one is checked,
+    and "none" (no MSA) names no file; the model cannot check (every read validates the stored document)."""
+    name = contract.default_msa_template
+    if name == NO_MSA or name == get_org_settings(session, organization_id).contract.default_msa_template:
+        return None
+    if file_store.materialize(resolve_msa_path(name, organization_id)):
+        return None
+    return RequestValidationError([{"type": "value_error", "loc": ("body", "default_msa_template"),
+                                    "msg": f"MSA template {name} does not exist.", "input": name}])
+
+
 @router.get("", response_model=SettingsDocument)
 def read_settings(request: Request, response: Response, session: SessionDep,
                   principal: Principal | None = Caller) -> SettingsDocument:
@@ -116,6 +129,10 @@ def update_settings_group(group: str, request: Request, response: Response, sess
         value = model.model_validate(body)
     except ValidationError as error:
         raise _invalid_body(error) from None
+    if group == "contract":
+        missing = _missing_template(session, _organization(principal), value)
+        if missing is not None:
+            raise missing
     try:
         row = write_group(session, _organization(principal), group, value, expected_version=expected,
                           actor=actor_of(principal))

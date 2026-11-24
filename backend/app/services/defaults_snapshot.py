@@ -1,7 +1,7 @@
 """Builds the defaults a proposal is stamped with (spec 7.5) from today's sources.
 
 Payment terms come from the organization's profile, quote terms from its commercial settings' quote defaults
-(Settings, Proposals, Commercial) and the MSA part from today's literals; the settings version is the one the
+(Settings, Proposals, Commercial) and the MSA part from its contract settings; the settings version is the one the
 settings were read at.
 
 The readers below give the payment, quote and MSA resolvers their bottom layer from the stored snapshot. A proposal
@@ -26,33 +26,25 @@ from sqlmodel import Session, select
 
 from app.models import AgentRun, Proposal
 from app.schemas.defaults_snapshot import DRIFT_LABELS, DefaultsSnapshot, MsaFieldDefaults, SettingsDrift, SettingsDriftField
+from app.schemas.org_settings import ContractSettings
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.quote import QuoteTerms
-from app.services import settings_store
+from app.services import msa_fields, settings_store
 from app.services.company_profile import get_profile
+from app.services.org_settings_seed import seed_contract
 
 logger = logging.getLogger(__name__)
 
-LEGACY_MSA_DEFAULTS = MsaFieldDefaults(
-    effective_date="the date of the last signature below",
-    sow_date="the Effective Date",
-    governing_law_state="Texas",
-    forum_location="Bexar County, Texas",
-    initial_term_months=12,
-    renewal_term_months=12,
-    termination_notice_days=30,
-    transition_assistance_days=30,
-    early_termination_payment_days=30,
-    strategic_extension_months=6,
-    material_transition_percent=25,
-    hoyack_project_manager="Brandon Cross",
-    development_price_definition="the total fees paid and payable under all Statements of Work issued under this Agreement",
-    hoyack_content_definition=(
-        "the Development Tools and any other software, data, materials or content that Hoyack owns or licenses "
-        "independently of this Agreement and provides in connection with the Services"
-    ),
-    client_content_definition="all data, content, materials, trademarks and information that Client or its agents provide to Hoyack in connection with this Agreement",
-)
+
+def msa_defaults_of(contract: ContractSettings) -> MsaFieldDefaults:
+    """The MSA defaults record of a contract group: its nine placeholder values, and the six no setting owns from
+    `msa_fields.DEFAULTS` (the early termination payment days are 30)."""
+    fixed = {key: value for key, value in msa_fields.DEFAULTS.items() if key != "early_termination_payment_days"}
+    return MsaFieldDefaults(**contract.msa_field_defaults.as_placeholders(), **fixed, early_termination_payment_days=30)
+
+
+# What a proposal with no snapshot, and a bare template fill, resolve: the seed, as before the contract was a setting.
+LEGACY_MSA_DEFAULTS = msa_defaults_of(seed_contract())
 
 
 def settings_version(session: Session, organization_id: UUID | None) -> int:
@@ -62,11 +54,12 @@ def settings_version(session: Session, organization_id: UUID | None) -> int:
 
 def current_defaults(session: Session, organization_id: UUID | None) -> DefaultsSnapshot:
     """The defaults that apply today to a proposal of the organization. It never writes."""
+    settings = settings_store.get_org_settings(session, organization_id)
     return DefaultsSnapshot(
         settings_version=settings_version(session, organization_id),
         payment_terms=get_profile(session, organization_id).default_payment_terms,
-        quote_terms=settings_store.get_org_settings(session, organization_id).commercial.quote_defaults,
-        msa_fields=LEGACY_MSA_DEFAULTS,
+        quote_terms=settings.commercial.quote_defaults,
+        msa_fields=msa_defaults_of(settings.contract),
     )
 
 
@@ -174,7 +167,7 @@ def snapshot_quote_terms(proposal: Proposal) -> QuoteTerms:
 
 
 def snapshot_msa_defaults(proposal: Proposal | None) -> MsaFieldDefaults:
-    """The snapshot's MSA defaults, else today's literals. No proposal (a bare template fill) has no snapshot to read."""
+    """The snapshot's MSA defaults, else the seed's (`LEGACY_MSA_DEFAULTS`). No proposal (a bare template fill) has no snapshot to read."""
     snapshot = _snapshot(proposal) if proposal is not None else None
     return LEGACY_MSA_DEFAULTS if snapshot is None else snapshot.msa_fields
 

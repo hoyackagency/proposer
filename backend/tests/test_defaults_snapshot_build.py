@@ -13,7 +13,9 @@ from tests.settings_fixtures import ACME, CLIENT_ORG
 
 
 def test_legacy_msa_defaults_print_exactly_todays_strings():
-    assert msa_default_values(LEGACY_MSA_DEFAULTS) == msa_fields.DEFAULTS
+    assert msa_default_values(LEGACY_MSA_DEFAULTS)["governing_law_state"] == "Texas"
+    assert msa_default_values(LEGACY_MSA_DEFAULTS)["initial_term_months"] == "twelve (12)"
+    assert {key: msa_default_values(LEGACY_MSA_DEFAULTS)[key] for key in msa_fields.DEFAULTS} == msa_fields.DEFAULTS
 
 
 @pytest.mark.parametrize("n,words", [(0, "zero (0)"), (6, "six (6)"), (12, "twelve (12)"), (30, "thirty (30)"),
