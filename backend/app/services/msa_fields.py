@@ -5,7 +5,6 @@ import re
 from app.models import Client, Proposal
 from app.schemas.defaults_snapshot import MsaFieldDefaults
 from app.schemas.proposal_writer import EngagementTerm, Exhibit, ProposalDraft
-from app.services import defaults_snapshot
 from app.services.quote import quote_markdown
 
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_\\]+)\s*\}\}")
@@ -229,6 +228,8 @@ def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> di
 def msa_values_and_gaps(proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None) -> tuple[dict[str, str], list[str]]:
     """Every placeholder value (later sources winning: the proposal's defaults snapshot, client, proposal, commitment,
     Upwork, SOW, overrides), plus the client keys that print a generic word because nothing supplied them."""
+    from app.services import defaults_snapshot  # lazy: defaults_snapshot reads DEFAULTS from this module at import time
+
     overrides = proposal.msa_fields if proposal else {}
     values = msa_default_values(defaults_snapshot.snapshot_msa_defaults(proposal))
     if client:
