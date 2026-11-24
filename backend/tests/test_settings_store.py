@@ -8,16 +8,17 @@ from sqlmodel import Session, select
 import app.core.db as db
 from app.core import tenancy
 from app.models import OrgSettingsRow
-from app.schemas.org_settings import IdentitySettings, InternalPricingSettings, OrgSettings
+from app.schemas.org_settings import InternalPricingSettings, OrgSettings
 from app.services import company_profile, settings_store
 from app.services.profile_defaults import DEFAULT_PROFILE
 from app.services.settings_store import SIGN_IN_OFF, Actor, VersionConflict
+from tests.identity_fixtures import identity
 from tests.settings_fixtures import ACME, GLOBEX, CLIENT_ORG, OLIVE, key, make_proposal, events  # noqa: F401
 
 
 def test_resolution_is_argument_then_session_then_null_row(db_session):
     settings_store.ensure_null_row(db_session)
-    settings_store.write_group(db_session, ACME, "identity", IdentitySettings(prepared_by="Acme Desk"), expected_version=None, actor=OLIVE)
+    settings_store.write_group(db_session, ACME, "identity", identity(prepared_by="Acme Desk"), expected_version=None, actor=OLIVE)
     proposal = make_proposal(db_session, ACME)
     assert settings_store.get_org_settings(db_session, proposal).identity.prepared_by == "Acme Desk"
     assert settings_store.get_org_settings(db_session, ACME).identity.prepared_by == "Acme Desk"
@@ -29,7 +30,7 @@ def test_resolution_is_argument_then_session_then_null_row(db_session):
 def test_a_proposal_with_no_organization_reads_the_null_row(db_session):
     """Pre-0021 proposals keep organization_id NULL until assign_organization runs (F9)."""
     settings_store.ensure_null_row(db_session)
-    settings_store.write_group(db_session, ACME, "identity", IdentitySettings(prepared_by="Acme Desk"), expected_version=None, actor=OLIVE)
+    settings_store.write_group(db_session, ACME, "identity", identity(prepared_by="Acme Desk"), expected_version=None, actor=OLIVE)
     orphan = make_proposal(db_session, None)
     assert settings_store.get_org_settings(db_session, orphan).identity.prepared_by == "Brandon Cross"
     assert company_profile.get_profile(db_session, orphan.organization_id).prepared_by == "Brandon Cross"  # unscoped session
@@ -50,11 +51,12 @@ def test_an_organization_of_unknown_kind_starts_from_neutral_defaults(db_session
 
 
 def test_an_internal_organization_without_a_row_copies_the_null_row(db_session):
-    null = settings_store.write_group(db_session, None, "identity", IdentitySettings(prepared_by="Hoyack Desk"), expected_version=None, actor=OLIVE)
+    null = settings_store.write_group(db_session, None, "identity", identity(prepared_by="Hoyack Desk"), expected_version=None, actor=OLIVE)
     row = settings_store.ensure_org_row(db_session, GLOBEX)
     assert row.settings == null.settings and row.version == 1
 
 
+@pytest.mark.unseeded
 def test_reading_never_writes(db_session):
     assert settings_store.get_org_settings(db_session, ACME) == settings_store.DEFAULT_SETTINGS  # internal, no null row
     assert db_session.exec(select(OrgSettingsRow)).all() == [] and set(db_session.new) == set()  # session.new is an IdentitySet, never == set()
@@ -102,15 +104,15 @@ def test_a_group_write_bumps_the_version_and_records_old_and_new(db_session):
 
 def test_a_stale_version_is_a_conflict_carrying_the_current_row(db_session):
     settings_store.ensure_org_row(db_session, ACME)
-    settings_store.write_group(db_session, ACME, "identity", IdentitySettings(prepared_by="A"), expected_version=1, actor=OLIVE)
+    settings_store.write_group(db_session, ACME, "identity", identity(prepared_by="A"), expected_version=1, actor=OLIVE)
     with pytest.raises(VersionConflict) as caught:
-        settings_store.write_group(db_session, ACME, "identity", IdentitySettings(prepared_by="B"), expected_version=1, actor=OLIVE)
+        settings_store.write_group(db_session, ACME, "identity", identity(prepared_by="B"), expected_version=1, actor=OLIVE)
     assert caught.value.current.version == 2 and caught.value.current.settings["identity"]["prepared_by"] == "A"
 
 
 def test_an_unchanged_group_writes_no_version_and_no_event(db_session):
     settings_store.ensure_org_row(db_session, ACME)
-    row = settings_store.write_group(db_session, ACME, "identity", IdentitySettings(), expected_version=1, actor=OLIVE)
+    row = settings_store.write_group(db_session, ACME, "identity", identity(), expected_version=1, actor=OLIVE)
     assert row.version == 1 and len(settings_store.history(db_session, ACME)) == 1
 
 
@@ -124,7 +126,7 @@ def test_a_profile_write_is_one_version_and_one_event_across_groups(db_session):
 
 
 def test_one_organizations_write_does_not_reach_another(db_session):
-    settings_store.write_group(db_session, ACME, "identity", IdentitySettings(prepared_by="Acme"), expected_version=None, actor=OLIVE)
+    settings_store.write_group(db_session, ACME, "identity", identity(prepared_by="Acme"), expected_version=None, actor=OLIVE)
     assert settings_store.get_org_settings(db_session, GLOBEX).identity.prepared_by == "Brandon Cross"
 
 
@@ -132,7 +134,8 @@ def test_actor_of_a_key_names_its_organization():
     assert settings_store.actor_of(key()) == Actor("api-key", "acme")
 
 
+@pytest.mark.unseeded
 def test_an_unknown_group_is_a_key_error_and_writes_nothing(db_session):
     with pytest.raises(KeyError):
-        settings_store.write_group(db_session, ACME, "branding", IdentitySettings(), expected_version=None, actor=OLIVE)
+        settings_store.write_group(db_session, ACME, "branding", identity(), expected_version=None, actor=OLIVE)
     assert db_session.exec(select(OrgSettingsRow)).all() == [] and events(db_session) == []

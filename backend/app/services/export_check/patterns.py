@@ -1,21 +1,10 @@
 # backend/app/services/export_check/patterns.py
-"""Contact and address patterns shared by the Upwork-safe scrubber and the upwork_leak check."""
+"""Contact and address patterns shared by the Upwork-safe scrubber and the upwork_leak check. The addresses themselves
+come from the export identity (`identity.scrub_addresses(current_identity())`)."""
 
 import re
 from functools import lru_cache
 
-HOYACK_ADDRESSES = (
-    "118 Broadway, \\#221, San Antonio, TX 78205",
-    "118 Broadway, #221, San Antonio, TX 78205",
-    "118 Broadway, #221, San Antonio TX 78205",
-    "118 Broadway, Suite 221, San Antonio, Texas 78205",
-    "118 Broadway, Suite 221 San Antonio, Texas 78205",
-    "118 Broadway",
-    "Suite 221",
-    "San Antonio, Texas 78205",
-    "San Antonio TX 78205",
-    "San Antonio, TX 78205",
-)
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 CALENDLY_RE = re.compile(r"(?i)https?://calendly\.com/[^\s)<>]+")
 URL_RE = re.compile(r"(?i)\b(?:https?://|www\.)[^\s)<>]+")

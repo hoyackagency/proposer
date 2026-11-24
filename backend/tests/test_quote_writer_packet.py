@@ -9,6 +9,7 @@ from app.services.proposal_writer_service import _request_fact_lines
 from tests.quote_fixtures import MONEY_FIELDS, all_keys, mixed_quote, quote_line
 from tests.test_engagement_binding import STANDARD, standard_bound  # noqa: F401
 from tests.visual_fixtures import visual_db  # noqa: F401
+from tests.settings_fixtures import HOYACK_SETTINGS
 
 
 def test_prompt_unchanged_without_lines():
@@ -45,9 +46,9 @@ def test_audit_offer_carries_the_block_only_with_lines():
 
     proposal, _ = mixed_quote()
     request = ProposalWriterRequest()
-    assert "Quote lines priced by the app" in audit_offer(proposal, None, None, request)
+    assert "Quote lines priced by the app" in audit_offer(proposal, None, None, request, HOYACK_SETTINGS.commercial)
     proposal.quote_lines = []
-    assert "Quote lines" not in audit_offer(proposal, None, None, request)
+    assert "Quote lines" not in audit_offer(proposal, None, None, request, HOYACK_SETTINGS.commercial)
 
 
 def _packet(s, proposal):

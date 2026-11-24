@@ -1,7 +1,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, computed_field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 LEGAL_FIELDS = ("entity_type", "formation_jurisdiction", "address")
 
@@ -22,7 +22,7 @@ class ClientCreate(BaseModel):
     location: str | None = None
     known_context: str | None = None
     logo_path: str | None = None
-    billing_rate: float = 125
+    billing_rate: float | None = Field(default=None, gt=0)
 
 
 class ClientUpdate(BaseModel):
@@ -41,12 +41,13 @@ class ClientUpdate(BaseModel):
     location: str | None = None
     known_context: str | None = None
     logo_path: str | None = None
-    billing_rate: float | None = None
+    billing_rate: float | None = Field(default=None, gt=0)
 
 
 class ClientRead(ClientCreate):
     model_config = ConfigDict(from_attributes=True)
 
+    billing_rate: float | None = None  # a stored rate is shown as it is; None means the organization default
     id: UUID
     created_at: datetime
     updated_at: datetime

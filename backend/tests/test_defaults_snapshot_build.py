@@ -13,7 +13,9 @@ from tests.settings_fixtures import ACME, CLIENT_ORG
 
 
 def test_legacy_msa_defaults_print_exactly_todays_strings():
-    assert msa_default_values(LEGACY_MSA_DEFAULTS) == msa_fields.DEFAULTS
+    assert msa_default_values(LEGACY_MSA_DEFAULTS)["governing_law_state"] == "Texas"
+    assert msa_default_values(LEGACY_MSA_DEFAULTS)["initial_term_months"] == "twelve (12)"
+    assert {key: msa_default_values(LEGACY_MSA_DEFAULTS)[key] for key in msa_fields.DEFAULTS} == msa_fields.DEFAULTS
 
 
 @pytest.mark.parametrize("n,words", [(0, "zero (0)"), (6, "six (6)"), (12, "twelve (12)"), (30, "thirty (30)"),
@@ -32,7 +34,7 @@ def test_current_defaults_equal_todays_values(db_session):
 
 def test_current_defaults_follow_the_profile_payment_terms(db_session):
     save_profile(db_session, get_profile(db_session, None).model_copy(update={
-        "default_payment_terms": PaymentTerms(type="net", advance_percent=30, net_days=45)}))
+        "default_payment_terms": PaymentTerms(type="deposit_monthly", advance_percent=30, net_days=45)}))
     assert current_defaults(db_session, None).payment_terms.net_days == 45
 
 

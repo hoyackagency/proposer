@@ -2,13 +2,16 @@
 
 Every caller reads; internal pricing is left out for a member or a viewer, and for a key bound to one. A write takes
 an owner (a machine key is never one), the whole group object and ``If-Match`` with the version the caller started
-from. A stale version is 409 with the current document. History is an owner's.
+from. A stale version is 409 with the current document. History is an owner's. ``PUT /settings/identity/logo`` stores
+the identity's light or dark logo (a PNG; an SVG is refused) the same way.
 """
 
 import re
+from pathlib import PurePath
+from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Header, Query, Request, Response
+from fastapi import APIRouter, Body, File, Form, Header, Query, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from northstar_auth import Principal
@@ -18,7 +21,11 @@ from app.api.deps import SessionDep
 from app.core.auth import Caller, HistoryReader, Owner, sees_internal_pricing
 from app.models import OrgSettingsRow
 from app.schemas.org_settings import GROUPS, OrgSettingsRead, SettingsDocument, SettingsEventRead
-from app.services.settings_store import VersionConflict, actor_of, ensure_org_row, history, write_group
+from app.services import file_store
+from app.services.msa_template_service import NO_MSA, resolve_msa_path
+from app.services.settings_store import (
+    VersionConflict, actor_of, ensure_org_row, get_org_settings, history, store_logo, write_group,
+)
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -53,6 +60,23 @@ def _refusal(status: int, detail: str, code: str) -> JSONResponse:
     return JSONResponse({"detail": detail, "code": code}, status_code=status)
 
 
+def _expected_version(if_match: str | None) -> int | JSONResponse:
+    """The version If-Match names, or the refusal: 428 without it, 400 for one that is not a version."""
+    if if_match is None:
+        return _refusal(428, "Send If-Match with the settings version you started from.", "if_match_required")
+    version = _VERSION.fullmatch(if_match.strip())
+    if version is None:
+        return _refusal(400, "If-Match must be a settings version number.", "if_match_invalid")
+    return int(version.group(1) or version.group(2))
+
+
+def _conflict(conflict: VersionConflict, principal: Principal | None, request: Request) -> JSONResponse:
+    current = _document(conflict.current, principal, request)
+    return JSONResponse(SettingsConflict(detail="Someone else changed these settings.",
+                                         code="settings_version_conflict", current=current).model_dump(mode="json"),
+                        status_code=409)
+
+
 def _invalid_body(error: ValidationError, group: str | None = None) -> RequestValidationError:
     """FastAPI's 422 for the body: each location starts with "body" and names the field within the group."""
     errors = []
@@ -62,6 +86,18 @@ def _invalid_body(error: ValidationError, group: str | None = None) -> RequestVa
             loc = loc[1:]
         errors.append({**item, "loc": ("body", *loc)})
     return RequestValidationError(errors)
+
+
+def _missing_template(session, organization_id: UUID | None, contract) -> RequestValidationError | None:
+    """The 422 for a default MSA template that does not exist. Only a name that differs from the stored one is checked,
+    and "none" (no MSA) names no file; the model cannot check (every read validates the stored document)."""
+    name = contract.default_msa_template
+    if name == NO_MSA or name == get_org_settings(session, organization_id).contract.default_msa_template:
+        return None
+    if file_store.materialize(resolve_msa_path(name, organization_id)):
+        return None
+    return RequestValidationError([{"type": "value_error", "loc": ("body", "default_msa_template"),
+                                    "msg": f"MSA template {name} does not exist.", "input": name}])
 
 
 @router.get("", response_model=SettingsDocument)
@@ -86,24 +122,69 @@ def update_settings_group(group: str, request: Request, response: Response, sess
     model = GROUPS.get(group)
     if model is None:
         return _refusal(404, f"No settings group {group}.", "unknown_settings_group")
-    if if_match is None:
-        return _refusal(428, "Send If-Match with the settings version you started from.", "if_match_required")
-    version = _VERSION.fullmatch(if_match.strip())
-    if version is None:
-        return _refusal(400, "If-Match must be a settings version number.", "if_match_invalid")
+    expected = _expected_version(if_match)
+    if isinstance(expected, JSONResponse):
+        return expected
     try:
         value = model.model_validate(body)
     except ValidationError as error:
         raise _invalid_body(error) from None
+    if group == "contract":
+        missing = _missing_template(session, _organization(principal), value)
+        if missing is not None:
+            raise missing
     try:
-        row = write_group(session, _organization(principal), group, value,
-                          expected_version=int(version.group(1) or version.group(2)), actor=actor_of(principal))
+        row = write_group(session, _organization(principal), group, value, expected_version=expected,
+                          actor=actor_of(principal))
     except ValidationError as error:
         raise _invalid_body(error, group) from None
     except VersionConflict as conflict:
-        current = _document(conflict.current, principal, request)
-        return JSONResponse(SettingsConflict(detail="Someone else changed these settings.",
-                                             code="settings_version_conflict", current=current).model_dump(mode="json"),
-                            status_code=409)
+        return _conflict(conflict, principal, request)
+    _tagged(response, row)
+    return _document(row, principal, request)
+
+
+LOGO_MAX_BYTES = 2_500_000  # a logo must be smaller than this
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_LOGO_TYPE = "The logo must be a PNG file."
+_LOGO_SIZE = "The logo must be smaller than 2.5 MB."
+_LOGO_SVG = "SVG logos are not accepted; upload the logo as a PNG file."
+
+
+def _logo_refusal(suffix: str, content: bytes) -> tuple[int, str, str] | None:
+    """Why an uploaded logo is refused, as (status, detail, code); None when it is not. Only a PNG (by its eight-byte
+    signature) is accepted. An SVG is refused outright (415): a pattern check over SVG markup can be bypassed (entity
+    encoding, namespace prefixes, animation elements), and no hardened XML parser is a backend dependency to
+    parse-and-rebuild one safely."""
+    if len(content) >= LOGO_MAX_BYTES:
+        return 400, _LOGO_SIZE, "logo_too_large"
+    if suffix == ".svg" or content.lstrip(b"\xef\xbb\xbf \t\r\n")[:5].lower() in (b"<?xml", b"<svg ", b"<svg>"):
+        return 415, _LOGO_SVG, "logo_svg_unsupported"
+    if suffix == ".png" and content.startswith(_PNG_SIGNATURE):
+        return None
+    return 400, _LOGO_TYPE, "logo_type"
+
+
+@router.put("/identity/logo", response_model=SettingsDocument, responses={409: {"model": SettingsConflict}})
+def upload_identity_logo(request: Request, response: Response, session: SessionDep,
+                         variant: Literal["light", "dark"] = Form(...), logo: UploadFile = File(...),
+                         if_match: str | None = Header(None), principal: Principal | None = Owner):
+    """Stores the identity's light or dark logo: a PNG smaller than 2.5 MB (an SVG is 415), under the organization's id. One
+    version and one identity event; a stale If-Match is 409 with the current document."""
+    expected = _expected_version(if_match)
+    if isinstance(expected, JSONResponse):
+        return expected
+    suffix = PurePath(logo.filename or "").suffix.lower()
+    content = logo.file.read(LOGO_MAX_BYTES)  # at most the limit: a longer file is refused as too large
+    refusal = _logo_refusal(suffix, content)
+    if refusal is not None:
+        return _refusal(*refusal)
+    try:
+        row = store_logo(session, organization_id=_organization(principal), variant=variant, content=content,
+                         suffix=suffix, actor=actor_of(principal), expected_version=expected)
+    except VersionConflict as conflict:
+        return _conflict(conflict, principal, request)
+    except file_store.StorageError:
+        return _refusal(502, "The logo could not be stored; try again.", "logo_storage_failed")
     _tagged(response, row)
     return _document(row, principal, request)

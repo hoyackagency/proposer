@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict
 
 class TAndMPricingRequest(BaseModel):
     sprint_blocks: int = 1
-    hourly_rate: float = 125
+    hourly_rate: float | None = None  # None: the resolved billing rate (proposal override, client, organization default)
     deposit_percentage: float = 0.25
 
 

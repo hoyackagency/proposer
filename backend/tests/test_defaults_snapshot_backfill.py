@@ -29,7 +29,7 @@ def test_backfill_skips_stamped_rows_and_is_idempotent(db_session):
 
 def test_backfill_uses_each_proposals_organization(db_session, monkeypatch):
     save_profile(db_session, get_profile(db_session, ACME).model_copy(update={
-        "default_payment_terms": PaymentTerms(type="net", advance_percent=40, net_days=60)}), organization_id=ACME)
+        "default_payment_terms": PaymentTerms(type="deposit_monthly", advance_percent=40, net_days=60)}), organization_id=ACME)
     rows = {org: [make_proposal(db_session, org) for _ in range(2)] for org in (ACME, GLOBEX, CLIENT_ORG, None)}
     expected = {org: current_defaults(db_session, org) for org in rows}
     assert expected[ACME].payment_terms.net_days == 60 and expected[GLOBEX] != expected[ACME]

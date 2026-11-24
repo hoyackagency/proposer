@@ -44,7 +44,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         website: str | None = None,
         location: str | None = None,
         known_context: str | None = None,
-        billing_rate: float = 125,
+        billing_rate: float | None = None,
         legal_name: str | None = None,
         entity_type: str | None = None,
         formation_jurisdiction: str | None = None,
@@ -53,7 +53,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
     ) -> dict:
         """Create a client. Only company_name is required.
 
-        billing_rate is the client's blended hourly rate used in pricing (default 125).
+        billing_rate is the client's blended hourly rate. Leave it out and the organization default rate applies.
         known_context is freeform background the proposal writer can use.
         source is where the deal came from (upwork, hubspot, campaign, referral, direct, other); source_id is the
         Upwork job number, HubSpot record id or campaign id.

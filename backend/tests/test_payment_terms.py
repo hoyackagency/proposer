@@ -9,11 +9,16 @@ from pydantic import ValidationError
 
 from app.schemas.payment_terms import PaymentTerms, ResolvedTerms
 from app.models import Campaign, Client, PricingModel, QARecord
-from app.schemas.company_profile import CompanyProfile
 from app.schemas.proposal_writer import PricingCostModel, ProposalDraft, ProposalWriterRequest
 from sqlmodel import select
 from tests.test_engagement_terms import seed, session  # noqa: F401
+from app.schemas.org_settings import HourlyTerms
 from app.services import proposal_writer_service as pws
+from app.services.commercial import hourly_terms_sentence, subscription_prompt_sentence
+from tests.settings_fixtures import HOYACK_SETTINGS
+
+COMMERCIAL = HOYACK_SETTINGS.commercial
+HOURLY_SENTENCE = hourly_terms_sentence(COMMERCIAL)
 
 LMI_TERMS = (
     "5. Payment per milestone: 20% released and cleared before substantive work; 80% funded in Upwork escrow "
@@ -23,7 +28,7 @@ LMI_TERMS = (
 
 
 def terms(constraints: str) -> str:
-    return pws._payment_terms_for_request(ProposalWriterRequest(adversarial_constraints=constraints))
+    return pws._payment_terms_for_request(ProposalWriterRequest(adversarial_constraints=constraints), COMMERCIAL)
 
 
 def test_escrow_constraints_produce_milestone_escrow_terms() -> None:
@@ -55,7 +60,7 @@ def test_non_escrow_constraints_keep_existing_terms() -> None:
     assert terms("No deposit; invoice on substantial completion, net 30.").startswith(
         "Payment terms: Hoyack will not invoice a project deposit"
     )
-    assert terms("Keep it short.") == pws.PRICING_PAYMENT_TERMS
+    assert terms("Keep it short.") == HOURLY_SENTENCE
 
 
 def test_upwork_escrow_advance_is_paid_through_upwork_not_invoiced() -> None:
@@ -64,7 +69,8 @@ def test_upwork_escrow_advance_is_paid_through_upwork_not_invoiced() -> None:
 
 
 def structured(**kw) -> str:
-    return pws._payment_terms_for_request(ProposalWriterRequest(payment_terms=PaymentTerms(**kw), adversarial_constraints="No deposit; net 45."))
+    return pws._payment_terms_for_request(ProposalWriterRequest(payment_terms=PaymentTerms(**kw), adversarial_constraints="No deposit; net 45."),
+                                          COMMERCIAL)
 
 
 def test_structured_upwork_escrow_ignores_constraint_text() -> None:
@@ -123,7 +129,7 @@ FIXED_DEPOSIT_SENTENCE = ("Payment terms: Hoyack will invoice 20% of the approve
                           "with payment due 30 days after invoice.")
 SUBSCRIPTION_SENTENCE = ("Payment terms: Hoyack will invoice a flat monthly fee of $22,750 at the start of each month for 6 months; "
                          "invoices are due within 15 days.")
-CEILING_SENTENCE = pws.PRICING_PAYMENT_TERMS + " Monthly invoices will not exceed $11,400."
+CEILING_SENTENCE = HOURLY_SENTENCE + " Monthly invoices will not exceed $11,400."
 
 
 def model_380(**over) -> PricingCostModel:
@@ -147,9 +153,15 @@ def prop(**kw):
     return SimpleNamespace(**{"payment_terms": None, "upwork_safe": False, "pricing_method": "auto", "notes": None, **kw})
 
 
-def resolve(method=None, *, proposal=None, constraints="", discovery="", profile=None, cost_model=None, **request):
+def resolve(method=None, *, proposal=None, constraints="", discovery="", commercial=None, cost_model=None, **request):
     return pws.resolve_payment_terms(ProposalWriterRequest(pricing_method=method, **request), proposal or prop(), [], constraints,
-                                     profile or CompanyProfile(), cost_model=cost_model, discovery=discovery)
+                                     commercial or COMMERCIAL, cost_model=cost_model, discovery=discovery)
+
+
+def with_hourly(advance_percent, net_days):
+    """The Hoyack commercial group with other hourly terms (what an owner sets in Settings, Proposals, Commercial)."""
+    terms = COMMERCIAL.payment_terms.model_copy(update={"hourly": HourlyTerms(advance_percent=advance_percent, net_days=net_days)})
+    return COMMERCIAL.model_copy(update={"payment_terms": terms})
 
 
 def finalize(session, proposal, model, *, method, answers=(), **request):
@@ -168,7 +180,7 @@ def finalize(session, proposal, model, *, method, answers=(), **request):
 def test_fixed_price_takes_a_credited_20_percent_deposit():
     r = resolve("fixed_price")
     assert r == ResolvedTerms(PaymentTerms(type="net", advance_percent=20, net_days=30), FIXED_DEPOSIT_SENTENCE, "method")
-    assert pws.FIXED_PRICE_DEPOSIT_PERCENT == 20
+    assert COMMERCIAL.payment_terms.fixed_price.deposit_percent == 20
 
 
 @pytest.mark.parametrize("ask", ["Fees are payable at each gate.", "Payment by milestone.", "We pay per milestone on acceptance."])
@@ -185,18 +197,18 @@ def test_subscription_bills_the_flat_monthly_fee():
 
 
 def test_subscription_before_pricing_prints_the_method_generic_sentence():
-    assert resolve("subscription") == ResolvedTerms(None, pws.SUBSCRIPTION_PROMPT_TERMS, "method")
+    assert resolve("subscription") == ResolvedTerms(None, subscription_prompt_sentence(COMMERCIAL), "method")
 
 
 def test_t_and_m_is_todays_deposit_and_accrual():
-    assert resolve("t_and_m") == ResolvedTerms(PaymentTerms(type="deposit_monthly", advance_percent=20), pws.PRICING_PAYMENT_TERMS, "method")
-    assert resolve(None).text == pws.PRICING_PAYMENT_TERMS  # "auto" everywhere means t_and_m
+    assert resolve("t_and_m") == ResolvedTerms(PaymentTerms(type="deposit_monthly", advance_percent=20), HOURLY_SENTENCE, "method")
+    assert resolve(None).text == HOURLY_SENTENCE  # "auto" everywhere means t_and_m
 
 
 def test_t_and_m_uses_the_company_default_percent_and_days_only():
-    profile = CompanyProfile(default_payment_terms=PaymentTerms(type="net", advance_percent=10, net_days=45))
-    assert resolve("t_and_m", profile=profile).terms == PaymentTerms(type="deposit_monthly", advance_percent=10, net_days=45)
-    assert resolve("fixed_price", profile=profile).terms == PaymentTerms(type="net", advance_percent=20, net_days=30)
+    commercial = with_hourly(10, 45)
+    assert resolve("t_and_m", commercial=commercial).terms == PaymentTerms(type="deposit_monthly", advance_percent=10, net_days=45)
+    assert resolve("fixed_price", commercial=commercial).terms == PaymentTerms(type="net", advance_percent=20, net_days=30)
 
 
 def test_monthly_cap_in_the_discovery_text_alone_sets_the_ceiling():
@@ -236,14 +248,14 @@ def test_constraint_text_steps_are_unchanged():
 
 def test_value_pricing_and_license_keep_todays_terms():
     for method in ("value_pricing", "license"):
-        assert resolve(method).text == pws.PRICING_PAYMENT_TERMS
-        profile = CompanyProfile(default_payment_terms=PaymentTerms(type="net", advance_percent=10, net_days=45))
-        assert resolve(method, profile=profile).terms == PaymentTerms(type="net", advance_percent=10, net_days=45)
+        assert resolve(method).text == HOURLY_SENTENCE
+        # the hourly terms: the organization's default can only be deposit_monthly now (another type is refused, 422)
+        assert resolve(method, commercial=with_hourly(10, 45)).terms == PaymentTerms(type="deposit_monthly", advance_percent=10, net_days=45)
 
 
 def test_planning_keeps_its_own_terms():
     r = resolve("fixed_price", engagement_kind="greenfield")
-    assert (r.terms, r.text, r.source) == (None, pws._payment_terms_for_request(ProposalWriterRequest(engagement_kind="greenfield")), "planning")
+    assert (r.terms, r.text, r.source) == (None, pws._payment_terms_for_request(ProposalWriterRequest(engagement_kind="greenfield"), COMMERCIAL), "planning")
 
 
 def test_effective_pricing_method_skips_auto():

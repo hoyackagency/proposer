@@ -9,8 +9,16 @@ from app.schemas.proposal_writer import PricingCostModel, PricingMilestoneEstima
 from app.services import llm_tasks
 import app.services.proposal_writer_service as pws
 from app.services.adversarial import revision
+from app.services.commercial import hourly_terms_sentence
+from tests.identity_fixtures import SEED_EXECUTIVE_SIGNATURE as EXECUTIVE_SIGNATURE_BLOCK
+from tests.settings_fixtures import HOYACK_SETTINGS
 
 REASON = "The ERP integration is protected scope and needs its own milestone."
+def render(cost_model: PricingCostModel, *, method: str) -> str:
+    """The Pricing section with the organization's hourly terms at the seed (what the writer passes)."""
+    return pws._render_pricing_model_markdown(cost_model, hourly_terms_sentence(HOYACK_SETTINGS.commercial), method=method)
+
+
 TASK = llm_tasks.TaskSpec("pricing", llm_tasks.Persona(role="r", goal="g", backstory="b"), "d", "o")
 
 
@@ -23,7 +31,7 @@ def model(split=(35000, 31500), rate=175, **kw) -> PricingCostModel:
 
 def draft(cost_model=None, summary="Thank you, Pat.") -> ProposalDraft:
     return ProposalDraft(overview_objectives="o", issues_you_face="i", solutions_that_define_success="s", scope_limitations=[],
-                         pricing="p", executive_summary=f"{summary}\n\n{pws.EXECUTIVE_SIGNATURE_BLOCK}",
+                         pricing="p", executive_summary=f"{summary}\n\n{EXECUTIVE_SIGNATURE_BLOCK}",
                          adversarial_estimate_notes=[], pricing_model=cost_model)
 
 
@@ -38,35 +46,35 @@ CHECKS = pws.PricingChecks(target_budget=55000, target_monthly_budget=None, pace
 
 
 def test_over_budget_prints_the_row_and_the_sentence() -> None:
-    text = pws._render_pricing_model_markdown(model(client_budget=55000, budget_gap_reason=REASON), method="fixed_price")
+    text = render(model(client_budget=55000, budget_gap_reason=REASON), method="fixed_price")
     assert "| Your stated budget | $55,000 |" in text
     assert f"This price is $11,500 (21%) above your stated budget of $55,000. {REASON}" in text
     assert text.index("| Estimated timeline |") < text.index("This price is") < text.index("Payment terms:")
 
 
 def test_under_budget_prints_only_the_row_and_none_prints_neither() -> None:
-    under = pws._render_pricing_model_markdown(model(client_budget=70000), method="fixed_price")
+    under = render(model(client_budget=70000), method="fixed_price")
     assert "| Your stated budget | $70,000 |" in under and "above your stated" not in under
-    assert "Your stated" not in pws._render_pricing_model_markdown(model(), method="fixed_price")
+    assert "Your stated" not in render(model(), method="fixed_price")
 
 
 def test_twenty_five_shape_and_half_up_percent() -> None:
-    assert "This price is $2,250 (75%) above your stated budget of $3,000." in pws._render_pricing_model_markdown(
+    assert "This price is $2,250 (75%) above your stated budget of $3,000." in render(
         model(split=(5250,), client_budget=3000), method="fixed_price")
-    assert "This price is $40 (1%) above your stated budget of $8,000." in pws._render_pricing_model_markdown(
+    assert "This price is $40 (1%) above your stated budget of $8,000." in render(
         model(split=(8040,), client_budget=8000), method="fixed_price")
 
 
 def test_monthly_band_row_and_sentences_by_method() -> None:
     band = model(client_monthly_budget=25000, monthly_fee=22750, budget_gap_reason=REASON)
-    sub = pws._render_pricing_model_markdown(band, method="subscription")
+    sub = render(band, method="subscription")
     assert "| Your stated monthly budget | up to $25,000/month |" in sub and "above your stated" not in sub
-    over = pws._render_pricing_model_markdown(band.model_copy(update={"monthly_fee": 27000}), method="subscription")
+    over = render(band.model_copy(update={"monthly_fee": 27000}), method="subscription")
     assert f"This monthly fee ($27,000) is above your stated monthly budget of $25,000. {REASON}" in over
     burn = model(client_monthly_budget=10000, budget_gap_reason=REASON)            # weekly_burn 2625 -> ceil(2625 * 52 / 12) = 11375
     assert f"This monthly burn ($11,375) is above your stated monthly budget of $10,000. {REASON}" in \
-        pws._render_pricing_model_markdown(burn, method="t_and_m")
-    fixed = pws._render_pricing_model_markdown(burn, method="fixed_price")           # Review Focus 4: no monthly comparison
+        render(burn, method="t_and_m")
+    fixed = render(burn, method="fixed_price")           # Review Focus 4: no monthly comparison
     assert "| Your stated monthly budget | up to $10,000/month |" in fixed and "monthly burn" not in fixed
 
 
@@ -79,13 +87,13 @@ def test_both_overages_carry_one_reason_after_the_last() -> None:
 def test_budget_equal_is_not_over() -> None:   # Review Focus 4
     exact = model(client_budget=66500, budget_gap_reason=REASON)
     assert not pws.budget_over(exact, "fixed_price")
-    assert "above your stated" not in pws._render_pricing_model_markdown(exact, method="fixed_price")
+    assert "above your stated" not in render(exact, method="fixed_price")
 
 
 def test_zero_budget_prints_no_row() -> None:   # Review Focus 4
-    out = pws._finalize_client_facing_draft(draft(model()), None, ProposalWriterRequest(target_budget=0, pricing_method="fixed_price"))
+    out = pws._finalize_client_facing_draft(draft(model()), None, ProposalWriterRequest(target_budget=0, pricing_method="fixed_price"), commercial=HOYACK_SETTINGS.commercial)
     assert out.pricing_model.client_budget is None and "Your stated budget" not in out.pricing
-    assert "Your stated budget" not in pws._render_pricing_model_markdown(model(client_budget=0), method="fixed_price")
+    assert "Your stated budget" not in render(model(client_budget=0), method="fixed_price")
 
 
 def test_one_correction_for_a_blank_reason_then_it_is_used(monkeypatch) -> None:
@@ -102,7 +110,7 @@ def test_blank_gap_reason_after_correction(monkeypatch) -> None:   # Review Focu
                         calls.append(message) or raw_over(budget_gap_reason=""))
     cost, _ = pws._validated_pricing("proposal-pricing", TASK, {"pricing": raw_over(budget_gap_reason="")}, timeout=5, checks=CHECKS)
     assert len(calls) == 1 and cost.budget_gap_reason == ""
-    text = pws._render_pricing_model_markdown(cost.model_copy(update={"client_budget": 55000}), method="fixed_price")
+    text = render(cost.model_copy(update={"client_budget": 55000}), method="fixed_price")
     assert "This price is $11,500 (21%) above your stated budget of $55,000.\n" in text
 
 
@@ -112,12 +120,12 @@ def test_no_checks_keeps_todays_behaviour() -> None:
 
 def test_finalize_names_the_budget_in_pricing_and_the_executive_summary() -> None:
     out = pws._finalize_client_facing_draft(draft(model(budget_gap_reason=REASON)), None,
-                                            ProposalWriterRequest(target_budget=55000, pricing_method="fixed_price"))
+                                            ProposalWriterRequest(target_budget=55000, pricing_method="fixed_price"), commercial=HOYACK_SETTINGS.commercial)
     assert (out.pricing_model.client_budget, out.pricing_model.pricing_method, out.pricing_model.budget_gap_reason) == (55000, "fixed_price", REASON)
     sentence = f"This price is $11,500 (21%) above your stated budget of $55,000. {REASON}"
     assert sentence in out.pricing
     # _strengthen_executive_summary may add its partner and next-step paragraphs first; the statement sits just above the signature.
-    assert out.executive_summary.endswith(f"\n\n{sentence}\n\n{pws.EXECUTIVE_SIGNATURE_BLOCK}")
+    assert out.executive_summary.endswith(f"\n\n{sentence}\n\n{EXECUTIVE_SIGNATURE_BLOCK}")
     assert pws.ensure_budget_statement(out) == out
 
 
@@ -136,14 +144,14 @@ def test_revision_conclude_restores_a_dropped_statement() -> None:
     from app.schemas.adversarial import MasterRevision
     from tests.test_adversarial import _live_prepared
     kept = pws._finalize_client_facing_draft(draft(model(budget_gap_reason=REASON)), None,
-                                             ProposalWriterRequest(target_budget=55000, pricing_method="fixed_price"))
+                                             ProposalWriterRequest(target_budget=55000, pricing_method="fixed_price"), commercial=HOYACK_SETTINGS.commercial)
     prepared = _live_prepared()
     prepared.raw = kept.model_dump(mode="json")
-    candidate = {**prepared.raw, "executive_summary": f"Revised.\n\n{pws.EXECUTIVE_SIGNATURE_BLOCK}"}
+    candidate = {**prepared.raw, "executive_summary": f"Revised.\n\n{EXECUTIVE_SIGNATURE_BLOCK}"}
     screened = revision.Screened(revision=MasterRevision(summary="s", edits=[]), candidate=candidate, applied=[], dropped=[])
     result = revision.conclude(prepared, screened, None, None)
     summary = result.candidate["executive_summary"]
-    assert summary.startswith("Revised.") and summary.endswith(pws.EXECUTIVE_SIGNATURE_BLOCK)
+    assert summary.startswith("Revised.") and summary.endswith(EXECUTIVE_SIGNATURE_BLOCK)
     assert "This price is $11,500 (21%) above your stated budget of $55,000." in summary
     assert result.record["changed"] is result.changed is True
     gov = revision.Screened(revision=MasterRevision(summary="s", edits=[]), candidate={**candidate, "template_key": "gov"},
@@ -211,12 +219,12 @@ def test_mixed_budgets_restore_each_figure_and_gap_reason(total, monthly, expect
     over = expected_total if total == 55000 else expected_monthly
     prepared = _live_prepared()
     prepared.raw = out.model_dump(mode="json")
-    candidate = {**prepared.raw, "executive_summary": f"Revised. {over}\n\n{pws.EXECUTIVE_SIGNATURE_BLOCK}"}
+    candidate = {**prepared.raw, "executive_summary": f"Revised. {over}\n\n{EXECUTIVE_SIGNATURE_BLOCK}"}
     screened = revision.Screened(revision=MasterRevision(summary="s", edits=[]), candidate=candidate, applied=[], dropped=[])
     result = revision.conclude(prepared, screened, None, None)
     summary = result.candidate["executive_summary"]
     assert expected_total in summary and expected_monthly in summary and REASON in summary
-    assert summary.count(over) == 1 and summary.endswith(pws.EXECUTIVE_SIGNATURE_BLOCK)
+    assert summary.count(over) == 1 and summary.endswith(EXECUTIVE_SIGNATURE_BLOCK)
     assert result.changed and result.record["changed"]
 
 
@@ -234,7 +242,7 @@ def test_normalization_keeps_optional_model_and_milestone_fields():
     m = model(client_budget=55000, monthly_fee=20000, pricing_method="subscription", budget_gap_reason=REASON,
               start_date=date(2027, 1, 4), payment_terms=PaymentTerms(type="net"))
     m.milestones[0] = m.milestones[0].model_copy(update={"start_week": 0, "end_week": 5, "blackout_safe": True})
-    out = pws._normalize_pricing_model(m, 175)
+    out = pws._normalize_pricing_model(m, 175, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours)
     assert out.monthly_fee == 20000 and out.start_date == m.start_date and out.payment_terms == m.payment_terms
     assert (out.milestones[0].start_week, out.milestones[0].end_week, out.milestones[0].blackout_safe) == (0, 5, True)
 
@@ -264,7 +272,7 @@ def test_request_fields_reach_persisted_payload_and_context(db_session):
     db_session.add(proposal); db_session.commit()
     request = ProposalWriterRequest.model_validate({"target_budget": 55000, **RC3})
     context = pws._proposal_context(proposal, client, [], None, request, session=db_session)
-    audit = revision.audit_offer(proposal, client, None, request)
+    audit = revision.audit_offer(proposal, client, None, request, HOYACK_SETTINGS.commercial)
     for line in pws._request_fact_lines(request):
         assert line in context and line in audit
     assert pws._pricing_checks(request, proposal).method == "fixed_price"
@@ -312,7 +320,7 @@ def test_noncanonical_equal_budget_mentions_do_not_name_the_other_budget(
         out = pws.ensure_budget_statement(candidate)
     assert restored in out.executive_summary
     assert summary in out.executive_summary
-    assert out.executive_summary.endswith(pws.EXECUTIVE_SIGNATURE_BLOCK)
+    assert out.executive_summary.endswith(EXECUTIVE_SIGNATURE_BLOCK)
     if pws.budget_over(m, "subscription"):
         assert REASON in out.executive_summary
     assert pws.ensure_budget_statement(out) == out

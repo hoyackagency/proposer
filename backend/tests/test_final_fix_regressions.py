@@ -11,6 +11,7 @@ from app.services.charts.data import milestone_spec
 from tests.test_budget_statement import draft, model, TASK
 from tests.layout.test_kit_accept import DRAFT_RAW, EXEC, KEEP_ALIVE, accept_on, kit
 from app.services.layout.kit import ChartCandidate
+from tests.settings_fixtures import HOYACK_SETTINGS
 
 
 @pytest.mark.parametrize(
@@ -152,12 +153,13 @@ def test_i3_accepted_pricing_is_normalized(monkeypatch, corrected):
 
 def test_i4_rounded_derived_deadline():
     cost = pws._normalize_pricing_model(
-        model(split=(7500, 5000), rate=100), 100, pace=15
+        model(split=(7500, 5000), rate=100), 100, pace=15, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours
     )
     assert from_pricing_model(cost, None).phases[-1].end == 9
-    option = pws.faster_option(cost, start=date(2026, 1, 5), target_date=date(2026, 3, 3), target_milestone=None, pace=15)
+    option = pws.faster_option(cost, start=date(2026, 1, 5), target_date=date(2026, 3, 3), target_milestone=None, pace=15,
+                               max_pace=HOYACK_SETTINGS.commercial.max_pace_hours)
     assert option is not None and option.weekly_hours == 16
-    accelerated = pws._normalize_pricing_model(cost, 100, pace=option.weekly_hours)
+    accelerated = pws._normalize_pricing_model(cost, 100, pace=option.weekly_hours, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours)
     assert from_pricing_model(accelerated, None).phases[-1].end == option.weeks == 8
 
 
@@ -198,6 +200,7 @@ def test_i4_unordered_phases(target, late):
         target_date=date(2026, 3, 27),
         target_milestone=target,
         pace=15,
+        max_pace=HOYACK_SETTINGS.commercial.max_pace_hours,
     )
     assert (option is not None) is late
     spec = milestone_spec(from_pricing_model(cost, None))

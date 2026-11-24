@@ -39,11 +39,11 @@ def register(mcp: Any, client: ProposerClient) -> None:
         pricing_method: str | None = None,
         msa_template: str | None = None,
         billing_rate_override: float | None = None,
-        upwork_safe: bool = False,
-        hide_scope_limitations: bool = False,
+        upwork_safe: bool | None = None,
+        hide_scope_limitations: bool | None = None,
         notes: str | None = None,
         input_mode: str = "interactive",
-        proposal_template: str = "default",
+        proposal_template: str | None = None,
         bid_context: dict | None = None,
         gov_attach_msa: bool = False,
         offering_key: str | None = None,
@@ -58,9 +58,11 @@ def register(mcp: Any, client: ProposerClient) -> None:
         campaign_ids: ids of campaigns to attach (their voice, themes, deliverables, and pricing
         assumptions drive the writer). pricing_method: auto, t_and_m, fixed_price, value_pricing,
         subscription, or license. msa_template: a filename from list_msa_templates, or none.
-        Omit pricing_method and the offering's method applies (set by the writer), else auto. Omit msa_template
-        and it is always the app default MSA-2026.md: offerings do not set it; send "none" for no MSA.
-        proposal_template: default or gov. Gov is usable for public or private bids.
+        Omit pricing_method and it stays auto: the writer then uses an attached campaign's or the offering's method,
+        else the organization's default pricing method. Omit msa_template and the organization's default MSA applies;
+        send "none" for no MSA.
+        proposal_template: default or gov. Gov is usable for public or private bids. Omit upwork_safe,
+        hide_scope_limitations and proposal_template to use the organization's defaults.
         bid_context supplies optional buyer instructions, requirements, and verified experience.
         gov_attach_msa explicitly includes the selected MSA in new Gov drafts.
         upwork_safe masks Hoyack contact details in exports.

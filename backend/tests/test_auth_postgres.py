@@ -22,6 +22,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, make_url, text
 from sqlmodel import Session, select
 
+from tests.identity_fixtures import identity_body
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SPINE_PATH = (REPO_ROOT / os.environ.get("SPINE_PATH", "../northstar-spine")).resolve()
 SERVER = os.environ.get("AUTH_TEST_POSTGRES_URL")
@@ -431,13 +433,13 @@ def test_only_an_owner_changes_settings_and_a_key_only_reads_them(client, world,
     olive, mo, vi = (world.member(acme, f"{n}@acme.test", r) for n, r in (("olive", "owner"), ("mo", "member"), ("vi", "viewer")))
     first = client.get("/api/v1/settings", headers=_bearer(olive, acme)).json()
     assert first["organization_id"] == str(acme) and first["version"] == 1
-    saved = client.patch("/api/v1/settings/identity", headers=_bearer(olive, acme) | {"If-Match": "1"}, json={"prepared_by": "Acme Desk"})
+    saved = client.patch("/api/v1/settings/identity", headers=_bearer(olive, acme) | {"If-Match": "1"}, json=identity_body(prepared_by="Acme Desk"))
     assert saved.status_code == 200 and saved.json()["version"] == 2
     assert client.get("/api/v1/settings/history", headers=_bearer(olive, acme)).json()[0]["actor_name"] == saved_display_name(world, olive)
     for who in (mo, vi):
         assert client.get("/api/v1/settings", headers=_bearer(who, acme)).json()["settings"]["internal_pricing"] is None
     assert client.patch("/api/v1/settings/identity", headers=_bearer(mo, acme) | {"If-Match": "2"},
-                        json={"prepared_by": "X"}).json()["code"] == "insufficient_role"
+                        json=identity_body(prepared_by="X")).json()["code"] == "insufficient_role"
     with Session(app_engine) as session:
         _, key = api_credentials.create(session, acme, "updraft", "member")
         session.commit()
@@ -474,7 +476,7 @@ def test_one_organizations_settings_are_not_anothers(client, world):
     acme, globex = world.organization("acme"), world.organization("globex")
     olive = world.member(acme, "olive@acme.test", "owner"); gus = world.member(globex, "gus@globex.test", "owner")
     client.get("/api/v1/settings", headers=_bearer(olive, acme))
-    client.patch("/api/v1/settings/identity", headers=_bearer(olive, acme) | {"If-Match": "1"}, json={"prepared_by": "Acme Desk"})
+    client.patch("/api/v1/settings/identity", headers=_bearer(olive, acme) | {"If-Match": "1"}, json=identity_body(prepared_by="Acme Desk"))
     assert client.get("/api/v1/settings", headers=_bearer(gus, globex)).json()["settings"]["identity"]["prepared_by"] == "Brandon Cross"
 
 

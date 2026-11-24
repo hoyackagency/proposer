@@ -7,6 +7,10 @@ import pytest
 import app.services.proposal_writer_service as pws
 from app.schemas.proposal_writer import (ClientDates, DateRange, FasterOption, PricingCostModel, ProposalWriterRequest)
 from app.services import llm_tasks
+from app.services.commercial import hourly_terms_sentence
+from tests.settings_fixtures import HOYACK_SETTINGS
+
+HOURLY_SENTENCE = hourly_terms_sentence(HOYACK_SETTINGS.commercial)
 
 JAN5, APR1 = date(2026, 1, 5), date(2026, 4, 1)  # a Monday; a Wednesday
 FREEZE = DateRange(start=date(2026, 2, 16), end=date(2026, 2, 27), label="Freeze")  # half-open working weeks 6.0 to 8.0 from Jan 5 (inclusive dates)
@@ -30,38 +34,39 @@ GOOD_WEEKS = [(0, 4), (8, 16), (16, 22.7), (20, 27)]       # avoids 6.0-8.0, end
 
 
 def test_a_model_chosen_40_hours_is_reset_to_15():
-    out = pws._normalize_pricing_model(m380(recommended_weekly_hours=40), 175, pace=pws.opening_pace(ProposalWriterRequest(), m380(), None))
+    out = pws._normalize_pricing_model(m380(recommended_weekly_hours=40), 175, pace=pws.opening_pace(ProposalWriterRequest(), m380(), HOYACK_SETTINGS.commercial), default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours)
     assert (out.recommended_weekly_hours, out.weekly_burn, out.timeline_weeks) == (15, 2625, 26)
 
 
 def test_pace_none_keeps_the_models_pace_for_gov():
-    assert pws._normalize_pricing_model(m380(recommended_weekly_hours=40), 175).recommended_weekly_hours == 40
+    assert pws._normalize_pricing_model(m380(recommended_weekly_hours=40), 175, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours).recommended_weekly_hours == 40
 
 
 def test_subscription_pace_is_what_the_monthly_fee_buys():
     sub = m380(monthly_fee=22750, term_months=6, total_budget=136500)
-    assert pws.opening_pace(ProposalWriterRequest(), sub, None) == 30.0  # 22,750 x 12 / 52 / 175
+    assert pws.opening_pace(ProposalWriterRequest(), sub, HOYACK_SETTINGS.commercial) == 30.0  # 22,750 x 12 / 52 / 175
 
 
 def test_owner_constraint_and_request_pace():
-    assert pws.opening_pace(ProposalWriterRequest(adversarial_constraints="Work 20 hours per week."), m380(), None) == 20.0
-    assert pws.opening_pace(ProposalWriterRequest(adversarial_constraints="12.5 hrs/week"), m380(), None) == 12.5
-    assert pws.opening_pace(ProposalWriterRequest(weekly_hours=25, adversarial_constraints="20 h a week"), m380(), None) == 25.0
+    assert pws.opening_pace(ProposalWriterRequest(adversarial_constraints="Work 20 hours per week."), m380(), HOYACK_SETTINGS.commercial) == 20.0
+    assert pws.opening_pace(ProposalWriterRequest(adversarial_constraints="12.5 hrs/week"), m380(), HOYACK_SETTINGS.commercial) == 12.5
+    assert pws.opening_pace(ProposalWriterRequest(weekly_hours=25, adversarial_constraints="20 h a week"), m380(), HOYACK_SETTINGS.commercial) == 25.0
 
 
-def test_default_pace_comes_from_the_writer_settings(monkeypatch):
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, key, _organization=None: {"default_weekly_hours": 12} if key == "proposal_writer" else {})
-    assert pws.opening_pace(ProposalWriterRequest(), m380(), object()) == 12.0
-    assert pws.opening_pace(None, None, None) == 15.0  # no session: DEFAULT_WEEKLY_HOURS
+def test_default_pace_comes_from_the_commercial_settings(db_session):
+    from tests.settings_fixtures import with_commercial
+
+    assert pws.opening_pace(ProposalWriterRequest(), m380(), with_commercial(db_session, weekly_pace_hours=12)) == 12.0
+    assert pws.opening_pace(None, None, HOYACK_SETTINGS.commercial) == 15.0  # today's weekly pace
 
 
 def test_valid_planned_weeks_set_the_timeline_and_survive_normalising():
-    out = pws._normalize_pricing_model(m380(weeks=[(0, 4), (4, 12), (10, 19), (12, 26.5)], safe=(0,)), 175, pace=15)
+    out = pws._normalize_pricing_model(m380(weeks=[(0, 4), (4, 12), (10, 19), (12, 26.5)], safe=(0,)), 175, pace=15, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours)
     assert out.timeline_weeks == 27 and [(m.start_week, m.end_week) for m in out.milestones][3] == (12, 26.5)
     assert out.milestones[0].blackout_safe is True
     partial = m380(weeks=[(0, 4), (4, 12), (10, 19), (12, 26.5)])
     partial.milestones[1].end_week = None
-    assert pws._normalize_pricing_model(partial, 175, pace=15).timeline_weeks == 26  # ceil(380 / 15): derived
+    assert pws._normalize_pricing_model(partial, 175, pace=15, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours).timeline_weeks == 26  # ceil(380 / 15): derived
 
 
 def test_assumed_start_is_a_week_on_then_monday():
@@ -138,76 +143,76 @@ def test_a_subscription_is_checked_at_the_pace_its_fee_buys():
     from types import SimpleNamespace
     sub_prop = SimpleNamespace(pricing_method="subscription", campaign_ids_json="[]", payment_terms=None, upwork_safe=False, notes=None)
     request = ProposalWriterRequest(pricing_method="subscription")
-    sub_checks = pws._pricing_checks(request, sub_prop, pace=pws._check_pace(request, sub_prop, None))
+    sub_checks = pws._pricing_checks(request, sub_prop, pace=pws._check_pace(request, sub_prop, HOYACK_SETTINGS.commercial))
     assert sub_checks.pace is None and sub_checks.method == "subscription"
     ms = [dict(milestone=n, scope=n, hours=390, estimate=68250, start_week=s, end_week=e) for n, (s, e) in
           (("Platform", (0, 13)), ("Operations", (13, 26)))]
     sub = PricingCostModel(billing_rate=175, recommended_weekly_hours=30, weekly_burn=5250, timeline_weeks=26, total_hours=780,
                            total_budget=136500, milestones=ms, monthly_fee=22750, term_months=6)
     assert not any("take at least" in p for p in pws._unpriced_figures(json.loads(reply(sub)), sub_checks))
-    line = pws._pace_line(request, sub_prop, None)
+    line = pws._pace_line(request, sub_prop, HOYACK_SETTINGS.commercial)
     assert "15 hours/week" not in line and "monthly fee" in line
-    assert pws._pace_line(ProposalWriterRequest(), None, None) == "Opening delivery pace: 15 hours/week (fixed by the app)."
+    assert pws._pace_line(ProposalWriterRequest(), None, HOYACK_SETTINGS.commercial) == "Opening delivery pace: 15 hours/week (fixed by the app)."
 
 
 def test_22s_late_milestone_prints_the_faster_option():
-    model = pws._normalize_pricing_model(m380(), 175, pace=15)
-    option = pws.faster_option(model, start=JAN5, target_date=APR1, target_milestone="3", pace=15)
+    model = pws._normalize_pricing_model(m380(), 175, pace=15, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours)
+    option = pws.faster_option(model, start=JAN5, target_date=APR1, target_milestone="3", pace=15, max_pace=HOYACK_SETTINGS.commercial.max_pace_hours)
     assert option == FasterOption(weekly_hours=23, weeks=17, end_date=date(2026, 4, 1), meets=APR1)
-    dated = pws._apply_calendar(model, ProposalWriterRequest(start_date=JAN5, target_date=APR1, target_milestone="3"), today=date(2026, 10, 27))
-    assert "| Faster option | 23 hrs/week ($4,025/week), 17 weeks, meets Wed Apr 1 |" in pws._render_pricing_model_markdown(dated, pws.PRICING_PAYMENT_TERMS)
+    dated = pws._apply_calendar(model, ProposalWriterRequest(start_date=JAN5, target_date=APR1, target_milestone="3"), today=date(2026, 10, 27), max_pace=HOYACK_SETTINGS.commercial.max_pace_hours)
+    assert "| Faster option | 23 hrs/week ($4,025/week), 17 weeks, meets Wed Apr 1 |" in pws._render_pricing_model_markdown(dated, HOURLY_SENTENCE)
     assert dated.recommended_weekly_hours == 15 and dated.total_budget == 66500  # the price and the opening pace never change
 
 
 def test_the_faster_plan_meets_the_date_with_the_waits_kept():
-    model = pws._normalize_pricing_model(m380(weeks=[(0, 4), (6, 14), (12, 21), (18, 27)]), 175, pace=15)
-    option = pws.faster_option(model, start=JAN5, target_date=APR1, target_milestone="Direct booking", pace=15)
+    model = pws._normalize_pricing_model(m380(weeks=[(0, 4), (6, 14), (12, 21), (18, 27)]), 175, pace=15, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours)
+    option = pws.faster_option(model, start=JAN5, target_date=APR1, target_milestone="Direct booking", pace=15, max_pace=HOYACK_SETTINGS.commercial.max_pace_hours)
     hours_due = 280
     wait = max(0.0, 21 - hours_due / 15)
     from app.services.engine_runs.calendar import end_date
     from decimal import Decimal
-    assert option.weekly_hours <= pws.MAX_WEEKLY_HOURS
+    assert option.weekly_hours <= HOYACK_SETTINGS.commercial.max_pace_hours
     assert end_date(JAN5, Decimal(str(hours_due / option.weekly_hours + wait))) <= APR1 and option.end_date <= APR1
 
 
 def test_a_met_date_prints_no_faster_option():
-    model = pws._normalize_pricing_model(m380(), 175, pace=15)
-    assert pws.faster_option(model, start=JAN5, target_date=date(2026, 6, 30), target_milestone="3", pace=15) is None
-    dated = pws._apply_calendar(model, ProposalWriterRequest(start_date=JAN5, target_date=date(2026, 6, 30), target_milestone="3"), today=date(2026, 10, 27))
-    assert dated.faster_option is None and "Faster option" not in pws._render_pricing_model_markdown(dated, pws.PRICING_PAYMENT_TERMS)
+    model = pws._normalize_pricing_model(m380(), 175, pace=15, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours)
+    assert pws.faster_option(model, start=JAN5, target_date=date(2026, 6, 30), target_milestone="3", pace=15, max_pace=HOYACK_SETTINGS.commercial.max_pace_hours) is None
+    dated = pws._apply_calendar(model, ProposalWriterRequest(start_date=JAN5, target_date=date(2026, 6, 30), target_milestone="3"), today=date(2026, 10, 27), max_pace=HOYACK_SETTINGS.commercial.max_pace_hours)
+    assert dated.faster_option is None and "Faster option" not in pws._render_pricing_model_markdown(dated, HOURLY_SENTENCE)
 
 
 def test_target_before_start_needs_reduced_phase():
-    model = pws._normalize_pricing_model(m380(), 175, pace=15)
-    option = pws.faster_option(model, start=JAN5, target_date=date(2026, 1, 1), target_milestone=None, pace=15)
+    model = pws._normalize_pricing_model(m380(), 175, pace=15, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours)
+    option = pws.faster_option(model, start=JAN5, target_date=date(2026, 1, 1), target_milestone=None, pace=15, max_pace=HOYACK_SETTINGS.commercial.max_pace_hours)
     assert option == FasterOption(weekly_hours=None, weeks=None, end_date=None, meets=date(2026, 1, 1))
     dated = model.model_copy(update={"faster_option": option})
-    assert "| Faster option | Your Thu Jan 1 date needs a reduced first phase |" in pws._render_pricing_model_markdown(dated, pws.PRICING_PAYMENT_TERMS)
+    assert "| Faster option | Your Thu Jan 1 date needs a reduced first phase |" in pws._render_pricing_model_markdown(dated, HOURLY_SENTENCE)
 
 
 def test_a_due_milestone_above_40_hours_a_week_needs_reduced_phase():
-    model = pws._normalize_pricing_model(m380(), 175, pace=15)
-    option = pws.faster_option(model, start=JAN5, target_date=date(2026, 2, 2), target_milestone="3", pace=15)  # 280 h in 4.2 weeks
+    model = pws._normalize_pricing_model(m380(), 175, pace=15, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours)
+    option = pws.faster_option(model, start=JAN5, target_date=date(2026, 2, 2), target_milestone="3", pace=15, max_pace=HOYACK_SETTINGS.commercial.max_pace_hours)  # 280 h in 4.2 weeks
     assert option.weekly_hours is None and option.meets == date(2026, 2, 2)
 
 
 def test_unmatched_target_milestone_uses_last():
-    model = pws._normalize_pricing_model(m380(), 175, pace=15)
+    model = pws._normalize_pricing_model(m380(), 175, pace=15, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours)
     june1 = date(2026, 6, 1)
-    unmatched = pws.faster_option(model, start=JAN5, target_date=june1, target_milestone="Data warehouse", pace=15)
-    assert unmatched == pws.faster_option(model, start=JAN5, target_date=june1, target_milestone=None, pace=15)
+    unmatched = pws.faster_option(model, start=JAN5, target_date=june1, target_milestone="Data warehouse", pace=15, max_pace=HOYACK_SETTINGS.commercial.max_pace_hours)
+    assert unmatched == pws.faster_option(model, start=JAN5, target_date=june1, target_milestone=None, pace=15, max_pace=HOYACK_SETTINGS.commercial.max_pace_hours)
     assert (unmatched.weekly_hours, unmatched.weeks, unmatched.end_date) == (19, 20, date(2026, 5, 22))
 
 
 def test_assumed_start_prints_to_be_confirmed_and_request_dates_beat_the_replys():
-    model = pws._normalize_pricing_model(m380(client_dates=ClientDates(target_date=date(2027, 6, 30))), 175, pace=15)
-    dated = pws._apply_calendar(model, ProposalWriterRequest(), today=date(2026, 10, 27))
+    model = pws._normalize_pricing_model(m380(client_dates=ClientDates(target_date=date(2027, 6, 30))), 175, pace=15, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours)
+    dated = pws._apply_calendar(model, ProposalWriterRequest(), today=date(2026, 10, 27), max_pace=HOYACK_SETTINGS.commercial.max_pace_hours)
     assert (dated.start_date, dated.start_date_assumed) == (date(2026, 11, 9), True)
-    assert "| Assumed start | Mon Nov 9 (to be confirmed) |" in pws._render_pricing_model_markdown(dated, pws.PRICING_PAYMENT_TERMS)
-    given = pws._apply_calendar(model, ProposalWriterRequest(start_date=JAN5, blackouts=[FREEZE]), today=date(2026, 10, 27))
+    assert "| Assumed start | Mon Nov 9 (to be confirmed) |" in pws._render_pricing_model_markdown(dated, HOURLY_SENTENCE)
+    given = pws._apply_calendar(model, ProposalWriterRequest(start_date=JAN5, blackouts=[FREEZE]), today=date(2026, 10, 27), max_pace=HOYACK_SETTINGS.commercial.max_pace_hours)
     assert (given.start_date, given.start_date_assumed, given.blackouts) == (JAN5, False, [FREEZE])
-    assert "Assumed start" not in pws._render_pricing_model_markdown(given, pws.PRICING_PAYMENT_TERMS)
-    assert pws._apply_calendar(m380(), None, today=date(2026, 10, 27)).start_date is None  # no target, no blackouts: no start
+    assert "Assumed start" not in pws._render_pricing_model_markdown(given, HOURLY_SENTENCE)
+    assert pws._apply_calendar(m380(), None, today=date(2026, 10, 27), max_pace=HOYACK_SETTINGS.commercial.max_pace_hours).start_date is None  # no target, no blackouts: no start
 
 
 def test_blackouts_without_a_target_store_the_assumed_start_and_draw_a_band():
@@ -216,9 +221,9 @@ def test_blackouts_without_a_target_store_the_assumed_start_and_draw_a_band():
     from app.services.engagement import from_pricing_model
     today = date(2026, 10, 27)
     xmas = DateRange(start=date(2026, 12, 21), end=date(2027, 1, 1), label="Freeze")
-    dated = pws._apply_calendar(pws._normalize_pricing_model(m380(), 175, pace=15), ProposalWriterRequest(blackouts=[xmas]), today=today)
+    dated = pws._apply_calendar(pws._normalize_pricing_model(m380(), 175, pace=15, default_pace=HOYACK_SETTINGS.commercial.weekly_pace_hours), ProposalWriterRequest(blackouts=[xmas]), today=today, max_pace=HOYACK_SETTINGS.commercial.max_pace_hours)
     assert (dated.start_date, dated.start_date_assumed) == (pws.assumed_start(today), True)
-    assert "| Assumed start | Mon Nov 9 (to be confirmed) |" in pws._render_pricing_model_markdown(dated, pws.PRICING_PAYMENT_TERMS)
+    assert "| Assumed start | Mon Nov 9 (to be confirmed) |" in pws._render_pricing_model_markdown(dated, HOURLY_SENTENCE)
     assert len(from_pricing_model(dated, None).bands) == 1
     assert pws._pricing_checks(ProposalWriterRequest(blackouts=[xmas]), None).start_date is None  # F3: no assumed override of extracted dates
 
@@ -242,7 +247,7 @@ def test_extracted_start_beats_assumed_start_with_request_target_or_blackout(ove
     check = pws._pricing_checks(request, None, pace=15, today=date(2026, 10, 27))
     assert check.start_date is None
     assert any('inside the Freeze' in p for p in pws._unpriced_figures(json.loads(reply(model)), check))
-    dated = pws._apply_calendar(model, request, today=date(2026, 10, 27))
+    dated = pws._apply_calendar(model, request, today=date(2026, 10, 27), max_pace=HOYACK_SETTINGS.commercial.max_pace_hours)
     assert (dated.start_date, dated.start_date_assumed) == (JAN5, False)
 
 
@@ -258,7 +263,7 @@ def test_assumed_checks_keep_the_captured_reference_day(monkeypatch):
     monkeypatch.setattr(pws, 'date', LaterDate)
     model = m380(weeks=[(0, .2), (1, 9), (9, 18), (18, 26)])
     assert any('inside the Blackout' in p for p in pws._unpriced_figures(json.loads(reply(model)), check))
-    assert pws._apply_calendar(model, request, today=reference).start_date == date(2026, 11, 9)
+    assert pws._apply_calendar(model, request, today=reference, max_pace=HOYACK_SETTINGS.commercial.max_pace_hours).start_date == date(2026, 11, 9)
 
 
 def test_first_soft_bad_plan_loses_weeks_when_retry_is_hard_invalid(monkeypatch):
@@ -322,7 +327,7 @@ def test_regeneration_keeps_final_fee_pace_calendar_and_terms_coherent(db_sessio
 
 @pytest.mark.parametrize('fee,rate', [(-1, 175), (22750, -175), (0, 175), (22750, 0)])
 def test_subscription_pace_requires_a_positive_fee_and_rate(fee, rate):
-    assert pws.opening_pace(ProposalWriterRequest(), m380(monthly_fee=fee, billing_rate=rate), None) == 15
+    assert pws.opening_pace(ProposalWriterRequest(), m380(monthly_fee=fee, billing_rate=rate), HOYACK_SETTINGS.commercial) == 15
 
 
 def test_skewed_subscription_weeks_are_checked_at_final_fee_pace(monkeypatch, db_session):

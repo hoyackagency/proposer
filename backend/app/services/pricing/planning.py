@@ -48,7 +48,6 @@ REVIEW_ITERATION_PCT = 0.15
 DAY_HOURS = 8
 PROGRAM_THRESHOLD_HOURS = 150        # calculator-selected sprint with raw hours above this is a program
 AUDIT_SPRINT_THRESHOLD_HOURS = 50    # calculator-selected audit at or above this raw figure is a sprint
-DEPOSIT_PCT = 0.20
 MAX_BILLING_RATE = 10_000          # above this the rate is a typo, not a rate-card value
 CATALOG_TIER_BILLING = "catalog_tier"  # billed hours rounded to the tier (POC floor, sprint, program)
 ACTUAL_HOURS_BILLING = "actual_hours"  # billed hours are ceil(raw hours): no POC, sprint or program floor

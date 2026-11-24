@@ -12,10 +12,13 @@ from app.models import AgentRun, GeneratedDocument, Proposal, QARecord
 from app.schemas.defaults_snapshot import SettingsDrift
 from app.schemas.proposal import ProposalCreate, ProposalImportRequest, ProposalRead, ProposalUpdate
 from app.schemas.qa import QARecordCreate, QARecordRead
+from app.services.commercial import apply_support_default
+from app.services.creation_defaults import CREATION_DEFAULT_FIELDS, apply_creation_defaults, sent_fields
 from app.services.company_profile import get_profile
 from app.services.document_storage import files_to_remove, remove
 from app.services.msa_template_service import resolve_msa_path
-from app.services.offering_binding import bind_offering, read_many_with_offering, read_with_offering, resolve_offering
+from app.services.offering_binding import (PLANNING_FIELDS, bind_offering, read_many_with_offering, read_with_offering,
+                                           resolve_offering)
 from app.services import defaults_snapshot, file_store, quote, quote_view
 from app.services.proposal_service import proposal_detail
 
@@ -25,21 +28,25 @@ router = APIRouter(prefix="/proposals", tags=["proposals"])
 
 @router.post("", response_model=ProposalRead)
 def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRead:
+    sent = sent_fields(payload)
     if session.info.get("private_only"):
-        if payload.proposal_template != "default":
+        if payload.proposal_template not in (None, "default"):
             raise HTTPException(422, "Private drafts use the marketplace proposal template")
         payload = payload.model_copy(update={"msa_template": "none", "upwork_safe": True, "gov_attach_msa": False,
-                                             "prepared_by": "Applicant", "include_visuals": False})
-    _validate_msa_template(payload.msa_template, organization_of(session))
+                                             "prepared_by": "Applicant", "include_visuals": False,
+                                             "proposal_template": "default"})
+        sent |= {"msa_template", "upwork_safe", "include_visuals", "proposal_template"}
     if payload.offering_key is not None:
         _resolve_offering_or_422(session, payload.offering_key)  # before anything is written
-    proposal = Proposal.model_validate(payload.model_dump(exclude={"bid_context", "planning_document_kinds", "offering_key"}))
+    unset = {name for name in CREATION_DEFAULT_FIELDS if getattr(payload, name, None) is None}
+    proposal = Proposal.model_validate(
+        payload.model_dump(exclude={"bid_context", "planning_document_kinds", "offering_key"} | unset)
+    )
     proposal.bid_context_json = payload.bid_context.model_dump_json()
     proposal.planning_document_kinds_json = json.dumps(payload.planning_document_kinds)
-    if "support_annual_percent" not in payload.model_fields_set and not session.info.get("private_only"):
-        from app.services.company_profile import get_profile
-
-        proposal.support_annual_percent = get_profile(session).default_support_annual_percent
+    apply_creation_defaults(session, proposal, sent=sent)
+    _validate_msa_template(proposal.msa_template, organization_of(session))
+    apply_support_default(session, proposal, sent="support_annual_percent" in payload.model_fields_set)
     defaults_snapshot.stamp_new_proposal(session, proposal)
     session.add(proposal)
     session.commit()
@@ -50,7 +57,7 @@ def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRea
             from app.services.catalog import apply_offering_items
 
             apply_offering_items(session, proposal, resolve_offering(session, payload.offering_key))
-        proposal = bind_offering(session, proposal, payload.offering_key, explicit=_explicit(payload.model_fields_set))
+        proposal = bind_offering(session, proposal, payload.offering_key, explicit=_explicit(payload))
     return read_with_offering(session, proposal)
 
 
@@ -63,18 +70,21 @@ def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Prop
     the draft run for audit and never reaches a client-facing section; a new
     proposal recomputes its own pricing.
     """
-    _validate_msa_template(payload.msa_template, organization_of(session))
     report = payload.report
     proposal = Proposal(
         client_id=payload.client_id,
         title=payload.title or report.get("title") or "Imported Proposal",
-        msa_template=payload.msa_template,
         input_mode="imported",
-        proposal_template=payload.proposal_template,
         bid_context_json=payload.bid_context.model_dump_json(),
         gov_attach_msa=payload.gov_attach_msa,
         notes=payload.notes,
     )
+    sent = sent_fields(payload, ("proposal_template", "msa_template"))
+    for name in sent:
+        setattr(proposal, name, getattr(payload, name))
+    apply_creation_defaults(session, proposal, sent=sent)
+    _validate_msa_template(proposal.msa_template, organization_of(session))
+    apply_support_default(session, proposal, sent=False)
     defaults_snapshot.stamp_new_proposal(session, proposal)
     session.add(proposal)
     session.commit()
@@ -264,7 +274,7 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     session.commit()
     session.refresh(proposal)
     if offering_key is not None:
-        proposal = bind_offering(session, proposal, offering_key, explicit=_explicit(payload.model_fields_set))
+        proposal = bind_offering(session, proposal, offering_key, explicit=_explicit(payload, null_is_sent=True))
     return read_with_offering(session, proposal)
 
 
@@ -332,9 +342,12 @@ def list_qa_records(proposal_id: UUID, session: SessionDep) -> list[QARecord]:
     return list(session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all())
 
 
-def _explicit(fields_set: set[str]) -> set[str]:
-    """The planning fields the caller sent in this request; they win over the offering."""
-    return fields_set & {"document_profile", "planning_document_kinds", "bidding_methodology", "max_block_hours"}
+def _explicit(payload, *, null_is_sent: bool = False) -> set[str]:
+    """The planning fields the caller sent in this request; they win over the offering. On a create an explicit null is
+    not sent, as for the creation defaults (app.services.creation_defaults.sent_fields); on an update it clears the
+    field, so it counts (`null_is_sent`)."""
+    return {name for name in PLANNING_FIELDS if name in payload.model_fields_set
+            and (null_is_sent or getattr(payload, name, None) is not None)}
 
 
 def _resolve_offering_or_422(session: Session, key: str) -> None:

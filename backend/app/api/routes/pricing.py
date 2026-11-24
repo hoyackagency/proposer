@@ -17,7 +17,10 @@ router = APIRouter(prefix="/proposals/{proposal_id}/pricing", tags=["pricing"])
 def t_and_m(proposal_id: UUID, payload: TAndMPricingRequest, session: SessionDep) -> PricingModel:
     if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
-    return create_t_and_m_pricing(session, proposal_id, payload)
+    try:
+        return create_t_and_m_pricing(session, proposal_id, payload)
+    except PlanningPricingError as exc:  # BillingRateMissing
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/labor-value", response_model=PricingRead)

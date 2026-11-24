@@ -22,4 +22,5 @@ def test_0025_follows_0024_and_maps_every_profile_field_once():
     flat = [f for fields in m.GROUP_FIELDS.values() for f in fields]
     assert sorted(flat) == sorted(CompanyProfile.model_fields) and len(flat) == len(set(flat))
     for group, fields in m.GROUP_FIELDS.items():
-        assert set(fields) <= set(GROUPS[group].model_fields)  # later steps may add fields; none may vanish
+        # later steps may add fields; none may vanish but default_payment_terms, which 0027 turns into the hourly terms
+        assert set(fields) - {"default_payment_terms"} <= set(GROUPS[group].model_fields)

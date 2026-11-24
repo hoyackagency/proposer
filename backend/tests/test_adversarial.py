@@ -41,6 +41,8 @@ from app.services.adversarial.transport import TransportError
 from app.services.adversarial.worker import process_panel
 from app.services.layout.kit import LayoutKit
 from app.services.proposal_writer_service import _latest_writer_run
+from app.services.commercial import hourly_terms_sentence
+from tests.settings_fixtures import HOYACK_SETTINGS
 
 CLEAN = dict(
     verdict="PASS",
@@ -3602,7 +3604,7 @@ def _planning_draft(env):
     table = price_planning_scope(scope, 150)
     raw = base_raw(env)
     raw.update(
-        pricing=planning.render_planning_pricing_markdown(table, pws.PRICING_PAYMENT_TERMS),
+        pricing=planning.render_planning_pricing_markdown(table, hourly_terms_sentence(HOYACK_SETTINGS.commercial)),
         pricing_model=None,
         research_plan=[],
         planning_table=table.model_dump(mode="json"),

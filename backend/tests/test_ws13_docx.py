@@ -18,7 +18,7 @@ import app.services.document_service as docs
 from app.services import document_storage, docx_theme
 from app.services.design_tokens import HOYACK
 from app.services.export_check import extract
-from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
+from tests.identity_fixtures import SEED_EXECUTIVE_SIGNATURE as EXECUTIVE_SIGNATURE_BLOCK
 from tests.defaults_snapshot_modes import MODES, apply_mode
 from tests.test_charts_binding import fake_render  # noqa: F401
 from tests.test_engagement_binding import standard_bound  # noqa: F401

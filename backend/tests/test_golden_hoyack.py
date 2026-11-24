@@ -61,6 +61,7 @@ def build_fixture_prompt(request: ProposalWriterRequest | None = None, defaults_
         created_at=FIXED_TIME,
         updated_at=FIXED_TIME,
         defaults_snapshot=defaults_snapshot,
+        support_annual_percent=15.0,
     )
     qa_records = [
         QARecord(

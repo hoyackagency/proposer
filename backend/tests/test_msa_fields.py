@@ -208,3 +208,14 @@ def test_subscription_without_a_term_ask_gives_no_sentence_and_an_override_wins(
     owned = mf.msa_field_values(proposal(msa_fields_json='{"sow_additional_project_details": "Owner text."}'), client(),
                                 _with_term(EngagementTerm(initial_months=6)))
     assert owned["sow_additional_project_details"] == "Owner text."
+
+
+def test_msa_fields_imports_first_in_a_fresh_interpreter():
+    """msa_fields and defaults_snapshot read each other; neither may need the other to import first."""
+    import subprocess
+    import sys
+
+    for module in ("app.services.msa_fields", "app.services.defaults_snapshot"):
+        result = subprocess.run([sys.executable, "-I", "-c", f"import sys; sys.path[:0] = {sys.path!r}; import {module}"],
+                                capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr

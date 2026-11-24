@@ -17,6 +17,7 @@ from app.models import (
     Transcript,
 )
 from app.services.document_profiles import parse_draft
+from app.services.settings_store import get_org_settings
 
 
 def canonical(value):
@@ -133,6 +134,15 @@ def _milestone_evidence(m: dict, row: dict) -> dict:
 
 
 def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: str):
+    """The review packet, rendered under the proposal's identity: the reviewers read (and the packet hashes) what the
+    export prints."""
+    from app.services.identity import identity_for, identity_scope
+
+    with identity_scope(identity_for(session, proposal=proposal)):
+        return _build_packet(session, proposal, raw, revision_id)
+
+
+def _build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: str):
     from app.services import document_service as docs
     from app.services.gov_document_service import markdown as gov_markdown
 
@@ -255,7 +265,7 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
         raw.get("attach_msa") and not raw.get("msa_text", "").strip()
     ):
         missing.append("The selected contract attachment is unavailable.")
-    issues = deterministic_checks(raw)
+    issues = deterministic_checks(raw, get_org_settings(session, proposal).commercial)
     content_hash = digest(
         {
             "documents": documents,
@@ -288,7 +298,8 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
     return packet
 
 
-def deterministic_checks(raw):
+def deterministic_checks(raw, commercial=None):
+    """`commercial`: the organization's group, for the planning guard's deposit split (None: DEFAULT_SETTINGS)."""
     issues = []
     cost = raw.get("pricing_model") or raw.get("pricing_snapshot", {}).get("cost_model")
     # Gov explicit fixed-price amounts: hours are informational hour-equivalents, never amount / rate.
@@ -324,7 +335,7 @@ def deterministic_checks(raw):
         from app.schemas.proposal_writer import ProposalDraft
         from app.services.proposal_writer_service import _planning_review
 
-        status, error, _ = _planning_review(ProposalDraft.model_validate(raw), raw)
+        status, error, _ = _planning_review(ProposalDraft.model_validate(raw), raw, commercial)
         if status == "needs_review":
             issues.append(error or "Planning delivery guard requires review.")
     if raw.get("template_key") == "gov":

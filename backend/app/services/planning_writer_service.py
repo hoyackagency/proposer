@@ -25,13 +25,13 @@ from sqlmodel import Session
 import app.services.proposal_writer_service as pws
 from app.core.config import get_settings
 from app.models import AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
+from app.schemas.org_settings import CommercialSettings
 from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
 from app.schemas.proposal_writer import PlanningDraft, ProposalDraft, ProposalWriterRequest
 from app.services import hermes_client, llm_ledger, llm_tasks
 from app.services.pricing.money import money, round_half_up
 from app.services.pricing.planning import (
     CATALOG,
-    DEPOSIT_PCT,
     GROUP_LABELS,
     GROUPS,
     REVIEW_GROUP_LABEL,
@@ -41,7 +41,9 @@ from app.services.pricing.planning import (
     review_row_hours,
     review_row_scope,
 )
-from app.services.pricing_service import resolve_planning_billing_rate, save_planning_pricing
+from app.services.commercial import billing_rate_for, hourly_terms_sentence, planning_deposit_fraction
+from app.services.pricing_service import save_planning_pricing
+from app.services.settings_store import get_org_settings
 
 CLIENT_FACING_FIELDS = (
     "overview_objectives", "issues_you_face", "solutions_that_define_success",
@@ -94,27 +96,56 @@ def render_planning_pricing_markdown(table: PlanningPricingTable, payment_terms:
     return "\n".join(lines)
 
 
-def planning_payment_terms(table: PlanningPricingTable, request_terms: str) -> str:
-    """The 20 % deposit split on the fixed fee, unless constraints already changed the terms."""
-    if request_terms != pws.PRICING_PAYMENT_TERMS:
+def planning_payment_terms(table: PlanningPricingTable, request_terms: str, commercial: CommercialSettings) -> str:
+    """The deposit split on the fixed fee (the organization's fixed-price deposit), unless the request or its
+    constraints already changed the terms from the organization's hourly sentence."""
+    if request_terms != hourly_terms_sentence(commercial):
         return request_terms
-    deposit = money(table.fixed_fee * DEPOSIT_PCT)
+    fraction = planning_deposit_fraction(commercial)
+    deposit = money(table.fixed_fee * fraction)
     balance = money(table.fixed_fee - deposit)
-    return (
-        f"Payment terms: Hoyack will invoice {DEPOSIT_PCT:.0%} of the fixed planning fee ({_usd(deposit)}) "
+    return pws.in_export_voice(
+        f"Payment terms: Hoyack will invoice {fraction:.0%} of the fixed planning fee ({_usd(deposit)}) "
         f"up front as a project deposit. The remaining {_usd(balance)} is invoiced on delivery of the planning deliverables."
     )
 
 
-def allowed_amounts(table: PlanningPricingTable) -> set[float]:
-    """The only dollar figures a model-written field may carry: the fee and its deposit split."""
-    deposit = money(table.fixed_fee * DEPOSIT_PCT)
+_STATED_DEPOSIT = re.compile(r"invoice (\d+(?:\.\d+)?)% of the fixed planning fee \(\$([\d,]+(?:\.\d{1,2})?)\)")
+
+
+def stated_deposit(table: PlanningPricingTable, pricing_text: str | None) -> float | None:
+    """The deposit a stored draft's own planning sentence (planning_payment_terms) prints, or None when the draft
+    states none (the request replaced the terms) or its amount does not match its own percent of the fee.
+
+    The draft records the deposit only in that sentence, so a re-check of a stored draft reads it here instead of
+    today's fixed-price deposit, which the owner may have changed since the draft was written. The percent is printed
+    rounded to a whole number, so the amount is trusted when it is within half a percent of the fee of it."""
+    match = _STATED_DEPOSIT.search(pricing_text or "")
+    if match is None:
+        return None
+    percent, amount = float(match.group(1)), money(float(match.group(2).replace(",", "")))
+    fee = money(table.fixed_fee)
+    if not 0 <= amount <= fee or abs(amount - fee * percent / 100) > fee * 0.005 + 0.01:
+        return None
+    return amount
+
+
+def allowed_amounts(table: PlanningPricingTable, commercial: CommercialSettings, *,
+                    pricing_text: str | None = None) -> set[float]:
+    """The only dollar figures a model-written field may carry: the fee and its deposit split.
+
+    `pricing_text`: a stored draft's rendered pricing section, whose stated deposit (stated_deposit) wins over the
+    organization's current fixed-price deposit; a new run passes none and splits at the current deposit."""
+    deposit = stated_deposit(table, pricing_text)
+    if deposit is None:
+        deposit = money(table.fixed_fee * planning_deposit_fraction(commercial))
     return {money(table.fixed_fee), deposit, money(table.fixed_fee - deposit)}
 
 
-def pricing_allowed_amounts(table: PlanningPricingTable) -> set[float]:
+def pricing_allowed_amounts(table: PlanningPricingTable, commercial: CommercialSettings, *,
+                            pricing_text: str | None = None) -> set[float]:
     """The rendered pricing section (never model-written) also prints the billing rate."""
-    return allowed_amounts(table) | {money(table.billing_rate)}
+    return allowed_amounts(table, commercial, pricing_text=pricing_text) | {money(table.billing_rate)}
 
 
 def unexpected_amounts(
@@ -199,6 +230,22 @@ def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str
     return scope.model_copy(update={"engagement_kind": kind})
 
 
+def _writer_backstory(*, private: bool) -> str:
+    """The planning writer's voice: the signer's style (the bound identity), or the applicant's when there is none."""
+    if private:
+        return pws.PRIVATE_VOICE_RULE
+    name = pws._signer_name()
+    whose = f"{name}'s" if name else "the applicant's"
+    return f"You write in {whose} direct style: practical, specific, business-outcome driven, and honest about uncertainty."
+
+
+def _signature_instruction(*, private: bool) -> str:
+    block = pws.executive_signature()
+    if private or not block:
+        return "Leave it unsigned."
+    return f"Reassure them Hoyack is the right choice and use this signature block:\n{block}"
+
+
 def _write_narrative_with_llm(context: str, request: ProposalWriterRequest, *, session: Session) -> ProposalDraft:
     """Stage 3: narrative only; pricing is overwritten by the rendered table. Replaced in tests."""
     from app.services import private_runtime
@@ -217,8 +264,7 @@ def _write_narrative_with_llm(context: str, request: ProposalWriterRequest, *, s
     writer = llm_tasks.Persona(
         role="Planning Proposal Writer" if private else "Hoyack Planning Proposal Writer",
         goal="Write a concise, founder-led proposal for a fixed-price planning engagement whose only price is the computed planning fee.",
-        backstory=(pws.PRIVATE_VOICE_RULE if private else
-                   "You write in Brandon Cross's direct style: practical, specific, business-outcome driven, and honest about uncertainty."),
+        backstory=_writer_backstory(private=private),
     )
     memo = llm_tasks.TaskSpec(
         name="memo",
@@ -254,8 +300,7 @@ def _write_narrative_with_llm(context: str, request: ProposalWriterRequest, *, s
                "Never write a dollar amount, an hour total, a phase duration or an implementation price anywhere; the only "
                "price the client sees is the fixed planning fee in the rendered table. The executive_summary must thank the "
                "client contact by name when available, make the planning outcome feel concrete, and close with a direct call to action. "
-               + ("Leave it unsigned." if private else
-                  f"Reassure them Hoyack is the right choice and use this signature block:\n{pws.EXECUTIVE_SIGNATURE_BLOCK}"))
+               + _signature_instruction(private=private))
             + "\n\n"
             f"{context}"
         ),
@@ -305,9 +350,10 @@ def run_planning_writer(
         if request.planning_tier:
             updates["tier"] = request.planning_tier
         scope = scope.model_copy(update=updates)
-        billing_rate = resolve_planning_billing_rate(client, proposal, request.billing_rate_override)
+        billing_rate = billing_rate_for(session, client, proposal, request.billing_rate_override)
         table = price_planning_scope(scope, billing_rate, billing=request.planning_billing or "catalog_tier")
-        payment_terms = planning_payment_terms(table, pws._payment_terms_for_request(request))
+        commercial = get_org_settings(session, proposal).commercial
+        payment_terms = planning_payment_terms(table, pws._payment_terms_for_request(request, commercial), commercial)
         pricing_markdown = render_planning_pricing_markdown(table, payment_terms)
         pws._log_generation_event(
             "planning_writer.priced", run=run, proposal=proposal, client=client, request=request,
@@ -342,8 +388,8 @@ def run_planning_writer(
         )
         review_reasons = unexpected_amounts(
             draft,
-            allowed_amounts(table),
-            pricing_allowed_amounts(table),
+            allowed_amounts(table, commercial),
+            pricing_allowed_amounts(table, commercial),
             summary_allowed=set() if request.short_upwork_summary else {money(table.fixed_fee)} if request.short_bid else None,
         )
         summary_error = pws._upwork_summary_review(draft, request)

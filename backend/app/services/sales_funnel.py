@@ -17,6 +17,8 @@ from sqlmodel import Session, select
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument, Proposal, SalesFunnelHandoff, WriteJob
 from app.services import defaults_snapshot, write_jobs
+from app.services.commercial import apply_support_default
+from app.services.creation_defaults import apply_creation_defaults
 from app.services.adversarial.service import IN_PROGRESS, delivery_guard
 from app.services.document_service import generate_markdown, render_preview_html
 from app.services import file_store
@@ -208,6 +210,8 @@ def receive(session: Session, raw: bytes, idempotency_key: str, brief: Discovery
         organization_id=brief.organization_id,
         notes=f"Sales-Funnel-Hub intake {brief.source_id}, revision {brief.submission_revision}",
     )
+    apply_creation_defaults(session, proposal, sent=set())
+    apply_support_default(session, proposal, sent=False)
     defaults_snapshot.stamp_new_proposal(session, proposal)
     session.add(proposal)
     session.flush()

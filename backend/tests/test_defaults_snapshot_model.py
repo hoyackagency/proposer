@@ -5,35 +5,21 @@ from sqlmodel import select
 
 from app.models import Proposal
 from app.schemas.defaults_snapshot import DefaultsSnapshot, MsaFieldDefaults
+from app.schemas.org_settings import MsaFieldSettings
 from app.services import msa_fields
+from app.services.defaults_snapshot import LEGACY_MSA_DEFAULTS
 from tests.settings_fixtures import make_proposal
 
 VALID = {
     "settings_version": 1,
     "payment_terms": None,
     "quote_terms": {"term_months": 12, "renewal": "renew", "deposit_basis": "labor_only"},
-    "msa_fields": {
-        "effective_date": msa_fields.DEFAULTS["effective_date"],
-        "sow_date": msa_fields.DEFAULTS["sow_date"],
-        "governing_law_state": msa_fields.DEFAULTS["governing_law_state"],
-        "forum_location": msa_fields.DEFAULTS["forum_location"],
-        "initial_term_months": 12,
-        "renewal_term_months": 12,
-        "termination_notice_days": 30,
-        "transition_assistance_days": 30,
-        "early_termination_payment_days": 30,
-        "strategic_extension_months": 6,
-        "material_transition_percent": 25,
-        "hoyack_project_manager": msa_fields.DEFAULTS["hoyack_project_manager"],
-        "development_price_definition": msa_fields.DEFAULTS["development_price_definition"],
-        "hoyack_content_definition": msa_fields.DEFAULTS["hoyack_content_definition"],
-        "client_content_definition": msa_fields.DEFAULTS["client_content_definition"],
-    },
+    "msa_fields": LEGACY_MSA_DEFAULTS.model_dump(),
 }
 
 
 def test_msa_defaults_have_exactly_the_keys_of_msa_fields_defaults():
-    assert set(MsaFieldDefaults.model_fields) == set(msa_fields.DEFAULTS)
+    assert set(MsaFieldDefaults.model_fields) == set(msa_fields.DEFAULTS) | set(MsaFieldSettings.PLACEHOLDER_KEYS)
     assert "commitment_package" not in MsaFieldDefaults.model_fields
 
 

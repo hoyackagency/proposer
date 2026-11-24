@@ -39,6 +39,7 @@ class Client(SQLModel, table=True):
     location: str | None = None
     known_context: str | None = None
     logo_path: str | None = None
-    billing_rate: float = 125
+    # None: the client follows the organization default billing rate (nullable since alembic 0027).
+    billing_rate: float | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

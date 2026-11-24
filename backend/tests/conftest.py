@@ -38,6 +38,21 @@ def isolated_global_engine(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def hoyack_settings(isolated_global_engine, request):
+    """The module engine holds the seeded Hoyack settings (the null row), as init_db leaves a real database.
+
+    A test that builds its own engine calls tests.settings_fixtures.seed_hoyack_settings(engine) itself; a test marked
+    `unseeded` starts with no settings row at all.
+    """
+    if request.node.get_closest_marker("unseeded"):
+        return
+    import app.core.db as db
+    from tests.settings_fixtures import seed_hoyack_settings
+
+    seed_hoyack_settings(db.engine)
+
+
+@pytest.fixture(autouse=True)
 def _organization_kinds(monkeypatch):
     """app.core.auth.organization_kind answers from tests.settings_fixtures.KINDS: the unit suite has no `core`.
 

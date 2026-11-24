@@ -26,7 +26,7 @@ class GeneratedDocument(SQLModel, table=True):
     filename: str
     version: str = "1.0"
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    created_by: str = "Brandon Cross"
+    created_by: str = ""  # the export's "Prepared by" name, set by export_check.gate.finish
     # TEXT, as the pre-Alembic ALTER added it (alembic/versions/0001_baseline.py).
     check_report_json: str | None = Field(default=None, sa_type=Text)
     # The row that wrote over this row's file; a logical reference, no foreign key (like ReviewPanel.base_run_id).

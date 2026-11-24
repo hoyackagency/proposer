@@ -426,7 +426,7 @@ function CreateClient() {
   const [contactName, setContactName] = useState("");
   const [contactEmail, setContactEmail] = useState("");
   const [address, setAddress] = useState("");
-  const [billingRate, setBillingRate] = useState("125");
+  const [billingRate, setBillingRate] = useState("");
   const mutation = useMutation({
     mutationFn: () =>
       api.createClient({
@@ -434,14 +434,14 @@ function CreateClient() {
         contact_name: contactName || undefined,
         contact_email: contactEmail || undefined,
         address: address || undefined,
-        billing_rate: Number(billingRate) || 125,
+        billing_rate: billingRate.trim() ? Number(billingRate) : null,
       }),
     onSuccess: () => {
       setCompanyName("");
       setContactName("");
       setContactEmail("");
       setAddress("");
-      setBillingRate("125");
+      setBillingRate("");
       queryClient.invalidateQueries({ queryKey: ["clients"] });
       toast({ status: "success", title: "Client created" });
     },
@@ -460,7 +460,7 @@ function CreateClient() {
           type="number"
           min={0}
           step={5}
-          placeholder="Blended billing rate"
+          placeholder="Blended billing rate (blank uses the organization default)"
           value={billingRate}
           onChange={(event) => setBillingRate(event.target.value)}
         />
@@ -489,7 +489,7 @@ function ClientManager() {
     address: "",
     website: "",
     known_context: "",
-    billing_rate: "125",
+    billing_rate: "",
     contact_title: "",
     legal_name: "",
     entity_type: "",
@@ -507,7 +507,7 @@ function ClientManager() {
       address: selectedClient.address ?? "",
       website: selectedClient.website ?? "",
       known_context: selectedClient.known_context ?? "",
-      billing_rate: String(selectedClient.billing_rate ?? 125),
+      billing_rate: selectedClient.billing_rate == null ? "" : String(selectedClient.billing_rate),
       contact_title: selectedClient.contact_title ?? "",
       legal_name: selectedClient.legal_name ?? "",
       entity_type: selectedClient.entity_type ?? "",
@@ -518,7 +518,7 @@ function ClientManager() {
   }, [selectedClient]);
 
   const updateMutation = useMutation({
-    mutationFn: () => api.updateClient(selectedClientId, { ...form, billing_rate: Number(form.billing_rate) || 125 }),
+    mutationFn: () => api.updateClient(selectedClientId, { ...form, billing_rate: form.billing_rate.trim() ? Number(form.billing_rate) : null }),
     onSuccess: (client) => {
       queryClient.invalidateQueries({ queryKey: ["clients"] });
       queryClient.invalidateQueries({ queryKey: ["proposals"] });
@@ -556,7 +556,7 @@ function ClientManager() {
                       <Td fontWeight="700">{client.company_name}</Td>
                       <Td>{client.contact_name || "None"}</Td>
                       <Td>{client.contact_email || "None"}</Td>
-                      <Td textAlign="right">${client.billing_rate}/hr</Td>
+                      <Td textAlign="right">{client.billing_rate == null ? "Organization default" : `$${client.billing_rate}/hr`}</Td>
                     </Tr>
                   ))}
                 </Tbody>
@@ -609,7 +609,7 @@ function ClientManager() {
               type="number"
               min={0}
               step={5}
-              placeholder="Blended billing rate"
+              placeholder="Blended billing rate (blank uses the organization default)"
               value={form.billing_rate}
               onChange={(event) => setForm((current) => ({ ...current, billing_rate: event.target.value }))}
             />
@@ -2570,7 +2570,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
         <HStack flexWrap="wrap">
           <Button onClick={() => action(() => api.crossExamine(proposalId), "Cross-examination complete")}>Cross-Examine</Button>
           <Button onClick={() => action(() => api.painChain(proposalId), "Pain chain generated")}>Pain Chain</Button>
-          <Button onClick={() => action(() => api.tAndM(proposalId, 1, billingRateOverride ? Number(billingRateOverride) : proposal.data?.client?.billing_rate ?? 125), "Pricing generated")}>T&M Pricing</Button>
+          <Button onClick={() => action(() => api.tAndM(proposalId, 1, billingRateOverride ? Number(billingRateOverride) : proposal.data?.client?.billing_rate ?? undefined), "Pricing generated")}>T&M Pricing</Button>
           <Button colorScheme="blue" onClick={() => exportMutation.mutate({ format: "md" })}>Generate Markdown</Button>
           <Button colorScheme="blue" variant="outline" onClick={() => exportMutation.mutate({ format: "pdf" })}>Generate PDF</Button>
           {layoutApplies && (

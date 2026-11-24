@@ -56,7 +56,9 @@ def _installments(terms: SupportTerms) -> str:
 
 
 def pricing_paragraph(terms: SupportTerms) -> str:
-    return (
+    from app.services.identity import in_export_voice
+
+    return in_export_voice(
         f"Ongoing support (optional): Hoyack provides ongoing support and maintenance at "
         f"{_percent(terms.percent)} of the total project price per year: {_usd(terms.annual)} per year, {_installments(terms)}. "
         "Support is not included in the milestone prices and starts only when elected in writing."
