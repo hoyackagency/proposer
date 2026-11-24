@@ -80,13 +80,19 @@ def resolve(storage_key: str, proposal: Proposal | None = None) -> Path:
     base = root()
     if key.name in {"", ".", ".."}:
         raise ValueError("Invalid document key")
-    if key.parent == Path(".") or key.parent == Path(base.name):
+    if key.parent == Path(".") or key.parent.name in {base.name, "generated_documents"}:
+        # A bare name, or a legacy key (absolute, or relative to the export's working directory) whose folder is the
+        # documents directory or its historic default name: the file of that name in the configured directory, as
+        # before 0006 cut keys to names.
         parent = base
     elif proposal is not None and key.parent == proposal_directory(base, proposal).relative_to(base):
         parent = base / key.parent
     else:
         raise ValueError("Invalid document key")
-    path = (parent / key.name).resolve()
+    try:
+        path = (parent / key.name).resolve()
+    except (OSError, RuntimeError) as exc:  # a symlink loop (RuntimeError before Python 3.13, OSError after)
+        raise ValueError("Invalid document key") from exc
     if path.parent != parent or not path.is_relative_to(base):
         raise ValueError("Invalid document key")
     return path

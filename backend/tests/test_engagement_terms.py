@@ -133,7 +133,7 @@ DEFAULT_TERMS = PaymentTerms(type="net", advance_percent=10, net_days=30)
 def _with_default(monkeypatch, terms):
     import app.services.company_profile as company_profile
 
-    monkeypatch.setattr(company_profile, "get_profile", lambda _session: CompanyProfile(default_payment_terms=terms))
+    monkeypatch.setattr(company_profile, "get_profile", lambda _session, _organization_id=None: CompanyProfile(default_payment_terms=terms))
 
 
 @pytest.mark.parametrize("default", [None, DEFAULT_TERMS])

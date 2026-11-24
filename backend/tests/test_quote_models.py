@@ -7,7 +7,7 @@ import pytest
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
 from pydantic import ValidationError
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
 from sqlmodel import SQLModel, select
 
 import app.core.db as db
@@ -152,6 +152,10 @@ def test_0019_downgrade_then_upgrade_on_real_tables_sqlite(tmp_path):
         return {c["name"] for c in inspect(engine).get_columns("proposal")}
 
     assert NEW_TABLES <= tables() and "quote_terms_json" in proposal_columns()
+    with engine.begin() as conn:  # back to the 0019 index shape, as 0024's downgrade leaves it
+        conn.execute(text("DROP INDEX uq_catalog_local_sku"))
+        conn.execute(text("DROP INDEX uq_catalog_org_sku"))
+        conn.execute(text("CREATE UNIQUE INDEX ix_catalog_item_sku ON catalog_item (sku)"))
     migrate(migration.downgrade)
     assert not NEW_TABLES & tables() and "quote_terms_json" not in proposal_columns()
     assert "client_id" in proposal_columns()
