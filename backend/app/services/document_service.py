@@ -43,8 +43,9 @@ from app.services.export_check.gate import finish
 from app.services.document_storage import _slug, artifact_name, claim, discarded_on_failure, proposal_directory
 from app.services.visuals import placement as visual_placement
 from app.services.export_check.patterns import CONTACT_PATTERNS, OFFICES_RE, address_pattern
-from app.services.identity import (cover_lines, cover_url, current_identity, known_signatures, logo_paths,
+from app.services.identity import (cover_lines, cover_url, current_identity, export_name, known_signatures, logo_paths,
                                    render_signature, render_upwork_signature, scrub_addresses, with_export_identity)
+from app.services.org_settings_seed import HOYACK_SIGNATURE
 from app.services.layout import editor
 from app.services.layout.holes import LIMITS, Limits
 from app.services.layout.measure import LayoutMeasure, PageFill, measure_pdf, sentinel_html
@@ -2079,6 +2080,11 @@ def _markdown_section_text(primary: str | None, fallback_parts: list[str | None]
     return "\n\n".join(part.strip() for part in fallback_parts if part and part.strip())
 
 
+def _executor() -> str:
+    """Who begins execution in the fallback executive summary: the export identity's name, else "we"."""
+    return export_name(current_identity()) or "we"
+
+
 def _deterministic_executive_summary_markdown(client: Client | None, qa: list[QARecord]) -> str:
     contact = client.contact_name.split()[0] if client and client.contact_name else "Client"
     pain = _executive_pain_summary(_answer_text(qa, "what_is_your_pain"))
@@ -2095,7 +2101,7 @@ def _deterministic_executive_summary_markdown(client: Client | None, qa: list[QA
         f"The reason to do this now is straightforward: {outcome}. Once the first phase is accepted, we can evaluate "
         "additional automation, integration, reporting, or product work as separate approved scope.\n\n"
         "To get started, we should confirm the kickoff date, required access, source materials, and acceptance criteria. "
-        "After that, Hoyack can begin execution against the approved first-phase scope."
+        f"After that, {_executor()} can begin execution against the approved first-phase scope."
         + (f"\n\n{signature}" if (signature := executive_signature()) else "")
     )
 
@@ -2212,10 +2218,14 @@ _WARM_REGARDS_RE = re.compile(r"(?i)^\s*warm regards,?\s*$")
 def _without_unsigned_blocks(value: str) -> str:
     """An identity with no signature block of its own signs nothing: every known block (an earlier one, or the legacy
     Hoyack block of a draft written before identity was a setting) leaves the text, from its first line through its
-    closing line, or up to a rule or heading as the parser ends it, with a "Warm regards" line just above it. Any other
-    identity's text is returned as it is."""
-    if current_identity().settings.signature is not None:
-        return value
+    closing line, or up to a rule or heading as the parser ends it, with a "Warm regards" line just above it. An identity
+    with a block of its own signs with it: the legacy Hoyack block, when it is neither that block nor an earlier one of
+    this identity (a client organization's draft written before 0028), is replaced by the current block."""
+    settings = current_identity().settings
+    if settings.signature is not None:
+        if HOYACK_SIGNATURE == settings.signature or HOYACK_SIGNATURE in settings.signature_history:
+            return value
+        return value.replace(render_signature(HOYACK_SIGNATURE), render_signature(settings.signature))
     lines = value.split("\n")
     if not any(is_signature_start(line) for line in lines):
         return value
@@ -2761,7 +2771,7 @@ def _add_deterministic_executive_summary(doc: Document, client: Client | None, q
     )
     doc.add_paragraph(
         "To get started, we should confirm the kickoff date, required access, source materials, and acceptance criteria. "
-        "After that, Hoyack can begin execution against the approved first-phase scope."
+        f"After that, {_executor()} can begin execution against the approved first-phase scope."
     )
     if executive_signature():
         signature = doc.add_paragraph()

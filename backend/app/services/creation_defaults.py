@@ -20,13 +20,20 @@ def sent_fields(payload, fields: tuple[str, ...] = CREATION_DEFAULT_FIELDS) -> s
     return {name for name in fields if name in payload.model_fields_set and getattr(payload, name, None) is not None}
 
 
+# Resolved when the writer prices, not stored on the row: an omitted method stays "auto", so an attached campaign's or
+# offering's method still wins and the organization's applies after them
+# (app.services.proposal_writer_service.effective_pricing_method).
+RESOLVED_AT_WRITE: frozenset[str] = frozenset({"pricing_method"})
+
+
 def apply_creation_defaults(session: Session, proposal: Proposal, *, sent: set[str]) -> None:
-    """Sets every CREATION_DEFAULT_FIELDS field not in `sent` from the proposal's organization. Call it before
-    apply_support_default and stamp_new_proposal, so the snapshot sees the final values. A proposal not yet flushed has no
-    organization when the session is scoped, so a missing one resolves to the session's."""
+    """Sets every CREATION_DEFAULT_FIELDS field not in `sent` from the proposal's organization, except those in
+    RESOLVED_AT_WRITE. Call it before apply_support_default and stamp_new_proposal, so the snapshot sees the final values.
+    A proposal not yet flushed has no organization when the session is scoped, so a missing one resolves to the
+    session's."""
     settings = get_org_settings(session, organization_for(session, proposal.organization_id))
     values = settings.document_defaults.model_dump()
     values["msa_template"] = settings.contract.default_msa_template
     for name in CREATION_DEFAULT_FIELDS:
-        if name not in sent:
+        if name not in sent and name not in RESOLVED_AT_WRITE:
             setattr(proposal, name, values[name])

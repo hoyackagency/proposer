@@ -1,14 +1,15 @@
 """A new proposal takes the organization's document defaults for the fields its request leaves out (Unified Settings
 step 6, Task 8). A field the request sends is kept, even when it equals the model's column default."""
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from app.core.config import get_settings
 from app.main import app
-from app.models import Client, Proposal
+from app.models import Campaign, Client, Proposal
 from app.schemas.org_settings import ContractSettings, DocumentDefaults
 from app.services import msa_template_service as templates
 from app.services import sales_funnel
+from app.services.proposal_writer_service import effective_pricing_method
 from app.services.settings_store import get_org_settings, write_group
 
 from tests.settings_fixtures import (
@@ -52,8 +53,40 @@ def test_create_applies_the_organizations_defaults_to_omitted_fields(owner_clien
     response = _post(owner_client, _client_id(db_session))
     assert response.status_code == 200, response.text
     body = response.json()
-    assert (body["upwork_safe"], body["document_profile"], body["pricing_method"], body["msa_template"]) == (
-        True, "software_development", "fixed_price", "MSA-2024.md")
+    assert (body["upwork_safe"], body["document_profile"], body["msa_template"]) == (
+        True, "software_development", "MSA-2024.md")
+    # The pricing method is resolved when the writer prices: the row stays auto and the organization's applies last.
+    assert body["pricing_method"] == "auto"
+    assert effective_pricing_method(None, db_session.get(Proposal, UUID(body["id"])), []) == "fixed_price"
+
+
+def test_a_campaigns_pricing_method_beats_the_organizations_default(owner_client, db_session):
+    _with(db_session, "document_defaults", DocumentDefaults, pricing_method="fixed_price")
+    body = _post(owner_client, _client_id(db_session), msa_template="none").json()
+    proposal = db_session.get(Proposal, UUID(body["id"]))
+    campaign = Campaign(name="Retainers", organization_id=ACME, default_pricing_method="subscription")
+    assert effective_pricing_method(None, proposal, [campaign]) == "subscription"
+    auto_campaign = Campaign(name="Any", organization_id=ACME)
+    assert effective_pricing_method(None, proposal, [auto_campaign]) == "fixed_price"
+    chosen = _post(owner_client, _client_id(db_session), msa_template="none", pricing_method="t_and_m").json()
+    assert effective_pricing_method(None, db_session.get(Proposal, UUID(chosen["id"])), [campaign]) == "t_and_m"
+
+
+def test_an_offering_still_plans_under_changed_document_defaults(owner_client, db_session):
+    _with(db_session, "document_defaults", DocumentDefaults, document_profile="planning", bidding_methodology="mixed")
+    created = owner_client.post("/api/v1/offerings", json={"name": "Greenfield", "profile": {"key": "greenfield", "planning": {
+        "enabled": True, "document_profile": "software_development", "kinds": ["brd", "jira_plan"], "methodology": "story_points",
+        "max_block_hours": 100}}})
+    assert created.status_code == 201, created.text
+    body = _post(owner_client, _client_id(db_session), msa_template="none", offering_key="greenfield").json()
+    assert (body["document_profile"], body["bidding_methodology"], body["planning_document_kinds"],
+            body["max_block_hours"]) == ("software_development", "story_points", ["brd", "jira_plan"], 100)
+    nulls = _post(owner_client, _client_id(db_session), msa_template="none", offering_key="greenfield",
+                  document_profile=None, max_block_hours=None).json()  # an explicit null is not sent: the offering applies
+    assert (nulls["document_profile"], nulls["max_block_hours"]) == ("software_development", 100)
+    kept = _post(owner_client, _client_id(db_session), msa_template="none", offering_key="greenfield",
+                 bidding_methodology="bottom_up").json()
+    assert (kept["document_profile"], kept["bidding_methodology"]) == ("software_development", "bottom_up")
 
 
 def test_create_keeps_an_explicit_value_equal_to_the_code_default(owner_client, db_session):

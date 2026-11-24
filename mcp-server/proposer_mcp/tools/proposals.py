@@ -58,8 +58,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         campaign_ids: ids of campaigns to attach (their voice, themes, deliverables, and pricing
         assumptions drive the writer). pricing_method: auto, t_and_m, fixed_price, value_pricing,
         subscription, or license. msa_template: a filename from list_msa_templates, or none.
-        Omit pricing_method and the offering's method applies (set by the writer), else auto. Omit msa_template
-        and the organization's default MSA applies; send "none" for no MSA.
+        Omit pricing_method and it stays auto: the writer then uses an attached campaign's or the offering's method,
+        else the organization's default pricing method. Omit msa_template and the organization's default MSA applies;
+        send "none" for no MSA.
         proposal_template: default or gov. Gov is usable for public or private bids. Omit upwork_safe,
         hide_scope_limitations and proposal_template to use the organization's defaults.
         bid_context supplies optional buyer instructions, requirements, and verified experience.

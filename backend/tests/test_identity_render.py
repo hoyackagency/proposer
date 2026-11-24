@@ -156,6 +156,7 @@ from app.services.export_check import gate  # noqa: E402
 from app.services.layout.overrides import (  # noqa: E402
     is_signature_end, is_signature_start, split_prose_template, survives_replacement,
 )
+from app.schemas.org_settings import PhoneLine, SignatureBlock  # noqa: E402
 from tests.settings_fixtures import seed_hoyack_settings  # noqa: E402
 from tests.test_charts_binding import fake_render  # noqa: E402,F401
 from tests.test_engagement_binding import standard_bound  # noqa: E402,F401
@@ -244,6 +245,87 @@ def test_upwork_safe_export_drops_a_superseded_signature_and_address(fake_render
     for export in (docs.generate_markdown, docs.generate_docx):
         report = json.loads(export(s, proposal.id, output_dir=tmp_path / "check", persist=False).check_report_json)
         assert "upwork_leak" not in {finding["id"] for finding in report["findings"]}
+
+
+def test_client_export_without_a_draft_never_names_hoyack(fake_render, standard_bound, monkeypatch, request):
+    """The fallback executive summary of a proposal with no draft names the organization, not Hoyack."""
+    s, proposal, tmp_path = standard_bound
+    for run in s.exec(select(AgentRun).where(AgentRun.proposal_id == proposal.id)).all():
+        s.delete(run)
+    s.commit()
+    _move_to(s, proposal, CLIENT_ORG)
+    proposal.msa_template = "none"
+    s.add(proposal); s.commit()
+    markdown = _markdown(s, proposal, tmp_path / "md")
+    docx_text, _ = _docx(s, proposal, tmp_path / "docx")
+    print_html = _print_html(s, proposal, monkeypatch, request)
+    for label, text in (("markdown", markdown), ("docx", docx_text), ("print html", print_html)):
+        assert "After that, we can begin execution" in text, label
+        assert "Hoyack" not in text, (label, [line for line in text.splitlines() if "Hoyack" in line])
+
+
+CLIENT_SIGNATURE = SignatureBlock(name="Pat Lee", title="Director, Client Co", email="pat@client.example",
+                                  phones=[PhoneLine(number="(415) 555-0199", label="Office")], scheduling_url=None)
+HOYACK_NEEDLES = ("brandon@hoyack.com", "639-8324", "967-3270", "calendly.com", "Brandon Cross", "CEO, Hoyack LLC")
+
+
+def _as_client_with_signature(s, proposal) -> None:
+    """The proposal in a client organization whose owner saved a legal name and a signature of its own (its earlier
+    signature was none, so the Hoyack block is in neither its current block nor its history)."""
+    _move_to(s, proposal, CLIENT_ORG)
+    own = neutral_identity().model_copy(update={"legal_name": "Client Co", "signature": CLIENT_SIGNATURE})
+    write_group(s, CLIENT_ORG, "identity", own, expected_version=None, actor=OLIVE)
+    assert HOYACK_SIGNATURE not in get_org_settings(s, CLIENT_ORG).identity.signature_history
+    proposal.msa_template = "none"
+    s.add(proposal); s.commit()
+
+
+def test_client_with_its_own_signature_never_prints_the_legacy_hoyack_block(fake_render, standard_bound, monkeypatch,
+                                                                           request):
+    s, proposal, tmp_path = standard_bound
+    _store_summary(s, proposal, "Michael,\n\nI can start Monday.\n\nWarm regards,\n\n" + SEED_EXECUTIVE_SIGNATURE)
+    _as_client_with_signature(s, proposal)
+    markdown = _markdown(s, proposal, tmp_path / "md")
+    docx_text, _ = _docx(s, proposal, tmp_path / "docx")
+    print_html = _print_html(s, proposal, monkeypatch, request)
+    for label, text in (("markdown", markdown), ("docx", docx_text), ("print html", print_html)):
+        for needle in HOYACK_NEEDLES:
+            assert needle not in text, (label, needle)
+        assert "I can start Monday." in text and "Pat Lee" in text and "pat@client.example" in text, label
+
+
+def test_the_legacy_block_is_resigned_with_the_current_block_and_kept_where_it_is_known():
+    text = "Thanks.\n\nWarm regards,\n\n" + SEED_EXECUTIVE_SIGNATURE
+    client = ExportIdentity(neutral_identity().model_copy(update={"signature": CLIENT_SIGNATURE}), CLIENT_ORG)
+    with identity_scope(client):
+        assert docs._upwork_safe_text(text, None) == "Thanks.\n\nWarm regards,\n\n" + render_signature(CLIENT_SIGNATURE)
+    earlier = ExportIdentity(other_identity().model_copy(update={"signature_history": [HOYACK_SIGNATURE]}), ACME)
+    for known in (seed_identity_scope(), earlier):
+        with identity_scope(known):
+            assert docs._upwork_safe_text(text, None) == text
+
+
+def test_fallback_summary_and_filler_label_name_the_export_identity():
+    from docx import Document
+
+    from app.services.layout.kit import PROPOSED_LABEL, proposed_label
+
+    def summary() -> str:
+        markdown = docs._deterministic_executive_summary_markdown(None, [])
+        doc = Document()
+        docs._add_deterministic_executive_summary(doc, None, [])
+        return markdown + "\n" + "\n".join(paragraph.text for paragraph in doc.paragraphs)
+
+    seed_text = summary()  # unbound: the seed, as before identity was a setting
+    assert "After that, Hoyack can begin execution" in seed_text
+    assert proposed_label() == PROPOSED_LABEL == "Hoyack's proposed approach for this engagement; confirmed at kickoff"
+    with identity_scope(_other()):
+        assert "After that, Northwind Consulting, LLC can begin execution" in summary()
+        assert proposed_label() == "Northwind Consulting, LLC's proposed approach for this engagement; confirmed at kickoff"
+    with identity_scope(ExportIdentity(neutral_identity(), CLIENT_ORG)):
+        text = summary()
+        assert "After that, we can begin execution" in text and "Hoyack" not in text
+        assert proposed_label() == "Proposed approach for this engagement; confirmed at kickoff"
 
 
 def test_layout_pass_keeps_an_earlier_signature_as_template():

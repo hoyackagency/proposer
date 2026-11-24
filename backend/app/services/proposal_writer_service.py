@@ -17,6 +17,7 @@ from uuid import UUID
 
 from pydantic import ValidationError
 from sqlalchemy.orm import object_session
+from sqlalchemy.orm.exc import UnmappedInstanceError
 from sqlmodel import Session, select
 
 from app.core.tenancy import organization_of
@@ -3071,7 +3072,20 @@ def effective_pricing_method(request: ProposalWriterRequest | None, proposal: Pr
                    _campaign_pricing_method(campaigns, getattr(proposal, "offering_id", None))):
         if method and method != "auto":
             return method
-    return "t_and_m"
+    method = _organization_pricing_method(proposal)  # read only when nothing more specific chose a method
+    return method if method and method != "auto" else "t_and_m"
+
+
+def _organization_pricing_method(proposal: Proposal | None) -> str | None:
+    """The proposal's organization's default pricing method (Settings, Documents): the last fallback, after the request,
+    the proposal and its campaigns. None without a stored proposal in a session."""
+    try:
+        session = object_session(proposal) if proposal is not None else None
+    except UnmappedInstanceError:  # a stand-in proposal, not a row
+        return None
+    if session is None:
+        return None
+    return get_org_settings(session, proposal).document_defaults.pricing_method
 
 
 def discovery_text(proposal: Proposal, qa_records: Sequence[QARecord]) -> str:

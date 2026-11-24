@@ -17,7 +17,19 @@ from pydantic.json_schema import SkipJsonSchema
 from app.services.layout.holes import LIMITS
 from app.services.layout.report import Declined  # noqa: F401  (re-exported: kit.Declined is the one name every task uses)
 
-PROPOSED_LABEL = "Hoyack's proposed approach for this engagement; confirmed at kickoff"
+PROPOSED_LABEL = "Hoyack's proposed approach for this engagement; confirmed at kickoff"  # the seed identity's label
+
+
+def proposed_label() -> str:
+    """The label above a filler section, under the export identity's name: PROPOSED_LABEL for the seed, the legal
+    name's for another organization, and no name when it has none."""
+    from app.services.identity import current_identity, export_name
+
+    name = export_name(current_identity())
+    if not name:
+        return "Proposed approach for this engagement; confirmed at kickoff"
+    return f"{name}'s proposed approach for this engagement; confirmed at kickoff"
+
 
 # The standard template's headings: where a pull line may sit.
 SECTIONS = ("Engagement at a Glance", "Overview & Objectives", "Issues You Face", "Solutions That Define Success", "Relevant Experience",

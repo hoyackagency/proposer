@@ -23,8 +23,8 @@ from app.services.engagement import GLANCE_HEADING
 from app.services.engine_pricing_render import MARKER_RE
 from app.services.layout import registry
 from app.services.layout.holes import LIMITS, Hole, Limits, find_holes
-from app.services.layout.kit import (PROPOSED_LABEL, RISK_FIGURE_REASON, ChartCandidate, FillerSection, LayoutKit, _cells,
-                                     _text_rule_hits, baseline_rule_hits, claim_rule_hits)
+from app.services.layout.kit import (PROPOSED_LABEL, RISK_FIGURE_REASON, ChartCandidate, FillerSection, LayoutKit, _cells,  # noqa: F401
+                                     _text_rule_hits, baseline_rule_hits, claim_rule_hits, proposed_label)
 from app.services.layout.measure import PAGE_BODY_BOTTOM_IN, PAGE_BODY_TOP_IN, LayoutMeasure, PageFill
 from app.services.layout.overrides import (FillerInsert, LayoutOverrides, SectionInsert, SectionReplace, split_prose_template)
 from app.services.layout.overrides import prose_html as _prose_html
@@ -542,8 +542,8 @@ def _filler_rung(hole: Hole, kit: LayoutKit, *, cap: int, new: LayoutOverrides, 
             body = figure_html(candidate, kind, kit.images)
             if body is not None:
                 figure = (candidate, kind, image, body)
-    markup = f'<p class="proposed-label">{html.escape(PROPOSED_LABEL, quote=False)}</p>' + _prose_html(filler.text)
-    wording = "\n".join([filler.heading, PROPOSED_LABEL, filler.text])
+    markup = f'<p class="proposed-label">{html.escape(proposed_label(), quote=False)}</p>' + _prose_html(filler.text)
+    wording = "\n".join([filler.heading, proposed_label(), filler.text])
     state.fillers += 1
     kind_key = None
     if figure is not None:
@@ -596,7 +596,7 @@ def _labelled_rung(hole: Hole, kit: LayoutKit, *, cap: int, new: LayoutOverrides
             body = figure_html(candidate, kind, kit.images)
             if body is None:
                 continue
-            markup = f'<p class="proposed-label">{html.escape(PROPOSED_LABEL, quote=False)}</p>' + body
+            markup = f'<p class="proposed-label">{html.escape(proposed_label(), quote=False)}</p>' + body
             new.inserts.append(SectionInsert(heading=section, html=markup, wording=_caption(candidate, kind, image), kind=kind.key))
             state.labelled += 1
             state.charts_total += 1
@@ -605,7 +605,7 @@ def _labelled_rung(hole: Hole, kit: LayoutKit, *, cap: int, new: LayoutOverrides
             state.added_per_section[section] = state.added_per_section.get(section, 0) + 1
             noun = {"risk_management": "risk", "engagement_cadence": "cadence", "phase_gates": "phase-gate"}[filler.key]
             return Repair(hole, "labelled_figure", LABELLED_DETAIL.format(noun=noun),
-                          PROPOSED_LABEL + "\n" + _wording(candidate, kind, image), kind.key, height=placed_height)
+                          proposed_label() + "\n" + _wording(candidate, kind, image), kind.key, height=placed_height)
     if had_figures:
         declined.append(Declined(item=where, reason=NO_FIT))
     return None

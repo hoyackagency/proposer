@@ -180,6 +180,15 @@ def cover_url(identity: ExportIdentity) -> str:
     return website if re.match(r"(?i)^https?://", website) else f"http://{website}/"
 
 
+def export_name(identity: ExportIdentity) -> str:
+    """The name export prose gives the organization: "Hoyack" under the seed's legal name (so the seed's text stays
+    byte for byte), else the legal name; "" when there is none, and the prose then reads without a name."""
+    legal_name = identity.settings.legal_name.strip()
+    if legal_name == seed_identity().legal_name:
+        return "Hoyack"
+    return legal_name
+
+
 def _uploaded(value: str | None) -> Path | None:
     """An uploaded logo's file: the setting is its path under client_assets_dir (app.services.settings_store.store_logo).
     A value that leads outside that directory is no logo."""

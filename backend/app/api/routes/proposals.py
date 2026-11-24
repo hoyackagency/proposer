@@ -17,7 +17,8 @@ from app.services.creation_defaults import CREATION_DEFAULT_FIELDS, apply_creati
 from app.services.company_profile import get_profile
 from app.services.document_storage import files_to_remove, remove
 from app.services.msa_template_service import resolve_msa_path
-from app.services.offering_binding import bind_offering, read_many_with_offering, read_with_offering, resolve_offering
+from app.services.offering_binding import (PLANNING_FIELDS, bind_offering, read_many_with_offering, read_with_offering,
+                                           resolve_offering)
 from app.services import defaults_snapshot, file_store, quote, quote_view
 from app.services.proposal_service import proposal_detail
 
@@ -56,7 +57,7 @@ def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRea
             from app.services.catalog import apply_offering_items
 
             apply_offering_items(session, proposal, resolve_offering(session, payload.offering_key))
-        proposal = bind_offering(session, proposal, payload.offering_key, explicit=_explicit(payload.model_fields_set))
+        proposal = bind_offering(session, proposal, payload.offering_key, explicit=_explicit(payload))
     return read_with_offering(session, proposal)
 
 
@@ -273,7 +274,7 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     session.commit()
     session.refresh(proposal)
     if offering_key is not None:
-        proposal = bind_offering(session, proposal, offering_key, explicit=_explicit(payload.model_fields_set))
+        proposal = bind_offering(session, proposal, offering_key, explicit=_explicit(payload, null_is_sent=True))
     return read_with_offering(session, proposal)
 
 
@@ -341,9 +342,12 @@ def list_qa_records(proposal_id: UUID, session: SessionDep) -> list[QARecord]:
     return list(session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all())
 
 
-def _explicit(fields_set: set[str]) -> set[str]:
-    """The planning fields the caller sent in this request; they win over the offering."""
-    return fields_set & {"document_profile", "planning_document_kinds", "bidding_methodology", "max_block_hours"}
+def _explicit(payload, *, null_is_sent: bool = False) -> set[str]:
+    """The planning fields the caller sent in this request; they win over the offering. On a create an explicit null is
+    not sent, as for the creation defaults (app.services.creation_defaults.sent_fields); on an update it clears the
+    field, so it counts (`null_is_sent`)."""
+    return {name for name in PLANNING_FIELDS if name in payload.model_fields_set
+            and (null_is_sent or getattr(payload, name, None) is not None)}
 
 
 def _resolve_offering_or_422(session: Session, key: str) -> None:
