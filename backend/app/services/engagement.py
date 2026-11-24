@@ -326,7 +326,7 @@ _DUE_WITHIN = re.compile(r"[Ii]nvoices are due within (\d+) days")
 _MONTHLY_FEE = re.compile(r"invoice a flat monthly fee of \$([\d,]+(?:\.\d+)?) at the start of each month for (\d+) months?")
 _CEILING = re.compile(r"Monthly invoices will not exceed \$([\d,]+(?:\.\d+)?)\.")
 _REVIEW = re.compile(r"(\d+) business days to review")
-_UPWORK_HOURLY = re.compile(r"bills the hours worked each week through an Upwork hourly contract(?:, with a weekly limit of (\d+) hours)?")
+_UPWORK_HOURLY = re.compile(r"bills? the hours worked each week through an Upwork hourly contract(?:, with a weekly limit of (\d+) hours)?")
 
 
 def pricing_terms_paragraph(text: str) -> str | None:

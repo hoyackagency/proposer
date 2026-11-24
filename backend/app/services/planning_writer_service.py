@@ -104,7 +104,7 @@ def planning_payment_terms(table: PlanningPricingTable, request_terms: str, comm
     fraction = planning_deposit_fraction(commercial)
     deposit = money(table.fixed_fee * fraction)
     balance = money(table.fixed_fee - deposit)
-    return (
+    return pws.in_export_voice(
         f"Payment terms: Hoyack will invoice {fraction:.0%} of the fixed planning fee ({_usd(deposit)}) "
         f"up front as a project deposit. The remaining {_usd(balance)} is invoiced on delivery of the planning deliverables."
     )

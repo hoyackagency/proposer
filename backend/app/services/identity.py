@@ -189,6 +189,31 @@ def export_name(identity: ExportIdentity) -> str:
     return legal_name
 
 
+# Proposer's own template sentences name the organization as "Hoyack" before one of these verbs (payment terms, scope
+# and support sentences). "we" takes the plain verb.
+_VOICE_RE = re.compile(r"\bHoyack (will|bills|expands|provides)\b")
+_PLAIN_VERB = {"will": "will", "bills": "bill", "expands": "expand", "provides": "provide"}
+
+
+def in_export_voice(text: str, identity: ExportIdentity | None = None) -> str:
+    """Proposer's template sentences in the export identity's voice. The seed keeps "Hoyack" (byte for byte); another
+    organization reads its legal name, or "we" ("We" opening a sentence) when it has none. Only the template phrases
+    ("Hoyack will", "Hoyack bills", "Hoyack expands", "Hoyack provides") change."""
+    name = export_name(identity if identity is not None else current_identity())
+    if name == "Hoyack" or not text or "Hoyack" not in text:
+        return text
+
+    def voice(match: re.Match[str]) -> str:
+        verb = match.group(1)
+        if name:
+            return f"{name} {verb}"
+        before = text[:match.start()].rstrip(" \t*_")
+        opening = not before or before[-1] in ":.!?\n>|"
+        return f"{'We' if opening else 'we'} {_PLAIN_VERB[verb]}"
+
+    return _VOICE_RE.sub(voice, text)
+
+
 def _uploaded(value: str | None) -> Path | None:
     """An uploaded logo's file: the setting is its path under client_assets_dir (app.services.settings_store.store_logo).
     A value that leads outside that directory is no logo."""

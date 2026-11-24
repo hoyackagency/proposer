@@ -292,6 +292,8 @@ def test_client_with_its_own_signature_never_prints_the_legacy_hoyack_block(fake
         for needle in HOYACK_NEEDLES:
             assert needle not in text, (label, needle)
         assert "I can start Monday." in text and "Pat Lee" in text and "pat@client.example" in text, label
+        assert "Hoyack" not in text, (label, [line for line in text.splitlines() if "Hoyack" in line])
+        assert "Client Co will invoice" in text and "before Client Co expands beyond the agreed scope" in text, label
 
 
 def test_the_legacy_block_is_resigned_with_the_current_block_and_kept_where_it_is_known():
@@ -386,6 +388,9 @@ def test_client_export_prints_no_hoyack_identity(fake_render, standard_bound, mo
             assert literal not in text, (label, literal)
         assert "Proposal team" in text, label
         assert "Warm regards" not in text and "I can start Monday." in text, label
+        assert "Hoyack" not in text, (label, [line for line in text.splitlines() if "Hoyack" in line])
+        assert "We will invoice" in text and "we will invoice monthly" in text, label  # the stored draft's terms
+        assert "before we expand beyond the agreed scope" in text and "We provide ongoing support" in text, label
     assert 'alt="Hoyack"' not in markdown and '<img class="logo"' not in print_html
     assert '<p class="cover-contact"></p>' not in print_html and '<p class="cover-url">' not in print_html
     assert '@bottom-left { content: "";' in print_html
@@ -394,3 +399,68 @@ def test_client_export_prints_no_hoyack_identity(fake_render, standard_bound, mo
         footers = [archive.read(name).decode() for name in archive.namelist() if name.startswith("word/footer")]
     assert "<w:drawing" not in band
     assert all("Confidential" not in footer for footer in footers)
+
+
+def test_internal_export_of_a_draft_keeps_the_hoyack_sentences(fake_render, standard_bound, monkeypatch, request):
+    """The seed's export of the same draft is unchanged: the template sentences still name Hoyack (the goldens hold
+    the bytes)."""
+    s, proposal, tmp_path = standard_bound
+    markdown = _markdown(s, proposal, tmp_path / "md")
+    docx_text, _ = _docx(s, proposal, tmp_path / "docx")
+    for label, text in (("markdown", markdown), ("docx", docx_text)):
+        assert "Payment terms: Hoyack will invoice" in text and "After kickoff, Hoyack will invoice monthly" in text, label
+        assert "before Hoyack expands beyond the agreed scope" in text and "Hoyack provides ongoing support" in text, label
+
+
+def test_writer_sentences_speak_in_the_export_identity_and_still_parse():
+    from decimal import Decimal
+
+    from app.schemas.payment_terms import PaymentTerms
+    from app.services import commercial as commercial_service
+    from app.services import support_pricing
+    from app.services.engagement import terms_from_pricing_text
+    from app.services.identity import in_export_voice
+    from app.services.proposal_writer_service import _constraint_terms, _escrow_text, _structured_payment_terms
+    from app.services.org_settings_seed import seed_identity
+
+    named = ExportIdentity(neutral_identity().model_copy(update={"legal_name": "Client Co"}), None)
+    blank = ExportIdentity(neutral_identity(), None)
+    all_terms = [
+        PaymentTerms(type="deposit_monthly", advance_percent=20, net_days=15, monthly_ceiling=9000, review_days=5),
+        PaymentTerms(type="net", advance_percent=10, net_days=30),
+        PaymentTerms(type="substantial_completion", advance_percent=0, net_days=45),
+        PaymentTerms(type="monthly_fee", advance_percent=0, net_days=15, monthly_amount=4000, term_months=6),
+        PaymentTerms(type="upwork_hourly", weekly_hours_limit=20),
+    ]
+    seed_sentences = [_structured_payment_terms(t) for t in all_terms]  # unbound: the seed
+    assert all("Hoyack" in sentence for sentence in seed_sentences)
+    assert seed_sentences[0].startswith("Payment terms: Hoyack will invoice 20% of the approved project budget")
+    for identity, needle in ((named, "Client Co"), (blank, None)):
+        with identity_scope(identity):
+            sentences = [_structured_payment_terms(t) for t in all_terms]
+            extra = [_constraint_terms("no deposit, substantial completion, net 30")[0], _escrow_text(30, "escrow"),
+                     commercial_service.subscription_prompt_sentence(get_org_settings_default_commercial()),
+                     support_pricing.pricing_paragraph(support_pricing.SupportTerms(
+                         Decimal(15), Decimal(10000), Decimal(1500), Decimal(125), Decimal(125)))]
+        for sentence in (*sentences, *extra):
+            assert "Hoyack" not in sentence, sentence
+            if needle:
+                assert needle in sentence, sentence
+        if needle is None:
+            assert sentences[0].startswith("Payment terms: We will invoice 20%") and "we will invoice monthly" in sentences[0]
+            assert "Payment terms: We bill the hours worked each week" in sentences[4]
+            assert extra[0] == ("Payment terms: We will not invoice a project deposit for this engagement. "
+                                "We will invoice upon substantial completion, with payment due 30 days after substantial completion.")
+        for terms, sentence, seed_sentence in zip(all_terms, sentences, seed_sentences):  # the parser reads both wordings
+            assert terms_from_pricing_text(sentence) == terms_from_pricing_text(seed_sentence) == terms, sentence
+    seed = ExportIdentity(seed_identity(), None)
+    assert in_export_voice("Hoyack will invoice. Hoyack provides x.", seed) == "Hoyack will invoice. Hoyack provides x."
+    assert in_export_voice("Payment terms: Hoyack will invoice; after that Hoyack expands.", blank) == (
+        "Payment terms: We will invoice; after that we expand.")
+    assert in_export_voice("Hoyack is a fit; Hoyack LLC", blank) == "Hoyack is a fit; Hoyack LLC"  # only template verbs
+
+
+def get_org_settings_default_commercial():
+    from app.services.org_settings_seed import seed_commercial
+
+    return seed_commercial(None)

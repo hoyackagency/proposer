@@ -90,8 +90,10 @@ def hourly_terms_sentence(commercial: CommercialSettings) -> str:
 
 def subscription_prompt_sentence(commercial: CommercialSettings) -> str:
     """The subscription sentence the writer states before the pricing model has set the monthly fee."""
-    return ("Payment terms: Hoyack will invoice a flat monthly fee (amount set by the pricing model) at the start "
-            f"of each month; invoices are due within {commercial.payment_terms.subscription.net_days} days.")
+    from app.services.identity import in_export_voice
+
+    return in_export_voice("Payment terms: Hoyack will invoice a flat monthly fee (amount set by the pricing model) at the start "
+                           f"of each month; invoices are due within {commercial.payment_terms.subscription.net_days} days.")
 
 
 def planning_deposit_fraction(commercial: CommercialSettings) -> float:

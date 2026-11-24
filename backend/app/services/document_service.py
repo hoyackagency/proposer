@@ -43,8 +43,9 @@ from app.services.export_check.gate import finish
 from app.services.document_storage import _slug, artifact_name, claim, discarded_on_failure, proposal_directory
 from app.services.visuals import placement as visual_placement
 from app.services.export_check.patterns import CONTACT_PATTERNS, OFFICES_RE, address_pattern
-from app.services.identity import (cover_lines, cover_url, current_identity, export_name, known_signatures, logo_paths,
-                                   render_signature, render_upwork_signature, scrub_addresses, with_export_identity)
+from app.services.identity import (cover_lines, cover_url, current_identity, export_name, in_export_voice, known_signatures,
+                                   logo_paths, render_signature, render_upwork_signature, scrub_addresses,
+                                   with_export_identity)
 from app.services.org_settings_seed import HOYACK_SIGNATURE
 from app.services.layout import editor
 from app.services.layout.holes import LIMITS, Limits
@@ -2255,7 +2256,7 @@ def _upwork_safe_text(value: str, proposal: Proposal | None, client: Client | No
     Match spans before splitting lines so reformatted multiline addresses and
     whitespace-separated client IDs obey the same rules as the leak check.
     """
-    value = _without_unsigned_blocks(value)
+    value = in_export_voice(_without_unsigned_blocks(value))  # a stored draft's template sentences, in today's voice
     if not proposal or not proposal.upwork_safe:
         return value
     identity = current_identity()

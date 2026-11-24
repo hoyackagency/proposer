@@ -57,7 +57,8 @@ from app.services.commercial import (
 )
 from app.services.settings_store import get_org_settings
 from app.services.identity import (
-    current_identity, executive_signature_re, render_signature, render_upwork_signature, with_export_identity,
+    current_identity, executive_signature_re, in_export_voice, render_signature, render_upwork_signature,
+    with_export_identity,
 )
 from app.schemas.org_settings import CommercialSettings
 from app.services.proposal_definition import DefinitionInput, definition_qa_records
@@ -2545,7 +2546,7 @@ def _fallback_draft(
             "| --- | --- | ---: | ---: | --- |\n"
             f"| Phase 1 kickoff and workflow mapping | Confirm the first workflow, required inputs, review points, and boundaries. | {cost_model.milestones[0].hours:g} | {budget_text} | Keep the first step constrained and reviewable. |\n\n"
             f"{_payment_terms_for_request(request, commercial)}\n\n"
-            "Additional work should be approved in writing before Hoyack expands beyond the agreed first-phase scope."
+            + in_export_voice("Additional work should be approved in writing before Hoyack expands beyond the agreed first-phase scope.")
         ),
         executive_summary=(
             "Thank you for the opportunity to provide this proposal. The practical first step is to confirm the target "
@@ -2960,7 +2961,7 @@ def _render_pricing_model_markdown(cost_model: PricingCostModel, payment_terms: 
             *([budget_statement(cost_model, method), ""] if budget_statement(cost_model, method) else []),
             payment_terms,
             "",
-            "Additional work should be approved in writing before Hoyack expands beyond the agreed scope.",
+            in_export_voice("Additional work should be approved in writing before Hoyack expands beyond the agreed scope."),
         ]
     )
     return "\n".join(lines)
@@ -2975,6 +2976,11 @@ def _money(value: float) -> str:
 
 
 def _structured_payment_terms(terms: PaymentTerms) -> str:
+    """The "Payment terms: ..." sentence of the terms, in the export identity's voice."""
+    return in_export_voice(_structured_terms_text(terms))
+
+
+def _structured_terms_text(terms: PaymentTerms) -> str:
     advance = int(terms.advance_percent) if float(terms.advance_percent).is_integer() else terms.advance_percent
     review = f" The client has {terms.review_days} business days to review each delivery." if terms.review_days else ""
     deposit = f"Hoyack will invoice {advance}% of the approved project budget up front as a project deposit. " if advance else ""
@@ -3009,6 +3015,11 @@ def _payment_terms_for_request(request: ProposalWriterRequest | None, commercial
 
 
 def _constraint_terms(constraints: str) -> tuple[str, TermsSource] | None:
+    parsed = _constraint_terms_text(constraints)
+    return (in_export_voice(parsed[0]), parsed[1]) if parsed else None
+
+
+def _constraint_terms_text(constraints: str) -> tuple[str, TermsSource] | None:
     constraints = constraints.lower()
     if re.search(r"\bescrow\b", constraints):
         return _escrow_payment_terms(constraints), "escrow_constraints"
@@ -3183,7 +3194,7 @@ def _escrow_text(advance, holder: str) -> str:
         )
     else:
         text = f"Payment terms: 100% of each milestone price is funded in {holder} before the milestone starts and released on acceptance."
-    return text
+    return in_export_voice(text)
 
 
 def _ensure_pricing_payment_terms(pricing: str, payment_terms: str) -> str:
