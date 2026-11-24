@@ -1,6 +1,7 @@
 """GET /settings, PATCH /settings/{group} and GET /settings/history (Unified Settings step 3)."""
 
 from app.main import app
+from tests.identity_fixtures import identity_body
 from tests.settings_fixtures import ACME, bound_key, http, key, person, signed_in  # noqa: F401
 
 
@@ -9,7 +10,7 @@ def test_sign_in_off_reads_and_writes_the_null_row_with_internal_pricing(http):
     assert doc.status_code == 200 and doc.headers["ETag"] == '"1"'
     body = doc.json()
     assert body["organization_id"] is None and body["version"] == 1 and body["settings"]["internal_pricing"]["rate_floor"] == 175.0
-    saved = http.patch("/api/v1/settings/identity", json={"prepared_by": "Desk"}, headers={"If-Match": '"1"'})
+    saved = http.patch("/api/v1/settings/identity", json=identity_body(prepared_by="Desk"), headers={"If-Match": '"1"'})
     assert saved.status_code == 200 and saved.json()["version"] == 2
     assert http.get("/api/v1/settings/history").json()[0]["actor_name"] == "Sign-in off"
 
@@ -25,7 +26,7 @@ def test_a_member_and_a_viewer_read_without_internal_pricing_and_cannot_write(si
         client = signed_in(person(role))
         assert client.get("/api/v1/settings").json()["settings"]["internal_pricing"] is None
     member = signed_in(person("member"))
-    refused = member.patch("/api/v1/settings/identity", json={"prepared_by": "X"}, headers={"If-Match": "1"})
+    refused = member.patch("/api/v1/settings/identity", json=identity_body(prepared_by="X"), headers={"If-Match": "1"})
     assert (refused.status_code, refused.json()["code"]) == (403, "insufficient_role")
     assert member.get("/api/v1/settings/history").status_code == 403
 
@@ -33,7 +34,7 @@ def test_a_member_and_a_viewer_read_without_internal_pricing_and_cannot_write(si
 def test_a_machine_key_reads_internal_pricing_and_cannot_write(signed_in):
     client = signed_in(key())
     assert client.get("/api/v1/settings").json()["settings"]["internal_pricing"]["upwork_fee_percent"] == 10.0
-    refused = client.patch("/api/v1/settings/identity", json={"prepared_by": "X"}, headers={"If-Match": "1"})
+    refused = client.patch("/api/v1/settings/identity", json=identity_body(prepared_by="X"), headers={"If-Match": "1"})
     assert (refused.status_code, refused.json()["code"]) == (403, "machine_key_read_only")
     assert client.get("/api/v1/settings/history").status_code == 403
 
@@ -53,14 +54,14 @@ def test_a_key_reads_settings_but_not_history_and_cannot_patch(signed_in):
     history = client.get("/api/v1/settings/history")
     assert (history.status_code, history.json()["code"]) == (403, "insufficient_role")
     assert history.json()["detail"] == "Only an owner of the organization can read the change history."
-    refused = client.patch("/api/v1/settings/identity", json={"prepared_by": "X"}, headers={"If-Match": "1"})
+    refused = client.patch("/api/v1/settings/identity", json=identity_body(prepared_by="X"), headers={"If-Match": "1"})
     assert (refused.status_code, refused.json()["code"]) == (403, "machine_key_read_only")
 
 
 def test_a_stale_if_match_is_409_with_the_current_document(http):
     http.get("/api/v1/settings")
-    http.patch("/api/v1/settings/identity", json={"prepared_by": "A"}, headers={"If-Match": "1"})
-    stale = http.patch("/api/v1/settings/identity", json={"prepared_by": "B"}, headers={"If-Match": "1"})
+    http.patch("/api/v1/settings/identity", json=identity_body(prepared_by="A"), headers={"If-Match": "1"})
+    stale = http.patch("/api/v1/settings/identity", json=identity_body(prepared_by="B"), headers={"If-Match": "1"})
     assert stale.status_code == 409
     assert stale.json()["code"] == "settings_version_conflict"
     assert stale.json()["current"]["version"] == 2 and stale.json()["current"]["settings"]["identity"]["prepared_by"] == "A"
@@ -69,16 +70,16 @@ def test_a_stale_if_match_is_409_with_the_current_document(http):
 def test_the_conflict_says_someone_else_changed_them_and_an_owner_sees_internal_pricing(signed_in):
     owner = signed_in(person("owner"))
     owner.get("/api/v1/settings")
-    owner.patch("/api/v1/settings/identity", json={"prepared_by": "A"}, headers={"If-Match": "1"})
-    stale = owner.patch("/api/v1/settings/identity", json={"prepared_by": "B"}, headers={"If-Match": "1"})
+    owner.patch("/api/v1/settings/identity", json=identity_body(prepared_by="A"), headers={"If-Match": "1"})
+    stale = owner.patch("/api/v1/settings/identity", json=identity_body(prepared_by="B"), headers={"If-Match": "1"})
     assert stale.status_code == 409 and stale.json()["detail"] == "Someone else changed these settings."
     assert stale.json()["current"]["settings"]["internal_pricing"]["rate_floor"] == 175.0
 
 
 def test_if_match_is_required_and_must_be_a_version(http):
     http.get("/api/v1/settings")
-    missing = http.patch("/api/v1/settings/identity", json={"prepared_by": "A"})
-    bad = http.patch("/api/v1/settings/identity", json={"prepared_by": "A"}, headers={"If-Match": "abc"})
+    missing = http.patch("/api/v1/settings/identity", json=identity_body(prepared_by="A"))
+    bad = http.patch("/api/v1/settings/identity", json=identity_body(prepared_by="A"), headers={"If-Match": "abc"})
     assert (missing.status_code, missing.json()["code"]) == (428, "if_match_required")
     assert missing.json()["detail"] == "Send If-Match with the settings version you started from."
     assert (bad.status_code, bad.json()["code"]) == (400, "if_match_invalid")
@@ -88,16 +89,16 @@ def test_if_match_is_required_and_must_be_a_version(http):
 
 def test_a_weak_or_quoted_if_match_is_a_version_and_the_save_sends_the_new_etag(http):
     http.get("/api/v1/settings")
-    saved = http.patch("/api/v1/settings/identity", json={"prepared_by": "A"}, headers={"If-Match": 'W/"1"'})
+    saved = http.patch("/api/v1/settings/identity", json=identity_body(prepared_by="A"), headers={"If-Match": 'W/"1"'})
     assert saved.status_code == 200 and saved.headers["ETag"] == '"2"'
-    again = http.patch("/api/v1/settings/identity", json={"prepared_by": "B"}, headers={"If-Match": '"2"'})
+    again = http.patch("/api/v1/settings/identity", json=identity_body(prepared_by="B"), headers={"If-Match": '"2"'})
     assert again.status_code == 200 and again.json()["version"] == 3
 
 
 def test_the_whole_group_is_validated_and_unknown_keys_are_refused(http):
     http.get("/api/v1/settings")
     assert http.patch("/api/v1/settings/internal_pricing", json={"rate_floor": -1}, headers={"If-Match": "1"}).status_code == 422
-    assert http.patch("/api/v1/settings/identity", json={"prepared_by": "A", "legal_name": "B"}, headers={"If-Match": "1"}).status_code == 422
+    assert http.patch("/api/v1/settings/identity", json=identity_body(prepared_by="A") | {"slogan": "B"}, headers={"If-Match": "1"}).status_code == 422
     unknown = http.patch("/api/v1/settings/branding", json={}, headers={"If-Match": "1"})
     assert (unknown.status_code, unknown.json()["code"]) == (404, "unknown_settings_group")
     assert unknown.json()["detail"] == "No settings group branding."
@@ -120,20 +121,20 @@ def test_a_rule_across_the_group_is_a_422_at_the_body(http):
 
 def test_an_if_match_with_an_unclosed_quote_is_not_a_version(http):
     http.get("/api/v1/settings")
-    refused = http.patch("/api/v1/settings/identity", json={"prepared_by": "A"}, headers={"If-Match": '"1'})
+    refused = http.patch("/api/v1/settings/identity", json=identity_body(prepared_by="A"), headers={"If-Match": '"1'})
     assert (refused.status_code, refused.json()["code"]) == (400, "if_match_invalid")
 
 
 def test_patch_with_the_same_values_keeps_the_version(http):
     http.get("/api/v1/settings")
-    same = http.patch("/api/v1/settings/identity", json={"prepared_by": "Brandon Cross"}, headers={"If-Match": "1"})
+    same = http.patch("/api/v1/settings/identity", json=identity_body(prepared_by="Brandon Cross"), headers={"If-Match": "1"})
     assert same.status_code == 200 and same.json()["version"] == 1 and len(http.get("/api/v1/settings/history").json()) == 1
 
 
 def test_history_is_newest_first_and_limited(http):
     http.get("/api/v1/settings")
     for version, name in ((1, "A"), (2, "B")):
-        http.patch("/api/v1/settings/identity", json={"prepared_by": name}, headers={"If-Match": str(version)})
+        http.patch("/api/v1/settings/identity", json=identity_body(prepared_by=name), headers={"If-Match": str(version)})
     assert [e["version"] for e in http.get("/api/v1/settings/history?limit=2").json()] == [3, 2]
     assert http.get("/api/v1/settings/history?limit=0").status_code == 422
     assert http.get("/api/v1/settings/history?limit=201").status_code == 422

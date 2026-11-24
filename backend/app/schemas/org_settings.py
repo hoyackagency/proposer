@@ -1,7 +1,7 @@
 """The organization settings document: the company profile regrouped, one model per group (Unified Settings step 3)."""
 
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
@@ -11,6 +11,7 @@ from app.schemas.company_profile import (
 )
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.quote import QuoteTerms
+from app.services.planning_documents.catalog import BiddingMethodology, DocumentProfile
 
 _STRICT = ConfigDict(extra="forbid")
 
@@ -80,10 +81,131 @@ class InternalPricingSettings(BaseModel):
     non_negative_rates = field_validator("labor_cost_rates")(non_negative_rates)
 
 
-class IdentitySettings(BaseModel):
+class PhoneLine(BaseModel):
     model_config = _STRICT
 
-    prepared_by: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] = "Brandon Cross"
+    number: str = Field(min_length=1, max_length=40)
+    label: str = Field(max_length=20)
+
+
+class SignatureBlock(BaseModel):
+    """The signature the writers close with: name, title, e-mail, phones and a scheduling link."""
+
+    model_config = _STRICT
+
+    name: str = Field(min_length=1, max_length=120)
+    title: str = Field(max_length=120)
+    email: str | None = Field(max_length=254)
+    phones: list[PhoneLine] = Field(max_length=4)
+    scheduling_url: str | None = Field(max_length=500, pattern=r"^https?://\S+$")
+
+
+def contrast_with_white(hex_colour: str) -> float:
+    """The WCAG 2 contrast ratio of a #RRGGBB colour with white (1 to 21)."""
+    def linear(channel: int) -> float:
+        value = channel / 255
+        return value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4
+
+    red, green, blue = (linear(int(hex_colour[i:i + 2], 16)) for i in (1, 3, 5))
+    luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+    return 1.05 / (luminance + 0.05)
+
+
+# White text and white-page marks need this contrast: the primary and accent carry text, the highlight marks only.
+MIN_CONTRAST_WITH_WHITE: dict[str, float] = {"primary": 4.5, "accent": 4.5, "highlight": 2.5}
+_HEX = Annotated[str, StringConstraints(pattern=r"^#[0-9A-Fa-f]{6}$")]
+
+
+class BrandColors(BaseModel):
+    model_config = _STRICT
+
+    primary: _HEX
+    accent: _HEX
+    highlight: _HEX
+
+    @model_validator(mode="after")
+    def _contrast(self) -> "BrandColors":
+        for role, minimum in MIN_CONTRAST_WITH_WHITE.items():
+            value = getattr(self, role)
+            ratio = contrast_with_white(value)
+            if ratio < minimum:
+                raise ValueError(f"The {role} colour must have a contrast of at least {minimum}:1 with white; "
+                                 f"{value} has {ratio:.1f}:1.")
+        return self
+
+
+class IdentitySettings(BaseModel):
+    """Who the documents are from. No field has a Python default: the values live in app.services.org_settings_seed.
+    Blank values are allowed (a client or partner organization's neutral identity); exports leave them out."""
+
+    model_config = _STRICT
+
+    prepared_by: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    legal_name: str = Field(max_length=160)
+    address_lines: list[Annotated[str, StringConstraints(min_length=1, max_length=160)]] = Field(max_length=6)
+    website: str | None = Field(max_length=200)
+    footer: str = Field(max_length=160)
+    # Server-owned: set by the logo upload; a save keeps them unless it sends None (app.services.settings_store).
+    logo_light: str | None
+    logo_dark: str | None
+    colors: BrandColors
+    signature: SignatureBlock | None
+    # Server-owned: every signature and address the organization used before, so exports can recognise old drafts.
+    signature_history: list[SignatureBlock]
+    address_history: list[list[str]]
+
+
+class MsaFieldSettings(BaseModel):
+    """The organization's MSA placeholder values; a blank text is a gap msa_values_and_gaps reports."""
+
+    model_config = _STRICT
+
+    # The MSA placeholder names these fields fill, in field order (project_manager is hoyack_project_manager).
+    PLACEHOLDER_KEYS: ClassVar[tuple[str, ...]] = (
+        "governing_law_state", "forum_location", "initial_term_months", "renewal_term_months", "termination_notice_days",
+        "transition_assistance_days", "strategic_extension_months", "material_transition_percent",
+        "hoyack_project_manager",
+    )
+
+    governing_law_state: str = Field(max_length=80)
+    forum_location: str = Field(max_length=120)
+    initial_term_months: int = Field(ge=1, le=120)
+    renewal_term_months: int = Field(ge=0, le=120)
+    termination_notice_days: int = Field(ge=1, le=365)
+    transition_assistance_days: int = Field(ge=0, le=365)
+    strategic_extension_months: int = Field(ge=0, le=60)
+    material_transition_percent: int = Field(ge=0, le=100)
+    project_manager: str = Field(max_length=120)
+
+    def as_placeholders(self) -> dict[str, str | int]:
+        values = self.model_dump()
+        values["hoyack_project_manager"] = values.pop("project_manager")
+        return {name: values[name] for name in self.PLACEHOLDER_KEYS}
+
+
+class ContractSettings(BaseModel):
+    model_config = _STRICT
+
+    # An MSA template file name, or "none" (no MSA, as on a proposal). Whether the file exists is checked at PATCH.
+    default_msa_template: str = Field(min_length=1, max_length=200)
+    msa_field_defaults: MsaFieldSettings
+
+
+class DocumentDefaults(BaseModel):
+    """What a new proposal starts with when the creating request leaves the field out."""
+
+    model_config = _STRICT
+
+    proposal_template: Literal["default", "gov"]
+    document_profile: DocumentProfile
+    bidding_methodology: BiddingMethodology
+    pricing_method: Literal["auto", "t_and_m", "fixed_price", "value_pricing", "subscription", "license"]
+    upwork_safe: bool
+    include_charts: bool
+    include_glance: bool
+    include_visuals: bool
+    hide_scope_limitations: bool
+    source_backed: bool
 
 
 class WriterSettings(BaseModel):
@@ -103,8 +225,10 @@ class OrgSettings(BaseModel):
 
     commercial: CommercialSettings
     internal_pricing: InternalPricingSettings = Field(default_factory=InternalPricingSettings)
-    identity: IdentitySettings = Field(default_factory=IdentitySettings)
+    identity: IdentitySettings
     writer: WriterSettings = Field(default_factory=WriterSettings)
+    contract: ContractSettings
+    document_defaults: DocumentDefaults
 
 
 class OrgSettingsRead(OrgSettings):
@@ -118,7 +242,13 @@ GROUPS: dict[str, type[BaseModel]] = {
     "internal_pricing": InternalPricingSettings,
     "identity": IdentitySettings,
     "writer": WriterSettings,
+    "contract": ContractSettings,
+    "document_defaults": DocumentDefaults,
 }
+
+# The groups a company profile holds only part of (identity: prepared_by) or none of; from_profile takes the rest
+# from its `base`.
+BASE_GROUPS: tuple[str, ...] = ("identity", "contract", "document_defaults")
 
 # The profile fields that are internal pricing; a profile read for a non-owner drops them.
 INTERNAL_PROFILE_FIELDS: frozenset[str] = frozenset(InternalPricingSettings.model_fields)
@@ -167,12 +297,23 @@ def recorded_payment_terms(terms: PaymentTerms | None) -> PaymentTerms:
                         net_days=SEED_HOURLY_TERMS.net_days)
 
 
-def from_profile(profile: CompanyProfile, commercial: CommercialSettings) -> OrgSettings:
+def from_profile(profile: CompanyProfile, commercial: CommercialSettings, *,
+                 base: "OrgSettings | None" = None) -> OrgSettings:
     """The settings a company profile stands for. The profile holds only part of the commercial group: its support
-    percent and its default payment terms (the hourly terms) are laid over `commercial`, which gives the rest."""
+    percent and its default payment terms (the hourly terms) are laid over `commercial`, which gives the rest. Of the
+    identity it holds only prepared_by, and none of the contract and document defaults: `base` gives those (None: the
+    seed)."""
     data = profile.model_dump()
-    groups: dict[str, Any] = {group: {name: data[name] for name in _profile_fields(group)}
-                              for group in GROUPS if group != "commercial"}
+    if base is None:
+        from app.services.org_settings_seed import seed_contract, seed_document_defaults, seed_identity
+        rest = {"identity": seed_identity(), "contract": seed_contract(), "document_defaults": seed_document_defaults()}
+    else:
+        rest = {group: getattr(base, group) for group in BASE_GROUPS}
+    groups: dict[str, Any] = {}
+    for group in GROUPS:
+        if group != "commercial":
+            start = rest[group].model_dump() if group in rest else {}
+            groups[group] = {**start, **{name: data[name] for name in _profile_fields(group)}}
     payment_terms = commercial.payment_terms.model_copy(
         update={"hourly": hourly_from_profile(profile.default_payment_terms)})
     groups["commercial"] = commercial.model_copy(update={
@@ -185,7 +326,8 @@ def to_profile(settings: OrgSettings) -> CompanyProfile:
     merged: dict[str, Any] = {}
     for group in GROUPS:
         if group != "commercial":
-            merged.update(getattr(settings, group).model_dump())
+            values = getattr(settings, group).model_dump()
+            merged.update({name: values[name] for name in _profile_fields(group)})
     merged["default_support_annual_percent"] = settings.commercial.default_support_annual_percent
     merged["default_payment_terms"] = profile_payment_terms(settings.commercial.payment_terms.hourly)
     return CompanyProfile.model_validate(merged)

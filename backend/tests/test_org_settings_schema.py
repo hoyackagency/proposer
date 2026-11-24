@@ -3,18 +3,23 @@ from pydantic import ValidationError
 
 from app.schemas.company_profile import CompanyProfile
 from app.schemas.org_settings import (
-    GROUPS, PROFILE_COMMERCIAL_FIELDS, HourlyTerms, InternalPricingSettings, OrgSettings, OrgSettingsRead,
+    BASE_GROUPS, GROUPS, PROFILE_COMMERCIAL_FIELDS, HourlyTerms, InternalPricingSettings, OrgSettings, OrgSettingsRead,
     WriterSettings, from_profile, to_profile,
 )
 from app.schemas.payment_terms import PaymentTerms
 from app.services.org_settings_seed import seed_commercial, seed_settings
 from app.services.profile_defaults import DEFAULT_PROFILE, NEUTRAL_PROFILE
+from tests.identity_fixtures import identity_body
 
 
 def test_every_profile_field_lives_in_exactly_one_group():
-    grouped = [name for group, model in GROUPS.items() if group != "commercial" for name in model.model_fields]
+    grouped = [name for group, model in GROUPS.items() if group not in ("commercial", *BASE_GROUPS)
+               for name in model.model_fields]
+    grouped += ["prepared_by"]  # the one identity field a profile holds; the rest come from from_profile's base
     grouped += PROFILE_COMMERCIAL_FIELDS  # the profile's default_payment_terms is commercial.payment_terms.hourly
     assert sorted(grouped) == sorted(CompanyProfile.model_fields) and len(grouped) == len(set(grouped))
+    held = {name for group in BASE_GROUPS for name in GROUPS[group].model_fields if name in CompanyProfile.model_fields}
+    assert held == {"prepared_by"}
 
 
 def test_the_default_profile_round_trips_unchanged():
@@ -45,7 +50,7 @@ def test_unknown_keys_are_refused_in_the_document_and_in_a_group():
     with pytest.raises(ValidationError):
         OrgSettings.model_validate({"commercial": {}, "extra": 1})
     with pytest.raises(ValidationError):
-        OrgSettings.model_validate({"identity": {"prepared_by": "A", "legal_name": "B"}})
+        OrgSettings.model_validate({**seed_settings(None).model_dump(), "identity": identity_body(slogan="B")})
 
 
 def test_group_validators_are_the_profile_validators():

@@ -46,13 +46,20 @@ def unique_ids(self):
     return self
 
 
+def _seed_prepared_by() -> str:
+    # Imported here: the seed builds CompanyProfile values at import time.
+    from app.services.org_settings_seed import SEED_PREPARED_BY
+    return SEED_PREPARED_BY
+
+
 class CompanyProfile(BaseModel):
     """Hoyack-wide facts and policies the writer and exports follow (spec 2026-10-12-ws1)."""
 
     policies: list[str] = []
     past_performance: list[ExperienceEntry] = []
     # The vendor's own name, stated once (owner 2026-11-17): "Prepared by" on every cover and the version history's Author.
-    prepared_by: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] = "Brandon Cross"
+    prepared_by: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] = Field(
+        default_factory=lambda: _seed_prepared_by())
     default_support_annual_percent: float | None = Field(default=15.0, ge=0, le=100)
     default_payment_terms: PaymentTerms | None = None
     check_severities: dict[str, Literal["block", "warn", "off"]] = {}

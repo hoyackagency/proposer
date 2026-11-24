@@ -19,8 +19,9 @@ from app.core.config import get_settings
 from app.main import app
 from app.models import Client, Proposal, SettingsEvent
 from app.schemas.org_settings import (
-    CommercialSettings, FixedPriceTerms, HourlyTerms, InternalPricingSettings, MethodPaymentTerms, OrgSettings,
-    SubscriptionTerms, from_profile,
+    BrandColors, CommercialSettings, ContractSettings, DocumentDefaults, FixedPriceTerms, HourlyTerms,
+    IdentitySettings, InternalPricingSettings, MethodPaymentTerms, MsaFieldSettings, OrgSettings, PhoneLine,
+    SignatureBlock, SubscriptionTerms, from_profile,
 )
 from app.schemas.quote import QuoteTerms
 from app.services.profile_defaults import DEFAULT_PROFILE
@@ -146,7 +147,7 @@ def signed_in(http, monkeypatch):
 
 
 # Today's values for every group, written out so a change to the seed shows up as a failing test, not a silent move of
-# the goldens (identity and writer come from the default profile). tests/test_settings_fixtures.py holds it equal to seed_settings().
+# the goldens (writer comes from the default profile). tests/test_settings_fixtures.py holds it equal to seed_settings().
 HOYACK_SETTINGS = from_profile(DEFAULT_PROFILE, CommercialSettings(
         default_billing_rate=125,
         default_support_annual_percent=15.0,
@@ -160,8 +161,28 @@ HOYACK_SETTINGS = from_profile(DEFAULT_PROFILE, CommercialSettings(
         short_bid_budget_max=10000,
         quote_defaults=QuoteTerms(term_months=12, renewal="renew", deposit_basis="labor_only"),
         validity_days=None,
-    )).model_copy(update={"internal_pricing": InternalPricingSettings(upwork_fee_percent=10.0, rate_floor=175.0,
-                                                                      labor_cost_rates=None)})
+    )).model_copy(update={
+        "internal_pricing": InternalPricingSettings(upwork_fee_percent=10.0, rate_floor=175.0, labor_cost_rates=None),
+        "identity": IdentitySettings(
+            prepared_by="Brandon Cross", legal_name="Hoyack, LLC",
+            address_lines=["118 Broadway", "Suite 221", "San Antonio, Texas 78205"], website="www.hoyack.com",
+            footer="Hoyack, LLC · Confidential", logo_light=None, logo_dark=None,
+            colors=BrandColors(primary="#0F1B3D", accent="#4465FB", highlight="#F76A0C"),
+            signature=SignatureBlock(
+                name="Brandon Cross", title="CEO, Hoyack LLC", email="brandon@hoyack.com",
+                phones=[PhoneLine(number="(210)639-8324", label="Cell"),
+                        PhoneLine(number="(512) 967-3270", label="Office")],
+                scheduling_url="https://calendly.com/hoyack"),
+            signature_history=[], address_history=[]),
+        "contract": ContractSettings(default_msa_template="MSA-2026.md", msa_field_defaults=MsaFieldSettings(
+            governing_law_state="Texas", forum_location="Bexar County, Texas", initial_term_months=12,
+            renewal_term_months=12, termination_notice_days=30, transition_assistance_days=30,
+            strategic_extension_months=6, material_transition_percent=25, project_manager="Brandon Cross")),
+        "document_defaults": DocumentDefaults(
+            proposal_template="default", document_profile="general", bidding_methodology="sfp", pricing_method="auto",
+            upwork_safe=False, include_charts=True, include_glance=True, include_visuals=True,
+            hide_scope_limitations=False, source_backed=False),
+    })
 
 _TEST_ACTOR = Actor("test", "Test")
 

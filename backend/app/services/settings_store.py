@@ -23,9 +23,13 @@ from app.core import auth
 from app.core.tenancy import organization_of
 from app.models import AgentConfig, OrgSettingsRow, Proposal, SettingsEvent
 from app.schemas.company_profile import CompanyProfile
-from app.schemas.org_settings import GROUPS, CommercialSettings, HourlyTerms, OrgSettings, from_profile
-from app.services.org_settings_seed import seed_commercial, seed_settings
-from app.services.profile_defaults import NEUTRAL_PROFILE
+from app.schemas.org_settings import (
+    GROUPS, CommercialSettings, HourlyTerms, IdentitySettings, OrgSettings, from_profile,
+)
+from app.services.org_settings_seed import (
+    NEUTRAL_PROFILE, neutral_contract, neutral_identity, seed_commercial, seed_contract, seed_document_defaults,
+    seed_identity, seed_settings,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -49,8 +53,10 @@ SYSTEM = Actor(SYSTEM_ACTOR_ID, SYSTEM_ACTOR_NAME)
 SIGN_IN_OFF = Actor("sign-in-off", "Sign-in off")
 
 DEFAULT_SETTINGS: OrgSettings = seed_settings(None)
-# A client or partner organization: the commercial seed with no support offered, and a rate floor of 0.
-NEUTRAL_SETTINGS: OrgSettings = from_profile(NEUTRAL_PROFILE, seed_commercial(None))
+# A client or partner organization: the commercial seed with no support offered, a rate floor of 0, the neutral
+# (blank) identity and contract, and the seed's document defaults.
+NEUTRAL_SETTINGS: OrgSettings = from_profile(NEUTRAL_PROFILE, seed_commercial(None), base=seed_settings(None).model_copy(
+    update={"identity": neutral_identity(), "contract": neutral_contract()}))
 
 
 class VersionConflict(Exception):
@@ -99,9 +105,18 @@ def _stored_commercial(session: Session, organization_id, stored: dict) -> dict:
     return CommercialSettings.model_validate({**commercial.model_dump(), **update}).model_dump(mode="json")
 
 
+def _starting_identity_and_contract(organization_id: UUID | None) -> tuple[IdentitySettings, BaseModel]:
+    """The identity and contract a leftover profile's row starts from: the seed for the null row and an internal
+    organization, the neutral blanks for any other (as starting_settings decides)."""
+    if organization_id is None or auth.organization_kind(organization_id) == "internal":
+        return seed_identity(), seed_contract()
+    return neutral_identity(), neutral_contract()
+
+
 def _known_fields(session: Session, profile: AgentConfig) -> dict:
     """A stored profile regrouped, with only the fields the groups have: alembic 0025's rule, on SQLite. The commercial
-    group is always whole: what the profile does not hold comes from the organization's seed (alembic 0027's rule)."""
+    group is always whole: what the profile does not hold comes from the organization's seed (alembic 0027's rule).
+    So are the identity (beyond what the profile holds), contract and document-defaults groups (alembic 0028's)."""
     try:
         stored = json.loads(profile.settings_json)
     except (TypeError, ValueError):
@@ -116,6 +131,10 @@ def _known_fields(session: Session, profile: AgentConfig) -> dict:
     except ValueError:
         LOGGER.warning("org_settings.copy_failed organization_id=%s", profile.organization_id or "none")
         grouped["commercial"] = seed_commercial(session, profile.organization_id).model_dump(mode="json")
+    identity, contract = _starting_identity_and_contract(profile.organization_id)
+    grouped["identity"] = {**identity.model_dump(mode="json"), **grouped["identity"]}
+    grouped["contract"] = contract.model_dump(mode="json")
+    grouped["document_defaults"] = seed_document_defaults().model_dump(mode="json")
     return {group: values for group, values in grouped.items() if values}
 
 
@@ -265,22 +284,49 @@ def _write(session: Session, organization_id: UUID | None, change: Callable[[Org
     return row
 
 
+def _without(items: list, current) -> list:
+    return [item for item in items if item != current]
+
+
+def carry_identity_history(old: IdentitySettings, new: IdentitySettings) -> IdentitySettings:
+    """The identity a save stores: `new`, with the server's own fields kept. The histories are always the stored ones:
+    a signature or address the save replaces is added (unless it is already there, or is no signature or no
+    address), and the new current one is taken out. The logos keep their stored paths unless the save sends None
+    (the default logo); only the logo upload sets a path."""
+    signatures, addresses = list(old.signature_history), list(old.address_history)
+    if old.signature is not None and old.signature != new.signature and old.signature not in signatures:
+        signatures.append(old.signature)
+    if old.address_lines and old.address_lines != new.address_lines and old.address_lines not in addresses:
+        addresses.append(list(old.address_lines))
+    return new.model_copy(update={
+        "signature_history": _without(signatures, new.signature),
+        "address_history": _without(addresses, new.address_lines),
+        "logo_light": None if new.logo_light is None else old.logo_light,
+        "logo_dark": None if new.logo_dark is None else old.logo_dark,
+    })
+
+
 def write_group(session: Session, organization_id: UUID | None, group: str, value: BaseModel, *,
                 expected_version: int | None, actor: Actor) -> OrgSettingsRow:
     """Replaces one group. KeyError for an unknown group, pydantic.ValidationError for a value the document refuses,
     VersionConflict when `expected_version` is given and is not the stored one. It commits."""
     GROUPS[group]  # noqa: B018  (an unknown group is a KeyError before anything is read or written)
     replacement = GROUPS[group].model_validate(value.model_dump(mode="json"))
-    return _write(session, organization_id, lambda old: old.model_copy(update={group: replacement}), group,
-                  expected_version=expected_version, actor=actor)
+
+    def change(old: OrgSettings) -> OrgSettings:
+        updated = carry_identity_history(old.identity, replacement) if group == "identity" else replacement
+        return old.model_copy(update={group: updated})
+
+    return _write(session, organization_id, change, group, expected_version=expected_version, actor=actor)
 
 
 def write_profile(session: Session, organization_id: UUID | None, profile: CompanyProfile, *,
                   expected_version: int | None, actor: Actor) -> OrgSettingsRow:
-    """Replaces every group from a company profile, as one version and one "company_profile" event. The commercial
-    fields a profile does not hold keep their stored values. ValueError for default payment terms other than
+    """Replaces every group from a company profile, as one version and one "company_profile" event. The fields a
+    profile does not hold (most of the commercial and identity groups, the contract and document defaults) keep their
+    stored values. ValueError for default payment terms other than
     deposit_monthly (app.schemas.org_settings.hourly_from_profile). It commits."""
-    return _write(session, organization_id, lambda old: from_profile(profile, old.commercial), PROFILE_GROUP,
+    return _write(session, organization_id, lambda old: from_profile(profile, old.commercial, base=old), PROFILE_GROUP,
                   expected_version=expected_version, actor=actor)
 
 
