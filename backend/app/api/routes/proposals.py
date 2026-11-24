@@ -13,6 +13,7 @@ from app.schemas.defaults_snapshot import SettingsDrift
 from app.schemas.proposal import ProposalCreate, ProposalImportRequest, ProposalRead, ProposalUpdate
 from app.schemas.qa import QARecordCreate, QARecordRead
 from app.services.commercial import apply_support_default
+from app.services.creation_defaults import CREATION_DEFAULT_FIELDS, apply_creation_defaults, sent_fields
 from app.services.company_profile import get_profile
 from app.services.document_storage import files_to_remove, remove
 from app.services.msa_template_service import resolve_msa_path
@@ -26,17 +27,24 @@ router = APIRouter(prefix="/proposals", tags=["proposals"])
 
 @router.post("", response_model=ProposalRead)
 def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRead:
+    sent = sent_fields(payload)
     if session.info.get("private_only"):
-        if payload.proposal_template != "default":
+        if payload.proposal_template not in (None, "default"):
             raise HTTPException(422, "Private drafts use the marketplace proposal template")
         payload = payload.model_copy(update={"msa_template": "none", "upwork_safe": True, "gov_attach_msa": False,
-                                             "prepared_by": "Applicant", "include_visuals": False})
-    _validate_msa_template(payload.msa_template, organization_of(session))
+                                             "prepared_by": "Applicant", "include_visuals": False,
+                                             "proposal_template": "default"})
+        sent |= {"msa_template", "upwork_safe", "include_visuals", "proposal_template"}
     if payload.offering_key is not None:
         _resolve_offering_or_422(session, payload.offering_key)  # before anything is written
-    proposal = Proposal.model_validate(payload.model_dump(exclude={"bid_context", "planning_document_kinds", "offering_key"}))
+    unset = {name for name in CREATION_DEFAULT_FIELDS if getattr(payload, name, None) is None}
+    proposal = Proposal.model_validate(
+        payload.model_dump(exclude={"bid_context", "planning_document_kinds", "offering_key"} | unset)
+    )
     proposal.bid_context_json = payload.bid_context.model_dump_json()
     proposal.planning_document_kinds_json = json.dumps(payload.planning_document_kinds)
+    apply_creation_defaults(session, proposal, sent=sent)
+    _validate_msa_template(proposal.msa_template, organization_of(session))
     apply_support_default(session, proposal, sent="support_annual_percent" in payload.model_fields_set)
     defaults_snapshot.stamp_new_proposal(session, proposal)
     session.add(proposal)
@@ -61,18 +69,20 @@ def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Prop
     the draft run for audit and never reaches a client-facing section; a new
     proposal recomputes its own pricing.
     """
-    _validate_msa_template(payload.msa_template, organization_of(session))
     report = payload.report
     proposal = Proposal(
         client_id=payload.client_id,
         title=payload.title or report.get("title") or "Imported Proposal",
-        msa_template=payload.msa_template,
         input_mode="imported",
-        proposal_template=payload.proposal_template,
         bid_context_json=payload.bid_context.model_dump_json(),
         gov_attach_msa=payload.gov_attach_msa,
         notes=payload.notes,
     )
+    sent = sent_fields(payload, ("proposal_template", "msa_template"))
+    for name in sent:
+        setattr(proposal, name, getattr(payload, name))
+    apply_creation_defaults(session, proposal, sent=sent)
+    _validate_msa_template(proposal.msa_template, organization_of(session))
     apply_support_default(session, proposal, sent=False)
     defaults_snapshot.stamp_new_proposal(session, proposal)
     session.add(proposal)
