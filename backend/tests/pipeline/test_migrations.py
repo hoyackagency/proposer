@@ -819,3 +819,72 @@ def test_0027_fills_a_commercial_group_step_3_left_out(postgres) -> None:
     version, settings = _settings_rows(postgres)[None]
     group = CommercialSettings.model_validate(settings["commercial"])
     assert (version, group.default_support_annual_percent, group.weekly_pace_hours) == (2, 15.0, 15)
+
+
+def test_0028_identity_contract_document_settings_up_down(postgres) -> None:
+    """0028 adds the identity, contract and document-defaults groups: the seed for the null row and the internal copy
+    (prepared_by "Brandon Cross"), the neutral blanks for every other organization row (it cannot ask core for the
+    organization's kind; a client never prints Hoyack)."""
+    from app.schemas.org_settings import OrgSettings
+    from app.services.org_settings_seed import seed_settings
+    from app.services.settings_store import NEUTRAL_SETTINGS
+
+    final = seed_settings(None).model_dump(mode="json")
+    neutral = NEUTRAL_SETTINGS.model_dump(mode="json")
+    neutral_identity = {k: v for k, v in neutral["identity"].items() if k != "prepared_by"}
+    _alembic(postgres, "upgrade", "0027")
+    commercial = final["commercial"]
+    a, b, c_done, d, e = (uuid.uuid4() for _ in range(5))
+    stored = {
+        None: {"commercial": commercial, "identity": {"prepared_by": "Brandon Cross"}},
+        a: {"commercial": commercial, "identity": {"prepared_by": "Proposal team"}},
+        b: {"commercial": commercial},
+        c_done: final,
+        d: {"commercial": commercial, "identity": {"prepared_by": "Brandon Cross"}},
+        e: {"commercial": commercial, "identity": {"prepared_by": "Acme desk"}},
+    }
+    insert_row = text("INSERT INTO org_settings (id, organization_id, settings, version, updated_by, updated_at) "
+                      "VALUES (gen_random_uuid(), :o, CAST(:s AS jsonb), 1, 'system', now())")
+    with postgres.begin() as c:
+        for organization_id, settings in stored.items():
+            c.execute(insert_row, {"o": organization_id, "s": json.dumps(settings)})
+    _alembic(postgres, "upgrade", "0028")
+    rows = _settings_rows(postgres)
+    seeded = {**final["identity"], "prepared_by": "Brandon Cross"}
+    for organization_id in (None, d):
+        assert rows[organization_id][1]["identity"] == seeded
+        assert rows[organization_id][1]["contract"] == final["contract"]
+    assert rows[a][1]["identity"] == {**neutral_identity, "prepared_by": "Proposal team"}
+    assert rows[b][1]["identity"] == {**neutral_identity, "prepared_by": "Proposal team"}
+    assert rows[e][1]["identity"] == {**neutral_identity, "prepared_by": "Acme desk"}
+    for organization_id in (a, b, e):
+        assert rows[organization_id][1]["contract"] == neutral["contract"]
+        assert rows[organization_id][1]["contract"]["default_msa_template"] == "none"
+    events = _last_events(postgres)
+    for organization_id in (None, a, b, d, e):
+        version, settings = rows[organization_id]
+        assert settings["document_defaults"] == final["document_defaults"]
+        assert settings["commercial"] == commercial
+        OrgSettings.model_validate(settings)
+        assert version == 2
+        event_version, actor, group, changes = events[organization_id]
+        assert (event_version, actor, group) == (2, "system", "settings_upgrade")
+        assert {change["field"] for change in changes} >= {
+            "identity.legal_name", "contract.default_msa_template", "document_defaults.upwork_safe"}
+        assert all(change["old"] is None for change in changes)
+    assert "identity.prepared_by" in {change["field"] for change in events[b][3]}
+    assert "identity.prepared_by" not in {change["field"] for change in events[a][3]}
+    assert rows[c_done] == (1, final) and c_done not in events
+
+    _alembic(postgres, "upgrade", "0028")  # at head already: nothing changes
+    assert _settings_rows(postgres) == rows
+
+    _alembic(postgres, "downgrade", "0027")
+    rows = _settings_rows(postgres)
+    assert rows[None] == (3, stored[None])
+    assert rows[d] == (3, stored[d]) and rows[e] == (3, stored[e]) and rows[a] == (3, stored[a])
+    assert rows[b] == (3, {"commercial": commercial, "identity": {"prepared_by": "Proposal team"}})
+    event_version, actor, group, changes = _last_events(postgres)[b]
+    assert (event_version, actor, group) == (3, "system", "settings_upgrade")
+    assert {change["field"] for change in changes} >= {"identity.legal_name", "contract.default_msa_template"}
+    assert all(change["new"] is None for change in changes)

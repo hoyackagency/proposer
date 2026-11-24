@@ -201,3 +201,23 @@ def test_the_sqlite_seed_gives_a_client_leftover_profile_the_neutral_identity(db
     shop = OrgSettings.model_validate(row.settings)
     assert shop.identity == NEUTRAL_SETTINGS.identity.model_copy(update={"prepared_by": "Shop Desk"})
     assert shop.contract == NEUTRAL_SETTINGS.contract
+
+
+def test_0028_follows_0027_and_freezes_the_seed():
+    """Revision 0028 holds frozen copies of the seed and the neutral blanks; they must equal what the app gives."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "0028_identity_contract_document_settings.py"
+    spec = importlib.util.spec_from_file_location("migration_0028", path)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    assert (m.revision, m.down_revision) == ("0028", "0027")
+    seed = seed_settings(None).model_dump(mode="json")
+    assert (m.SEED_IDENTITY, m.SEED_CONTRACT, m.SEED_DOCUMENT_DEFAULTS) == (
+        seed["identity"], seed["contract"], seed["document_defaults"])
+    neutral = NEUTRAL_SETTINGS.model_dump(mode="json")
+    assert m.NEUTRAL_IDENTITY == {k: v for k, v in neutral["identity"].items() if k != "prepared_by"}
+    assert m.NEUTRAL_CONTRACT == neutral["contract"]
+    assert (m.SEED_PREPARED_BY, m.UPGRADE_GROUP) == ("Brandon Cross", "settings_upgrade")
+    assert neutral["identity"]["prepared_by"] == m.NEUTRAL_PREPARED_BY
