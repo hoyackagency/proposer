@@ -24,6 +24,7 @@ import app.services.document_service as docs
 from app.models import AgentRun, Client, PricingModel, QARecord
 from app.services import engagement_binding
 from app.services.engine_pricing import bind_standard
+from tests.defaults_snapshot_modes import MODES, apply_mode
 from tests.test_charts_binding import fake_render  # noqa: F401
 from tests.test_engagement_binding import STANDARD, standard_bound  # noqa: F401
 from tests.test_engine_pricing_gov import generate, seed, session  # noqa: F401
@@ -177,9 +178,11 @@ def _record_or_assert(name: str, key: str, actual: str) -> None:
     assert GOLDEN[name][key] == actual
 
 
+@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("name", sorted(FIXTURES))
-def test_render_markdown_is_byte_identical(name, request, monkeypatch, tmp_path):
+def test_render_markdown_is_byte_identical(name, mode, request, monkeypatch, tmp_path):
     session, proposal = _fixture(request, name, monkeypatch, tmp_path)
+    apply_mode(session, proposal, mode, monkeypatch)
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal.id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).first()
@@ -188,9 +191,11 @@ def test_render_markdown_is_byte_identical(name, request, monkeypatch, tmp_path)
     _record_or_assert(name, "render_markdown", _sha(md))
 
 
+@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("name", sorted(FIXTURES))
-def test_markdown_export_is_byte_identical(name, request, monkeypatch, tmp_path):
+def test_markdown_export_is_byte_identical(name, mode, request, monkeypatch, tmp_path):
     session, proposal = _fixture(request, name, monkeypatch, tmp_path)
+    apply_mode(session, proposal, mode, monkeypatch)
     out = tmp_path / "export"
     record = docs.generate_markdown(session, proposal.id, force=True, output_dir=out, persist=False)
     _record_or_assert(name, "markdown_export", _sha((out / record.storage_key).read_bytes()))

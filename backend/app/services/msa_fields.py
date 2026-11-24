@@ -3,7 +3,9 @@
 import re
 
 from app.models import Client, Proposal
+from app.schemas.defaults_snapshot import MsaFieldDefaults
 from app.schemas.proposal_writer import EngagementTerm, Exhibit, ProposalDraft
+from app.services.defaults_snapshot import snapshot_msa_defaults
 from app.services.quote import quote_markdown
 
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_\\]+)\s*\}\}")
@@ -41,6 +43,37 @@ DEFAULTS = {
     ),
     "client_content_definition": "all data, content, materials, trademarks and information that Client or its agents provide to Hoyack in connection with this Agreement",
 }
+_ONES = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+         "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen")
+_TENS = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+_WORDED_KEYS = ("initial_term_months", "renewal_term_months", "strategic_extension_months", "termination_notice_days",
+                "transition_assistance_days", "early_termination_payment_days")
+
+
+def number_words(n: int) -> str:
+    """A number from 0 to 999 as the MSA prints it: "twelve (12)", "forty-five (45)", "one hundred twenty (120)"."""
+    if not 0 <= n <= 999:
+        raise ValueError(f"number_words takes 0 to 999, not {n}")
+    parts = []
+    hundreds, rest = divmod(n, 100)
+    if hundreds:
+        parts.append(f"{_ONES[hundreds]} hundred")
+    if rest or not hundreds:
+        if rest < 20:
+            parts.append(_ONES[rest])
+        else:
+            tens, ones = divmod(rest, 10)
+            parts.append(_TENS[tens] + (f"-{_ONES[ones]}" if ones else ""))
+    return f"{' '.join(parts)} ({n})"
+
+
+def msa_default_values(defaults: MsaFieldDefaults) -> dict[str, str]:
+    """The placeholder strings of an MSA defaults record: the term and notice numbers in words, the transition percent
+    as a bare number, every string as is. With today's values this equals `DEFAULTS`."""
+    values = defaults.model_dump()
+    return {key: number_words(value) if key in _WORDED_KEYS else str(value) for key, value in values.items()}
+
+
 COMMITMENT_OFF_VALUES = {
     "minimum_monthly_commitment_words": "Zero",
     "minimum_monthly_commitment_amount": "0.00",
@@ -202,10 +235,10 @@ def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> di
 
 
 def msa_values_and_gaps(proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None) -> tuple[dict[str, str], list[str]]:
-    """Every placeholder value (later sources winning: defaults, client, proposal, commitment, Upwork, SOW, overrides),
-    plus the client keys that print a generic word because nothing supplied them."""
+    """Every placeholder value (later sources winning: the proposal's defaults snapshot, client, proposal, commitment,
+    Upwork, SOW, overrides), plus the client keys that print a generic word because nothing supplied them."""
     overrides = proposal.msa_fields if proposal else {}
-    values = dict(DEFAULTS)
+    values = msa_default_values(snapshot_msa_defaults(proposal))
     if client:
         for key, value in (
             ("client_legal_name", (client.legal_name or "").strip() or client.company_name),

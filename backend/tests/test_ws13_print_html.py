@@ -5,6 +5,7 @@ import base64
 import re
 from pathlib import Path
 
+import pytest
 from pypdf import PdfWriter
 
 import app.services.design_tokens as dt
@@ -15,6 +16,7 @@ from app.services.engine_pricing import bind_standard
 from app.services.export_check import extract
 from app.services.layout.holes import LIMITS
 from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
+from tests.defaults_snapshot_modes import MODES, apply_mode
 from tests.test_charts_binding import fake_render  # noqa: F401
 from tests.test_engagement_binding import standard_bound  # noqa: F401
 from tests.test_engine_pricing_standard import offered  # noqa: F401
@@ -34,6 +36,15 @@ def _html(s, p, base_dir: Path, **kw) -> str:
     markdown = docs._render_markdown(p, client, [], None, draft, base_dir, visuals=visuals)
     return docs._markdown_text_to_print_html(markdown, base_dir, "t", charts=docs._draft_charts(draft), visuals=visuals,
                                              header=HEADER, **kw)
+
+
+@pytest.mark.parametrize("mode", MODES[1:])
+def test_print_html_is_unchanged_by_the_snapshot(standard_bound, mode, monkeypatch) -> None:
+    s, p, tmp_path = standard_bound
+    apply_mode(s, p, "unstamped", monkeypatch)
+    before = _html(s, p, tmp_path)
+    apply_mode(s, p, mode, monkeypatch)
+    assert _html(s, p, tmp_path) == before
 
 
 def _offered_session_and_proposal(offered):

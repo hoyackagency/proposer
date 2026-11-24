@@ -9,13 +9,14 @@ from sqlmodel import Session, select
 from app.api.deps import SessionDep
 from app.core.tenancy import organization_of
 from app.models import AgentRun, GeneratedDocument, Proposal, QARecord
+from app.schemas.defaults_snapshot import SettingsDrift
 from app.schemas.proposal import ProposalCreate, ProposalImportRequest, ProposalRead, ProposalUpdate
 from app.schemas.qa import QARecordCreate, QARecordRead
 from app.services.company_profile import get_profile
 from app.services.document_storage import files_to_remove, remove
 from app.services.msa_template_service import resolve_msa_path
 from app.services.offering_binding import bind_offering, read_many_with_offering, read_with_offering, resolve_offering
-from app.services import file_store, quote, quote_view
+from app.services import defaults_snapshot, file_store, quote, quote_view
 from app.services.proposal_service import proposal_detail
 
 LOGGER = logging.getLogger(__name__)
@@ -39,6 +40,7 @@ def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRea
         from app.services.company_profile import get_profile
 
         proposal.support_annual_percent = get_profile(session).default_support_annual_percent
+    defaults_snapshot.stamp_new_proposal(session, proposal)
     session.add(proposal)
     session.commit()
     session.refresh(proposal)
@@ -73,6 +75,7 @@ def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Prop
         gov_attach_msa=payload.gov_attach_msa,
         notes=payload.notes,
     )
+    defaults_snapshot.stamp_new_proposal(session, proposal)
     session.add(proposal)
     session.commit()
     session.refresh(proposal)
@@ -156,6 +159,15 @@ def get_proposal(proposal_id: UUID, session: SessionDep) -> dict:
     detail = proposal_detail(session, proposal)
     extra = read_with_offering(session, proposal)
     return {**detail, "offering_key": extra.offering_key, "effective_review_gate": extra.effective_review_gate}
+
+
+@router.get("/{proposal_id}/settings-drift", response_model=SettingsDrift)
+def settings_drift(proposal_id: UUID, session: SessionDep) -> SettingsDrift:
+    """Which organization defaults changed since the proposal's current draft was written (the redraft warning)."""
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    return defaults_snapshot.drift(session, proposal)
 
 
 @router.get("/{proposal_id}/msa-fields")

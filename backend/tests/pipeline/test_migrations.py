@@ -531,7 +531,7 @@ def test_0016_offerings_up_down(postgres) -> None:
             "SELECT kind, offering_key, planning_json, review_gate_default FROM campaign")).one()
     assert tuple(row) == ("campaign", None, "{}", False)
     inspector = inspect(postgres)
-    for name, later in (("campaign", {"organization_id"}), ("proposal", {"quote_terms_json", "organization_id", "membership_id"})):  # later: added after 0016
+    for name, later in (("campaign", {"organization_id"}), ("proposal", {"quote_terms_json", "organization_id", "membership_id", "defaults_snapshot"})):  # later: added after 0016
         assert {c["name"] for c in inspector.get_columns(name)} == {
             c.name for c in SQLModel.metadata.tables[name].columns} - later
     assert {actions for actions in [_delete_actions(postgres)[n] for n in SET_NULL_FKS_0016]} == {"n"}
@@ -646,7 +646,7 @@ def test_0021_organization_on_root_tables_up_down(postgres) -> None:
     inspector = inspect(postgres)
     for name in ("client", "proposal"):
         assert {c["name"] for c in inspector.get_columns(name)} == {
-            c.name for c in SQLModel.metadata.tables[name].columns} - {"membership_id"}
+            c.name for c in SQLModel.metadata.tables[name].columns} - {"membership_id", "defaults_snapshot"}
         assert f"ix_{name}_organization_id" in {index["name"] for index in inspector.get_indexes(name)}
     assert _delete_actions(postgres)[RESTRICT_FK_0021] == "r"
     with postgres.connect() as connection:
@@ -707,3 +707,12 @@ def test_0025_on_a_database_without_a_profile_creates_no_row(postgres) -> None:
     _alembic(postgres, "upgrade", "0025")
     with postgres.connect() as c:
         assert c.execute(text("SELECT count(*) FROM org_settings")).scalar() == 0
+
+
+def test_0026_defaults_snapshot_up_down(postgres) -> None:
+    _alembic(postgres, "upgrade", "0025")
+    _alembic(postgres, "upgrade", "0026")
+    column = next(c for c in inspect(postgres).get_columns("proposal") if c["name"] == "defaults_snapshot")
+    assert column["nullable"] is True and type(column["type"]).__name__ == "JSONB"
+    _alembic(postgres, "downgrade", "0025")
+    assert "defaults_snapshot" not in {c["name"] for c in inspect(postgres).get_columns("proposal")}

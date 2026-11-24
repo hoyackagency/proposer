@@ -36,7 +36,7 @@ from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.models.write_job import ACTIVE, WRITE_KINDS, WriteJob
 from app.schemas.planning_document import PlanningGenerateRequest
 from app.schemas.proposal_writer import ProposalWriterInputRequest, ProposalWriterRequest
-from app.services import llm_ledger, proposal_writer_service
+from app.services import defaults_snapshot, llm_ledger, proposal_writer_service
 from app.services.offering_letter import offering_letter_structure
 from app.services.hermes_client import redact
 from app.services.import_service import strip_nul_bytes
@@ -193,40 +193,52 @@ def _with_offering_structure(session: Session, proposal_id: UUID, request):
 def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writer=None,
                 on_run_created: Callable[[AgentRun], None] | None = None) -> AgentRun:
     """Run the writer on a prepared request. ``writer`` is the route's own name for it, so a patch there applies.
-    ``on_run_created`` (background writes only) gets the writer's running run as soon as it is saved."""
+    ``on_run_created`` (background writes only) gets the writer's running run as soon as it is saved.
+
+    A proposal redraft (any request but planning documents) first refreshes the proposal's defaults snapshot to today's
+    defaults; the previous snapshot goes back when the writer raises or its run is not a draft (spec 7.5)."""
     request, definition = prepared
     chain = getattr(prepared, "planning_chain", None)
-    if isinstance(request, PlanningGenerateRequest):
+    redraft = not isinstance(request, PlanningGenerateRequest)
+    if not redraft:
         from app.services.planning_documents.generate import generate_documents
 
         writer = writer or generate_documents
     else:
         writer = writer or proposal_writer_service.run_proposal_writer
-    kwargs = {"definition": definition} if definition else {}
-    if on_run_created is None:
-        if chain is None:
-            return writer(session, proposal_id, request, **kwargs)
-        run = writer(session, proposal_id, request, **kwargs)  # the synchronous route: its call is unchanged
-        _record_chain(session, run, chain)
-        return run
-    if chain is None:
-        return writer(session, proposal_id, request, **kwargs, on_run_created=on_run_created)
-
+    kwargs: dict[str, Any] = {"definition": definition} if definition else {}
     created: list[UUID] = []
+    if on_run_created is not None and chain is not None:
+        def remember(run: AgentRun) -> None:
+            created.append(run.id)
+            on_run_created(run)
 
-    def remember(run: AgentRun) -> None:
-        created.append(run.id)
-        on_run_created(run)
-
-    kwargs["on_run_created"] = remember
+        kwargs["on_run_created"] = remember
+    elif on_run_created is not None:
+        kwargs["on_run_created"] = on_run_created
+    previous = defaults_snapshot.refresh_for_redraft(session, proposal_id) if redraft else None
     try:
         run = writer(session, proposal_id, request, **kwargs)
     except BaseException:
+        if redraft:
+            _restore_snapshot_safely(session, proposal_id, previous)
         if created:
             _record_chain_safely(session.get_bind(), created[0], chain)
         raise
-    _record_chain(session, run, chain)
+    if redraft and run.status in defaults_snapshot.UNDRAFTED_STATUSES:
+        defaults_snapshot.restore_snapshot(session, proposal_id, previous)
+    if chain is not None:
+        _record_chain(session, run, chain)
     return run
+
+
+def _restore_snapshot_safely(session: Session, proposal_id: UUID, previous: dict | None) -> None:
+    """A redraft that raised puts the previous defaults snapshot back; never masks the writer's error."""
+    try:
+        session.rollback()
+        defaults_snapshot.restore_snapshot(session, proposal_id, previous)
+    except Exception:
+        LOG.warning("write_job.defaults_snapshot_not_restored proposal=%s", proposal_id)
 
 
 def _record_chain(session: Session, run: AgentRun, chain) -> None:

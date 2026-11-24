@@ -30,6 +30,7 @@ from app.models import AgentRun, EngineRun, PlanningDocument, PlanningDocumentVe
 from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.schemas.planning_document import PlanningGenerateRequest
 from app.services import offerings
+from app.services.defaults_snapshot import settings_version_entry
 from app.services.engine_runs.pipeline import lowest_fee_row
 from app.services.hermes_client import redact
 from app.services.offering_binding import effective_review_gate
@@ -96,6 +97,7 @@ def input_definition(session: Session, proposal_id: UUID, *, include_smartform: 
         blocks.extend(_source_block(source) for source in sources)
     manifest.extend({"source_id": str(s.id), "kind": s.kind, "title": s.title, "revision": s.revision,
                      "position": s.position} for s in sources)
+    manifest.append(settings_version_entry(session, session.get(Proposal, proposal_id)))
     text = combine_blocks(blocks)
     if not text.strip():
         raise ValueError("The definition is empty")

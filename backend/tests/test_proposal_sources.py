@@ -258,6 +258,7 @@ def test_definition_orders_by_position_then_id_and_labels_provenance(env) -> Non
          "position": 2},
         {"source_id": str(UUID(int=11)), "kind": "notes", "title": "Owner thoughts", "revision": sha("Keep it lean."),
          "position": 2},
+        {"settings_version": 1},
     ]
     assert body["definition_hash"] == sha(expected + "\0" + json.dumps(body["manifest"], sort_keys=True))
 
@@ -318,7 +319,7 @@ def test_stale_expected_hash_is_409(env) -> None:
         assert snapshot.proposal_id == proposal_id and snapshot.text == fresh["text"]
         assert json.loads(snapshot.manifest_json) == fresh["manifest"]
         assert snapshot.agent_run_id is None
-        assert [entry.get("source_id") for entry in json.loads(snapshot.manifest_json)[1:]] == [str(source_id)]
+        assert [entry.get("source_id") for entry in json.loads(snapshot.manifest_json)[1:-1]] == [str(source_id)]
 
 
 def test_401_utterance_requirement_reaches_preview_and_snapshot(env) -> None:

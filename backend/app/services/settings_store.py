@@ -162,6 +162,17 @@ def get_org_settings(session: Session, of: Proposal | UUID | None) -> OrgSetting
     return DEFAULT_SETTINGS.model_copy(deep=True)
 
 
+def current_version(session: Session, of: Proposal | UUID | None) -> int:
+    """The version of the settings row `of` resolves to, following `get_org_settings`: the organization's own row; else
+    the null row for an internal organization or none; else 1 (the neutral starting values); 1 when there is no row at
+    all. It never writes or flushes."""
+    organization_id = organization_for(session, of)
+    row = _row(session, organization_id)
+    if row is None and (organization_id is None or auth.organization_kind(organization_id) == "internal"):
+        row = _row(session, None)
+    return row.version if row is not None else 1
+
+
 def ensure_org_row(session: Session, organization_id: UUID | None) -> OrgSettingsRow:
     """The organization's row (None: the null row), created from its starting values as version 1 with a "created"
     event by the system when there is none. It commits. Another request creating the row at the same time wins the
