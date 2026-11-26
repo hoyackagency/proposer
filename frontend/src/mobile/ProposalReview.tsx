@@ -31,7 +31,7 @@ function hasDraft(outputJson: string | undefined): boolean {
 }
 
 function PreviewFrame({ url }: { url: string }) {
-  return <iframe className="proposal-preview-frame" title="Readable proposal preview" {...useFrameSource(url)} />;
+  return <iframe className="proposal-preview-frame" title="Readable proposal preview" sandbox="" referrerPolicy="no-referrer" {...useFrameSource(url)} />;
 }
 
 /** The quote, read-only: the totals and one card per line. Lines are edited on the desktop workspace. */
