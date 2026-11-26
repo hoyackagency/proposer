@@ -12,6 +12,7 @@ import { MeetingRecordings } from "./MeetingRecordings";
 import { ProposalSources } from "./ProposalSources";
 import { PlanningDocuments } from "./PlanningDocuments";
 import { AuthGate } from "./auth/AuthGate";
+import { registerServiceWorker } from "./registerServiceWorker";
 import { fileLink, useFrameSource } from "./auth/files";
 import React, { useEffect, useMemo, useState } from "react";
 import ReactDOM from "react-dom/client";
@@ -45,19 +46,24 @@ import {
 } from "@chakra-ui/react";
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
-import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
+import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from "react-router-dom";
 // errorDetail: the request helper throws Error(<response body>), which FastAPI writes as {"detail": ...}.
 import { AgentConfig, AgentRun, api, Campaign, CheckReport, CheckSeverity, Client, DashboardBucket, errorDetail, CompanyProfile, ExportBlockedError, ExportCheckInfo, Exhibit, LlmStatus, GeneratedDocument, LayoutStatus, MSATemplate, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal, WriterSettings } from "./api/client";
 import "./styles.css";
 import { matchesProposalFilter } from "./proposalFilter";
 import { BlockedExportModal, CheckReportModal, DocumentChecks } from "./ExportCheck";
 import { GovSettings, GovEditor, GovDraft, DraftHistory } from "./GovProposal";
+import { NAV_ITEMS } from "./navigation";
+import { PROPOSAL_STATUSES, proposalStatusColor, titleize } from "./proposalStatus";
+import { usePhoneLayout } from "./mobile/usePhoneLayout";
+import { PhoneShell } from "./mobile/PhoneShell";
+import { ProposalCards } from "./mobile/ProposalCards";
+import { ProposalReview } from "./mobile/ProposalReview";
 
 const queryClient = new QueryClient();
 
 const LIST_PAGE_SIZE = 10;
 const CHART_COLORS = ["#3152d9", "#14b8a6", "#f59e0b", "#ef4444", "#64748b", "#8b5cf6"];
-const PROPOSAL_STATUSES = ["draft", "sent", "pending", "accepted", "declined"];
 
 function usePagedItems<T>(items: T[], pageSize = LIST_PAGE_SIZE) {
   const [page, setPage] = useState(1);
@@ -107,7 +113,28 @@ function ProposalPreviewFrame({ url }: { url: string }) {
   );
 }
 
+function AppRoutes() {
+  return (
+    <Routes>
+      <Route path="/" element={<Navigate to="/dashboard" replace />} />
+      <Route path="/dashboard" element={<DashboardView />} />
+      <Route path="/proposals" element={<ProposalsView />} />
+      <Route path="/proposals/:proposalId" element={<ProposalRoute />} />
+      <Route path="/clients" element={<ClientsView />} />
+      <Route path="/campaigns" element={<CampaignsView />} />
+      <Route path="/catalog" element={<CatalogPage />} />
+      <Route path="/contracts" element={<ContractsView />} />
+      <Route path="/agents" element={<AgentsView />} />
+      <Route path="/settings" element={<SettingsView />} />
+      <Route path="/profile" element={<CompanyProfileView />} />
+      <Route path="*" element={<Navigate to="/proposals" replace />} />
+    </Routes>
+  );
+}
+
 function AppShell() {
+  const phone = usePhoneLayout();
+  if (phone) return <PhoneShell><AppRoutes /></PhoneShell>;
   return (
     <Container maxW="1240px" py={8}>
       <HStack justify="space-between" align="start" mb={6}>
@@ -118,30 +145,11 @@ function AppShell() {
         <Badge colorScheme="green">FastAPI vertical slice</Badge>
       </HStack>
       <HStack className="top-nav" spacing={2} mb={6} flexWrap="wrap">
-        <NavLink to="/dashboard" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Dashboard</NavLink>
-        <NavLink to="/proposals" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Proposals</NavLink>
-        <NavLink to="/clients" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Clients</NavLink>
-        <NavLink to="/campaigns" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Campaigns</NavLink>
-        <NavLink to="/catalog" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Catalog</NavLink>
-        <NavLink to="/contracts" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Contracts</NavLink>
-        <NavLink to="/agents" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Agents</NavLink>
-        <NavLink to="/settings" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Settings</NavLink>
-        <NavLink to="/profile" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Company Profile</NavLink>
+        {NAV_ITEMS.map((item) => (
+          <NavLink key={item.to} to={item.to} className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>{item.label}</NavLink>
+        ))}
       </HStack>
-      <Routes>
-        <Route path="/" element={<Navigate to="/dashboard" replace />} />
-        <Route path="/dashboard" element={<DashboardView />} />
-        <Route path="/proposals" element={<ProposalsView />} />
-        <Route path="/proposals/:proposalId" element={<ProposalRoute />} />
-        <Route path="/clients" element={<ClientsView />} />
-        <Route path="/campaigns" element={<CampaignsView />} />
-        <Route path="/catalog" element={<CatalogPage />} />
-        <Route path="/contracts" element={<ContractsView />} />
-        <Route path="/agents" element={<AgentsView />} />
-        <Route path="/settings" element={<SettingsView />} />
-        <Route path="/profile" element={<CompanyProfileView />} />
-        <Route path="*" element={<Navigate to="/proposals" replace />} />
-      </Routes>
+      <AppRoutes />
     </Container>
   );
 }
@@ -154,7 +162,7 @@ function DashboardView() {
   const totals = data?.totals;
   return (
     <Stack spacing={5}>
-      <Grid templateColumns={{ base: "1fr", md: "repeat(4, 1fr)" }} gap={4}>
+      <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(4, 1fr)" }} gap={{ base: 2, md: 4 }}>
         <MetricCard label="Pipeline Value" value={formatCurrency(totals?.pipeline_value ?? 0)} />
         <MetricCard label="Proposals" value={String(totals?.proposal_count ?? 0)} subValue={`${totals?.priced_proposal_count ?? 0} priced`} />
         <MetricCard label="Clients" value={String(totals?.client_count ?? 0)} />
@@ -358,25 +366,6 @@ function formatCurrency(value: number) {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(value || 0);
 }
 
-function titleize(value: string) {
-  return value.replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
-}
-
-function proposalStatusColor(status?: string) {
-  switch (status) {
-    case "accepted":
-      return "green";
-    case "declined":
-      return "red";
-    case "sent":
-      return "blue";
-    case "pending":
-      return "orange";
-    default:
-      return "gray";
-  }
-}
-
 function ClientsView() {
   return (
     <Grid templateColumns={{ base: "1fr", lg: "360px 1fr" }} gap={6}>
@@ -405,9 +394,21 @@ function SettingsView() {
 
 function ProposalsView() {
   const navigate = useNavigate();
+  const phone = usePhoneLayout();
+  const [creating, setCreating] = useState(false);
+  const create = <CreateProposal onCreated={(id) => navigate(`/proposals/${id}`)} />;
+  if (phone) {
+    // On a phone the list comes first; the long create form waits behind a button.
+    return (
+      <Stack spacing={4}>
+        <ProposalList />
+        {creating ? create : <Button variant="outline" onClick={() => setCreating(true)}>New proposal</Button>}
+      </Stack>
+    );
+  }
   return (
     <Grid templateColumns={{ base: "1fr", lg: "360px 1fr" }} gap={6}>
-      <CreateProposal onCreated={(id) => navigate(`/proposals/${id}`)} />
+      {create}
       <ProposalList />
     </Grid>
   );
@@ -415,8 +416,19 @@ function ProposalsView() {
 
 function ProposalRoute() {
   const { proposalId } = useParams();
+  const phone = usePhoneLayout();
+  const [search] = useSearchParams();
   if (!proposalId) return <Navigate to="/proposals" replace />;
-  return <ProposalWorkspace proposalId={proposalId} />;
+  // A phone opens the review screen; "?view=full" is its way into the desktop workspace.
+  if (phone && search.get("view") !== "full") {
+    return <ProposalReview proposalId={proposalId} fullWorkspaceHref={`/proposals/${proposalId}?view=full`} />;
+  }
+  return (
+    <>
+      {phone && <Link to={`/proposals/${proposalId}`} className="phone-back-link">Back to the review screen</Link>}
+      <ProposalWorkspace proposalId={proposalId} />
+    </>
+  );
 }
 
 function CreateClient() {
@@ -1601,6 +1613,7 @@ function ProposalList() {
   const queryClient = useQueryClient();
   const toast = useToast();
   const navigate = useNavigate();
+  const phone = usePhoneLayout();
   const proposals = useQuery({ queryKey: ["proposals"], queryFn: api.proposals });
   const clients = useQuery({ queryKey: ["clients"], queryFn: api.clients });
   const campaigns = useQuery({ queryKey: ["campaigns"], queryFn: api.campaigns });
@@ -1667,11 +1680,11 @@ function ProposalList() {
     <Panel title="Proposals">
       {(proposals.data ?? []).length ? (
         <Stack spacing={3}>
-          <HStack spacing={2}>
+          <HStack spacing={2} flexWrap={{ base: "wrap", md: "nowrap" }}>
             <Input
-              size="sm"
+              size={{ base: "md", md: "sm" }}
               type="search"
-              placeholder="Search by title, client, campaign or project"
+              placeholder={phone ? "Search proposals" : "Search by title, client, campaign or project"}
               aria-label="Search proposals"
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
@@ -1703,6 +1716,15 @@ function ProposalList() {
           )}
           {filteredProposals.length === 0 ? (
             <Text color="gray.500">No proposals match this search.</Text>
+          ) : phone ? (
+            <ProposalCards
+              proposals={pagedProposals.items}
+              clientName={(proposal) => clientNames.get(proposal.client_id) ?? "Unknown client"}
+              campaignNames={proposalCampaignNames}
+              pendingId={statusMutation.isPending ? statusMutation.variables?.id : undefined}
+              onOpen={(id) => navigate(`/proposals/${id}`)}
+              onStatusChange={(id, status) => statusMutation.mutate({ id, status })}
+            />
           ) : (
           <Box overflowX="auto">
             <Table variant="simple" size="sm">
@@ -2226,7 +2248,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   return (
     <Stack spacing={5}>
       <Panel title={proposal.data?.title ?? "Proposal"}>
-        <HStack spacing={3}>
+        <HStack spacing={3} flexWrap="wrap">
           <Badge colorScheme={proposalStatusColor(proposal.data?.status)}>{proposal.data?.status}</Badge>
           <Badge>v{proposal.data?.version}</Badge>
           <Badge>{proposal.data?.input_mode}</Badge>
@@ -3515,13 +3537,15 @@ function LayoutStatusLine({ status }: { status: LayoutStatus }) {
 
 function Panel({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <Box borderWidth="1px" borderColor="gray.200" borderRadius="8px" bg="white" p={4}>
+    <Box borderWidth="1px" borderColor="gray.200" borderRadius="8px" bg="white" p={4} minW={0}>
       <Heading size="sm" mb={3}>{title}</Heading>
       <Divider mb={3} />
       {children}
     </Box>
   );
 }
+
+registerServiceWorker();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

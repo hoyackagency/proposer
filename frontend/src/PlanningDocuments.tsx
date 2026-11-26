@@ -510,6 +510,7 @@ export function PlanningDocuments({ proposalId, onChanged }: Props) {
           <Button
             size="sm"
             variant="outline"
+            flexShrink={0}
             aria-expanded={open}
             aria-controls="planning-documents-workspace"
             onClick={() => setOpen((value) => !value)}

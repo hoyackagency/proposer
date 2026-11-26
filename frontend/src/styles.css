@@ -278,3 +278,152 @@ body {
 .exhibit-table { border-collapse: collapse; font-size: 0.875rem; }
 .exhibit-table th, .exhibit-table td { border: 1px solid #d9dde3; padding: 4px 8px; text-align: left; vertical-align: top; }
 .exhibit-table th { background: #f4f6f8; font-weight: 600; }
+
+/* Phone layout (mobile/): the same width as PHONE_QUERY in mobile/usePhoneLayout.ts. */
+.phone-shell {
+  min-height: 100dvh;
+}
+
+.phone-top-bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid #e2e8f0;
+  background: #fff;
+}
+
+.phone-offline {
+  padding: 8px 16px;
+  border-bottom: 1px solid #f6e05e;
+  background: #fefcbf;
+  color: #744210;
+  font-size: 14px;
+}
+
+.phone-main {
+  padding: 16px 16px calc(84px + env(safe-area-inset-bottom));
+}
+
+.phone-tab-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 10;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  padding-bottom: env(safe-area-inset-bottom);
+  border-top: 1px solid #e2e8f0;
+  background: #fff;
+}
+
+.phone-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 56px;
+  border: 0;
+  background: none;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.phone-tab.active {
+  color: #3152d9;
+}
+
+.phone-more-link {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding: 8px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  color: #334155;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.phone-more-link.active {
+  border-color: #3152d9;
+  color: #3152d9;
+}
+
+.phone-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  color: #3152d9;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.phone-card {
+  border: 1px solid #dbe3ee;
+  border-radius: 8px;
+  padding: 12px;
+  background: #fff;
+}
+
+.phone-card-open {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+
+.phone-status-select {
+  width: auto;
+  min-width: 140px;
+  min-height: 44px;
+}
+
+@media (max-width: 767px) {
+  /* iOS zooms the page when a focused field's text is under 16px. */
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+
+  .metric-card {
+    padding: 12px;
+  }
+
+  .metric-value {
+    font-size: 20px;
+    overflow-wrap: anywhere;
+  }
+
+  .proposal-preview-frame {
+    min-height: 0;
+    height: 70dvh;
+  }
+
+  /* A long section title and its note wrap instead of widening the page. Two classes, to outrank Chakra's button style. */
+  .collapsible-section .collapsible-trigger {
+    height: auto;
+    padding: 8px 12px;
+    white-space: normal;
+    text-align: left;
+  }
+}
