@@ -1,0 +1,396 @@
+"""The organization settings store: the only code that reads or writes org_settings and settings_event.
+
+Rows are ``OrgSettingsRow`` (one per organization, plus the null row with no organization) and each version of a row
+has one ``SettingsEvent``. A read resolves the organization (a proposal's, the one given, or the session's) and returns
+its row's document; an organization with no row reads its starting values, which depend on its kind, and reading never
+writes. A write creates the row first when there is none (version 1, a "created" event by the system), then bumps the
+version and records one event with each changed field's old and new value. A write that changes nothing writes nothing.
+"""
+
+import json
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Literal
+from uuid import UUID
+
+from northstar_auth import Principal
+from pydantic import BaseModel
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import Session, select
+
+from app.core import auth
+from app.core.config import get_settings
+from app.core.tenancy import organization_of
+from app.models import AgentConfig, OrgSettingsRow, Proposal, SettingsEvent
+from app.schemas.company_profile import CompanyProfile
+from app.schemas.org_settings import (
+    GROUPS, CommercialSettings, HourlyTerms, IdentitySettings, OrgSettings, from_profile,
+)
+from app.services import file_store
+from app.services.org_settings_seed import (
+    NEUTRAL_PROFILE, neutral_contract, neutral_identity, seed_commercial, seed_contract, seed_document_defaults,
+    seed_identity, seed_settings,
+)
+
+LOGGER = logging.getLogger(__name__)
+
+PROFILE_AGENT_KEY = "company_profile"  # the agentconfig rows the store replaced (alembic 0025)
+CREATED_GROUP = "created"  # settings_group of the event that records a row's first version
+SYSTEM_ACTOR_ID = "system"
+SYSTEM_ACTOR_NAME = "System"
+PROFILE_GROUP = "company_profile"  # settings_group of the event of a whole-profile write
+_ATTEMPTS = 3
+
+
+@dataclass(frozen=True)
+class Actor:
+    """Who a write is recorded as: ``updated_by`` and the event's actor."""
+
+    id: str
+    name: str
+
+
+SYSTEM = Actor(SYSTEM_ACTOR_ID, SYSTEM_ACTOR_NAME)
+SIGN_IN_OFF = Actor("sign-in-off", "Sign-in off")
+
+DEFAULT_SETTINGS: OrgSettings = seed_settings(None)
+# A client or partner organization: the commercial seed with no support offered, a rate floor of 0, the neutral
+# (blank) identity and contract, and the seed's document defaults.
+NEUTRAL_SETTINGS: OrgSettings = from_profile(NEUTRAL_PROFILE, seed_commercial(None), base=seed_settings(None).model_copy(
+    update={"identity": neutral_identity(), "contract": neutral_contract()}))
+
+
+class VersionConflict(Exception):
+    """The write expected another version than the stored one; ``current`` is the row as it is now."""
+
+    def __init__(self, current: OrgSettingsRow) -> None:
+        super().__init__(f"settings are at version {current.version}")
+        self.current = current
+
+
+def _null_rows(session: Session) -> list[OrgSettingsRow]:
+    return list(session.exec(select(OrgSettingsRow).where(OrgSettingsRow.organization_id.is_(None))
+                             .order_by(OrgSettingsRow.updated_at, OrgSettingsRow.id)).all())
+
+
+def _created(session: Session, organization_id, settings: dict) -> OrgSettingsRow:
+    """A new row at version 1 and its "created" event by the system; the caller commits."""
+    row = OrgSettingsRow(organization_id=organization_id, settings=settings, version=1, updated_by=SYSTEM_ACTOR_ID)
+    session.add(row)
+    session.add(SettingsEvent(organization_id=organization_id, version=1, actor_id=SYSTEM_ACTOR_ID,
+                              actor_name=SYSTEM_ACTOR_NAME, settings_group=CREATED_GROUP, changes=[]))
+    return row
+
+
+def _stored_hourly(terms) -> HourlyTerms | None:
+    """The hourly terms of a stored default_payment_terms of any type: its advance and due days, as alembic 0027 keeps
+    them; None when it holds none that are valid."""
+    if not isinstance(terms, dict):
+        return None
+    try:
+        return HourlyTerms(advance_percent=terms.get("advance_percent", 20), net_days=terms.get("net_days"))
+    except ValueError:
+        return None
+
+
+def _stored_commercial(session: Session, organization_id, stored: dict) -> dict:
+    """The commercial group of a stored profile: the organization's seed, with the profile's support percent and its
+    default payment terms (as the hourly terms) when it has them."""
+    commercial = seed_commercial(session, organization_id)
+    update: dict = {}
+    if "default_support_annual_percent" in stored:
+        update["default_support_annual_percent"] = stored["default_support_annual_percent"]
+    hourly = _stored_hourly(stored.get("default_payment_terms"))
+    if hourly is not None:
+        update["payment_terms"] = commercial.payment_terms.model_copy(update={"hourly": hourly}).model_dump()
+    return CommercialSettings.model_validate({**commercial.model_dump(), **update}).model_dump(mode="json")
+
+
+def _starting_identity_and_contract(organization_id: UUID | None) -> tuple[IdentitySettings, BaseModel]:
+    """The identity and contract a leftover profile's row starts from: the seed for the null row and an internal
+    organization, the neutral blanks for any other (as starting_settings decides)."""
+    if organization_id is None or auth.organization_kind(organization_id) == "internal":
+        return seed_identity(), seed_contract()
+    return neutral_identity(), neutral_contract()
+
+
+def _known_fields(session: Session, profile: AgentConfig) -> dict:
+    """A stored profile regrouped, with only the fields the groups have: alembic 0025's rule, on SQLite. The commercial
+    group is always whole: what the profile does not hold comes from the organization's seed (alembic 0027's rule).
+    So are the identity (beyond what the profile holds), contract and document-defaults groups (alembic 0028's)."""
+    try:
+        stored = json.loads(profile.settings_json)
+    except (TypeError, ValueError):
+        stored = None
+    if not isinstance(stored, dict):
+        LOGGER.warning("org_settings.copy_failed organization_id=%s", profile.organization_id or "none")
+        stored = {}
+    grouped = {group: {name: stored[name] for name in model.model_fields if name in stored}
+               for group, model in GROUPS.items() if group != "commercial"}
+    try:
+        grouped["commercial"] = _stored_commercial(session, profile.organization_id, stored)
+    except ValueError:
+        LOGGER.warning("org_settings.copy_failed organization_id=%s", profile.organization_id or "none")
+        grouped["commercial"] = seed_commercial(session, profile.organization_id).model_dump(mode="json")
+    identity, contract = _starting_identity_and_contract(profile.organization_id)
+    grouped["identity"] = {**identity.model_dump(mode="json"), **grouped["identity"]}
+    grouped["contract"] = contract.model_dump(mode="json")
+    grouped["document_defaults"] = seed_document_defaults().model_dump(mode="json")
+    return {group: values for group, values in grouped.items() if values}
+
+
+def _seed(session: Session) -> None:
+    profiles = session.exec(select(AgentConfig).where(AgentConfig.agent_key == PROFILE_AGENT_KEY)).all()
+    have = set(session.exec(select(OrgSettingsRow.organization_id)).all())
+    for profile in profiles:
+        if profile.organization_id not in have:
+            _created(session, profile.organization_id, _known_fields(session, profile))
+            have.add(profile.organization_id)
+        session.delete(profile)
+    if None not in have:
+        _created(session, None, seed_settings(session).model_dump(mode="json"))
+    session.commit()
+
+
+def ensure_null_row(session: Session) -> OrgSettingsRow:
+    """The null row, after the startup seed: every `company_profile` agent-config row left (SQLite never runs 0025)
+    is copied into its organization's row unless that row exists, and all of them are deleted; a missing null row is
+    created from the seed (app.services.org_settings_seed.seed_settings, which reads the active proposal_writer
+    config). Each new row is version 1 with a "created" event. It commits.
+
+    Another process seeding at the same time wins the insert: this one rolls back and reads again. Where two null rows
+    exist (SQLite does not hold NULLs unique) the oldest is the one.
+    """
+    for attempt in range(_ATTEMPTS):
+        try:
+            _seed(session)
+            break
+        except IntegrityError:
+            session.rollback()
+            if attempt == _ATTEMPTS - 1:
+                raise
+    return _null_rows(session)[0]
+
+
+def actor_of(principal: Principal | None) -> Actor:
+    """The actor of a caller: sign-in off, a person, or a machine key (named by its organization)."""
+    if principal is None:
+        return SIGN_IN_OFF
+    if principal.person is None:
+        return Actor("api-key", principal.organization_slug)
+    return Actor(str(principal.person.person_id), principal.person.display_name)
+
+
+def organization_for(session: Session, of: Proposal | UUID | None) -> UUID | None:
+    """A proposal's organization (None for a proposal with none: it reads the null row), the one given, or the session's."""
+    if isinstance(of, Proposal):
+        return of.organization_id
+    return organization_of(session) if of is None else of
+
+
+def _row(session: Session, organization_id: UUID | None) -> OrgSettingsRow | None:
+    if organization_id is None:
+        return next(iter(_null_rows(session)), None)
+    return session.exec(select(OrgSettingsRow).where(OrgSettingsRow.organization_id == organization_id)).first()
+
+
+def starting_settings(session: Session, organization_id: UUID) -> OrgSettings:
+    """What an organization with no row starts from. An internal organization copies the null row (the defaults when
+    there is none); a client, a partner or an organization of unknown kind (sign-in off, an id core does not know)
+    starts from the neutral defaults, never from the internal values."""
+    if auth.organization_kind(organization_id) == "internal":
+        null = _row(session, None)
+        return OrgSettings.model_validate(null.settings) if null else DEFAULT_SETTINGS.model_copy(deep=True)
+    return NEUTRAL_SETTINGS.model_copy(deep=True)
+
+
+def get_org_settings(session: Session, of: Proposal | UUID | None) -> OrgSettings:
+    """The settings document of the organization `of` resolves to. It never writes or flushes."""
+    organization_id = organization_for(session, of)
+    row = _row(session, organization_id)
+    if row is not None:
+        return OrgSettings.model_validate(row.settings)
+    if organization_id is not None:
+        return starting_settings(session, organization_id)
+    return DEFAULT_SETTINGS.model_copy(deep=True)
+
+
+def current_version(session: Session, of: Proposal | UUID | None) -> int:
+    """The version of the settings row `of` resolves to, following `get_org_settings`: the organization's own row; else
+    the null row for an internal organization or none; else 1 (the neutral starting values); 1 when there is no row at
+    all. It never writes or flushes."""
+    organization_id = organization_for(session, of)
+    row = _row(session, organization_id)
+    if row is None and (organization_id is None or auth.organization_kind(organization_id) == "internal"):
+        row = _row(session, None)
+    return row.version if row is not None else 1
+
+
+def ensure_org_row(session: Session, organization_id: UUID | None) -> OrgSettingsRow:
+    """The organization's row (None: the null row), created from its starting values as version 1 with a "created"
+    event by the system when there is none. It commits. Another request creating the row at the same time wins the
+    insert: this one rolls back its row and event and reads the winner's."""
+    if organization_id is None:
+        return ensure_null_row(session)
+    row = _row(session, organization_id)
+    if row is not None:
+        return row
+    row = _created(session, organization_id, starting_settings(session, organization_id).model_dump(mode="json"))
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        row = _row(session, organization_id)
+        if row is None:
+            raise
+    return row
+
+
+def diff_group(group: str, old: BaseModel, new: BaseModel) -> list[dict]:
+    """One change per top-level field of the group that differs, in field order, with JSON values."""
+    before, after = old.model_dump(mode="json"), new.model_dump(mode="json")
+    return [{"field": f"{group}.{name}", "old": before[name], "new": after[name]}
+            for name in GROUPS[group].model_fields if before[name] != after[name]]
+
+
+def _write(session: Session, organization_id: UUID | None, change: Callable[[OrgSettings], OrgSettings],
+           settings_group: str, *, expected_version: int | None, actor: Actor,
+           unchanged: list[dict] | None = None) -> OrgSettingsRow:
+    """Applies `change` to the locked row: a conflict on a stale version, nothing on no change (unless `unchanged`
+    gives the changes to record then), else one version and one event. An exception from `change` rolls back."""
+    row_id = ensure_org_row(session, organization_id).id
+    row = session.exec(select(OrgSettingsRow).where(OrgSettingsRow.id == row_id).with_for_update()
+                       .execution_options(populate_existing=True)).one()
+    if expected_version is not None and expected_version != row.version:
+        session.rollback()
+        raise VersionConflict(row)
+    old = OrgSettings.model_validate(row.settings)
+    try:
+        new = change(old)
+    except Exception:
+        session.rollback()
+        raise
+    changes = [item for group in GROUPS for item in diff_group(group, getattr(old, group), getattr(new, group))]
+    changes = changes or list(unchanged or [])
+    if not changes:
+        session.rollback()
+        return row
+    row.settings = new.model_dump(mode="json")
+    row.version += 1
+    row.updated_by = actor.id
+    row.updated_at = datetime.now(timezone.utc)
+    session.add(row)
+    session.add(SettingsEvent(organization_id=row.organization_id, version=row.version, actor_id=actor.id,
+                              actor_name=actor.name, settings_group=settings_group, changes=changes))
+    session.commit()
+    session.refresh(row)
+    return row
+
+
+def _without(items: list, current) -> list:
+    return [item for item in items if item != current]
+
+
+def carry_identity_history(old: IdentitySettings, new: IdentitySettings) -> IdentitySettings:
+    """The identity a save stores: `new`, with the server's own fields kept. The histories are always the stored ones:
+    a signature or address the save replaces is added (unless it is already there, or is no signature or no
+    address), and the new current one is taken out. The logos keep their stored paths unless the save sends None
+    (the default logo); only the logo upload sets a path."""
+    signatures, addresses = list(old.signature_history), list(old.address_history)
+    if old.signature is not None and old.signature != new.signature and old.signature not in signatures:
+        signatures.append(old.signature)
+    if old.address_lines and old.address_lines != new.address_lines and old.address_lines not in addresses:
+        addresses.append(list(old.address_lines))
+    return new.model_copy(update={
+        "signature_history": _without(signatures, new.signature),
+        "address_history": _without(addresses, new.address_lines),
+        "logo_light": None if new.logo_light is None else old.logo_light,
+        "logo_dark": None if new.logo_dark is None else old.logo_dark,
+    })
+
+
+def write_group(session: Session, organization_id: UUID | None, group: str, value: BaseModel, *,
+                expected_version: int | None, actor: Actor) -> OrgSettingsRow:
+    """Replaces one group. KeyError for an unknown group, pydantic.ValidationError for a value the document refuses,
+    VersionConflict when `expected_version` is given and is not the stored one. It commits."""
+    GROUPS[group]  # noqa: B018  (an unknown group is a KeyError before anything is read or written)
+    replacement = GROUPS[group].model_validate(value.model_dump(mode="json"))
+
+    def change(old: OrgSettings) -> OrgSettings:
+        updated = carry_identity_history(old.identity, replacement) if group == "identity" else replacement
+        return old.model_copy(update={group: updated})
+
+    return _write(session, organization_id, change, group, expected_version=expected_version, actor=actor)
+
+
+def write_profile(session: Session, organization_id: UUID | None, profile: CompanyProfile, *,
+                  expected_version: int | None, actor: Actor) -> OrgSettingsRow:
+    """Replaces every group from a company profile, as one version and one "company_profile" event. The fields a
+    profile does not hold (most of the commercial and identity groups, the contract and document defaults) keep their
+    stored values. ValueError for default payment terms other than
+    deposit_monthly (app.schemas.org_settings.hourly_from_profile). It commits."""
+    return _write(session, organization_id, lambda old: from_profile(profile, old.commercial, base=old), PROFILE_GROUP,
+                  expected_version=expected_version, actor=actor)
+
+
+LogoVariant = Literal["light", "dark"]
+LogoSuffix = Literal[".png", ".svg"]
+
+
+def logo_file(organization_id: UUID | None, variant: LogoVariant, suffix: LogoSuffix) -> str:
+    """Where an uploaded logo lives, relative to client_assets_dir: the value its identity setting holds."""
+    return f"branding/{organization_id or 'default'}/logo-{variant}{suffix}"
+
+
+def _remove(path: Path) -> None:
+    path.unlink(missing_ok=True)
+    file_store.discard(path)
+
+
+def store_logo(session: Session, *, organization_id: UUID | None, variant: LogoVariant, content: bytes,
+               suffix: LogoSuffix, actor: Actor, expected_version: int) -> OrgSettingsRow:
+    """Stores an uploaded logo (content already checked) and points the identity's logo_{variant} at it, as one
+    version and one "identity" event, even when the path is the one already stored (a new file under the same name).
+
+    The file is written and put in the bucket only once the version is known to be current, so a VersionConflict
+    writes nothing. file_store.StorageError when the bucket refuses: the file on disk is put back as it was and the
+    row is unchanged. A logo of the variant stored under the other suffix is removed (disk and bucket) once the new one
+    is saved. It commits."""
+    root = Path(get_settings().client_assets_dir)
+    relative = logo_file(organization_id, variant, suffix)
+    field = f"logo_{variant}"
+    target = root / relative
+    replaced: list[str | None] = []
+
+    def change(old: OrgSettings) -> OrgSettings:
+        replaced.append(getattr(old.identity, field))
+        before = target.read_bytes() if target.is_file() else None
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+        try:
+            file_store.publish(target)
+        except file_store.StorageError:
+            if before is None:
+                target.unlink(missing_ok=True)
+            else:
+                target.write_bytes(before)
+            raise
+        return old.model_copy(update={"identity": old.identity.model_copy(update={field: relative})})
+
+    row = _write(session, organization_id, change, "identity", expected_version=expected_version, actor=actor,
+                 unchanged=[{"field": f"identity.{field}", "old": relative, "new": relative}])
+    previous = replaced[0] if replaced else None
+    if previous and previous != relative and previous.startswith(f"branding/{organization_id or 'default'}/logo-"):
+        _remove(root / previous)
+    return row
+
+
+def history(session: Session, organization_id: UUID | None, limit: int = 50) -> list[SettingsEvent]:
+    """The organization's events (None: the null row's), newest first."""
+    where = SettingsEvent.organization_id.is_(None) if organization_id is None \
+        else SettingsEvent.organization_id == organization_id
+    return list(session.exec(select(SettingsEvent).where(where).order_by(SettingsEvent.version.desc())
+                             .limit(limit)).all())

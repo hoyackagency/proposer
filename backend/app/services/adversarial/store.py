@@ -3,6 +3,7 @@ from datetime import timezone
 from sqlalchemy import delete, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
+from app.core.tenancy import organization_of
 from app.models import AgentConfig
 from app.models.adversarial import ReviewAttempt, ReviewJob, ReviewLease
 from app.schemas.adversarial import PanelConfig
@@ -33,11 +34,11 @@ def refresh_expected_models(cfg: PanelConfig) -> PanelConfig:
     return cfg.model_copy(update={"reviewers": reviewers})
 
 
-def config(session):
+def config(session, organization_id=None):
     record = session.exec(
         select(AgentConfig)
         .where(
-            AgentConfig.agent_key == "proposal_adversarial_panel",
+            AgentConfig.organization_id == (organization_id or organization_of(session)), AgentConfig.agent_key == "proposal_adversarial_panel",
             AgentConfig.is_active == True,
         )
         .order_by(AgentConfig.updated_at.desc())

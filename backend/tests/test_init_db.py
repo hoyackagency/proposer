@@ -7,7 +7,7 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, select
 
 import app.core.db as db
-from app.models import AgentConfig, Campaign
+from app.models import AgentConfig, Campaign, OrgSettingsRow
 
 
 def test_init_db_on_sqlite_uses_create_all_and_seeds(monkeypatch) -> None:
@@ -19,10 +19,12 @@ def test_init_db_on_sqlite_uses_create_all_and_seeds(monkeypatch) -> None:
         with Session(engine) as session:
             keys = set(session.exec(select(AgentConfig.agent_key)).all())
             campaigns = set(session.exec(select(Campaign.name)).all())
+            null_row = session.exec(select(OrgSettingsRow)).one()
     finally:
         engine.dispose()
     assert tables == set(SQLModel.metadata.tables)  # every model table and no alembic_version: SQLite never migrates
-    assert keys == {"proposal_writer", "visual_art_director", "thunderstaff_writer", "company_profile"}
+    assert keys == {"proposal_writer", "visual_art_director", "thunderstaff_writer"}
+    assert null_row.organization_id is None
     assert campaigns == {"AI Automation", "ThunderStaff Subscription", "Founding Design Partner"}
 
 

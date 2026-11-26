@@ -1,6 +1,7 @@
 """The bucket behind the files on disk (NRST-33, app/services/file_store.py), against an in-memory S3."""
 
 import io
+import re
 from uuid import uuid4
 
 import pytest
@@ -14,17 +15,25 @@ from app.services import document_storage, file_store, msa_template_service
 from app.services.visuals import storage as visual_storage
 
 
+# The object-name characters Supabase Storage accepts (measured against the live project 2026-11-20): anything else,
+# such as an en or em dash, square brackets, ~, % or a non-ASCII letter, is a 400.
+SUPABASE_KEY = re.compile(r"[A-Za-z0-9/ &$@=;:+,?!*'()_.\-]+")
+
+
 class Bucket:
-    """The five S3 calls file_store makes, over a dict."""
+    """The five S3 calls file_store makes, over a dict, refusing the keys Supabase Storage refuses."""
 
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
         self.down = False
+        self.downloads = 0
 
-    def _check(self, bucket: str) -> None:
+    def _check(self, bucket: str, key: str | None = None) -> None:
         assert bucket == "proposer-test"
         if self.down:
             raise ClientError({"Error": {"Code": "503", "Message": "Slow Down"}}, "Any")
+        if key is not None and not SUPABASE_KEY.fullmatch(key):
+            raise ClientError({"Error": {"Code": "400", "Message": "Bad Request"}}, "Any")
 
     def _missing(self, operation: str) -> ClientError:
         return ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, operation)
@@ -33,29 +42,31 @@ class Bucket:
         self._check(Bucket)
 
     def upload_file(self, filename, bucket, key):
-        self._check(bucket)
+        self._check(bucket, key)
         with open(filename, "rb") as file:
             self.objects[key] = file.read()
 
     def download_file(self, bucket, key, filename):
-        self._check(bucket)
+        self._check(bucket, key)
         if key not in self.objects:
             raise self._missing("HeadObject")
+        self.downloads += 1
         with open(filename, "wb") as file:
             file.write(self.objects[key])
 
     def head_object(self, Bucket, Key):
-        self._check(Bucket)
+        self._check(Bucket, Key)
         if Key not in self.objects:
             raise self._missing("HeadObject")
 
     def delete_object(self, Bucket, Key):
-        self._check(Bucket)
+        self._check(Bucket, Key)
         self.objects.pop(Key, None)
 
     def list_objects_v2(self, Bucket, Prefix, **_):
         self._check(Bucket)
-        return {"Contents": [{"Key": key} for key in sorted(self.objects) if key.startswith(Prefix)]}
+        return {"Contents": [{"Key": key, "Size": len(self.objects[key])}
+                             for key in sorted(self.objects) if key.startswith(Prefix)]}
 
 
 @pytest.fixture
@@ -101,6 +112,68 @@ def test_keys_are_the_path_under_one_of_the_three_roots(dirs):
     assert file_store.key_of(dirs / "docs" / "MSA-2026.md") == "msa-templates/MSA-2026.md"
     assert file_store.key_of(dirs / "elsewhere" / "x") is None and file_store.key_of(dirs / "generated") is None
     assert file_store.key_of(dirs / "generated" / ".." / "elsewhere" / "x") is None
+
+
+def test_keys_escape_the_characters_supabase_refuses_and_decode_back(dirs):
+    # Real export names: titles keep their dashes, brackets and accents.
+    names = ["acme-—-audit-—-hermes-ceo-1.0.docx", "block-1-–-scope-[draft]-1.0-ab12cd34.pdf", "café-ünïcode.md",
+             "a=b 50% ~home~.pdf", "plain-1.0-12345678.pdf"]
+    for name in names:
+        key = file_store.key_of(dirs / "generated" / name)
+        assert SUPABASE_KEY.fullmatch(key), key
+        assert file_store.decode_key_part(key.removeprefix("documents/")) == name
+    assert file_store.key_of(dirs / "generated" / "acme-—-x.pdf") == "documents/acme-=E2=80=94-x.pdf"
+    assert file_store.key_of(dirs / "generated" / "a=b.pdf") == "documents/a=3Db.pdf"  # the escape itself is escaped
+    assert file_store.key_of(dirs / "generated" / "plain-1.0-12345678.pdf") == "documents/plain-1.0-12345678.pdf"
+
+
+def test_a_file_named_with_dashes_and_brackets_round_trips_through_the_bucket(bucket, dirs):
+    path = dirs / "generated" / "town-&-country-—-living-[v2]-1.0-ab12cd34.pdf"
+    path.write_bytes(b"pdf bytes")
+    file_store.publish(path)
+    assert file_store.stored(path)
+    path.unlink()  # a new container
+    assert file_store.materialize(path) and path.read_bytes() == b"pdf bytes"
+    file_store.discard(path)
+    assert bucket.objects == {}
+
+
+def test_an_msa_template_with_an_en_dash_comes_back_under_its_own_name(bucket, dirs):
+    template = dirs / "docs" / "MSA – Hoyack café.md"
+    template.write_text("# MSA")
+    file_store.publish(template)
+    template.unlink()
+    assert file_store.pull_tree(dirs / "docs") == 1
+    assert template.read_text() == "# MSA"
+
+
+def test_startup_pull_leaves_templates_already_on_disk_alone(bucket, dirs):
+    """The MSA directory is mounted read-only in the container (./docs:/docs:ro) and already holds the templates: a
+    pull that rewrote them crashed startup. A template whose local copy matches is not fetched again."""
+    template = dirs / "docs" / "MSA - Owned Project.md"
+    template.write_text("# MSA")
+    file_store.publish(template)
+    assert file_store.pull_tree(dirs / "docs") == 0 and bucket.downloads == 0
+    template.write_text("# MSA, edited elsewhere")  # a different size: the bucket's copy wins, as before
+    assert file_store.pull_tree(dirs / "docs") == 1 and template.read_text() == "# MSA"
+
+
+def test_a_template_that_cannot_be_written_is_logged_and_startup_goes_on(bucket, dirs, monkeypatch, caplog):
+    kept = dirs / "docs" / "MSA-2026.md"
+    kept.write_text("# 2026")
+    missing = dirs / "docs" / "MSA-2024.md"
+    missing.write_text("# 2024")
+    file_store.publish(kept)
+    file_store.publish(missing)
+    missing.unlink()
+
+    def read_only(bucket_name, key, filename):
+        raise OSError(30, "Read-only file system", filename)
+
+    monkeypatch.setattr(bucket, "download_file", read_only)
+    with caplog.at_level("WARNING"):
+        assert file_store.pull_tree(dirs / "docs") == 0
+    assert "storage.pull_skipped" in caplog.text and not missing.exists()
 
 
 def test_a_file_published_here_is_fetched_by_a_disk_that_lacks_it(bucket, dirs):
@@ -253,3 +326,29 @@ def test_an_export_is_in_the_bucket_before_its_row_and_absent_everywhere_when_th
     assert [row.id for row in session.exec(select(GeneratedDocument)).all()] == [document.id]
     assert sorted(each.name for each in (dirs / "generated").iterdir()) == [document.storage_key]
     assert list(bucket.objects) == [f"documents/{document.storage_key}"]
+
+
+def test_the_backfill_script_counts_then_uploads_and_skips_what_is_stored(bucket, dirs, capsys):
+    from scripts import storage_backfill
+
+    (dirs / "generated" / "town-&-country-—-living-1.0-ab12cd34.pdf").write_bytes(b"pdf")
+    (dirs / "assets" / "logo.png").write_bytes(b"png")
+    (dirs / "assets" / "charts").mkdir()
+    (dirs / "assets" / "charts" / "cache.svg").write_text("<svg/>")  # the chart cache stays out
+    (dirs / "docs" / "MSA-2026.md").write_text("# MSA")
+    (dirs / "docs" / "handoff.md").write_text("# not a template")
+
+    assert storage_backfill.main([]) == 0 and bucket.objects == {}  # a dry run uploads nothing
+    assert "would upload: {'documents': 1, 'client-assets': 1, 'msa-templates': 1}" in capsys.readouterr().out
+    assert storage_backfill.main(["--apply"]) == 0
+    assert sorted(bucket.objects) == ["client-assets/logo.png", "documents/town-&-country-=E2=80=94-living-1.0-ab12cd34.pdf",
+                                      "msa-templates/MSA-2026.md"]
+    capsys.readouterr()
+    assert storage_backfill.main(["--apply"]) == 0
+    assert "already stored: {'documents': 1, 'client-assets': 1, 'msa-templates': 1}" in capsys.readouterr().out
+
+
+def test_the_backfill_script_refuses_without_a_bucket(dirs):
+    from scripts import storage_backfill
+
+    assert storage_backfill.main([]) == 1

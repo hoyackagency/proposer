@@ -34,6 +34,7 @@ from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from sqlmodel import Session, func, select
 
 from app.core.config import get_settings
+from app.core.live_secrets import COMFY_CLOUD
 from app.models import Client, Proposal
 from app.models.visual import (ProposalVisualCandidate as Candidate, ProposalVisualJudgement as Judgement,
                                ProposalVisualRequest as Request, ProposalVisualSlot as Slot)
@@ -67,10 +68,10 @@ def _now() -> datetime:
 
 
 def _comfy() -> ComfyClient | None:
-    settings = get_settings()
-    if not settings.comfy_cloud_api_key:
+    key = COMFY_CLOUD.value()
+    if not key:
         return None
-    return ComfyClient(settings.comfy_cloud_base_url, settings.comfy_cloud_api_key)
+    return ComfyClient(get_settings().comfy_cloud_base_url, key)
 
 
 @dataclass
@@ -204,7 +205,7 @@ def _write_scenes(engine, deps: Deps, request_id, proposal_id, requested) -> Non
             error = "There is no standard draft to illustrate"
         else:
             try:
-                cfg = load_config(session)
+                cfg = load_config(session, proposal.organization_id)
             except (ValueError, RuntimeError) as exc:  # RuntimeError: the art profile is not attested
                 error = str(exc)
         if error is None:
@@ -420,9 +421,13 @@ def _poll_one(engine, deps: Deps, comfy, candidate_id, proposal_id, slot_key, pr
     if outcome == "failed":
         _update(engine, candidate_id, status="failed", error=f"Comfy Cloud reported {raw or 'a failure'}", completed_at=now)
         return
+    with Session(engine) as session:
+        owner = session.get(Proposal, proposal_id)
+    if owner is None:
+        return
     try:
         processed = images.process(data, slots.get(slot_key).final_ratio)
-        names = storage.write_candidate(proposal_id, candidate_id, processed)
+        names = storage.write_candidate(proposal_id, candidate_id, processed, owner=owner)
     except Exception as exc:
         # An unreadable image or a full disk is expected. Anything else (say, Pillow's DecompressionBombError) is not,
         # but it must settle the candidate too. The partly written files go after that, so a cleanup error cannot
@@ -430,11 +435,11 @@ def _poll_one(engine, deps: Deps, comfy, candidate_id, proposal_id, slot_key, pr
         if not isinstance(exc, (ValueError, OSError)):
             LOG.exception("unexpected error processing the image for visual candidate %s", candidate_id)
         _update(engine, candidate_id, status="failed", error=f"Could not process the image: {exc}", completed_at=now)
-        storage.delete_candidate_files(proposal_id, candidate_id)
+        storage.delete_candidate_files(proposal_id, candidate_id, owner=owner)
         return
     if not _update(engine, candidate_id, status="ready", completed_at=now, width=processed.width, height=processed.height, **names):
-        storage.delete_candidate_files(proposal_id, candidate_id)
-        storage.remove_empty_proposal_dir(proposal_id)
+        storage.delete_candidate_files(proposal_id, candidate_id, owner=owner)
+        storage.remove_empty_proposal_dir(proposal_id, owner=owner)
 
 
 # --- the cover judge -------------------------------------------------------------------------------------------
@@ -563,7 +568,7 @@ def _judge_batch(engine, deps: Deps, proposal_id, batch_id) -> bool:
             return False  # the owner acted after this batch was made (a clear, say); only newer batches are judged
         if adversarial.review_in_progress(session, proposal_id) or not service.judge_eligible(session, proposal):
             return False
-        cfg = load_config(session)  # judge_eligible loaded it already, so this does not raise
+        cfg = load_config(session, proposal.organization_id)  # judge_eligible loaded it already, so this does not raise
         ready = [c for c in batch if c.status == "ready"]
         ready_ids = [c.id for c in ready]
         claim = _claim(session, proposal_id, batch_id, ready_ids, cfg.judge_profile, now)
@@ -575,7 +580,7 @@ def _judge_batch(engine, deps: Deps, proposal_id, batch_id) -> bool:
             return False
         context = judge_module.proposal_context(session, proposal)
         scene = ready[0].scene
-        paths = [storage.file_path(proposal_id, c.preview_file) if c.preview_file else None for c in ready]
+        paths = [storage.file_path(proposal_id, c.preview_file, owner=proposal) if c.preview_file else None for c in ready]
     try:
         if any(path is None for path in paths):
             raise judge_module.JudgeError("A cover candidate has no preview image")

@@ -1,8 +1,9 @@
 """Planning tools are thin proxies: assert the HTTP calls they make."""
 
 import asyncio
+import json
 
-from proposer_mcp.client import ProposerClient
+from proposer_mcp.client import ProposerClient, ProposerError
 from proposer_mcp.server import build_server
 
 
@@ -94,6 +95,26 @@ def test_company_profile_tools_proxy() -> None:
     call(mcp, "update_company_profile", {"profile": {"policies": ["x"], "past_performance": []}})
     assert fake.calls[0][:2] == ("GET", "/company-profile")
     assert fake.calls[1][:2] == ("PUT", "/company-profile") and fake.calls[1][3]["policies"] == ["x"]
+
+
+class RefusingClient(FakeClient):
+    def request(self, method, path, *, params=None, json=None, timeout=None):
+        if method == "PUT":
+            raise ProposerError("PUT /company-profile -> 403: A machine key can read settings and cannot change them.")
+        return super().request(method, path, params=params, json=json, timeout=timeout)
+
+
+def test_update_company_profile_returns_the_refusal() -> None:
+    content, _ = call(build_server(RefusingClient()), "update_company_profile", {"profile": {"policies": ["x"]}})
+    structured = json.loads(content[0].text)  # a plain -> dict tool has no structured_content in mcp 2.x; the text is the JSON
+    assert structured["changed"] is False
+    assert structured["refusal"].endswith("A machine key can read settings and cannot change them.")
+    assert "owner of the organization" in structured["who_can"]
+
+
+def test_the_update_tool_says_who_may_change_settings() -> None:
+    described = {t.name: " ".join(t.description.split()) for t in asyncio.run(build_server(FakeClient()).list_tools())}
+    assert "Only an owner of the organization can change these settings; this server's machine key is refused" in described["update_company_profile"]
 
 
 def test_company_profile_descriptions_name_the_prepared_by_field() -> None:

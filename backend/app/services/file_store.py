@@ -16,12 +16,21 @@ An object's key is where its file sits under one of three roots: ``documents/`` 
 directory). A path under none of them has no key and is left alone. Keys carry no organization: the bucket is
 private and only this app reads it, on behalf of a caller app.core.tenancy has already held to their organization.
 
+Supabase Storage refuses an object name with any character outside ASCII letters, digits and `` /&$@=;:+,?!*'()_.-``
+(an en or em dash, square brackets, ``~``, ``%`` or an accented letter is a 400; measured 2026-11-20), and export file
+names keep their title's dashes and brackets. So the part of the key under its root is escaped: every other character
+becomes ``=`` and the hex of its UTF-8 bytes (``—`` is ``=E2=80=94``), and ``=`` itself is ``=3D``.
+``decode_key_part`` turns it back, so a pulled file gets its own name. A name already in the safe set keeps its key.
+
 Not in the bucket: the chart cache (rebuilt on demand), an export's intermediate files, and the Conch spool
 (recordings on their way to Conch, up to gigabytes each).
 """
 
+import errno
 import logging
 import os
+import re
+import string
 import threading
 from functools import lru_cache
 from pathlib import Path
@@ -37,6 +46,21 @@ _client = None
 
 class StorageError(RuntimeError):
     """The bucket could not be written to or read from."""
+
+
+# The characters a key keeps as they are: Supabase's safe set without "=", which is the escape.
+_KEY_SAFE = frozenset(string.ascii_letters + string.digits + "/ &$@;:+,?!*'()_.-")
+_ESCAPED = re.compile(r"(?:=[0-9A-F]{2})+")
+
+
+def encode_key_part(part: str) -> str:
+    """The path under a root as a key Supabase Storage accepts (see the module docstring)."""
+    return "".join(ch if ch in _KEY_SAFE else "".join(f"={byte:02X}" for byte in ch.encode()) for ch in part)
+
+
+def decode_key_part(part: str) -> str:
+    """encode_key_part reversed."""
+    return _ESCAPED.sub(lambda m: bytes.fromhex(m.group().replace("=", "")).decode(), part)
 
 
 def enabled() -> bool:
@@ -103,7 +127,7 @@ def key_of(path: Path | str) -> str | None:
     resolved = Path(path).resolve()
     for area, root in _roots():
         if resolved.is_relative_to(root) and resolved != root:
-            return f"{area}/{resolved.relative_to(root).as_posix()}"
+            return f"{area}/{encode_key_part(resolved.relative_to(root).as_posix())}"
     return None
 
 
@@ -180,14 +204,23 @@ def discard(path: Path | str) -> None:
         LOGGER.warning("storage.discard_failed key=%s", key, exc_info=True)
 
 
-def _keys_under(prefix: str) -> list[str]:
-    bucket, keys, token = get_settings().storage_bucket, [], None
+def _objects_under(prefix: str) -> list[tuple[str, int]]:
+    """(key, size) of every object under a prefix."""
+    bucket, objects, token = get_settings().storage_bucket, [], None
     while True:
         page = client().list_objects_v2(Bucket=bucket, Prefix=prefix, **({"ContinuationToken": token} if token else {}))
-        keys += [item["Key"] for item in page.get("Contents", [])]
+        objects += [(item["Key"], int(item.get("Size", -1))) for item in page.get("Contents", [])]
         token = page.get("NextContinuationToken")
         if not token:
-            return keys
+            return objects
+
+
+def _keys_under(prefix: str) -> list[str]:
+    return [key for key, _ in _objects_under(prefix)]
+
+
+# A local write the disk refuses: the MSA directory is mounted read-only in the container.
+_DISK_REFUSED = (errno.EROFS, errno.EACCES, errno.EPERM)
 
 
 def discard_tree(directory: Path | str) -> None:
@@ -203,18 +236,36 @@ def discard_tree(directory: Path | str) -> None:
 
 
 def pull_tree(directory: Path | str) -> int:
-    """Fetch everything the bucket holds under a directory, replacing local copies; how many files. For the small
-    directories that are listed from disk (the MSA templates), at startup."""
+    """Fetch what the bucket holds under a directory that the disk lacks or holds at another size; how many files were
+    fetched. For the small directories that are listed from disk (the MSA templates), at startup.
+
+    A file already on disk at the same size is left alone, so a read-only directory that already has its files (the
+    container mounts ./docs read-only) costs nothing. A write the disk refuses is logged as storage.pull_skipped and
+    the rest go on: the app lists templates from disk and starts with what is there. A bucket that cannot be listed or
+    read is still a StorageError, as before.
+    """
     directory = Path(directory)
     prefix = _prefix_of(directory) if enabled() else None
     if prefix is None:
         return 0
     try:
-        keys = _keys_under(prefix + "/")
-        for key in keys:
-            target = directory / key[len(prefix) + 1:]
-            target.parent.mkdir(parents=True, exist_ok=True)
-            client().download_file(get_settings().storage_bucket, key, str(target))
+        objects = _objects_under(prefix + "/")
     except Exception as error:
         raise StorageError(f"Could not fetch {prefix}/: {error}") from error
-    return len(keys)
+    pulled = 0
+    for key, size in objects:
+        target = directory / decode_key_part(key[len(prefix) + 1:])
+        if target.is_file() and target.stat().st_size == size:
+            continue
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            client().download_file(get_settings().storage_bucket, key, str(target))
+        except OSError as error:
+            if error.errno not in _DISK_REFUSED:
+                raise StorageError(f"Could not fetch {key}: {error}") from error
+            LOGGER.warning("storage.pull_skipped key=%s error=%s", key, error)
+            continue
+        except Exception as error:
+            raise StorageError(f"Could not fetch {key}: {error}") from error
+        pulled += 1
+    return pulled

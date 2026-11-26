@@ -5,10 +5,17 @@ to an organization, or one of this app's keys. Reading (GET, HEAD, OPTIONS) take
 takes member. With SUPABASE_URL unset the dependency lets every request through and gives None: the unit suite, a
 host dev server and the office host, none of which has the shared ``core`` schema the check reads.
 
-A signed-in caller works in one organization: app/core/tenancy.py holds the request's session to it, and a
-``proposal_id`` or ``client_id`` that is another organization's is a 404 here, before the route runs. The tables that
-belong to no proposal (campaigns, offerings, agent configs, the company profile, MSA templates, model settings) are
-shared by every organization, so keep the Supabase project invitation-only.
+A signed-in caller works in one organization. A membership-bound key can work only on its own Updraft drafts.
+Team settings belong to the organization and their writes require an owner.
+
+The settings routes and ``PUT /company-profile`` take ``Owner``: an owner of the organization passes, a member or
+viewer gets 403 insufficient_role, and a machine key is never an owner (403 machine_key_read_only): a key reads
+settings and cannot change them. With sign-in off every caller passes.
+
+An organization also needs the ``proposer`` app (a platform admin turns it on in ``core.organization_apps``): a
+caller of one that lacks it, a key included, gets 403 ``app_not_enabled``. Open routes (/health, /openapi.json) and the
+signed integration routes (Sales-Funnel-Hub, Conch) are separate auth modes and do not make this check; see
+app/api/routes/sales_funnel.py.
 """
 
 import logging
@@ -17,15 +24,31 @@ from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from northstar_auth import ROLE_RANK, AuthError, AuthSettings, InsufficientRole, NorthstarAuth, Principal
-from sqlalchemy import Engine
+from northstar_auth import (ROLE_RANK, AuthError, AuthSettings, InsufficientRole, NorthstarAuth, Principal,
+                            scope_to_organization)
+from sqlalchemy import Engine, select, text
+from sqlmodel import Session
 
 from app.core import db
 from app.core.config import get_settings
-from app.services.api_credentials import KEY_PREFIX, resolve_key
+from app.services.api_credentials import KEY_PREFIX, bound_membership, resolve_key, resolve_membership
 
 LOGGER = logging.getLogger(__name__)
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+APP_KEY = "proposer"  # core.apps.key: the entitlement an organization needs to use this API
+UPDRAFT_WRITES = frozenset({
+    ("POST", "clients"), ("PATCH", "clients/{client_id}"),
+    ("POST", "proposals"), ("PATCH", "proposals/{proposal_id}"),
+    ("POST", "proposals/{proposal_id}/agents/write-from-input"),
+    ("POST", "proposals/{proposal_id}/agents/draft/regenerate-section"),
+})
+PRIVATE_PROPOSAL_WRITES = UPDRAFT_WRITES | frozenset({
+    ("DELETE", "proposals/{proposal_id}"),
+    ("POST", "proposals/{proposal_id}/agents/write-proposal"),
+    ("PATCH", "proposals/{proposal_id}/agents/draft"),
+    *(("POST", f"proposals/{{proposal_id}}/documents/{operation}")
+      for operation in ("docx", "markdown", "pdf", "check")),
+})
 
 
 def enabled() -> bool:
@@ -34,6 +57,25 @@ def enabled() -> bool:
 
 def _connect():
     return db.engine.connect()  # the module engine as it is now, so a test that swaps it is honoured
+
+
+_ORGANIZATION_KIND = text("select kind from core.organizations where id = :organization_id")
+_kinds: dict[UUID, str] = {}  # an organization's kind does not change; only kinds found are kept
+
+
+def organization_kind(organization_id: UUID) -> str | None:
+    """The organization's kind in `core.organizations` (internal, client, partner), or None: sign-in is off, or no
+    such organization. It needs only the id, so a background job asks as a request does. A database error propagates."""
+    if not enabled():
+        return None
+    if organization_id in _kinds:
+        return _kinds[organization_id]
+    with _connect() as connection, connection.begin():
+        scope_to_organization(connection, organization_id)
+        kind = connection.execute(_ORGANIZATION_KIND, {"organization_id": organization_id}).scalar_one_or_none()
+    if kind is not None:
+        _kinds[organization_id] = kind
+    return kind
 
 
 @lru_cache
@@ -50,10 +92,41 @@ def require_caller(request: Request) -> Principal | None:
     """The principal of this request, or None when sign-in is off. Refusals are AuthErrors (401, 403, 409)."""
     if not enabled():
         return None
-    principal = get_auth().get_principal(request)
+    northstar = get_auth()
+    principal = northstar.get_principal(request)
     needed = "viewer" if request.method in READ_METHODS else "member"
+    if request.method not in READ_METHODS and any(
+        request.url.path == f"{get_settings().api_v1_prefix}/{resource}"
+        or request.url.path.startswith(f"{get_settings().api_v1_prefix}/{resource}/")
+        for resource in ("agent-configs", "adversarial/config",
+                         "catalog", "offerings", "campaigns", "msa-templates")
+    ):
+        needed = "owner"
     if ROLE_RANK.get(principal.role, 0) < ROLE_RANK[needed]:
         raise InsufficientRole()
+    # The organization must have the `proposer` app, for a person and for a machine key alike (AppNotEnabled, 403).
+    # The lookup is live, so turning the app off applies to the next request.
+    northstar.check_app(principal, APP_KEY)
+    private_only = principal.via == "api_key" and principal.person is not None
+    if private_only:
+        northstar.check_app(principal, "updraft", needed)
+        route = request.scope["route"].path.removeprefix(get_settings().api_v1_prefix).strip("/")
+        if request.method not in READ_METHODS and (request.method, route) not in UPDRAFT_WRITES:
+            raise InsufficientRole()
+    membership_id = membership_role = None
+    if principal.person is not None:
+        with Session(db.engine) as session:
+            if private_only:
+                bearer = request.headers["Authorization"].split(None, 1)[1].strip()
+                membership = bound_membership(session, bearer, principal.organization_id, principal.person.person_id)
+            else:
+                membership = resolve_membership(session, principal.organization_id, person_id=principal.person.person_id)
+        if membership is None or ROLE_RANK.get(membership.role, 0) < ROLE_RANK[needed]:
+            raise InsufficientRole()
+        membership_id, membership_role = membership.id, membership.role
+    request.state.membership_id = membership_id
+    request.state.membership_role = membership_role
+    request.state.membership_key = private_only
     _refuse_another_organizations(request, principal)
     request.state.principal = principal
     return principal
@@ -62,9 +135,7 @@ def require_caller(request: Request) -> Principal | None:
 def _refuse_another_organizations(request: Request, principal: Principal) -> None:
     """404 for a proposal_id or client_id, in the path or the query, that is another organization's: the same answer
     as for one that does not exist. Every route under /proposals/{proposal_id} is covered here, whatever it reads or
-    writes; an id that is not a UUID, or that names nothing, is left to the route."""
-    from sqlmodel import Session
-
+    writes. Newly created private records carry the verified person's membership."""
     from app.core import tenancy
     from app.models import Client, Proposal
 
@@ -79,12 +150,67 @@ def _refuse_another_organizations(request: Request, principal: Principal) -> Non
                 row_id = UUID(str(value))
             except ValueError:
                 continue
-            exists, organization_id = tenancy.owner_of(session, model, row_id)
-            if exists and organization_id != principal.organization_id:
+            row = session.get(model, row_id)
+            if row is None:
+                continue
+            visible = session.execute(select(model.id).where(
+                model.id == row_id,
+                tenancy.visibility(model, principal.organization_id, request.state.membership_id,
+                                   request.state.membership_key),
+            )).scalar_one_or_none()
+            if visible is None:
                 raise HTTPException(status_code=404, detail=f"{model.__name__} not found")
+            if model is Proposal and row.membership_id is not None and request.method not in READ_METHODS:
+                path = request.scope["route"].path.removeprefix(get_settings().api_v1_prefix).strip("/")
+                if (request.method, path) not in PRIVATE_PROPOSAL_WRITES:
+                    raise HTTPException(status_code=409, detail="This workflow is unavailable for private drafts")
 
 
 Caller = Depends(require_caller)
+
+
+class MachineKeyReadOnly(AuthError):
+    status = 403
+    code = "machine_key_read_only"
+    default_message = "A machine key can read settings and cannot change them."
+
+
+def require_owner(principal: Principal | None = Caller) -> Principal | None:
+    """The caller of a settings write: an owner. None when sign-in is off, where every caller passes."""
+    if principal is None:
+        return None
+    if principal.via == "api_key":
+        raise MachineKeyReadOnly()
+    if principal.role != "owner":
+        raise InsufficientRole("Only an owner of the organization can change settings.")
+    return principal
+
+
+Owner = Depends(require_owner)
+
+
+def require_history_reader(principal: Principal | None = Caller) -> Principal | None:
+    """The caller of a read of the change history: an owner, never a key. The refusal says "read", not "change"."""
+    if principal is None:
+        return None
+    if principal.via == "api_key" or principal.role != "owner":
+        raise InsufficientRole("Only an owner of the organization can read the change history.")
+    return principal
+
+
+HistoryReader = Depends(require_history_reader)
+
+
+def sees_internal_pricing(principal: Principal | None, request: Request) -> bool:
+    """Whether the caller may read the internal pricing values: sign-in off, an organization-wide machine key, or an
+    owner. A membership-bound key acts as its person, so it sees them only when that membership (which require_caller
+    resolved and left on ``request.state``) is an owner's: a member's or a viewer's key is refused them, as that person
+    is in the browser."""
+    if principal is None:
+        return True
+    if principal.via == "api_key":
+        return principal.person is None or getattr(request.state, "membership_role", None) == "owner"
+    return principal.role == "owner"
 
 
 def check_configuration(engine: Engine) -> None:
@@ -102,10 +228,11 @@ def check_configuration(engine: Engine) -> None:
 
 
 def _refusal(_request: Request, error: AuthError) -> JSONResponse:
-    """FastAPI's `detail` shape, which the UI and the MCP server already read, plus the code and what goes with it
-    (a 409 organization_required lists the caller's organizations)."""
+    """FastAPI's `detail` shape, which the UI and the MCP server already read, plus `error` (the same message, the key
+    the spine contract and northstar-auth use), the code and what goes with it (a 409 organization_required lists the
+    caller's organizations)."""
     headers = {"WWW-Authenticate": "Bearer"} if error.status == 401 else None
-    return JSONResponse({"detail": error.message, "code": error.code, **error.extra},
+    return JSONResponse({"detail": error.message, "error": error.message, "code": error.code, **error.extra},
                         status_code=error.status, headers=headers)
 
 

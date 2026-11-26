@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Mapping
+from uuid import UUID
 
-from sqlmodel import Session
+from sqlmodel import Session, select
 
+from app.core.tenancy import campaign_for_proposal
 from app.models import Campaign, Proposal
 from app.services import offerings
 from app.services.planning_documents import service as planning
+from app.services.settings_store import get_org_settings
 
 # Request field -> the proposal attribute it sets. A field the caller sent beats the offering.
 PLANNING_FIELDS = ("document_profile", "planning_document_kinds", "bidding_methodology", "max_block_hours")
@@ -25,8 +29,9 @@ def resolve_offering(session: Session, key: str) -> Campaign:
 def bind_offering(session: Session, proposal: Proposal, key: str, *, explicit: set[str]) -> Proposal:
     """Set the owning offering and apply its planning to fields the caller did not send.
 
-    Planning is applied only while the proposal still has default settings (general / sfp / no cap / no selection), so
-    settings the owner already chose are never overwritten. A disabled offering planning leaves the settings alone.
+    Planning is applied only while the proposal still has default settings (general / sfp, or the organization's
+    document defaults / no cap / no selection), so settings the owner already chose are never overwritten. A disabled
+    offering planning leaves the settings alone.
     """
     campaign = resolve_offering(session, key)
     planning_profile = offerings.offering_profile(campaign).planning
@@ -42,11 +47,13 @@ def bind_offering(session: Session, proposal: Proposal, key: str, *, explicit: s
     if not planning_profile.enabled:
         return proposal
 
-    # "Still default" is judged on the fields the caller did not send: those were just set by the request itself.
+    # "Still default" is judged on the fields the caller did not send: those were just set by the request itself. A
+    # field holding the organization's document default (what an omitted field is created with) is still default.
+    organization = get_org_settings(session, proposal).document_defaults
     defaults = {
-        "document_profile": proposal.document_profile == "general",
+        "document_profile": proposal.document_profile in ("general", organization.document_profile),
         "planning_document_kinds": not proposal.planning_document_kinds,
-        "bidding_methodology": proposal.bidding_methodology == "sfp",
+        "bidding_methodology": proposal.bidding_methodology in ("sfp", organization.bidding_methodology),
         "max_block_hours": proposal.max_block_hours is None,
     }
     open_fields = [field for field in PLANNING_FIELDS if field not in explicit]
@@ -64,24 +71,54 @@ def bind_offering(session: Session, proposal: Proposal, key: str, *, explicit: s
     return planning.update_settings(session, proposal.id, **options)
 
 
-def effective_review_gate(session: Session, proposal: Proposal) -> bool:
+def _offering(session: Session, proposal: Proposal, preloaded: Mapping[UUID, Campaign] | None) -> Campaign | None:
+    """The proposal's offering, from `preloaded` when given (a missing id there means no offering), else the session."""
+    if proposal.offering_id is None:
+        return None
+    if preloaded is not None:
+        campaign = preloaded.get(proposal.offering_id)
+        return campaign if campaign and campaign.organization_id == proposal.organization_id else None
+    return campaign_for_proposal(session, proposal, proposal.offering_id)
+
+
+def offerings_for(session: Session, proposals: Iterable[Proposal]) -> dict[UUID, Campaign]:
+    """The offerings these proposals are bound to, by id, in one query.
+
+    A caller handling many proposals passes this to read_with_offering and effective_review_gate: the session's
+    identity map is weak, so session.get would load a shared offering again for every proposal, and against a remote
+    database each load is a round trip.
+    """
+    ids = {proposal.offering_id for proposal in proposals if proposal.offering_id is not None}
+    if not ids:
+        return {}
+    return {campaign.id: campaign for campaign in session.exec(select(Campaign).where(Campaign.id.in_(ids))).all()}
+
+
+def effective_review_gate(session: Session, proposal: Proposal,
+                          offerings_by_id: Mapping[UUID, Campaign] | None = None) -> bool:
     """The proposal's own gate if set, else its offering's default, else off."""
     if proposal.review_gate is not None:
         return proposal.review_gate
-    if proposal.offering_id is not None:
-        campaign = session.get(Campaign, proposal.offering_id)
-        if campaign is not None:
-            return bool(campaign.review_gate_default)
+    campaign = _offering(session, proposal, offerings_by_id)
+    if campaign is not None:
+        return bool(campaign.review_gate_default)
     return False
 
 
-def read_with_offering(session: Session, proposal: Proposal):
+def read_with_offering(session: Session, proposal: Proposal,
+                       offerings_by_id: Mapping[UUID, Campaign] | None = None):
     """ProposalRead with the offering key and effective review gate filled in."""
     from app.schemas.proposal import ProposalRead
 
     read = ProposalRead.model_validate(proposal)
-    campaign = session.get(Campaign, proposal.offering_id) if proposal.offering_id else None
+    campaign = _offering(session, proposal, offerings_by_id)
     return read.model_copy(update={
         "offering_key": campaign.offering_key if campaign else None,
-        "effective_review_gate": effective_review_gate(session, proposal),
+        "effective_review_gate": effective_review_gate(session, proposal, offerings_by_id),
     })
+
+
+def read_many_with_offering(session: Session, proposals: list[Proposal]) -> list:
+    """read_with_offering for a list, loading the offerings once."""
+    preloaded = offerings_for(session, proposals)
+    return [read_with_offering(session, proposal, preloaded) for proposal in proposals]

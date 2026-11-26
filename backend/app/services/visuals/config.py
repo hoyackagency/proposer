@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError
 from sqlmodel import select
 
+from app.core.tenancy import organization_of
 from app.models import AgentConfig
 from app.services import hermes_client
 
@@ -36,14 +37,14 @@ class VisualConfig(BaseModel):
     cover_judge_auto_retry: bool = False
 
 
-def load_config(session) -> VisualConfig:
+def load_config(session, organization_id=None) -> VisualConfig:
     """The active config merged over the defaults. ValueError when a value is out of range or unknown; RuntimeError
     when its profile (the art step's, and the judge's while the judge is on) is not attested and HERMES_REQUIRE_ATTESTATION is set."""
     from app.services.visuals.prompts import STYLE_PRESETS
 
     record = session.exec(
         select(AgentConfig)
-        .where(AgentConfig.agent_key == AGENT_KEY, AgentConfig.is_active == True)  # noqa: E712
+        .where(AgentConfig.organization_id == (organization_id or organization_of(session)), AgentConfig.agent_key == AGENT_KEY, AgentConfig.is_active == True)  # noqa: E712
         .order_by(AgentConfig.updated_at.desc())
     ).first()
     try:

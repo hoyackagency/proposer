@@ -58,7 +58,7 @@ def for_export(session, proposal, draft) -> VisualSet | None:
         if status != "approved":
             continue
         chosen = next(c for c in grouped[slot.key] if c.id == row.approved_candidate_id)
-        path = storage.file_path(proposal.id, chosen.print_file) if chosen.print_file else None
+        path = storage.file_path(proposal.id, chosen.print_file, owner=proposal) if chosen.print_file else None
         if path is not None and path.is_file():
             caption = row.caption if slot.kind == "concept" and row.caption else None
             placed[slot.key] = PlacedVisual(slot.key, path, caption)

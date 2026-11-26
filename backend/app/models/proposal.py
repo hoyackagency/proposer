@@ -1,8 +1,10 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import ForeignKeyConstraint, Text
+import sqlalchemy as sa
+from sqlalchemy import Column, ForeignKeyConstraint, Text
+from sqlalchemy.dialects import postgresql
 from sqlmodel import Field, Relationship, SQLModel
 
 if TYPE_CHECKING:
@@ -15,12 +17,16 @@ if TYPE_CHECKING:
     from app.models.qa_record import QARecord
     from app.models.quote import QuoteLine
     from app.models.transcript import Transcript
+    from app.schemas.defaults_snapshot import DefaultsSnapshot
     from app.schemas.quote import QuoteTerms
     from app.models.visual import ProposalVisualCandidate, ProposalVisualRequest, ProposalVisualSlot
 
 # Every child row goes with the proposal: ON DELETE CASCADE in the database does the deleting (passive_deletes: the ORM
 # never loads the children to delete them). The lists are for reading; the app writes children by proposal_id.
 CHILDREN = {"back_populates": "proposal", "cascade_delete": True, "passive_deletes": True}
+
+# jsonb on Postgres, JSON on SQLite; a None value is SQL NULL, never the JSON null.
+SNAPSHOT_JSON = sa.JSON(none_as_null=True).with_variant(postgresql.JSONB(none_as_null=True), "postgresql")
 
 
 class Proposal(SQLModel, table=True):
@@ -29,19 +35,24 @@ class Proposal(SQLModel, table=True):
     __table_args__ = (
         ForeignKeyConstraint(["organization_id", "client_id"], ["client.organization_id", "client.id"],
                              name="fk_proposal_organization_client", ondelete="RESTRICT"),
+        ForeignKeyConstraint(
+            ["organization_id", "membership_id", "client_id"], ["client.organization_id", "client.membership_id", "client.id"],
+            name="fk_proposal_membership_client", deferrable=True, initially="DEFERRED",
+        ),
     )
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     # The organization of the shared `core` schema this proposal belongs to (alembic 0021, app/core/tenancy.py).
     # Every other proposal table is reached through proposal_id and carries no organization of its own.
     organization_id: UUID | None = Field(default=None, index=True)
+    membership_id: UUID | None = Field(default=None, index=True)
     # RESTRICT, and no Client.proposals: a client with proposals is never deleted, and the database is what refuses.
     client_id: UUID = Field(foreign_key="client.id", ondelete="RESTRICT", index=True)
     title: str
     project_name: str | None = None
     status: str = Field(default="draft", index=True)
     version: str = "1.0"
-    prepared_by: str = "Brandon Cross"  # legacy, unread (the name is company_profile.prepared_by); drop it in a later migration
+    prepared_by: str = ""  # legacy, unread (the name is company_profile.prepared_by); drop it in a later migration
     input_mode: str = "interactive"
     notes: str | None = None
     proposal_template: str = "default"
@@ -89,6 +100,11 @@ class Proposal(SQLModel, table=True):
         return QuoteTerms.model_validate_json(self.quote_terms_json) if self.quote_terms_json else None
 
     @property
+    def defaults(self) -> "DefaultsSnapshot | None":
+        from app.schemas.defaults_snapshot import DefaultsSnapshot
+        return DefaultsSnapshot.model_validate(self.defaults_snapshot) if self.defaults_snapshot is not None else None
+
+    @property
     def msa_fields(self) -> dict:
         import json
         return json.loads(self.msa_fields_json or "{}")
@@ -96,13 +112,17 @@ class Proposal(SQLModel, table=True):
     msa_template: str = "MSA-2026.md"
     # Per-proposal MSA placeholder overrides plus commitment_package / sow_warranty_days (spec 2026-10-12-msa-2026).
     msa_fields_json: str = Field(default="{}", sa_type=Text)
-    # Optional ongoing support, % of the total project price per year (None/0 = not offered). New proposals: 15.
-    support_annual_percent: float | None = 15.0
+    # Optional ongoing support, % of the total project price per year (None/0 = not offered). New proposals take the organization's default (Settings, Commercial).
+    support_annual_percent: float | None = None
+    # The last day the proposal is valid; None: it states no validity.
+    valid_until: date | None = None
     # Structured PaymentTerms JSON; None keeps parsing the constraint text.
     payment_terms_json: str | None = Field(default=None, sa_type=Text)
     engine_offer_json: str | None = Field(default=None, sa_type=Text)
     # Quote terms (term, renewal, deposit basis) for a standard proposal's priced lines; null follows the defaults.
     quote_terms_json: str | None = Field(default=None, sa_type=Text)
+    # The organization defaults the proposal was written with (DefaultsSnapshot, spec 7.5); null until stamped.
+    defaults_snapshot: dict | None = Field(default=None, sa_column=Column(SNAPSHOT_JSON, nullable=True))
     # {"pinned": [...], "excluded": [...]} past performance ids (WS1).
     experience_json: str = Field(default="{}", sa_type=Text)
     campaign_ids_json: str = "[]"

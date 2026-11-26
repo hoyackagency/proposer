@@ -1,0 +1,73 @@
+services:
+  backend:
+    environment: !override
+      GENERATED_DOCUMENTS_DIR: /app/generated_documents
+      CLIENT_ASSETS_DIR: /app/client_assets
+      CONCH_SPOOL_DIR: /app/conch_spool
+      CORS_ORIGIN_REGEX: http://.*:(5173|5174|5175)
+      SUPABASE_URL: ${SUPABASE_URL:-}
+      AUTH_REQUIRED: "true"
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-}
+      STORAGE_S3_ENDPOINT: ${STORAGE_S3_ENDPOINT:-}
+      STORAGE_S3_REGION: ${STORAGE_S3_REGION:-us-east-1}
+      HERMES_API_BASE: ${HERMES_API_BASE:-http://host.docker.internal:8642}
+      HERMES_PROFILE: ${HERMES_PROFILE:-proposal-writer}
+      HERMES_WRITER_PROFILES: ${HERMES_WRITER_PROFILES:-proposal-writer}
+      HERMES_MAX_MESSAGE_CHARS: ${HERMES_MAX_MESSAGE_CHARS:-}
+      HERMES_REQUIRE_ATTESTATION: ${HERMES_REQUIRE_ATTESTATION:-true}
+      HERMES_REVIEW_MANIFEST_FILE: /run/hermes-manifest/review-profiles.json
+      PIPELINE_CONCURRENCY: ${PIPELINE_CONCURRENCY:-3}
+      CONCH_ENABLED: ${CONCH_ENABLED}
+      CONCH_BASE_URL: ${CONCH_BASE_URL}
+      CONCH_CALLBACK_TARGET: ${CONCH_CALLBACK_TARGET}
+      CONCH_INBOX_WORKER_ENABLED: ${CONCH_INBOX_WORKER_ENABLED}
+      DATABASE_URL_FILE: /run/secrets/proposer/proposer_database_url
+      FIREFLIES_API_KEY_FILE: /run/secrets/proposer/fireflies_api_key
+      COMFY_CLOUD_API_KEY_FILE: /run/secrets/proposer/comfy_cloud_api_key
+      CONCH_CALLBACK_SECRET_FILE: /run/secrets/proposer/conch_callback_secret
+      SALES_FUNNEL_HUB_ORGANIZATION_ID: ${SALES_FUNNEL_HUB_ORGANIZATION_ID:-d0d811e8-e598-436c-853f-ceae72e698b3}
+      LEGACY_MSA_ORGANIZATION_ID: ${LEGACY_MSA_ORGANIZATION_ID:-d0d811e8-e598-436c-853f-ceae72e698b3}
+      SALES_FUNNEL_HUB_SIGNING_SECRET_FILE: /run/secrets/proposer/sales_funnel_hub_signing_secret
+      SUPABASE_JWT_SECRET_FILE: /run/secrets/proposer/supabase_jwt_secret
+      STORAGE_S3_ACCESS_KEY_ID_FILE: /run/secrets/proposer/storage_s3_access_key_id
+      STORAGE_S3_SECRET_ACCESS_KEY_FILE: /run/secrets/proposer/storage_s3_secret_access_key
+      HERMES_API_KEY_RAW_FILE: /run/secrets/proposer/proposal_writer_key
+      PROPOSER_STATUS_KEY_FILE: /run/secrets/proposer/proposer_status_key
+    volumes: !override
+    - ${HERMES_REVIEW_MANIFEST_DIR:-${HOME}/.hermes/proposer-manifest}:/run/hermes-manifest:ro
+    - ./hermes/state:/app/hermes/state:ro
+    - ./hermes/state/requests:/app/hermes/state/requests
+    - ./assets:/assets:ro
+    - ./docs:/docs:ro
+    - ./backend/generated_documents:/app/generated_documents
+    - ./backend/client_assets:/app/client_assets
+    - ./backend/conch_spool:/app/conch_spool
+    - proposer-backend-credentials:/run/secrets/proposer:ro
+  mcp:
+    environment: !override
+      PROPOSER_API_BASE: http://backend:8000/api/v1
+      PROPOSER_API_TIMEOUT: '600'
+      PROPOSER_MCP_PUBLIC_URL: ${PROPOSER_MCP_PUBLIC_URL:-}
+      PROPOSER_MCP_ALLOWED_HOSTS: ${PROPOSER_MCP_ALLOWED_HOSTS:-}
+      PROPOSER_API_KEY_FILE: /run/secrets/proposer/proposer_api_key
+      PROPOSER_MCP_TOKEN_FILE: /run/secrets/proposer/proposer_mcp_token
+    volumes: !override
+    - proposer-mcp-credentials:/run/secrets/proposer:ro
+  db:
+    environment: !override
+      POSTGRES_DB: ${POSTGRES_DB:-proposer}
+      POSTGRES_USER: ${POSTGRES_USER:-proposer}
+      POSTGRES_PASSWORD_FILE: /run/secrets/proposer/postgres_password
+    volumes: !override
+    - postgres_data:/var/lib/postgresql/data
+    - proposer-db-credentials:/run/secrets/proposer:ro
+volumes:
+  proposer-backend-credentials:
+    name: fleet-desktop-local-proposer-backend
+    external: true
+  proposer-mcp-credentials:
+    name: fleet-desktop-local-proposer-mcp
+    external: true
+  proposer-db-credentials:
+    name: fleet-desktop-local-proposer-db
+    external: true

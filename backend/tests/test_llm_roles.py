@@ -27,7 +27,7 @@ DRAFT = [ROLES["estimator"], ROLES["pricing"], ROLES["writer"]]  # estimate, pri
 
 @pytest.fixture
 def no_agent_config(monkeypatch):
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {})
     return monkeypatch
 
 
@@ -200,7 +200,7 @@ def test_request_profile_overrides_only_the_writer_role(gateway, no_agent_config
 
 def test_agent_config_role_profiles_override(gateway, monkeypatch, db_session):
     settings = {"hermes_profile": "agentprofile", "role_profiles": {"pricing": "kimi-writer", "auditor": "ceo"}}
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: settings)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: settings)
     assert {role: llm_roles.profile_for(role, session=db_session) for role in ROLES} == {
         **ROLES, "pricing": "kimi-writer", "auditor": "ceo", "writer": "agentprofile"}
     assert pws._resolve_llm_config(ProposalWriterRequest(), role="auditor", session=db_session)["base_url"].endswith("/p/ceo/v1")

@@ -7,14 +7,19 @@ from fastapi import APIRouter, HTTPException, Query
 from sqlmodel import Session, select
 
 from app.api.deps import SessionDep
+from app.core.tenancy import organization_of
 from app.models import AgentRun, GeneratedDocument, Proposal, QARecord
+from app.schemas.defaults_snapshot import SettingsDrift
 from app.schemas.proposal import ProposalCreate, ProposalImportRequest, ProposalRead, ProposalUpdate
 from app.schemas.qa import QARecordCreate, QARecordRead
+from app.services.commercial import apply_support_default
+from app.services.creation_defaults import CREATION_DEFAULT_FIELDS, apply_creation_defaults, sent_fields
 from app.services.company_profile import get_profile
 from app.services.document_storage import files_to_remove, remove
 from app.services.msa_template_service import resolve_msa_path
-from app.services.offering_binding import bind_offering, read_with_offering, resolve_offering
-from app.services import quote, quote_view
+from app.services.offering_binding import (PLANNING_FIELDS, bind_offering, read_many_with_offering, read_with_offering,
+                                           resolve_offering)
+from app.services import defaults_snapshot, file_store, quote, quote_view
 from app.services.proposal_service import proposal_detail
 
 LOGGER = logging.getLogger(__name__)
@@ -23,16 +28,26 @@ router = APIRouter(prefix="/proposals", tags=["proposals"])
 
 @router.post("", response_model=ProposalRead)
 def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRead:
-    _validate_msa_template(payload.msa_template)
+    sent = sent_fields(payload)
+    if session.info.get("private_only"):
+        if payload.proposal_template not in (None, "default"):
+            raise HTTPException(422, "Private drafts use the marketplace proposal template")
+        payload = payload.model_copy(update={"msa_template": "none", "upwork_safe": True, "gov_attach_msa": False,
+                                             "prepared_by": "Applicant", "include_visuals": False,
+                                             "proposal_template": "default"})
+        sent |= {"msa_template", "upwork_safe", "include_visuals", "proposal_template"}
     if payload.offering_key is not None:
         _resolve_offering_or_422(session, payload.offering_key)  # before anything is written
-    proposal = Proposal.model_validate(payload.model_dump(exclude={"bid_context", "planning_document_kinds", "offering_key"}))
+    unset = {name for name in CREATION_DEFAULT_FIELDS if getattr(payload, name, None) is None}
+    proposal = Proposal.model_validate(
+        payload.model_dump(exclude={"bid_context", "planning_document_kinds", "offering_key"} | unset)
+    )
     proposal.bid_context_json = payload.bid_context.model_dump_json()
     proposal.planning_document_kinds_json = json.dumps(payload.planning_document_kinds)
-    if "support_annual_percent" not in payload.model_fields_set:
-        from app.services.company_profile import get_profile
-
-        proposal.support_annual_percent = get_profile(session).default_support_annual_percent
+    apply_creation_defaults(session, proposal, sent=sent)
+    _validate_msa_template(proposal.msa_template, organization_of(session))
+    apply_support_default(session, proposal, sent="support_annual_percent" in payload.model_fields_set)
+    defaults_snapshot.stamp_new_proposal(session, proposal)
     session.add(proposal)
     session.commit()
     session.refresh(proposal)
@@ -42,7 +57,7 @@ def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRea
             from app.services.catalog import apply_offering_items
 
             apply_offering_items(session, proposal, resolve_offering(session, payload.offering_key))
-        proposal = bind_offering(session, proposal, payload.offering_key, explicit=_explicit(payload.model_fields_set))
+        proposal = bind_offering(session, proposal, payload.offering_key, explicit=_explicit(payload))
     return read_with_offering(session, proposal)
 
 
@@ -55,18 +70,22 @@ def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Prop
     the draft run for audit and never reaches a client-facing section; a new
     proposal recomputes its own pricing.
     """
-    _validate_msa_template(payload.msa_template)
     report = payload.report
     proposal = Proposal(
         client_id=payload.client_id,
         title=payload.title or report.get("title") or "Imported Proposal",
-        msa_template=payload.msa_template,
         input_mode="imported",
-        proposal_template=payload.proposal_template,
         bid_context_json=payload.bid_context.model_dump_json(),
         gov_attach_msa=payload.gov_attach_msa,
         notes=payload.notes,
     )
+    sent = sent_fields(payload, ("proposal_template", "msa_template"))
+    for name in sent:
+        setattr(proposal, name, getattr(payload, name))
+    apply_creation_defaults(session, proposal, sent=sent)
+    _validate_msa_template(proposal.msa_template, organization_of(session))
+    apply_support_default(session, proposal, sent=False)
+    defaults_snapshot.stamp_new_proposal(session, proposal)
     session.add(proposal)
     session.commit()
     session.refresh(proposal)
@@ -118,11 +137,28 @@ def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Prop
 
 
 @router.get("", response_model=list[ProposalRead])
-def list_proposals(session: SessionDep, client_id: UUID | None = Query(None)) -> list[ProposalRead]:
+def list_proposals(
+    session: SessionDep,
+    client_id: UUID | None = Query(None),
+    q: str | None = Query(None, description="case-insensitive match on the title, project name or client name"),
+    limit: int | None = Query(None, ge=1, le=1000, description="at most this many, newest first; omit for all"),
+    offset: int = Query(0, ge=0),
+) -> list[ProposalRead]:
     statement = select(Proposal).order_by(Proposal.created_at.desc())
     if client_id is not None:
         statement = statement.where(Proposal.client_id == client_id)
-    return [read_with_offering(session, proposal) for proposal in session.exec(statement).all()]
+    if q and q.strip():
+        pattern = f"%{q.strip()}%"
+        from app.models import Client
+
+        by_client = select(Client.id).where(Client.company_name.ilike(pattern) | Client.legal_name.ilike(pattern))
+        statement = statement.where(
+            Proposal.title.ilike(pattern) | Proposal.project_name.ilike(pattern) | Proposal.client_id.in_(by_client)
+        )
+    statement = statement.offset(offset)
+    if limit is not None:
+        statement = statement.limit(limit)
+    return read_many_with_offering(session, list(session.exec(statement).all()))
 
 
 @router.get("/{proposal_id}")
@@ -133,6 +169,15 @@ def get_proposal(proposal_id: UUID, session: SessionDep) -> dict:
     detail = proposal_detail(session, proposal)
     extra = read_with_offering(session, proposal)
     return {**detail, "offering_key": extra.offering_key, "effective_review_gate": extra.effective_review_gate}
+
+
+@router.get("/{proposal_id}/settings-drift", response_model=SettingsDrift)
+def settings_drift(proposal_id: UUID, session: SessionDep) -> SettingsDrift:
+    """Which organization defaults changed since the proposal's current draft was written (the redraft warning)."""
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    return defaults_snapshot.drift(session, proposal)
 
 
 @router.get("/{proposal_id}/msa-fields")
@@ -151,7 +196,7 @@ def get_msa_fields(proposal_id: UUID, session: SessionDep) -> dict:
         raise HTTPException(status_code=404, detail="Proposal not found")
     if document_service._msa_hidden(proposal):
         return {"template": None, "binds_schedules": False, "values": {}, "missing": [], "placeholders": []}
-    text = read_msa_template(proposal.msa_template)
+    text = read_msa_template(proposal.msa_template, proposal.organization_id)
     draft = document_service.latest_proposal_draft(session, proposal_id) if proposal.proposal_template != "gov" else None
     draft = bind_standard(session, proposal, draft)
     if isinstance(draft, ProposalDraft) and has_quote(proposal):
@@ -175,6 +220,11 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     data = payload.model_dump(exclude_unset=True)
+    if proposal.membership_id is not None:
+        invariant = {"msa_template": "none", "upwork_safe": True, "gov_attach_msa": False,
+                     "include_visuals": False, "proposal_template": "default"}
+        if any(key in data and data[key] != value for key, value in invariant.items()):
+            raise HTTPException(422, "Private drafts use the marketplace proposal template")
     offering_key = data.pop("offering_key", None)
     if offering_key is not None:
         _resolve_offering_or_422(session, offering_key)
@@ -197,14 +247,13 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     if "msa_fields" in data:
         data["msa_fields_json"] = json.dumps(data.pop("msa_fields") or {})
     if "msa_template" in data:
-        _validate_msa_template(data["msa_template"])
+        _validate_msa_template(data["msa_template"], organization_of(session))
     status_before = proposal.status
     freeze_error = None
     if (data.get("status") in ("sent", "accepted") and data["status"] != status_before
             and data.get("proposal_template", proposal.proposal_template) == "default"):
-        # Binding the draft seeds the company profile (and commits) the first time it is read; do that before the
-        # proposal is touched so the freeze below never commits the status change early. Only a proposal the hook can
-        # freeze reads it; a failure here is part of the freeze (409 with stored lines, otherwise skipped).
+        # The read no longer seeds; it is made before the proposal is touched so an unreadable settings document is
+        # part of the freeze (409 with stored lines, otherwise skipped). Only a proposal the hook can freeze reads it.
         try:
             get_profile(session)
         except Exception as exc:
@@ -225,7 +274,7 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     session.commit()
     session.refresh(proposal)
     if offering_key is not None:
-        proposal = bind_offering(session, proposal, offering_key, explicit=_explicit(payload.model_fields_set))
+        proposal = bind_offering(session, proposal, offering_key, explicit=_explicit(payload, null_is_sent=True))
     return read_with_offering(session, proposal)
 
 
@@ -273,7 +322,7 @@ def delete_proposal(proposal_id: UUID, session: SessionDep) -> dict:
     session.delete(proposal)
     session.commit()
     remove(paths)
-    visual_storage.delete_proposal_files(proposal_id)
+    visual_storage.delete_proposal_files(proposal_id, owner=proposal)
     return {"status": "deleted", "proposal_id": str(proposal_id)}
 
 
@@ -293,9 +342,12 @@ def list_qa_records(proposal_id: UUID, session: SessionDep) -> list[QARecord]:
     return list(session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all())
 
 
-def _explicit(fields_set: set[str]) -> set[str]:
-    """The planning fields the caller sent in this request; they win over the offering."""
-    return fields_set & {"document_profile", "planning_document_kinds", "bidding_methodology", "max_block_hours"}
+def _explicit(payload, *, null_is_sent: bool = False) -> set[str]:
+    """The planning fields the caller sent in this request; they win over the offering. On a create an explicit null is
+    not sent, as for the creation defaults (app.services.creation_defaults.sent_fields); on an update it clears the
+    field, so it counts (`null_is_sent`)."""
+    return {name for name in PLANNING_FIELDS if name in payload.model_fields_set
+            and (null_is_sent or getattr(payload, name, None) is not None)}
 
 
 def _resolve_offering_or_422(session: Session, key: str) -> None:
@@ -305,14 +357,14 @@ def _resolve_offering_or_422(session: Session, key: str) -> None:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-def _validate_msa_template(filename: str | None) -> None:
+def _validate_msa_template(filename: str | None, organization_id: UUID | None = None) -> None:
     if (filename or "").strip().lower() in {"", "none"}:
         return
     try:
-        path = resolve_msa_path(filename)
+        path = resolve_msa_path(filename, organization_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if not path.exists():
+    if not path.is_file() and not file_store.stored(path):
         raise HTTPException(status_code=400, detail="MSA template not found")
 
 

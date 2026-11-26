@@ -1,0 +1,149 @@
+"""The commercial defaults as the writers resolve them (Unified Settings step 5).
+
+The billing rate a price uses is the request's override, then the proposal's override, then the client's rate, then
+the organization's default billing rate (Settings, Proposals, Commercial). When none of them applies the request is
+refused with BILLING_RATE_MISSING: no writer ever picks a rate of its own.
+
+A proposal's validity date is stamped once, at its first persisted export, when the organization sets a validity
+period; a preview, an export that is not persisted, a later export and a later change of the setting leave it as it is.
+"""
+
+from datetime import date, timedelta
+from functools import wraps
+from typing import Callable, TypeVar
+
+from sqlmodel import Session
+
+from app.models import Client, Proposal
+from app.schemas.org_settings import CommercialSettings
+from app.schemas.payment_terms import PaymentTerms
+from app.services.pricing.planning import PlanningPricingError
+from app.services.settings_store import get_org_settings, organization_for
+
+T = TypeVar("T")
+
+BILLING_RATE_MISSING = (
+    "No billing rate applies to this proposal. Set the default billing rate in Settings, under Proposals, Commercial, "
+    "or set a rate on the client."
+)
+
+
+class BillingRateMissing(PlanningPricingError):
+    """No billing rate applies: no override, no client rate and no organization default. The planning routes answer
+    a PlanningPricingError with 422 already; the write routes answer this one with 422 too."""
+
+    def __init__(self) -> None:
+        super().__init__(BILLING_RATE_MISSING)
+
+
+def resolve_billing_rate(commercial: CommercialSettings, client: Client | None, proposal: Proposal | None,
+                         override: float | None = None) -> float:
+    """The request override, then the proposal's override, then the client's rate, then the organization default.
+    A zero or missing value at any step is skipped, as before."""
+    for rate in (override, proposal.billing_rate_override if proposal is not None else None,
+                 client.billing_rate if client is not None else None, commercial.default_billing_rate):
+        if rate:
+            return float(rate)
+    raise BillingRateMissing()
+
+
+def billing_rate_for(session: Session, client: Client | None, proposal: Proposal | None,
+                     override: float | None = None) -> float:
+    """resolve_billing_rate with the commercial settings of the proposal's organization (None: the session's)."""
+    return resolve_billing_rate(get_org_settings(session, proposal).commercial, client, proposal, override)
+
+
+def plain_number(value: float) -> int | float:
+    """A number as prompt text writes it: 125.0 is 125, 162.5 stays 162.5."""
+    return int(value) if float(value).is_integer() else value
+
+
+def apply_support_default(session: Session, proposal: Proposal, *, sent: bool) -> None:
+    """Sets the proposal's support percent from its organization's default (Settings, Proposals, Commercial) unless the
+    request sent the field: an explicit null means "not offered" and a number is kept as sent. Call it before the first
+    commit, as stamp_new_proposal is. A proposal not yet flushed has no organization when the session is scoped (the
+    before-flush hook assigns the session's), so a missing one resolves to the session's."""
+    if sent:
+        return
+    organization_id = organization_for(session, proposal.organization_id)
+    proposal.support_annual_percent = get_org_settings(session, organization_id).commercial.default_support_annual_percent
+
+
+def org_default_terms(commercial: CommercialSettings, method: str) -> PaymentTerms | None:
+    """The organization's default payment terms for a pricing method (Settings, Proposals, Commercial): the hourly
+    terms for time and materials, value pricing and licence work, the fixed-price deposit and due days for fixed
+    price. Subscription has none here: its terms need the cost model's monthly fee (see the writer's _method_terms)."""
+    terms = commercial.payment_terms
+    if method == "fixed_price":
+        return PaymentTerms(type="net", advance_percent=terms.fixed_price.deposit_percent, net_days=terms.fixed_price.net_days)
+    if method == "subscription":
+        return None
+    return PaymentTerms(type="deposit_monthly", advance_percent=terms.hourly.advance_percent, net_days=terms.hourly.net_days)
+
+
+def hourly_terms_sentence(commercial: CommercialSettings) -> str:
+    """The "Payment terms: ..." sentence of the organization's hourly terms, as the writer prints them."""
+    from app.services.proposal_writer_service import _structured_payment_terms  # the writer imports this module
+
+    return _structured_payment_terms(org_default_terms(commercial, "t_and_m"))
+
+
+def subscription_prompt_sentence(commercial: CommercialSettings) -> str:
+    """The subscription sentence the writer states before the pricing model has set the monthly fee."""
+    from app.services.identity import in_export_voice
+
+    return in_export_voice("Payment terms: Hoyack will invoice a flat monthly fee (amount set by the pricing model) at the start "
+                           f"of each month; invoices are due within {commercial.payment_terms.subscription.net_days} days.")
+
+
+def planning_deposit_fraction(commercial: CommercialSettings) -> float:
+    """The planning engagement's deposit as a fraction of its fixed fee: the organization's fixed-price deposit."""
+    return commercial.payment_terms.fixed_price.deposit_percent / 100
+
+
+def stamp_valid_until(session: Session, proposal: Proposal, *, today: date) -> date | None:
+    """The proposal's validity date. When it has none and its organization sets a validity period (Settings,
+    Proposals, Commercial), it becomes `today` plus that many days, set and flushed but not committed: the export's
+    save (export_check.gate.finish) commits it with the document row, and an export that is blocked or fails takes it
+    back (unstamped_on_failure). Otherwise nothing changes."""
+    if proposal.valid_until is None:
+        days = get_org_settings(session, proposal).commercial.validity_days
+        if days is not None:
+            proposal.valid_until = today + timedelta(days=days)
+            session.add(proposal)
+            session.flush()
+    return proposal.valid_until
+
+
+def unstamped_on_failure(export: Callable[..., T]) -> Callable[..., T]:
+    """Wraps an export taking (session, proposal or proposal id, ...): a validity date it stamped on a proposal that
+    had none is taken back when the export raises (a blocked export, a failed render, a failed save). Only a persisted
+    export fixes the date."""
+    @wraps(export)
+    def wrapper(session: Session, target, *args, **kwargs) -> T:
+        proposal = target if isinstance(target, Proposal) else session.get(Proposal, target)
+        unstamped = proposal is not None and proposal.valid_until is None
+        try:
+            return export(session, target, *args, **kwargs)
+        except BaseException:
+            if unstamped and proposal.valid_until is not None:
+                _take_back_stamp(session, proposal)
+            raise
+    return wrapper
+
+
+def _take_back_stamp(session: Session, proposal: Proposal) -> None:
+    """Clear a stamp the failed export set. Committed, since a commit between the stamp and the failure may have
+    saved it; when the session cannot commit, its rollback drops the uncommitted stamp instead."""
+    proposal.valid_until = None
+    try:
+        session.add(proposal)
+        session.commit()
+    except Exception:
+        session.rollback()
+
+
+def validity_sentence(proposal: Proposal | None) -> str | None:
+    """The sentence a stamped proposal's pricing ends on, or None when it has no validity date."""
+    day = getattr(proposal, "valid_until", None)
+    return None if day is None else f"This proposal is valid until {day:%B %-d, %Y}."

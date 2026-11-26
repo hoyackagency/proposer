@@ -8,10 +8,19 @@ engines, and produce DOCX/PDF/Markdown deliverables. It registers 122 tools (as 
 It is a thin layer over the app's REST API — it makes HTTP calls to the backend, so the backend
 must be running (locally or in Docker).
 
+## Shared integration pattern
+
+The desktop server uses Streamable HTTP at `http://localhost:8810/mcp`; stdio remains
+an alternative local transport for the same tools. Both adapt the Proposer REST API.
+Updraft calls that REST API directly; its internal Upwork MCP client is independent
+of this server and is not restricted to the Hermes Mercury profile. See the
+[project integration contract](../README.md#rest-and-mcp-integration-contract) for
+current boundaries and the recommended cross-app standard. For Updraft’s separate MCP endpoint on port 8811 and its operator REST clients, see the [Updraft operator guide](https://github.com/hoyackagency/updraft/blob/main/docs/OPERATOR-INTERFACES.md).
+
 ## Requirements
 
 - The Proposer backend reachable over HTTP (default `http://localhost:8000/api/v1`, e.g. `docker compose up`).
-- Python 3.11+.
+- Python 3.12+ (the package requirement).
 
 ## Install
 
@@ -50,6 +59,22 @@ Add the contents of [`claude-mcp-config.example.json`](./claude-mcp-config.examp
 `claude_desktop_config.json`, then restart Claude Desktop.
 
 ## Remote use over HTTP
+
+For a desktop Hermes or Claude HTTP client set the transport to Streamable HTTP,
+the URL to `http://127.0.0.1:8810/mcp`, and the Authorization bearer to that
+caller's delivered Proposer credential. The MCP service reaches the Compose
+backend at `http://backend:8000/api/v1`. Its service credential files are
+selected by `PROPOSER_MCP_TOKEN_FILE` and `PROPOSER_API_KEY_FILE`. A client
+using a Proposer caller key runs with that key's organization and permissions.
+
+To verify the connection, initialize the MCP session, list tools, then call
+`list_proposals` with `{"limit": 1}`. A 401 during initialization points to
+the presented credential or verification of the caller key. If initialization
+works but the tool fails, check the backend API URL, the mounted backend key and
+the caller's authorization. A connection refusal points to the MCP process or
+port binding. A container client needs a reachable service address for its own
+network namespace. Updraft's authoring bridge uses the REST base on port 8000.
+
 
 `proposer-mcp-http` serves the same tools over Streamable HTTP behind a bearer token (`PROPOSER_MCP_TOKEN`) for
 remote agent harnesses. Connection, timeouts, downloads and the authoring flow are in

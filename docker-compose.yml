@@ -1,6 +1,7 @@
 services:
   db:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-proposer}
       POSTGRES_USER: ${POSTGRES_USER:-proposer}
@@ -17,18 +18,22 @@ services:
 
   backend:
     init: true
+    restart: unless-stopped
     build:
       context: .
       dockerfile: backend/Dockerfile
       target: runtime
-      args:
-        # Reads the private northstar-spine repo for northstar-auth (backend/Dockerfile, stage `spine`):
-        # SPINE_READ_TOKEN=$(gh auth token) docker compose build backend
-        SPINE_READ_TOKEN: ${SPINE_READ_TOKEN:-}
+      # Reads the private northstar-spine repo for northstar-auth (backend/Dockerfile, stage `spine`), as a BuildKit
+      # secret, never a build argument: SPINE_READ_TOKEN=$(gh auth token) docker compose build backend
+      secrets: [spine_token]
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-proposer}:${POSTGRES_PASSWORD:-proposer_dev_password}@db:5432/${POSTGRES_DB:-proposer}
+      # Unset: the compose `db` below (office host). Set PROPOSER_DATABASE_URL in the repo-root .env to use the shared
+      # Supabase Postgres instead (README "Sign-in"). Its own name, so a DATABASE_URL line in .env can never move the
+      # office host by accident.
+      DATABASE_URL: ${PROPOSER_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-proposer}:${POSTGRES_PASSWORD:-proposer_dev_password}@db:5432/${POSTGRES_DB:-proposer}}
       GENERATED_DOCUMENTS_DIR: /app/generated_documents
       CLIENT_ASSETS_DIR: /app/client_assets
+      SALES_FUNNEL_HUB_ORGANIZATION_ID: ${SALES_FUNNEL_HUB_ORGANIZATION_ID:-}
       SALES_FUNNEL_HUB_SIGNING_SECRET: ${SALES_FUNNEL_HUB_SIGNING_SECRET:-}
       # Retained Conch uploads whose outcome is unknown; a host mount so a container restart never loses them.
       CONCH_SPOOL_DIR: /app/conch_spool
@@ -96,6 +101,7 @@ services:
         condition: service_healthy
 
   frontend:
+    restart: unless-stopped
     build:
       context: ./frontend
     environment:
@@ -158,8 +164,7 @@ services:
       context: .
       dockerfile: backend/Dockerfile
       target: test
-      args:
-        SPINE_READ_TOKEN: ${SPINE_READ_TOKEN:-}
+      secrets: [spine_token]
     environment:
       DATABASE_URL: postgresql+psycopg://proposer:proposer_test@db-test:5432/proposer_test
       PIPELINE_DATABASE_URL: postgresql+psycopg://proposer:proposer_test@db-test:5432/proposer_test
@@ -169,6 +174,10 @@ services:
     depends_on:
       db-test:
         condition: service_healthy
+
+secrets:
+  spine_token:
+    environment: SPINE_READ_TOKEN
 
 volumes:
   postgres_data:

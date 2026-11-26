@@ -44,7 +44,7 @@ CLIENT_ID = UUID("00000000-0000-0000-0000-0000000000c1")
 PROPOSAL_ID = UUID("00000000-0000-0000-0000-0000000000d1")
 
 
-def build_fixture_prompt(request: ProposalWriterRequest | None = None) -> str:
+def build_fixture_prompt(request: ProposalWriterRequest | None = None, defaults_snapshot: dict | None = None) -> str:
     """Render the Hoyack proposal context from a fully pinned fixture."""
     client = Client(
         id=CLIENT_ID,
@@ -60,6 +60,8 @@ def build_fixture_prompt(request: ProposalWriterRequest | None = None) -> str:
         title="Golden Proposal",
         created_at=FIXED_TIME,
         updated_at=FIXED_TIME,
+        defaults_snapshot=defaults_snapshot,
+        support_annual_percent=15.0,
     )
     qa_records = [
         QARecord(
@@ -76,10 +78,24 @@ def build_fixture_prompt(request: ProposalWriterRequest | None = None) -> str:
 
 
 def test_hoyack_prompt_unchanged(monkeypatch) -> None:
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: FIXED_AGENT_SETTINGS)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: FIXED_AGENT_SETTINGS)
     # The company profile is stored data: the test's empty database seeds the default (get_profile), so the snapshot
     # is deterministic.
     _check_or_record("hoyack_prompt.txt", build_fixture_prompt())
+
+
+def test_prompt_golden_is_unchanged_with_a_snapshot(monkeypatch) -> None:
+    """A stamped proposal builds the same prompt: the golden file is compared, never recorded."""
+    from app.schemas.defaults_snapshot import DefaultsSnapshot
+    from app.schemas.payment_terms import PaymentTerms
+    from app.schemas.quote import QuoteTerms
+    from app.services.defaults_snapshot import LEGACY_MSA_DEFAULTS
+
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: FIXED_AGENT_SETTINGS)
+    snapshot = DefaultsSnapshot(settings_version=1, payment_terms=PaymentTerms(type="net", advance_percent=50, net_days=45),
+                                quote_terms=QuoteTerms(), msa_fields=LEGACY_MSA_DEFAULTS).model_dump(mode="json")
+    prompt = build_fixture_prompt(defaults_snapshot=snapshot)
+    assert prompt == (GOLDEN / "hoyack_prompt.txt").read_text()
 
 
 def test_hoyack_draft_schema_unchanged() -> None:
@@ -95,7 +111,7 @@ def test_golden_prompt_still_carries_hoyack_voice() -> None:
 
 
 def test_hoyack_short_prompt_unchanged(monkeypatch) -> None:
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: FIXED_AGENT_SETTINGS)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: FIXED_AGENT_SETTINGS)
     _check_or_record("hoyack_prompt_short.txt", build_fixture_prompt(ProposalWriterRequest(short_bid=True)))
 
 

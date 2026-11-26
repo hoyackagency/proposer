@@ -99,8 +99,8 @@ def test_drafts_are_excluded_and_review_creates_exact_selected_source(
     assert json.loads(source.bundle_json) == {"planning_document_version_id": str(reviewed.id)}
     definition = compose_definition(db_session, proposal.id)
     assert source.text.strip() in definition.text
-    assert definition.manifest[-1]["source_id"] == str(source.id)
-    assert definition.manifest[-1]["kind"] == "planning_document"
+    assert definition.manifest[-2]["source_id"] == str(source.id)
+    assert definition.manifest[-2]["kind"] == "planning_document"
 
 
 def test_disabled_review_and_selection_do_not_include_content(

@@ -76,6 +76,19 @@ def test_files_requires_token(backend) -> None:
     assert backend.requests == []
 
 
+def test_backend_http_carries_the_machine_key_and_never_the_callers_token(monkeypatch) -> None:
+    """With sign-in on (NRST-26) the backend refuses a download without a caller: the pass-through must send the
+    server's own prop_ key, like every other backend call, and still never the MCP caller's bearer token."""
+    from proposer_mcp.client import ProposerClient
+
+    monkeypatch.delenv("PROPOSER_API_KEY", raising=False)
+    keyed = files.backend_http(ProposerClient(base_url="http://test/api/v1", api_key="prop_machine"))
+    assert keyed.headers["Authorization"] == "Bearer prop_machine"
+    assert TOKEN not in str(keyed.headers)
+    plain = files.backend_http(ProposerClient(base_url="http://test/api/v1"))
+    assert "Authorization" not in plain.headers
+
+
 def test_files_streams_document(backend) -> None:
     with app_client() as c:
         r = c.get(f"/files/proposals/{P}/documents/{D}", headers=AUTH)

@@ -7,7 +7,7 @@ from pathlib import Path
 import app.services.document_service as docs
 from app.services.engagement import GLANCE_HEADING
 from app.services.layout.overrides import LayoutOverrides, SectionReplace, prose_html, split_prose_template
-from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
+from tests.identity_fixtures import SEED_EXECUTIVE_SIGNATURE as EXECUTIVE_SIGNATURE_BLOCK
 
 TMP = Path("/tmp")  # base_dir for synthetic Markdown without images
 SIG_NO_LINK = "-Brandon Cross\nCEO, Hoyack LLC\nbrandon@hoyack.com"  # Upwork-safe masking removes the Calendly link: the signature then ends at a rule or heading

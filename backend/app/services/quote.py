@@ -103,7 +103,9 @@ def effective_terms(proposal, draft) -> QuoteTerms:
     term = draft.pricing_model.engagement_term if draft is not None and draft.pricing_model is not None else None
     if term is not None and term.initial_months and term.initial_months <= QUOTE_MAX_TERM_MONTHS:
         return QuoteTerms(term_months=term.initial_months, renewal=term.then)
-    return QuoteTerms()
+    from app.services.defaults_snapshot import snapshot_quote_terms  # deferred: a top-level import would be circular
+
+    return snapshot_quote_terms(proposal)
 
 
 def labor_lines(draft) -> list[QuoteLineView]:

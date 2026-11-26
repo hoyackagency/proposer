@@ -120,7 +120,10 @@ def download_document(proposal_id: UUID, document_id: UUID, session: SessionDep)
     if document.superseded_by is not None:  # its file holds the later export's content (0006_document_artifacts)
         return JSONResponse(status_code=410,
                             content={"detail": SUPERSEDED, "superseded_by": str(document.superseded_by)})
-    path = document_storage.resolve(document.storage_key)
+    try:
+        path = document_storage.resolve(document.storage_key, session.get(Proposal, proposal_id))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Document file not found") from None
     if not file_store.materialize(path):
         raise HTTPException(status_code=404, detail="Document file not found")
     if document.format == "pdf":

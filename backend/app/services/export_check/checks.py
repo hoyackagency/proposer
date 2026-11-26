@@ -9,7 +9,7 @@ from typing import Callable, Literal
 from app.services.document_profiles import GOV_SECTIONS
 from app.services.exhibits import THIRD_PARTY_TITLE_RE
 from app.services.export_check.model import ExportFacts, ExportText, Hit, Section, excerpt
-from app.services.export_check.patterns import CONTACT_PATTERNS, HOYACK_ADDRESSES, address_pattern
+from app.services.export_check.patterns import CONTACT_PATTERNS, address_pattern
 from app.services.visuals.slots import BY_KEY as VISUAL_SLOTS
 
 ALL_FORMATS = frozenset({"md", "docx", "pdf"})
@@ -57,8 +57,10 @@ def check_msa_placeholder(text: ExportText, facts: ExportFacts) -> list[Hit]:
 def check_upwork_leak(text: ExportText, facts: ExportFacts) -> list[Hit]:
     if not facts.upwork_safe:
         return []
+    from app.services.identity import current_identity, scrub_addresses  # settings_store reaches this module
+
     hits = []
-    needles = [address for address in (*HOYACK_ADDRESSES, facts.client_address) if address]
+    needles = [address for address in (*scrub_addresses(current_identity()), facts.client_address) if address]
     for section in text.sections:
         for needle in needles:
             match = address_pattern(needle).search(section.text)

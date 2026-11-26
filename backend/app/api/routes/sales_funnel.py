@@ -1,4 +1,11 @@
-"""The signed server-to-server Sales-Funnel-Hub integration."""
+"""The signed server-to-server Sales-Funnel-Hub integration.
+
+Auth policy: these routes are a separate, signed auth mode (northstar-spine docs/unified-frontend/CONTRACTS.md, section 3).
+They take no ``Caller`` and so do NOT check that an organization has the ``proposer`` app: the HMAC signature, its
+replay window, the idempotency key and the organization id inside the signature are the check. Turning the app off
+does not stop a new signed handoff. test_auth_postgres.py::test_the_signed_sfh_integration_route_does_not_check_the_app
+pins that; change both together if the policy changes.
+"""
 
 from uuid import UUID
 
@@ -9,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.config import get_settings
 from app.core.db import get_session
-from app.models import GeneratedDocument, SalesFunnelHandoff
+from app.models import GeneratedDocument, Proposal, SalesFunnelHandoff
 from app.services import file_store, sales_funnel
 from app.services.document_storage import resolve
 
@@ -30,6 +37,24 @@ def _organization_id(request: Request) -> UUID:
         raise HTTPException(status_code=400, detail="Invalid organization id") from None
 
 
+def _signer_for(organization_id: UUID) -> str | None:
+    settings = get_settings()
+    if settings.sales_funnel_hub_signers_dir is not None:
+        try:
+            # The validated UUID has a canonical spelling and cannot escape the private mount.
+            key = (settings.sales_funnel_hub_signers_dir / str(organization_id)).read_text().strip()
+        except FileNotFoundError:
+            raise HTTPException(status_code=401, detail="Invalid handoff signature") from None
+        except (OSError, UnicodeError):
+            raise HTTPException(status_code=503, detail="Signer unavailable") from None
+        return key
+    if settings.sales_funnel_hub_organization_id is None:
+        return None
+    if organization_id != settings.sales_funnel_hub_organization_id:
+        raise HTTPException(status_code=401, detail="Invalid handoff signature")
+    return settings.sales_funnel_hub_signing_secret
+
+
 def _verify(request: Request, raw: bytes, *, idempotency_key: str = "") -> UUID:
     organization_id = _organization_id(request)
     raw_path = request.scope.get("raw_path", request.url.path.encode()).decode("ascii")
@@ -40,7 +65,7 @@ def _verify(request: Request, raw: bytes, *, idempotency_key: str = "") -> UUID:
             raw,
             _single_header(request, "X-Sales-Funnel-Timestamp"),
             _single_header(request, "X-Sales-Funnel-Signature"),
-            get_settings().sales_funnel_hub_signing_secret,
+            _signer_for(organization_id),
             method=request.method,
             target=target,
             organization_id=organization_id,
@@ -105,7 +130,13 @@ def handoff_document(
     document = session.get(GeneratedDocument, document_id)
     if document is None or document.proposal_id != handoff.proposal_id or document.superseded_by is not None:
         raise HTTPException(status_code=404, detail="Document not found")
-    path = resolve(document.storage_key)
+    proposal = session.get(Proposal, document.proposal_id)
+    if proposal is None or proposal.organization_id != organization_id or proposal.membership_id is not None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    try:
+        path = resolve(document.storage_key, proposal)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Document file not found") from None
     if not file_store.materialize(path):  # from the bucket when this machine's disk does not have it (NRST-33)
         raise HTTPException(status_code=404, detail="Document file not found")
     media_type = "application/pdf" if document.format == "pdf" else None

@@ -26,6 +26,7 @@ from app.services import gov_writer_service, hermes_client, llm_ledger
 from app.services import proposal_writer_service as pws
 from app.services.adversarial import service, store
 from app.services.adversarial.packet import canonical
+from app.services.identity import bound_for_proposal
 from app.services.charts import data as chart_data
 from app.services.layout import registry
 from app.services.layout.kit import (
@@ -125,6 +126,8 @@ def enqueue_layout_kit(session: Session, proposal_id: UUID, *, reason: str) -> A
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise ValueError(NO_DRAFT)
+    if proposal.membership_id is not None:
+        raise ValueError("Generated layout is unavailable for private drafts")
     if not engine_pricing.standard_template(session, proposal, parse_draft(raw)):
         raise ValueError(NOT_STANDARD)
     for queued in session.exec(select(AgentRun).where(AgentRun.proposal_id == proposal_id, AgentRun.agent_name == AGENT_NAME,
@@ -373,7 +376,9 @@ def _process(engine, job_id: UUID, proposal_id: UUID) -> bool:
 
     threading.Thread(target=heartbeat, daemon=True, name="layout-heartbeat").start()
     try:
-        return _run_job(engine, job_id, lease_lost)
+        # The kit splits each section's prose from its signature block: the proposal's identity knows which blocks those are.
+        with bound_for_proposal(engine, proposal_id):
+            return _run_job(engine, job_id, lease_lost)
     finally:
         stop.set()
         store.release(engine, key, owner)

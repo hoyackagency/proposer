@@ -21,6 +21,8 @@ from pathlib import Path
 import sys
 import time
 
+import os
+
 import httpx
 
 NOTES = """Synthetic discovery notes (smoke). Northwind Field Services runs 40 technicians across three branches. Dispatchers
@@ -41,7 +43,11 @@ HEADER = "# Live smoke log\n\n| when | proposal | write | model | reviews | verd
 
 
 def _client(base_url: str, timeout: float) -> httpx.Client:
-    return httpx.Client(base_url=base_url, timeout=timeout)
+    """With sign-in on (README "Sign-in") every /api/v1 call needs a caller: PROPOSER_API_KEY, a `prop_` machine key,
+    is sent as the bearer when it is set; without it no header is sent, as for a Proposer with sign-in off."""
+    key = os.environ.get("PROPOSER_API_KEY", "").strip()
+    headers = {"Authorization": f"Bearer {key}"} if key else None
+    return httpx.Client(base_url=base_url, timeout=timeout, headers=headers)
 
 
 def _ok(response, what: str):

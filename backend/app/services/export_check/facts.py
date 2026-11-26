@@ -4,11 +4,13 @@
 from app.schemas.company_profile import CompanyProfile
 from app.schemas.payment_terms import PaymentTerms, upwork_terms
 from app.schemas.proposal_writer import ProposalDraft
+from app.services.defaults_snapshot import snapshot_payment_terms
 from app.services.export_check.model import ExportFacts
 
 
 def resolve_terms(proposal, profile: CompanyProfile, draft=None) -> PaymentTerms | None:
-    """Proposal terms, then resolved draft terms/text, then the company default; Upwork-safe always means Upwork terms (as the writer resolves them)."""
+    """Proposal terms, then resolved draft terms/text, then the proposal's defaults snapshot (the company default when it
+    has none); Upwork-safe always means Upwork terms, converted once, last (as the writer resolves them)."""
     model = getattr(draft, "pricing_model", None)
     if proposal.payment_terms:
         terms = PaymentTerms.model_validate(proposal.payment_terms)
@@ -23,7 +25,7 @@ def resolve_terms(proposal, profile: CompanyProfile, draft=None) -> PaymentTerms
             # Older drafts and engine/Gov calls without a model keep the company-default precedence.
             terms = terms_from_pricing_text(pricing)
         else:
-            terms = profile.default_payment_terms
+            terms = snapshot_payment_terms(proposal, profile.default_payment_terms)
     if terms is not None and proposal.upwork_safe:
         terms = upwork_terms(terms, _hourly_method(draft), getattr(model, "recommended_weekly_hours", None))
     return terms
@@ -52,13 +54,16 @@ def pricing_total(pricing, draft) -> float | None:
 
 def _msa_gaps(proposal, client, draft) -> tuple[list[str], list[str]]:
     """(keys with no value at all, client keys printed as generic words) for the attached MSA; both empty when hidden."""
+    from app.services import file_store
     from app.services.document_service import _msa_hidden
     from app.services.msa_fields import fill_msa, msa_values_and_gaps, used_keys
     from app.services.msa_template_service import read_msa_template, resolve_msa_path
 
-    if _msa_hidden(proposal) or not resolve_msa_path(proposal.msa_template).exists():
+    if _msa_hidden(proposal) or not file_store.materialize(
+        resolve_msa_path(proposal.msa_template, proposal.organization_id)
+    ):
         return [], []
-    template = read_msa_template(proposal.msa_template)
+    template = read_msa_template(proposal.msa_template, proposal.organization_id)
     if "{{" not in template:
         return [], []
     values, gaps = msa_values_and_gaps(proposal, client, draft if isinstance(draft, ProposalDraft) else None)

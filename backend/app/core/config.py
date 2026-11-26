@@ -3,6 +3,7 @@ from functools import lru_cache
 import logging
 import os
 from pathlib import Path
+from uuid import UUID
 
 from dotenv import dotenv_values
 from pydantic import Field, field_validator
@@ -26,6 +27,14 @@ class Settings(BaseSettings):
     # Shared with the Sales-Funnel-Hub workspace whose signed handoffs this instance accepts.
     # Unset leaves the integration routes closed; no proposal is created without a valid signature.
     sales_funnel_hub_signing_secret: str | None = None
+    legacy_msa_organization_id: UUID | None = None
+    sales_funnel_hub_organization_id: UUID | None = None
+    sales_funnel_hub_signers_dir: Path | None = None
+
+    @field_validator("sales_funnel_hub_organization_id", "legacy_msa_organization_id", mode="before")
+    @classmethod
+    def empty_organization_id(cls, value):
+        return None if value == "" else value
 
     # Planning-engagement pricing (docs/planning-audit-pricing.md 3.10). Catalog
     # hours are stated at factor 5; the factor is applied as 5.0 / this value.
@@ -146,7 +155,26 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    mounted = {}
+    for field in (
+        "database_url", "fireflies_api_key", "sales_funnel_hub_signing_secret",
+        "comfy_cloud_api_key", "conch_api_token", "conch_callback_secret",
+        "supabase_jwt_secret", "storage_s3_access_key_id", "storage_s3_secret_access_key",
+    ):
+        variable = field.upper() + "_FILE"
+        if path := os.environ.get(variable):
+            mounted[field] = _read_secret(path, variable)
+    return Settings(**mounted)
+
+
+def _read_secret(path: str, variable: str) -> str:
+    try:
+        value = Path(path).read_text(encoding="utf-8").rstrip("\r\n")
+    except (OSError, UnicodeError):
+        raise RuntimeError(f"{variable} is unreadable") from None
+    if not value.strip():
+        raise RuntimeError(f"{variable} is empty")
+    return value
 
 
 def writer_profiles() -> frozenset[str]:
@@ -199,6 +227,8 @@ def get_hermes_api_key() -> str | None:
 
     This is the only credential Proposer holds for a language model; every call goes through the gateway.
     """
+    if path := os.environ.get("HERMES_API_KEY_RAW_FILE"):
+        return _read_secret(path, "HERMES_API_KEY_RAW_FILE")
     key = _dotenv_value(HERMES_KEY_NAMES)
     if key:
         return key

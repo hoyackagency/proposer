@@ -49,7 +49,7 @@ def api():
         client = Client(company_name="Lighting Maintenance Inc.", contact_name="Michael Yoder")
         s.add(client)
         s.commit()
-        proposal = Proposal(client_id=client.id, title="LMI")
+        proposal = Proposal(client_id=client.id, title="LMI", support_annual_percent=15.0)
         s.add(proposal)
         s.commit()
         s.refresh(proposal)

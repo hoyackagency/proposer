@@ -37,6 +37,34 @@ def isolated_global_engine(monkeypatch):
     engine.dispose()
 
 
+@pytest.fixture(autouse=True)
+def hoyack_settings(isolated_global_engine, request):
+    """The module engine holds the seeded Hoyack settings (the null row), as init_db leaves a real database.
+
+    A test that builds its own engine calls tests.settings_fixtures.seed_hoyack_settings(engine) itself; a test marked
+    `unseeded` starts with no settings row at all.
+    """
+    if request.node.get_closest_marker("unseeded"):
+        return
+    import app.core.db as db
+    from tests.settings_fixtures import seed_hoyack_settings
+
+    seed_hoyack_settings(db.engine)
+
+
+@pytest.fixture(autouse=True)
+def _organization_kinds(monkeypatch):
+    """app.core.auth.organization_kind answers from tests.settings_fixtures.KINDS: the unit suite has no `core`.
+
+    ACME and GLOBEX are internal, CLIENT_ORG a client, any other organization unknown. tests/test_auth_postgres.py,
+    which has the real `core`, overrides this fixture with one of the same name that does nothing.
+    """
+    from app.core import auth
+    from tests.settings_fixtures import KINDS
+
+    monkeypatch.setattr(auth, "organization_kind", lambda organization_id: KINDS.get(organization_id))
+
+
 @pytest.fixture
 def db_session(isolated_global_engine):
     """A session on the test's module engine, for code that reads through the caller's session (WS15)."""

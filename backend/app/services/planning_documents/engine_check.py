@@ -179,7 +179,7 @@ def dry_run(session: Session, proposal: Proposal, plan: JiraPlan) -> None:
         package_blocks = {block.package_id: block.id for block in inputs.delivery_blocks or []}
         stamped = inputs.model_copy(update={
             "commercial": current_commercial(session, proposal),
-            "labor_cost": current_labor_cost(session) if inputs.packages else None,
+            "labor_cost": current_labor_cost(session, proposal.organization_id) if inputs.packages else None,
             "delivery_block_cap_hours": (
                 Decimal(proposal.max_block_hours) if proposal.max_block_hours is not None
                 else inputs.delivery_block_cap_hours

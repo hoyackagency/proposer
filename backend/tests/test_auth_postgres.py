@@ -20,7 +20,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, make_url, text
-from sqlmodel import Session
+from sqlmodel import Session, select
+
+from tests.identity_fixtures import identity_body
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SPINE_PATH = (REPO_ROOT / os.environ.get("SPINE_PATH", "../northstar-spine")).resolve()
@@ -106,18 +108,32 @@ class World:
         self.run("SELECT core.ensure_person(:id)", id=user_id)
         return user_id
 
-    def organization(self, slug: str) -> uuid.UUID:
-        """A new organization; its only member so far is the platform admin who made it, as owner."""
+    def organization(self, slug: str, *, kind: str = "internal", apps: tuple[str, ...] = ("proposer",)) -> uuid.UUID:
+        """A new organization of the kind (internal unless told otherwise; only an internal one may have the
+        `proposer` app, so any other kind passes `apps=()`) with the apps a platform admin turned on for it,
+        `proposer` unless told otherwise; its only member so far is the admin, as owner."""
+        assert kind == "internal" or not apps, "only an internal organization may have the proposer app"
         if self._admin is None:
             self._admin = self.person("platform-admin@hoyack.test")
             self.run("UPDATE core.people SET platform_role = 'admin' WHERE id = :id", id=self._admin)
-        return self.run("SELECT o.id FROM core.create_organization(:admin, :slug, :name, 'client', false) o",
-                        admin=self._admin, slug=slug, name=slug.title())[0]["id"]
+        organization_id = self.run("SELECT o.id FROM core.create_organization(:admin, :slug, :name, :kind, false) o",
+                                   admin=self._admin, slug=slug, name=slug.title(), kind=kind)[0]["id"]
+        for app_key in apps:
+            self.set_app(organization_id, app_key)
+        return organization_id
+
+    def set_app(self, organization_id: uuid.UUID, app_key: str = "proposer", min_role: str = "viewer") -> None:
+        self.run("SELECT core.set_organization_app(:admin, :org, :app, :role)", admin=self._admin, org=organization_id,
+                 app=app_key, role=min_role)
 
     def member(self, organization_id: uuid.UUID, email: str, role: str) -> uuid.UUID:
         person_id = self.person(email)
+        # An invitation is never for owner: invite as a member, then the admin (an owner) makes the person one.
         self.run("SELECT core.invite_member(:admin, :org, :email, :role)", admin=self._admin, org=organization_id,
-                 email=email, role=role)
+                 email=email, role="member" if role == "owner" else role)
+        if role == "owner":
+            self.run("SELECT core.set_member_role(:admin, :org, :person, 'owner')", admin=self._admin,
+                     org=organization_id, person=person_id)
         return person_id
 
 
@@ -127,6 +143,12 @@ def world(superuser, app_engine):
     with superuser.begin() as conn:
         conn.execute(text("TRUNCATE auth.users, core.people, core.organizations CASCADE"))
         conn.execute(text("TRUNCATE proposer.api_credential, proposer.client CASCADE"))
+        conn.execute(text("TRUNCATE proposer.org_settings, proposer.settings_event"))
+
+
+@pytest.fixture(autouse=True)
+def _organization_kinds():
+    """Overrides tests/conftest.py's fake of the same name: here the kind is read from the real `core`."""
 
 
 @pytest.fixture
@@ -168,6 +190,42 @@ def test_a_member_is_known_by_name_and_reads_and_writes(client, world):
     made = client.post("/api/v1/clients", headers=_bearer(ana), json={"company_name": "Globex"})
     assert made.status_code < 300, made.text
     assert [each["company_name"] for each in client.get("/api/v1/clients", headers=_bearer(ana)).json()] == ["Globex"]
+
+
+def test_membership_key_creates_only_private_records_and_stops_after_removal(client, world, app_engine):
+    from app.services.api_credentials import create
+
+    org = world.organization("private-bid", apps=("updraft", "proposer"))
+    person = world.member(org, "writer@private-bid.test", "member")
+    peer = world.member(org, "peer@private-bid.test", "member")
+    membership = world.run(
+        "SELECT id FROM core.memberships WHERE organization_id=:org AND person_id=:person", org=org, person=person,
+    )[0]["id"]
+    with Session(app_engine) as session:
+        _, raw = create(session, org, "Updraft test", membership_id=membership)
+        session.commit()
+    machine = {"Authorization": f"Bearer {raw}"}
+    org_header = _bearer(peer, org)
+    commercial = client.post("/api/v1/clients", headers=org_header, json={"company_name": "Shared"}).json()
+    own = client.post("/api/v1/clients", headers=machine, json={"company_name": "Private"}).json()
+    assert [row["id"] for row in client.get("/api/v1/clients", headers=machine).json()] == [own["id"]]
+    assert client.get(f"/api/v1/clients/{own['id']}", headers=org_header).status_code == 404
+    assert client.get(f"/api/v1/clients/{own['id']}", headers=_bearer(person, org)).status_code == 200
+    made = client.post("/api/v1/proposals", headers=machine, json={"client_id": own["id"], "title": "Private bid"})
+    assert made.status_code == 200, made.text
+    pid = made.json()["id"]
+    assert client.get(f"/api/v1/proposals/{pid}", headers=org_header).status_code == 404
+    assert client.post("/api/v1/proposals", headers=machine,
+                       json={"client_id": commercial["id"], "title": "Cannot attach"}).status_code == 404
+    assert client.post(f"/api/v1/proposals/{pid}/visuals/generate", headers=machine).status_code == 403
+    assert client.post(f"/api/v1/proposals/{pid}/visuals/generate", headers=_bearer(person, org)).status_code == 409
+    assert client.post("/api/v1/catalog/items", headers=_bearer(person, org), json={}).status_code == 403
+
+    world.run("DELETE FROM core.memberships WHERE id=:mid", mid=membership)
+    world.run("INSERT INTO core.memberships (organization_id,person_id,role) VALUES (:org,:person,'member')",
+              org=org, person=person)
+    assert client.get("/api/v1/clients", headers=machine).status_code == 401
+    assert client.get(f"/api/v1/proposals/{pid}", headers=_bearer(person, org)).status_code == 404
 
 
 def test_a_viewer_reads_and_cannot_write(client, world):
@@ -303,3 +361,133 @@ def test_keys_to_tenant_tables_carry_the_organization(app_engine):
     with app_engine.connect() as conn:
         assert conn.scalar(text("select to_regclass('proposer.api_credential') is not null"))
         assert single_column_references_to_tenant_tables(conn, "proposer") == []
+
+
+def test_a_route_is_refused_to_an_organization_without_the_proposer_app(client, world):
+    bare = world.organization("bare", apps=())
+    ben = world.member(bare, "ben@bare.test", "member")
+    for method, path in (("GET", "/api/v1/clients"), ("GET", "/api/v1/session"), ("POST", "/api/v1/clients")):
+        refused = client.request(method, path, headers=_bearer(ben), json={"company_name": "Globex"})
+        assert (refused.status_code, refused.json()["code"], refused.json()["app"]) == (403, "app_not_enabled", "proposer")
+        assert refused.json()["error"] == refused.json()["detail"] and refused.json()["error"]  # `detail` stays for the UI
+    assert client.get("/health").status_code == 200  # open routes are untouched
+
+
+def test_a_route_is_allowed_to_an_organization_with_the_proposer_app(client, world):
+    acme = world.organization("acme")
+    ana = world.member(acme, "ana@acme.test", "member")
+    assert client.get("/api/v1/clients", headers=_bearer(ana)).status_code == 200
+    # Turning the app off applies to the very next request; turning it on again restores it.
+    world.run("SELECT core.unset_organization_app(:admin, :org, 'proposer')", admin=world._admin, org=acme)
+    refused = client.get("/api/v1/clients", headers=_bearer(ana))
+    assert (refused.status_code, refused.json()["code"]) == (403, "app_not_enabled")
+    world.set_app(acme)
+    assert client.get("/api/v1/clients", headers=_bearer(ana)).status_code == 200
+
+
+def test_the_app_can_need_a_higher_role_than_the_one_the_route_needs(client, world):
+    acme = world.organization("acme", apps=())  # a fresh row, so the role is set whether or not set_app upserts
+    world.set_app(acme, "proposer", "member")
+    vera = world.member(acme, "vera@acme.test", "viewer")
+    refused = client.get("/api/v1/clients", headers=_bearer(vera))
+    assert (refused.status_code, refused.json()["code"]) == (403, "app_not_enabled")
+
+
+def test_a_machine_key_needs_the_proposer_app(client, world, app_engine):
+    from app.services import api_credentials
+
+    bare = world.organization("bare", apps=())
+    with Session(app_engine) as session:
+        _, key = api_credentials.create(session, bare, "updraft", "member")
+        session.commit()
+    headers = {"Authorization": f"Bearer {key}"}
+    refused = client.get("/api/v1/clients", headers=headers)
+    assert (refused.status_code, refused.json()["code"]) == (403, "app_not_enabled")
+    world.set_app(bare)
+    assert client.get("/api/v1/clients", headers=headers).status_code == 200
+
+
+def test_the_signed_sfh_integration_route_does_not_check_the_app(client, world, monkeypatch):
+    """The signed handoff is its own auth mode (CONTRACTS.md section 3): the signature, replay protection and the
+    organization in it are the check, not the `proposer` app. This pins that policy."""
+    from app.core.config import get_settings
+    from tests import test_sales_funnel as sfh
+
+    monkeypatch.setattr(get_settings(), "sales_funnel_hub_signing_secret", sfh.SECRET)
+    bare = world.organization("bare", apps=())
+    monkeypatch.setattr(get_settings(), "sales_funnel_hub_organization_id", bare)
+    body = sfh.brief(organization_id=bare)
+    received = client.post("/api/v1/integrations/sales-funnel-hub/handoffs", content=body,
+                           headers=sfh.headers(body, organization_id=bare))
+    assert received.status_code == 202, received.text
+
+
+def saved_display_name(world, person_id) -> str:
+    return world.run("SELECT display_name FROM core.people WHERE id = :id", id=person_id)[0]["display_name"]
+
+
+def test_only_an_owner_changes_settings_and_a_key_only_reads_them(client, world, app_engine):
+    from app.services import api_credentials
+
+    acme = world.organization("acme")
+    olive, mo, vi = (world.member(acme, f"{n}@acme.test", r) for n, r in (("olive", "owner"), ("mo", "member"), ("vi", "viewer")))
+    first = client.get("/api/v1/settings", headers=_bearer(olive, acme)).json()
+    assert first["organization_id"] == str(acme) and first["version"] == 1
+    saved = client.patch("/api/v1/settings/identity", headers=_bearer(olive, acme) | {"If-Match": "1"}, json=identity_body(prepared_by="Acme Desk"))
+    assert saved.status_code == 200 and saved.json()["version"] == 2
+    assert client.get("/api/v1/settings/history", headers=_bearer(olive, acme)).json()[0]["actor_name"] == saved_display_name(world, olive)
+    for who in (mo, vi):
+        assert client.get("/api/v1/settings", headers=_bearer(who, acme)).json()["settings"]["internal_pricing"] is None
+    assert client.patch("/api/v1/settings/identity", headers=_bearer(mo, acme) | {"If-Match": "2"},
+                        json=identity_body(prepared_by="X")).json()["code"] == "insufficient_role"
+    with Session(app_engine) as session:
+        _, key = api_credentials.create(session, acme, "updraft", "member")
+        session.commit()
+    as_key = {"Authorization": f"Bearer {key}"}
+    assert client.get("/api/v1/company-profile", headers=as_key).json()["rate_floor"] == 175.0
+    assert client.put("/api/v1/company-profile", headers=as_key, json={}).json()["code"] == "machine_key_read_only"
+
+
+def test_a_bound_key_reads_internal_pricing_only_through_an_owners_membership(client, world, app_engine):
+    from app.schemas.org_settings import INTERNAL_PROFILE_FIELDS
+    from app.services import api_credentials
+
+    org = world.organization("bound-keys", apps=("updraft", "proposer"))
+    olive, mo, vi = (world.member(org, f"{n}@bound-keys.test", r) for n, r in (("olive", "owner"), ("mo", "member"), ("vi", "viewer")))
+    keys = {}
+    for who, role in ((olive, "owner"), (mo, "member"), (vi, "viewer")):
+        membership = world.run("SELECT id FROM core.memberships WHERE organization_id=:org AND person_id=:person",
+                               org=org, person=who)[0]["id"]
+        with Session(app_engine) as session:
+            _, keys[role] = api_credentials.create(session, org, f"updraft {role}", "member", membership_id=membership)
+            session.commit()
+    for role in ("member", "viewer"):
+        as_key = {"Authorization": f"Bearer {keys[role]}"}
+        read = client.get("/api/v1/settings", headers=as_key)
+        assert read.status_code == 200 and read.json()["settings"]["internal_pricing"] is None, read.text
+        profile = client.get("/api/v1/company-profile", headers=as_key)
+        assert profile.status_code == 200 and INTERNAL_PROFILE_FIELDS.isdisjoint(profile.json()), profile.text
+    as_owner = {"Authorization": f"Bearer {keys['owner']}"}
+    assert client.get("/api/v1/settings", headers=as_owner).json()["settings"]["internal_pricing"]["rate_floor"] == 175.0
+    assert client.get("/api/v1/company-profile", headers=as_owner).json()["rate_floor"] == 175.0
+
+
+def test_one_organizations_settings_are_not_anothers(client, world):
+    acme, globex = world.organization("acme"), world.organization("globex")
+    olive = world.member(acme, "olive@acme.test", "owner"); gus = world.member(globex, "gus@globex.test", "owner")
+    client.get("/api/v1/settings", headers=_bearer(olive, acme))
+    client.patch("/api/v1/settings/identity", headers=_bearer(olive, acme) | {"If-Match": "1"}, json=identity_body(prepared_by="Acme Desk"))
+    assert client.get("/api/v1/settings", headers=_bearer(gus, globex)).json()["settings"]["identity"]["prepared_by"] == "Brandon Cross"
+
+
+def test_organization_kind_reads_core_and_a_client_organization_starts_neutral(client, world, app_engine):
+    from app.core import auth
+    from app.models import OrgSettingsRow
+    from app.services import company_profile
+
+    acme, shop = world.organization("acme"), world.organization("shop", kind="client", apps=())
+    assert (auth.organization_kind(acme), auth.organization_kind(shop), auth.organization_kind(uuid.uuid4())) == ("internal", "client", None)
+    with Session(app_engine) as session:   # unscoped, as a job's session is
+        assert company_profile.get_profile(session, shop).prepared_by == "Proposal team"
+        assert company_profile.get_profile(session, acme).prepared_by == "Brandon Cross"
+        assert session.exec(select(OrgSettingsRow).where(OrgSettingsRow.organization_id.in_([acme, shop]))).all() == []

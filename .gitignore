@@ -27,6 +27,7 @@ backend/conch_spool/
 conch_spool/
 backend/logs/
 backend/pipeline-tmp-*/
+backend/tests/layout/layout-pdf-*/
 outputs/
 logs/
 

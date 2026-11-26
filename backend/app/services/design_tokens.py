@@ -6,6 +6,7 @@ Both renderers read from here: the HTML/PDF path through ``print_css`` and ``fon
 
 import base64
 import re
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -19,7 +20,7 @@ Theme = Literal["hoyack", "plain"]
 HOYACK: Theme = "hoyack"
 PLAIN: Theme = "plain"
 
-COLORS: dict[str, str] = {
+BASE_COLORS: dict[str, str] = {
     "navy": "#0F1B3D",
     "blue": "#4465FB",
     "orange": "#F76A0C",
@@ -36,6 +37,32 @@ COLORS: dict[str, str] = {
     "serious": "#EC835A",
     "crit": "#D03B3B",
 }
+# The tokens an organization's brand colours replace (app.schemas.org_settings.BrandColors): navy is its primary, blue
+# its accent, orange its highlight. The seed's brand colours are these base values.
+BRAND_ROLES: dict[str, str] = {"navy": "primary", "blue": "accent", "orange": "highlight"}
+
+
+class _Palette(Mapping[str, str]):
+    """The palette an export draws with: BASE_COLORS, with navy, blue and orange from the export identity's colours
+    (app.services.identity.current_identity; unbound, the seed's, which are the base values). Read at lookup time, so
+    a renderer inside an identity scope draws in that organization's colours."""
+
+    def __getitem__(self, name: str) -> str:
+        role = BRAND_ROLES.get(name)
+        if role is None:
+            return BASE_COLORS[name]
+        from app.services.identity import current_identity  # identity -> seed -> design_tokens: imported here
+
+        return getattr(current_identity().settings.colors, role)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(BASE_COLORS)
+
+    def __len__(self) -> int:
+        return len(BASE_COLORS)
+
+
+COLORS: Mapping[str, str] = _Palette()
 # Chart axis lines are the one colour outside the palette (a lighter grey than the table rule).
 CHART_AXIS = "#D1D5DB"
 
@@ -49,10 +76,23 @@ def tint(hex_colour: str, strength: float) -> str:
 
 # The section number in a heading: the heading blue at 55 % (the HTML draws rgba(blue, 0.55), Word this opaque tint).
 NUMBER_ALPHA = 0.55
-# The third chart series: a light tint of the brand blue.
-CHART_BLUE_TINT = tint(COLORS["blue"], 0.6)
-# The page's sequential blue ramp q1-q5, light to dark, built from the house blue (design §5.11).
-BLUE_RAMP = (tint(COLORS["blue"], 0.25), tint(COLORS["blue"], 0.45), tint(COLORS["blue"], 0.7), COLORS["blue"], COLORS["navy"])
+
+
+def chart_blue_tint() -> str:
+    """The third chart series: a light tint of the brand blue (the export identity's accent)."""
+    return tint(COLORS["blue"], 0.6)
+
+
+def blue_ramp() -> tuple[str, ...]:
+    """The page's sequential blue ramp q1-q5, light to dark, built from the brand blue and navy (design §5.11)."""
+    blue = COLORS["blue"]
+    return (tint(blue, 0.25), tint(blue, 0.45), tint(blue, 0.7), blue, COLORS["navy"])
+
+
+# The two above at the base palette (what an unbound scope draws).
+CHART_BLUE_TINT = tint(BASE_COLORS["blue"], 0.6)
+BLUE_RAMP = (tint(BASE_COLORS["blue"], 0.25), tint(BASE_COLORS["blue"], 0.45), tint(BASE_COLORS["blue"], 0.7),
+             BASE_COLORS["blue"], BASE_COLORS["navy"])
 # A glance tile value longer than this many characters sets smaller (15 pt, not 20) in a wider tile, in both renderers.
 TILE_LONG_VALUE = 14
 TILE_LONG_WEIGHT = 1.7  # the long tile's width relative to the others
@@ -210,7 +250,8 @@ def break_rules_css() -> str:
 # face; a table placed as a figure sits in the figure's frame; the label under a filler section's heading says the
 # section is Hoyack's proposal. A filler section has no rule of its own: the `compact` class already removes the page
 # break. Token colours and sizes only.
-LAYOUT_CSS = f"""
+def layout_css() -> str:
+    return f"""
 .section.glance.glance-compact table {{ margin: 0.02in 0 0.06in; }}
 .section.glance.glance-compact th, .section.glance.glance-compact td {{ padding: 2pt 5pt; }}
 .section.glance.glance-compact p {{ margin-bottom: {SPACE_PT[0]}pt; }}
@@ -245,6 +286,7 @@ figure.chart.table-figure .fig-title {{
   margin: -{SPACE_PT[0]}pt 0 {SPACE_PT[1]}pt;
 }}
 """
+
 
 CALLOUT_LABELS = ("Payment terms:", "Ongoing support (optional):")
 
@@ -313,9 +355,9 @@ def chart_theme() -> dict:
         "axis": CHART_AXIS,
         "source": COLORS["grey"],
         "series_light": COLORS["callout_bg"],
-        "series": [COLORS["blue"], COLORS["navy"], CHART_BLUE_TINT, COLORS["grey"], COLORS["orange"]],
+        "series": [COLORS["blue"], COLORS["navy"], chart_blue_tint(), COLORS["grey"], COLORS["orange"]],
         "status": {k: COLORS[k] for k in ("good", "warn", "serious", "crit")},
-        "ramp": list(BLUE_RAMP),
+        "ramp": list(blue_ramp()),
     }
 
 
@@ -754,7 +796,9 @@ section figure figcaption.numbered, figcaption.numbered {{
 """
 
 
-_PREVIEW_CSS = f"""
+def preview_css() -> str:
+    """The preview's page frame (print_css with preview=True)."""
+    return f"""
 html {{
   background: {COLORS["zebra"]};
 }}
@@ -801,11 +845,11 @@ def print_css(
     fonts: str,
 ) -> str:
     """The full stylesheet for the print HTML (and the preview, with ``preview=True``)."""
-    parts = [fonts, _root_css(), _page_css(header_left, header_right, footer_left), _component_css(), break_rules_css(), LAYOUT_CSS]
+    parts = [fonts, _root_css(), _page_css(header_left, header_right, footer_left), _component_css(), break_rules_css(), layout_css()]
     if charts:
         parts += [CHART_FIGURE_CSS, TOKEN_CHART_CSS]
     if visuals:
         parts.append(VISUAL_CSS)
     if preview:
-        parts.append(_PREVIEW_CSS)
+        parts.append(preview_css())
     return "".join(parts)

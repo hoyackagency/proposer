@@ -10,6 +10,8 @@ from tests.test_exhibits_writer import writer_draft, session, seed
 from tests.test_charts_binding import fake_render
 from tests.test_engagement_binding import STANDARD, standard_bound
 from tests.visual_fixtures import visual_db, seed_standard
+from tests.identity_fixtures import SEED_EXECUTIVE_SIGNATURE as EXECUTIVE_SIGNATURE_BLOCK
+from tests.settings_fixtures import HOYACK_SETTINGS, with_commercial
 
 
 PROVISIONAL_RULE = ("- When the client directly asks for an estimate, a score, a recommendation, a choice or a split, answer it with a "
@@ -53,24 +55,24 @@ def test_finalisation_sets_the_term_from_the_request_or_a_month_to_month_ask(ses
 
 
 @pytest.mark.parametrize("budget, expected", [(3000, True), (10000, True), (10001, False), (0, False), (None, False)])
-def test_budget_at_or_below_the_setting_turns_short_mode_on(session, budget, expected) -> None:
-    assert pws.short_bid_mode(ProposalWriterRequest(target_budget=budget), discovery="", constraints="", session=session) is expected
+def test_budget_at_or_below_the_setting_turns_short_mode_on(budget, expected) -> None:
+    assert pws.short_bid_mode(ProposalWriterRequest(target_budget=budget), discovery="", constraints="", commercial=HOYACK_SETTINGS.commercial) is expected
 
 
 @pytest.mark.parametrize("text, expected", [
     ("One page if possible.", True), ("a 1-page summary", True), ("a single page", True),
     ("They won't read a long proposal.", True), ("wont read long documents", True), ("Keep it brief.", True),
     ("one of the pages", False), ("a long-term partner", False)])
-def test_a_brevity_ask_turns_short_mode_on(session, text, expected) -> None:
-    assert pws.short_bid_mode(ProposalWriterRequest(), discovery=text, constraints="", session=session) is expected
-    assert pws.short_bid_mode(ProposalWriterRequest(), discovery="", constraints=text, session=session) is expected
+def test_a_brevity_ask_turns_short_mode_on(text, expected) -> None:
+    assert pws.short_bid_mode(ProposalWriterRequest(), discovery=text, constraints="", commercial=HOYACK_SETTINGS.commercial) is expected
+    assert pws.short_bid_mode(ProposalWriterRequest(), discovery="", constraints=text, commercial=HOYACK_SETTINGS.commercial) is expected
 
 
-def test_an_explicit_choice_wins_and_the_setting_moves_the_threshold(session, monkeypatch) -> None:
-    assert pws.short_bid_mode(ProposalWriterRequest(short_bid=False, target_budget=3000), discovery="one page", constraints="", session=session) is False
-    assert pws.short_bid_mode(ProposalWriterRequest(short_bid=True, target_budget=900000), discovery="", constraints="", session=session) is True
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _s, _k: {"short_bid_budget_max": 5000})
-    assert pws.short_bid_mode(ProposalWriterRequest(target_budget=6000), discovery="", constraints="", session=session) is False
+def test_an_explicit_choice_wins_and_the_setting_moves_the_threshold(db_session) -> None:
+    assert pws.short_bid_mode(ProposalWriterRequest(short_bid=False, target_budget=3000), discovery="one page", constraints="", commercial=HOYACK_SETTINGS.commercial) is False
+    assert pws.short_bid_mode(ProposalWriterRequest(short_bid=True, target_budget=900000), discovery="", constraints="", commercial=HOYACK_SETTINGS.commercial) is True
+    commercial = with_commercial(db_session, short_bid_budget_max=5000)
+    assert pws.short_bid_mode(ProposalWriterRequest(target_budget=6000), discovery="", constraints="", commercial=commercial) is False
 
 
 def test_new_installs_seed_the_threshold(db_session) -> None:
@@ -349,7 +351,7 @@ def test_short_non_upwork_summary_keeps_the_required_signature(session):
     finalized = pws._strengthen_executive_summary(
         draft, session.get(Client, proposal.client_id), request=ProposalWriterRequest(short_bid=True), proposal=proposal,
     )
-    assert finalized.executive_summary == f"{summary}\n\n{pws.EXECUTIVE_SIGNATURE_BLOCK}"
+    assert finalized.executive_summary == f"{summary}\n\n{EXECUTIVE_SIGNATURE_BLOCK}"
 
 
 def test_short_request_recovery_and_summary_regeneration_keep_voice_without_padding(session, monkeypatch):
@@ -387,7 +389,7 @@ def test_master_revision_restores_the_exact_upwork_summary_cta(signed):
     from app.services.adversarial import revision as revision_module
 
     cta = pws.SHORT_BID_CTAS[0]
-    signature = f"\n\n{pws.EXECUTIVE_SIGNATURE_BLOCK}" if signed else ""
+    signature = f"\n\n{EXECUTIVE_SIGNATURE_BLOCK}" if signed else ""
     original = f"Evidence supports the plan and the exception paths have acceptance checks. {cta}{signature}"
     raw = writer_draft().model_copy(
         update={"executive_summary": original, "short_upwork_summary": True}
@@ -522,8 +524,8 @@ def test_no_voice_structure_mentions_a_pitfall_risk_or_control():
 def test_first_person_voice_rule_names_the_rule_every_writer_pass_shares():
     from app.services.adversarial import revision
 
-    assert "first person singular" in pws.FIRST_PERSON_VOICE_RULE
-    assert "Never narrate as we, us, our" in pws.FIRST_PERSON_VOICE_RULE
+    assert "first person singular" in pws.first_person_voice_rule()
+    assert "Never narrate as we, us, our" in pws.first_person_voice_rule()
     assert "first person singular: I, me, my; never we, us or our" in revision.EDIT_RULES
 
 
@@ -735,7 +737,7 @@ def _pre_16_2_summary_instruction(proposal) -> str:
     """short_bid_summary_instruction exactly as it was before Updraft 16.2 (with the 2026-11-13 pitfall rule change), built from the same helpers."""
     voice = pws._short_bid_voice(proposal)
     signature = "" if proposal.upwork_safe else (
-        f" After the CTA, end with this exact signature block:\n{pws.EXECUTIVE_SIGNATURE_BLOCK}"
+        f" After the CTA, end with this exact signature block:\n{EXECUTIVE_SIGNATURE_BLOCK}"
     )
     return (
         "Short-bid executive_summary requirements (these replace the normal executive-summary requirements):\n"

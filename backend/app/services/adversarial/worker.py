@@ -2,6 +2,7 @@
 
 One review round, then one writer master revision, then the panel settles. No re-review."""
 
+import contextvars
 import json
 import logging
 import queue
@@ -31,6 +32,7 @@ from app.schemas.adversarial import (
     VerifiedReviewResult,
 )
 from app.services import hermes_client, llm_ledger
+from app.services.identity import bound_for_proposal
 from app.services.adversarial import store
 from app.services.adversarial.packet import (
     attempt_citations,
@@ -633,9 +635,12 @@ def _call_waiting(
     "timeout", "cancelled" or "lease_lost".
 
     attribute (caller plus ids) is the ledger attribution of the call. It is set inside the thread:
-    a ContextVar set around this function would not reach it. `cancelled()` says whether to stop
-    waiting; by default the panel's Cancel (an owner-answer pass has none and passes its own)."""
+    a ContextVar set around this function would not reach it. The thread runs in a copy of the
+    caller's context, so the export identity the caller bound (the proposal's signature and
+    persona) is the one the call reads. `cancelled()` says whether to stop waiting; by default
+    the panel's Cancel (an owner-answer pass has none and passes its own)."""
     outcome = queue.Queue(maxsize=1)
+    context = contextvars.copy_context()
 
     def run():
         try:
@@ -646,7 +651,7 @@ def _call_waiting(
             # The reason, not only the class: a preflight refusal must say why the writer refused.
             outcome.put((False, f"{type(exc).__name__}: {hermes_client.redact(str(exc))[:300]}"))
 
-    threading.Thread(target=run, daemon=True, name=name).start()
+    threading.Thread(target=context.run, args=(run,), daemon=True, name=name).start()
     return _await_writer(engine, panel_id, outcome, timeout, lease_lost, cancelled)
 
 
@@ -691,7 +696,16 @@ def master_revision(
     """The single writer master revision. Returns the panel error to record, or None.
 
     The revision never re-reviews: its candidate is stored on the round's ReviewCorrection and
-    finish() saves it as the finalized writer run."""
+    finish() saves it as the finalized writer run. It runs under the identity of the panel's
+    proposal, so the reviser signs and writes as that organization."""
+    with Session(engine) as s:
+        panel = s.get(ReviewPanel, panel_id)
+        proposal_id = panel.proposal_id if panel is not None else None
+    with bound_for_proposal(engine, proposal_id) if proposal_id is not None else nullcontext():
+        return _master_revision(engine, panel_id, round_id, report, cfg, reviser, lease_lost, auditor)
+
+
+def _master_revision(engine, panel_id, round_id, report, cfg, reviser, lease_lost, auditor):
     with Session(engine, expire_on_commit=False) as s:
         panel = s.get(ReviewPanel, panel_id)
         round = s.get(ReviewRound, round_id)
@@ -909,7 +923,8 @@ def process_panel(
                 finish_error = CHANGED_DURING_REVIEW
                 review = False
             else:
-                live = store.config(s)
+                proposal = s.get(Proposal, panel.proposal_id)
+                live = store.config(s, proposal.organization_id if proposal else None)
                 if not live.enabled or live.reviewers != cfg.reviewers:
                     finish_error = (
                         "Reviewer registry changed or was disabled during the panel."
@@ -1008,6 +1023,7 @@ def process_pass(engine, pass_id, writer=call_answers_writer, auditor=call_audit
         if not item or item.status != "queued":
             return
         key = answers.lease_key(item.proposal_id)
+        proposal_id = item.proposal_id
     owner = str(uuid4())
     if not store.acquire(engine, key, owner, answers.LEASE_SECONDS):
         return
@@ -1026,7 +1042,9 @@ def process_pass(engine, pass_id, writer=call_answers_writer, auditor=call_audit
 
     threading.Thread(target=heartbeat, daemon=True, name="answer-pass-heartbeat").start()
     try:
-        answers.run_pass(engine, pass_id, writer, auditor, lease_lost=lease_lost)
+        # The writer signs and writes as the proposal's organization.
+        with bound_for_proposal(engine, proposal_id):
+            answers.run_pass(engine, pass_id, writer, auditor, lease_lost=lease_lost)
     finally:
         heartbeat_stop.set()
         store.release(engine, key, owner)

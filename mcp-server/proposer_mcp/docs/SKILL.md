@@ -19,7 +19,8 @@ tools over Streamable HTTP. Full connection and error notes: `/docs` (also resou
 1. Call `get_proposal_library` first. It lists every argument, what an omitted argument becomes, live offerings,
    campaigns, MSA templates and ready-made recipes (for example an Upwork bid). Pick a recipe or an offering key
    that matches the job; pass `offering_key` to see what an offering changes.
-2. Find or create the client: `list_clients`, else `create_client` with the contact's name (the recipient; the
+2. Find or create the client: `list_clients(q=<company name>)` (lists return 25 rows by default, so search by
+   name rather than scanning), else `create_client` with the contact's name (the recipient; the
    greeting and cover use it). Pick a campaign with `list_campaigns`.
 3. `create_proposal` with `client_id`, `title` (required) and `campaign_ids`. Omit `pricing_method` to get the
    offering's method (applied by the writer), else `auto`; an omitted `msa_template` is always the app default
@@ -37,9 +38,14 @@ tools over Streamable HTTP. Full connection and error notes: `/docs` (also resou
    evidence) and `authored_count` from the status. If `authored_count` is above 0, the writer added new sentences:
    have the owner read them before sending (`get_review_report` lists them under "New wording to check before
    sending"). The verdict and score are informational and never block anything.
-8. `generate_document` with `format` docx, pdf or markdown. A 409 means the review is still running: wait and retry.
+8. Cover art is not started by the write or the review. When the proposal should carry it (`include_visuals` is on
+   for new proposals), call `generate_visuals` once the review is terminal, then poll `get_visuals` every 30 to 60
+   seconds until the cover slot's `status` is `approved` (the vision judge picks a candidate, usually within a few
+   minutes) or it reports an error. Export only after that, or the document goes out without art. A 409 about Comfy
+   credits means wait about ten minutes; do not retry in a loop.
+9. `generate_document` with `format` docx, pdf or markdown. A 409 means the review is still running: wait and retry.
    A blocked export lists its findings: fix the draft and retry (`check_document` dry-runs the check).
-9. `get_document_download_url`, then fetch the file with the same bearer header. Hand the file and the open
+10. `get_document_download_url`, then fetch the file with the same bearer header. Hand the file and the open
    `owner_needed` items to the owner.
 
 ## Production rules

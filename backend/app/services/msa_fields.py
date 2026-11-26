@@ -3,6 +3,7 @@
 import re
 
 from app.models import Client, Proposal
+from app.schemas.defaults_snapshot import MsaFieldDefaults
 from app.schemas.proposal_writer import EngagementTerm, Exhibit, ProposalDraft
 from app.services.quote import quote_markdown
 
@@ -21,19 +22,11 @@ COMMITMENT_OFF_CLAUSE = (
     "Termination Fee or Transition Services Fee is payable."
 )
 COMMITMENT_ON_CLAUSE = "The commitment provisions in Sections 2.8(b), 3.2.1 and 3.6 apply to this Agreement."
+# The placeholder values no setting owns (the nine that do come from the organization's contract settings).
 DEFAULTS = {
     "effective_date": "the date of the last signature below",
     "sow_date": "the Effective Date",
-    "governing_law_state": "Texas",
-    "forum_location": "Bexar County, Texas",
-    "initial_term_months": "twelve (12)",
-    "renewal_term_months": "twelve (12)",
-    "termination_notice_days": "thirty (30)",
-    "transition_assistance_days": "thirty (30)",
     "early_termination_payment_days": "thirty (30)",
-    "strategic_extension_months": "six (6)",
-    "material_transition_percent": "25",
-    "hoyack_project_manager": "Brandon Cross",
     "development_price_definition": "the total fees paid and payable under all Statements of Work issued under this Agreement",
     "hoyack_content_definition": (
         "the Development Tools and any other software, data, materials or content that Hoyack owns or licenses "
@@ -41,6 +34,37 @@ DEFAULTS = {
     ),
     "client_content_definition": "all data, content, materials, trademarks and information that Client or its agents provide to Hoyack in connection with this Agreement",
 }
+_ONES = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+         "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen")
+_TENS = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+_WORDED_KEYS = ("initial_term_months", "renewal_term_months", "strategic_extension_months", "termination_notice_days",
+                "transition_assistance_days", "early_termination_payment_days")
+
+
+def number_words(n: int) -> str:
+    """A number from 0 to 999 as the MSA prints it: "twelve (12)", "forty-five (45)", "one hundred twenty (120)"."""
+    if not 0 <= n <= 999:
+        raise ValueError(f"number_words takes 0 to 999, not {n}")
+    parts = []
+    hundreds, rest = divmod(n, 100)
+    if hundreds:
+        parts.append(f"{_ONES[hundreds]} hundred")
+    if rest or not hundreds:
+        if rest < 20:
+            parts.append(_ONES[rest])
+        else:
+            tens, ones = divmod(rest, 10)
+            parts.append(_TENS[tens] + (f"-{_ONES[ones]}" if ones else ""))
+    return f"{' '.join(parts)} ({n})"
+
+
+def msa_default_values(defaults: MsaFieldDefaults) -> dict[str, str]:
+    """The placeholder strings of an MSA defaults record: the term and notice numbers in words, the transition percent
+    as a bare number, every string as is. With the seed contract this is today's fifteen strings."""
+    values = defaults.model_dump()
+    return {key: number_words(value) if key in _WORDED_KEYS else str(value) for key, value in values.items()}
+
+
 COMMITMENT_OFF_VALUES = {
     "minimum_monthly_commitment_words": "Zero",
     "minimum_monthly_commitment_amount": "0.00",
@@ -202,10 +226,12 @@ def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> di
 
 
 def msa_values_and_gaps(proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None) -> tuple[dict[str, str], list[str]]:
-    """Every placeholder value (later sources winning: defaults, client, proposal, commitment, Upwork, SOW, overrides),
-    plus the client keys that print a generic word because nothing supplied them."""
+    """Every placeholder value (later sources winning: the proposal's defaults snapshot, client, proposal, commitment,
+    Upwork, SOW, overrides), plus the client keys that print a generic word because nothing supplied them."""
+    from app.services import defaults_snapshot  # lazy: defaults_snapshot reads DEFAULTS from this module at import time
+
     overrides = proposal.msa_fields if proposal else {}
-    values = dict(DEFAULTS)
+    values = msa_default_values(defaults_snapshot.snapshot_msa_defaults(proposal))
     if client:
         for key, value in (
             ("client_legal_name", (client.legal_name or "").strip() or client.company_name),

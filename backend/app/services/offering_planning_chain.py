@@ -25,10 +25,12 @@ from uuid import UUID
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
-from app.models import AgentRun, Campaign, EngineRun, PlanningDocument, PlanningDocumentVersion, Proposal, QARecord
+from app.core.tenancy import campaign_for_proposal
+from app.models import AgentRun, EngineRun, PlanningDocument, PlanningDocumentVersion, Proposal, QARecord
 from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.schemas.planning_document import PlanningGenerateRequest
 from app.services import offerings
+from app.services.defaults_snapshot import settings_version_entry
 from app.services.engine_runs.pipeline import lowest_fee_row
 from app.services.hermes_client import redact
 from app.services.offering_binding import effective_review_gate
@@ -95,6 +97,7 @@ def input_definition(session: Session, proposal_id: UUID, *, include_smartform: 
         blocks.extend(_source_block(source) for source in sources)
     manifest.extend({"source_id": str(s.id), "kind": s.kind, "title": s.title, "revision": s.revision,
                      "position": s.position} for s in sources)
+    manifest.append(settings_version_entry(session, session.get(Proposal, proposal_id)))
     text = combine_blocks(blocks)
     if not text.strip():
         raise ValueError("The definition is empty")
@@ -110,7 +113,7 @@ def input_definition(session: Session, proposal_id: UUID, *, include_smartform: 
 def _skip_reason(session: Session, proposal: Proposal) -> str | None:
     if proposal.offering_id is None:
         return "no_offering"
-    campaign = session.get(Campaign, proposal.offering_id)
+    campaign = campaign_for_proposal(session, proposal, proposal.offering_id)
     if campaign is None:
         return "no_offering"
     planning = offerings.offering_profile(campaign).planning
@@ -142,7 +145,9 @@ def _already_planned(session: Session, proposal: Proposal) -> bool:
 def _kinds(session: Session, proposal: Proposal) -> list[str]:
     kinds = planning_settings(proposal)["kinds"]
     if not kinds:
-        kinds = list(offerings.offering_profile(session.get(Campaign, proposal.offering_id)).planning.kinds)
+        campaign = campaign_for_proposal(session, proposal, proposal.offering_id)
+        if campaign is not None:
+            kinds = list(offerings.offering_profile(campaign).planning.kinds)
     return sorted(set(kinds), key=lambda kind: DOCUMENT_CATALOG[kind]["order"])
 
 

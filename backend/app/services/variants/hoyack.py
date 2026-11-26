@@ -7,6 +7,7 @@ rather than regenerating the snapshot.
 """
 
 from app.schemas.proposal_writer import ProposalDraft
+from app.services.identity import current_identity
 from app.services.variants.base import ProposalVariant
 
 KEY = "hoyack_consultative"
@@ -14,6 +15,12 @@ AGENT_KEY = "proposal_writer"
 
 
 def render_writing_rules(payment_terms: str, signature_block: str, *, short: bool = False) -> str:
+    # The signer is the bound identity's (the seed when unbound); with no signature block the writer writes for the
+    # applicant and leaves the letter unsigned.
+    signature = current_identity().settings.signature
+    voice = f"as {signature.name}" if signature is not None else "for the applicant"
+    signature_rule = (f"  - End with this exact signature block:\n{signature_block}" if signature_block else
+                      "  - Leave the executive summary unsigned.")
     rules = f"""Writing rules:
 - Preserve Hoyack's founder-led, practical style.
 - If a campaign is selected, follow its guidance: write in the campaign's voice & tone, lead with its win themes, frame the work for its target client profile, and default scope to its deliverables and exclusions unless the discovery record explicitly overrides them.
@@ -37,7 +44,7 @@ def render_writing_rules(payment_terms: str, signature_block: str, *, short: boo
 - If the protected scope still cannot fit the budget, keep the protected items in scope, price them, and state plainly that the price exceeds the client's budget and why (Pricing prints the gap).
 - Treat later constraints as controlling. Do not discuss older/default pricing that has been overridden.
 - If a constraint overrides a prior internal estimate or pricing object, do not tell the client about the override. This covers Hoyack's internal estimates only: the client's own budget, cap and dates are always named.
-- Write every client-facing section in the first person singular as Brandon Cross (I, me, my), never we, us, our or the team; say my team only where delivery by others matters. Say plainly that I can do this work; do not walk the client through every part of the task.
+- Write every client-facing section in the first person singular {voice} (I, me, my), never we, us, our or the team; say my team only where delivery by others matters. Say plainly that I can do this work; do not walk the client through every part of the task.
 - Client-facing sections are the armor. They must be clear, specific, defensible, and fit inside the MSA framework.
 - Do not render internal adversarial debate, superseded estimates, prompt instructions, or implementation notes into the client-facing proposal.
 - Do not imply full downstream systems, reporting, claims, data migration, crawling, or third-party integration work is included unless the scope and budget explicitly support it.
@@ -52,8 +59,7 @@ def render_writing_rules(payment_terms: str, signature_block: str, *, short: boo
   - Define the scope in plain business terms so the excitement does not blur boundaries.
   - End with a direct call to action, such as approving the proposal, confirming the first working session, sending the required source materials, or authorizing kickoff.
   - Do not end passively. The client should know the exact next step.
-  - End with this exact signature block:
-{signature_block}
+{signature_rule}
 - Pricing section requirements:
   - Pricing is a scannable milestone page, not a persuasive essay.
   - Use a Markdown table with columns: Milestone, Scope, Hours, Estimate, Notes.

@@ -1,13 +1,59 @@
 # Hoyack Proposer
 
+Northstar FE is the front door for signed-in commercial use. Owners manage
+catalog, offerings, campaigns, contracts and agent settings for their
+organization. Members can run entitled commercial proposal workflows.
+
+### Membership-private Updraft drafts
+
+In the shared database, apply Spine `membership_access_v1` before Proposer
+revision `0024`. Then apply Spine's `scripts/harness_worker.sql`,
+`scripts/credential_broker.sql`, `scripts/harness_runtime.sql`, and
+`scripts/proposer_runtime.sql`. Create the membership-bound key from the backend
+with `python -m scripts.api_key create --organization ORG_UUID --membership MEMBERSHIP_UUID --name updraft --key-file PRIVATE_DIR/proposer_api_key`.
+The key
+can create or update its membership's Updraft clients and drafts.
+
+Private drafting requires both app entitlements, a verified personal Ollama
+key and an allocated Hermes harness. The worker runs the existing text writer's
+steps in the membership's offline container. Independent reviewer families,
+layout generation and cover generation are disabled for private drafts. Check
+Spine's proxy and turn-worker journals if writes stall. Check source ownership
+before importing any historical draft.
+
+New artifacts use `documents/organizations/<org>/<proposal>/` for team work
+and `documents/organizations/<org>/memberships/<membership>/<proposal>/` for
+private work. The app checks the owning proposal before retrieving an artifact.
+
 Proposer writes Hoyack client proposals. It turns discovery material (an interview, pasted notes, a Fireflies
 meeting or a transcribed recording) into a priced, structured draft, has the draft attacked once by a 16-reviewer
 adversarial panel, lets the writer make one master revision, and exports the result as DOCX, PDF or Markdown with an
-optional Master Services Agreement. A stdio MCP server exposes the same workflow to AI agents, including the Hermes
+optional Master Services Agreement. An MCP server exposes the same workflow over Streamable HTTP or stdio to AI agents, including the Hermes
 `ceo` profile.
 
 Last checked against the code on 2026-11-11 (main `7ae09db`, Alembic revision 0016); the Sales-Funnel-Hub handoffs add
 0017 and 0018, quote lines add 0019, and sign-in adds 0020 and 0021 (2026-11-16).
+
+## REST and MCP integration contract
+
+Verified November 22, 2026. The app REST API is Proposer's business interface;
+`mcp-server/` adapts it for agent tool discovery/calls. Updraft's production bridge
+calls REST directly and does not require a Proposer MCP connection. Hermes CEO and
+other configured MCP consumers can use the separate MCP server. Mercury's Updraft
+desk CLI is a different interface, not a Proposer or Updraft MCP server.
+
+For cross-app consistency, the recommended pattern is authenticated versioned REST
+for app operations and thin app-owned MCP adapters over Streamable HTTP where agents
+need MCP tools. Keep stdio available for existing local consumers; do not treat it
+as a different business API. Standardize negotiated protocol compatibility, tool
+schemas/errors, authorization, credential delivery and contract tests rather than
+blindly forcing upstream services and all clients onto the same SDK release.
+
+The current Proposer HTTP MCP endpoint requires authentication. Its service token
+and backend API credential are distinct; configured caller API keys are also supported.
+Preserve the existing per-request identity behavior and never expose backend credentials
+to browser clients. [MCP deployment details](mcp-server/README.md) describe setup.
+Updraft includes its own optional MCP adapter for reads and calls Proposer REST for drafts. See the [Updraft operator guide](https://github.com/hoyackagency/updraft/blob/main/docs/OPERATOR-INTERFACES.md) for profile credentials, setup, health checks and rollback.
 
 ## Architecture
 
@@ -17,7 +63,7 @@ Last checked against the code on 2026-11-11 (main `7ae09db`, Alembic revision 00
 | `frontend/` | React 18 + TypeScript + Chakra UI + TanStack Query + React Router, served by the Vite dev server on port 5175, which proxies `/api` to the backend. Pages: dashboard, proposals and the proposal workspace, clients, campaigns, contracts, agents, settings, company profile. |
 | `db` | Postgres 16 in Docker, named volume `postgres_data`. This is the live data; the `proposer.db` SQLite files in the repo are local leftovers. |
 | Workers | Daemon threads started in the FastAPI lifespan (`backend/app/main.py`) over database queues: the write worker, the adversarial review worker, the layout worker, the visuals worker and, when Conch is on, the Conch inbox worker. There is no Redis or Celery. |
-| `mcp-server/` | FastMCP stdio server with 121 tools, a thin HTTP proxy over the REST API. |
+| `mcp-server/` | MCP server with 122 tools, a thin adapter over the REST API. The desktop deployment uses Streamable HTTP at `http://localhost:8810/mcp`; stdio is also supported. |
 | Hermes gateway | On the host (`127.0.0.1:8642`). It is the only path to a language model. It serves Proposer's 26 profiles, declared in `hermes/profiles.yaml`: eight specialists (`proposal-writer` among them), `art-director`, `cover-judge` and the 16 reviewers. |
 
 Alembic owns the Postgres schema (`backend/alembic/`). On startup `init_db()` (`backend/app/core/db.py`) upgrades
@@ -94,7 +140,8 @@ never expose the writer's internal error or accept a proposal id that belongs to
 terms Upwork allows: time and materials becomes hourly billing through Upwork (weekly, no advance, no escrow), any
 other method becomes escrow, and explicit Upwork terms are kept. The write request's `short_upwork_summary` shortens
 only the executive summary to a few sentences with no price; a dollar amount in it sets `needs_review`. `short_bid`
-shortens the whole bid, and applies on its own at a budget of 10,000 or less. Bids are written in the first person.
+shortens the whole bid, and applies on its own at a budget at or below the organization's short-bid cutoff
+(Settings → Proposals → Commercial; 10,000 at first). Bids are written in the first person.
 `letter_structure` and `style_exemplars` on the write request shape that summary's structure and tone.
 
 Every draft is an `AgentRun` (`proposal_writer`). Edits and section regenerations save new runs, so
@@ -213,7 +260,12 @@ The workspace panel is `frontend/src/PlanningDocuments.tsx`. Design notes: `docs
   planning, and value pricing (lost opportunity, revenue enablement, risk reduction, strategic data
   value). Pricing methods: `auto`, `t_and_m`, `fixed_price`, `value_pricing`, `subscription`, `license`.
 - **Default drafts:** a pricing model call produces a cost model (hours, billing rate, budget,
-  milestones, weekly burn), which is saved as a `PricingModel` with a 20% deposit.
+  milestones, weekly burn), which is saved as a `PricingModel` with the organization's payment terms.
+- **Commercial defaults are organization settings** (Settings → Proposals → Commercial): the default billing rate,
+  support percent, payment terms per pricing method, weekly and maximum pace, the short-bid cutoff and the quote
+  terms. A client without a rate uses the organization default; if neither is set, the write is refused with a
+  message naming the setting. The agent-config keys `default_weekly_hours` and `short_bid_budget_max` were read
+  once, when the setting was created, and are not read again.
 - **Planning and audit:** `GET /api/v1/pricing/planning/catalog` and `POST /api/v1/pricing/planning/quote`
   price a scope without a proposal, at the catalog tier. The `PLANNING_*` settings tune the catalog.
 - **Thunderstaff:** subscription and ROI calculators (`services/pricing/thunderstaff.py`, `roi.py`).
@@ -553,7 +605,7 @@ deleted while it has proposals (409).
 
 ## MCP server
 
-`mcp-server/` provides 121 tools over stdio. They cover clients, campaigns, offerings, agent configs and proposals;
+`mcp-server/` provides 122 tools, over stdio and over Streamable HTTP. They cover clients, campaigns, offerings, agent configs and proposals;
 the interview, Fireflies, recordings and sources; authoring (`write_proposal_from_input`, `write_proposal`,
 `get_write_job`, `get_latest_draft`, `update_draft`, `update_gov_draft`, `regenerate_section`, cross-examination and
 pain chain); the review (`get_review_status`, `get_review_report`, `answer_review_cluster`, `apply_review_answers`);
@@ -572,9 +624,30 @@ returns a background job: poll `get_write_job`, then poll `get_review_status` un
 new wording when `authored_count > 0`. A blocked export lists its findings. The Hermes `ceo` profile drives Proposer
 through this server: Proposer prices and `ceo` writes narrative.
 
+Cover art is its own step: neither the write nor the review starts it. After the review is terminal call
+`generate_visuals` and poll `get_visuals` until the cover slot is `approved` (the vision judge picks a candidate), then
+export. The proposal skill (`mcp-server/proposer_mcp/docs/SKILL.md`, served at `/docs/skill`) lists every step.
+
+**With sign-in on** the server needs a machine key: set `PROPOSER_API_KEY` (a `prop_` key, [Sign-in](#sign-in)) in
+its environment; for the stdio server add `--env PROPOSER_API_KEY=prop_...` to the `claude mcp add` line, or put it
+under the server's `env` in a Hermes profile's `mcp_servers`. A process keeps the environment it started with, so
+restart a running server after adding the key. After an MCP SDK upgrade in `pyproject.toml`, reinstall the stdio venv
+(`.venv/bin/pip install -e .`): an old SDK makes the server exit on import.
+
+**Web MCP** (compose service `mcp`, port 8810, endpoint `/mcp`): the same tools. A client sends its own Proposer API
+key (`Authorization: Bearer prop_...` or `X-API-Key: prop_...`; the API must accept it, and calls run as that key's
+organization), or the shared `PROPOSER_MCP_TOKEN` (`python scripts/mcp_token.py`; calls run as the server's
+`PROPOSER_API_KEY`). Credentials in the URL are ignored. `.env` also sets `PROPOSER_MCP_ALLOWED_HOSTS` (Host names
+beyond localhost, no port; `*` accepts any; others get 421) and `PROPOSER_MCP_PUBLIC_URL` (the origin download links
+use). Download links (`/files/...`) take the same credentials; the server streams the file from the backend as the
+caller's key, or as its own key for the MCP token. Rebuild with
+`GIT_COMMIT=$(git rev-parse --short HEAD) docker compose build mcp && docker compose up -d --no-deps mcp`.
+
 ## Sign-in
 
-Off by default: with `SUPABASE_URL` unset the API is open, as on the office host. With it set, every `/api/v1` route
+The base configuration permits a local open API when `SUPABASE_URL` is unset.
+The desktop Compose override requires auth and refuses startup without that URL.
+With the URL set, every `/api/v1` route
 needs a caller, checked by [northstar-auth](https://github.com/hoyackagency/northstar-spine/tree/main/packages/northstar-auth)
 (`backend/app/core/auth.py`) against the shared `core` schema:
 
@@ -586,6 +659,9 @@ needs a caller, checked by [northstar-auth](https://github.com/hoyackagency/nort
   hash is kept); `list` and `revoke <id>` do the rest. The MCP server reads its key from `PROPOSER_API_KEY`.
 - Reading (GET) takes the role `viewer`; anything else takes `member`. A refusal is `{"detail", "code"}` with 401,
   403 or 409; the codes are northstar-auth's.
+- Settings writes (`PATCH /api/v1/settings/{group}`) and `PUT /company-profile` take `owner`, and so does reading
+  `GET /api/v1/settings/history`. A machine key reads settings and cannot write them (403 `machine_key_read_only`);
+  a member or a viewer reads them without the internal pricing.
 - Three routes take no caller: `GET /health`, the fonts under `/api/v1/assets/fonts` (a stylesheet cannot send a
   header), Conch's signed callback and the Sales-Funnel-Hub handoff routes, which carry their own signature. A
   handoff's client and proposal are given the organization its signature names, so that organization's signed-in
@@ -601,35 +677,68 @@ another organization. With sign-in off nothing is filtered and the column stays 
 
 - Rows from before sign-in have no organization and are seen by no signed-in caller until
   `python -m scripts.assign_organization <organization id>` (in `backend/`; `--dry-run` counts first) gives them one.
-- **Shared by every organization, still:** campaigns, offerings, agent configs, the company profile, MSA templates
-  and the model settings belong to no proposal, so any member of any organization reads and changes them. Keep the
+- **Still shared across organizations:** platform model and runtime settings. Keep the
   Supabase project invitation-only until they are split.
+- **Proposals settings** (the company profile) are stored per organization in `org_settings`; an organization
+  without its own row reads the deployment's null row.
 - The workers, the seeders and the scripts use sessions that see everything.
 
-Requirements when it is on: `DATABASE_URL` is the shared Postgres at `core` revision 0008 or later, connected as
+Requirements when it is on: the backend's database is the shared Postgres at `core` revision 0008 or later, connected as
 `proposer_app` (the spine's `scripts/app_roles.sql`); the Supabase project signs with asymmetric keys, or
 `SUPABASE_JWT_SECRET` is set while it still signs with HS256. Set `AUTH_REQUIRED=true` on every hosted deploy: the
 app then refuses to start without `SUPABASE_URL`, instead of coming up open.
+
+**Running on Supabase** (the office host runs on the HOYACK `Buildverse` project since 2026-11-20; runbook
+`docs/ops/2026-11-19-buildverse-cutover.md`):
+
+1. The spine's migrations bring `core` to 0008 or later, then `scripts/app_schemas.sql` and `scripts/app_roles.sql`
+   create the `proposer` schema and the `proposer_app` role; set its password (`ALTER ROLE proposer_app PASSWORD ...`).
+2. In the repo-root `.env` (names in `.env.example`): `PROPOSER_DATABASE_URL` (session pooler, port 5432, user
+   `proposer_app.<project-ref>`, `?sslmode=require`; compose passes it to the backend as `DATABASE_URL`, and unset
+   keeps the compose `db`), `SUPABASE_URL`, `SUPABASE_JWT_SECRET` (HS256 only), `AUTH_REQUIRED`, the
+   `VITE_SUPABASE_*` pair and the `STORAGE_*` settings. Turn public sign-up off in the dashboard.
+3. Move the data: dump the compose database, restore it into a scratch database, `ALTER SCHEMA public RENAME TO
+   proposer`, dump that schema with `--no-owner --no-privileges` and restore it as `proposer_app` with
+   `--single-transaction`, leaving out the dump's own `SCHEMA proposer` entry; compare row counts per table.
+4. Create the organization and its owner with the spine's identity functions (`core.ensure_person`, then
+   `core.create_organization` by a platform admin), then `python -m scripts.assign_organization <id>`, the machine
+   keys (`python -m scripts.api_key create ...` for the MCP server, Updraft and the Hermes `ceo` profile) and
+   `python -m scripts.storage_backfill --apply` ([File storage](#file-storage)).
+
+Every remote query is a round trip (about 70 ms from the office host to the pooler), so a list endpoint must not
+query per row: load what the rows share in one query (`offering_binding.read_many_with_offering`, the review
+panel detail).
 
 The frontend shows a sign-in screen when built or served with `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`
 (`frontend/src/auth/`): email and password, a password-reset link, and a choose-a-password screen for someone who
 arrives on an invitation or reset link. Without the two variables it renders as before and sends no credentials.
 
+Signing in is not enough: the caller's organization must also have the `proposer` app, which a platform admin turns on
+(`core.set_organization_app`; Proposer is open to internal organizations only). Every route that takes a caller, for a
+person and for a machine key alike, answers 403 `app_not_enabled` otherwise, and turning the app off applies to the next
+request. Three kinds of route make no such check, on purpose: `/health` and `/openapi.json` are open, and the signed
+server-to-server routes (`/api/v1/integrations/sales-funnel-hub/...` and the Conch events) are a separate auth mode, whose
+signature, replay protection and organization id are their check. Disabling the app therefore does not stop a signed
+Sales-Funnel-Hub handoff (`test_the_signed_sfh_integration_route_does_not_check_the_app` pins this).
+
 northstar-auth is on no package index; it comes from a tag of the private `northstar-spine` repo, so installing the
 backend needs read access to it:
 
 - **Docker**: `SPINE_READ_TOKEN=$(gh auth token) docker compose build backend` (also for `scripts/check.sh`, and as
-  the repository secret `SPINE_READ_TOKEN` in CI). `backend/Dockerfile` explains the two ways the token is taken.
+  the repository secret `SPINE_READ_TOKEN` in CI). The image takes the token only as the BuildKit secret
+  `spine_token` (`docker-compose.yml` maps the variable to it), never as a build argument; a plain `docker build`
+  passes `--secret id=spine_token,env=SPINE_READ_TOKEN` (`backend/Dockerfile` has the line).
 - **uv**: `uv sync` in `backend/` fetches it with your git credentials.
 - **pip on a host**: install it first, then the backend as before:
-  `pip install "northstar-auth @ git+https://github.com/hoyackagency/northstar-spine@auth-v0.1.0#subdirectory=packages/northstar-auth"`.
+  `pip install "northstar-auth @ git+https://github.com/hoyackagency/northstar-spine@auth-v0.2.1#subdirectory=packages/northstar-auth"`.
   It needs Python 3.12.
 
 ## File storage
 
 Proposer works on local files: exports under `GENERATED_DOCUMENTS_DIR`, client logos and cover images under
-`CLIENT_ASSETS_DIR`, MSA templates in the MSA directory. With no bucket configured that disk is all there is, as on
-the office host. With `STORAGE_BUCKET`, `STORAGE_S3_ENDPOINT`, `STORAGE_S3_ACCESS_KEY_ID` and
+`CLIENT_ASSETS_DIR`, MSA templates in the MSA directory. The desktop uses the private `proposer` bucket. The backend receives the S3 pair
+from Infisical at `northstar-internal`, `prod:/apps/proposer`. A deployment with no
+bucket keeps these files on disk. With `STORAGE_BUCKET`, `STORAGE_S3_ENDPOINT`, `STORAGE_S3_ACCESS_KEY_ID` and
 `STORAGE_S3_SECRET_ACCESS_KEY` set (and `STORAGE_S3_REGION`), the disk is a working copy and an S3-compatible bucket
 holds the files (`backend/app/services/file_store.py`): a file is put in the bucket when it is written, fetched from
 it when the disk lacks it, and removed from it when it is deleted. A container that starts with an empty disk
@@ -643,7 +752,18 @@ caller already held to their organization. Not in the bucket: the chart cache (r
 spool (recordings on their way to Conch), so a recording whose upload is interrupted by a restart is uploaded again.
 
 For Supabase Storage the endpoint is `https://<project-ref>.storage.supabase.co/storage/v1/s3` and the keys come
-from the dashboard (Storage, S3 connection). Files that exist before the bucket is configured are not copied in.
+from the dashboard (Storage, S3 connection). Files that exist before the bucket is configured are not copied in by the
+app: run `python -m scripts.storage_backfill` (a dry run that counts) and then `--apply` with the deployment's
+settings, for example in a one-off container: `docker compose run --rm --no-deps --entrypoint python backend -m
+scripts.storage_backfill --apply`. It is safe to run again.
+
+Supabase Storage refuses object names with characters outside ASCII letters, digits and `` /&$@=;:+,?!*'()_.-``
+(an en or em dash, square brackets, `~`, `%`, accented letters), and export names keep their title's punctuation. So
+the part of a key under its root is escaped: any other character becomes `=` and the hex of its UTF-8 bytes (`—` is
+`=E2=80=94`), and `=` itself is `=3D`. The file on disk and the database rows keep the real name.
+
+The startup pull of the MSA templates leaves a template alone when the disk already has it at the same size, and logs
+`storage.pull_skipped` (the startup goes on) for one the disk refuses: compose mounts `./docs` read-only.
 
 ## Running and deploying
 
@@ -667,7 +787,7 @@ Other backend settings (`backend/app/core/config.py`, set as env vars; `backend/
 
 | Variable | Default |
 |---|---|
-| `DATABASE_URL` | `sqlite:///./proposer.db`; compose sets Postgres |
+| `DATABASE_URL` | `sqlite:///./proposer.db`; compose sets the compose Postgres, or `PROPOSER_DATABASE_URL` from `.env` ([Sign-in](#sign-in)) |
 | `SUPABASE_URL`, `SUPABASE_JWT_SECRET`, `AUTH_REQUIRED` | unset, unset, `false`: [Sign-in](#sign-in) |
 | `STORAGE_BUCKET`, `STORAGE_S3_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY` | unset (`us-east-1` for the region): [File storage](#file-storage) |
 | `HERMES_API_KEY_FILE`, `HERMES_MODEL_ALIAS`, `HERMES_TIMEOUT_SECONDS` | `/run/secrets/hermes.env`, `hermes-agent`, `1800` |
@@ -691,6 +811,14 @@ Other backend settings (`backend/app/core/config.py`, set as env vars; `backend/
 | `CONCH_*` | see "Conch recordings"; off by default |
 | `GENERATED_DOCUMENTS_DIR`, `CLIENT_ASSETS_DIR`, `CONCH_SPOOL_DIR`, `CORS_ORIGIN_REGEX` | set by compose |
 
+`PROPOSER_STATUS_KEY_FILE` (compose: `/run/secrets/proposer/proposer_status_key`, delivered by the fleet as
+`PROPOSER_STATUS_KEY`) holds the platform status key. Only the fleet and the northstar-spine platform API hold it; it
+is not a sign-in and no person or `prop_` key can stand in for it. It opens two routes and nothing else:
+`GET /api/v1/integrations/status` (the state of the Fireflies and Comfy Cloud key files, and HMAC fingerprints keyed on
+the status key, never a value) and `POST /api/v1/integrations/status/{integration}/test` (one word: `working`,
+`refused`, `unreachable` or `not_set`). The file is re-read when it changes. It has no settings field, so a missing or
+empty file never stops startup; both routes then answer 404. Settings → Keys reads them through the platform API.
+
 Source is copied into the images at build time, so every code change needs a rebuild. Deploy only when no write,
 review or answer pass is running. Tag the current images for rollback first (existing tags look like
 `before-offerings-20261111`):
@@ -698,7 +826,7 @@ review or answer pass is running. Tag the current images for rollback first (exi
 ```bash
 cd /home/hoyack/work/proposer
 test -f .env && test -f ~/.hermes/secrets/proposer-ceo-api.env && test -f ~/.hermes/proposer-manifest/review-profiles.json && test -d hermes/state/requests
-curl -s http://localhost:8000/api/v1/llm/in-flight      # nothing a restart would cut
+curl -s -H "Authorization: Bearer $PROPOSER_API_KEY" http://localhost:8000/api/v1/llm/in-flight   # nothing a restart would cut (the key only with sign-in on)
 docker tag proposer-backend:latest proposer-backend:before-<change>-<yyyymmdd>
 docker tag proposer-frontend:latest proposer-frontend:before-<change>-<yyyymmdd>
 docker compose up -d --build backend frontend
@@ -737,7 +865,8 @@ runs the same Docker gate. The Vitest component tests (`npm test`) are not part 
 a frontend change.
 
 `python backend/scripts/live_smoke.py` is a budgeted real-Hermes smoke of the running stack: one write, one review
-panel and one PDF export, about 10 minutes. Exit codes: 0 ok, 1 refused or failed call, 2 stack unhealthy, 3 review
+panel and one PDF export, about 10 minutes. With sign-in on, export `PROPOSER_API_KEY` (a `prop_` machine key) first; it is
+sent as the bearer. Exit codes: 0 ok, 1 refused or failed call, 2 stack unhealthy, 3 review
 timeout, 4 export error, 5 review ended without a completed 16-reviewer panel, 6 no gateway ledger row for the
 write, 7 a ledger row ran on a profile other than its caller's role profile. It appends a line to
 `docs/ops/live-smoke-log.md`; run it before any deploy that changes the writer, the review, the Hermes client,
@@ -804,3 +933,39 @@ The old one-off SQLite-to-Postgres copy script is retired; git history keeps it.
 doc there, use `git add -f`. [AGENT.md](AGENT.md) is the founding brief with a current implementation summary;
 [hermes/README.md](hermes/README.md) is the Hermes runbook and [mcp-server/README.md](mcp-server/README.md) the MCP
 tool reference.
+
+For a fresh Northstar membership, export the versioned Proposer templates from
+the repository root with `python -m hermes.export_profiles`. The export reads
+the checked-in profile declaration and generates organization-neutral role instructions.
+The original Hoyack-specific prompts stay with the existing deployment. Host overrides,
+operator login files and running agent state are excluded. The Spine allocator
+uses this export only for memberships entitled to Proposer.
+
+On the membership pilot branch a single Sales handoff signer must be bound to
+its organization UUID through `SALES_FUNNEL_HUB_ORGANIZATION_ID`. The desktop
+override binds its existing signer to Hoyack. For multiple organizations, set
+`SALES_FUNNEL_HUB_SIGNERS_DIR` to a private read-only directory of raw signing
+keys named by canonical organization UUID. That directory takes precedence
+over the single signer for every handoff route. The sender and receiver must
+have the same key for each organization. An unknown tenant is refused.
+
+Signed-in organizations keep their MSA templates in their own directory under
+`GENERATED_DOCUMENTS_DIR/organization-msa/<organization UUID>`. Bucket-backed
+deployments use the matching `documents/organization-msa/` prefix. Set
+`LEGACY_MSA_ORGANIZATION_ID` to the single organization that owns the existing
+shared MSA files. The desktop override binds those files to Hoyack. A new
+organization uploads its own terms before attaching an MSA.
+
+Revision 0022 scopes campaigns and offerings to the signed-in organization.
+Offering keys are unique within each organization. For an existing single-tenant
+deployment, apply the migration, then run
+`python -m scripts.assign_organization <organization UUID> --campaigns --dry-run`
+from the backend with its database configuration. Review the counts, then rerun
+without `--dry-run` to assign legacy rows to their owner before reopening traffic.
+This command also assigns any previously unassigned clients and proposals.
+
+Revision 0023 scopes company profiles and agent configurations to the owning
+organization. Organization owners write these settings. New organization
+profiles start without historical experience. Add `--agent-configs` to the
+legacy ownership command to assign the existing profile and agent settings
+during cutover.

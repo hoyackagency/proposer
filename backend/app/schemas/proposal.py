@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 from typing import Any, Literal
 from app.schemas.gov import BidContext
@@ -14,6 +14,7 @@ class ExperienceSelection(BaseModel):
     excluded: list[str] = []
 
 
+OMIT = "Omit to use the organization's default."
 PROPOSAL_STATUSES = {"draft", "sent", "pending", "accepted", "declined"}
 
 
@@ -23,23 +24,24 @@ class ProposalCreate(BaseModel):
     project_name: str | None = None
     input_mode: str = "interactive"
     notes: str | None = None
-    proposal_template: Literal["default", "gov"] = "default"
+    proposal_template: Literal["default", "gov"] | None = Field(default=None, description=OMIT)
     bid_context: BidContext = Field(default_factory=BidContext)
     gov_attach_msa: bool = False
-    document_profile: DocumentProfile = "general"
+    document_profile: DocumentProfile | None = Field(default=None, description=OMIT)
     planning_document_kinds: list[DocumentKind] = Field(default_factory=list)
-    bidding_methodology: BiddingMethodology = "sfp"
+    bidding_methodology: BiddingMethodology | None = Field(default=None, description=OMIT)
     max_block_hours: int | None = Field(default=None, gt=0)
-    msa_template: str = "MSA-2026.md"
+    msa_template: str | None = Field(default=None, description=OMIT)
     campaign_ids_json: str = "[]"
-    pricing_method: str = "auto"
+    pricing_method: str | None = Field(default=None, description=OMIT)
     billing_rate_override: float | None = None
-    upwork_safe: bool = False
-    include_charts: bool = True
-    include_glance: bool = True
-    include_visuals: bool = True
-    hide_scope_limitations: bool = False
-    support_annual_percent: float | None = Field(default=15.0, ge=0, le=100)
+    upwork_safe: bool | None = Field(default=None, description=OMIT)
+    include_charts: bool | None = Field(default=None, description=OMIT)
+    include_glance: bool | None = Field(default=None, description=OMIT)
+    include_visuals: bool | None = Field(default=None, description=OMIT)
+    hide_scope_limitations: bool | None = Field(default=None, description=OMIT)
+    source_backed: bool | None = Field(default=None, description=OMIT)
+    support_annual_percent: float | None = Field(default=None, ge=0, le=100)
     offering_key: str | None = None
     review_gate: bool | None = None
 
@@ -136,6 +138,7 @@ class ProposalRead(BaseModel):
     offering_key: str | None = None
     review_gate: bool | None = None
     effective_review_gate: bool = False
+    valid_until: date | None = None  # stamped at the first persisted export when the organization sets a validity period
     created_at: datetime
     updated_at: datetime
 
@@ -161,7 +164,7 @@ class ProposalImportRequest(BaseModel):
     title: str | None = None
     filename: str | None = None
     notes: str | None = None
-    proposal_template: Literal["default", "gov"] = "default"
+    proposal_template: Literal["default", "gov"] | None = Field(default=None, description=OMIT)
     bid_context: BidContext = Field(default_factory=BidContext)
     gov_attach_msa: bool = False
-    msa_template: str = "MSA-2026.md"
+    msa_template: str | None = Field(default=None, description=OMIT)

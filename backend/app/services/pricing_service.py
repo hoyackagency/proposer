@@ -8,10 +8,18 @@ from app.models import Client, PricingModel, Proposal
 from app.schemas.planning import PlanningPricingTable, PlanningProposalPricingRequest
 from app.schemas.pricing import LaborValuePricingRequest, TAndMPricingRequest
 from app.services.pricing.money import money
-from app.services.pricing.planning import DEPOSIT_PCT, PlanningPricingError, PlanningRules, price_planning_scope
+from app.services.pricing.planning import PlanningRules, price_planning_scope
 
 
 def create_t_and_m_pricing(session: Session, proposal_id: UUID, request: TAndMPricingRequest) -> PricingModel:
+    """T&M sprint pricing. Without a request rate the rate is the resolved one (app.services.commercial); with none
+    of them: BillingRateMissing, a 422."""
+    from app.services.commercial import billing_rate_for
+
+    if not request.hourly_rate:
+        proposal = session.get(Proposal, proposal_id)
+        client = session.get(Client, proposal.client_id) if proposal is not None else None
+        request = request.model_copy(update={"hourly_rate": billing_rate_for(session, client, proposal)})
     estimated_hours = request.sprint_blocks * 100
     total = estimated_hours * request.hourly_rate
     timeline_weeks = request.sprint_blocks * 2
@@ -72,9 +80,14 @@ def create_labor_value_pricing(session: Session, proposal_id: UUID, request: Lab
 
 
 def save_planning_pricing(session: Session, proposal_id: UUID, table: PlanningPricingTable) -> PricingModel:
-    """Persist a planning table as a PricingModel row (model_type planning_fixed)."""
+    """Persist a planning table as a PricingModel row (model_type planning_fixed). The deposit is the proposal's
+    organization's fixed-price deposit (Settings, Proposals, Commercial), as the planning payment terms state it."""
+    from app.services.commercial import planning_deposit_fraction
+    from app.services.settings_store import get_org_settings
+
     sprint_hours = PlanningRules.from_settings().sprint_hours
-    deposit = money(table.fixed_fee * DEPOSIT_PCT)
+    fraction = planning_deposit_fraction(get_org_settings(session, session.get(Proposal, proposal_id)).commercial)
+    deposit = money(table.fixed_fee * fraction)
     record = PricingModel(
         proposal_id=proposal_id,
         model_type="planning_fixed",
@@ -82,7 +95,7 @@ def save_planning_pricing(session: Session, proposal_id: UUID, table: PlanningPr
         estimated_hours=table.billed_hours,
         sprint_blocks=max(1, math.ceil(table.billed_hours / sprint_hours)),
         deposit_amount=deposit,
-        deposit_percentage=DEPOSIT_PCT,
+        deposit_percentage=fraction,
         weekly_burn=money(table.billed_hours / table.timeline_weeks * table.billing_rate),
         timeline_weeks=table.timeline_weeks,
         total_project_budget=table.fixed_fee,
@@ -96,25 +109,11 @@ def save_planning_pricing(session: Session, proposal_id: UUID, table: PlanningPr
     return record
 
 
-def resolve_billing_rate(client: Client | None, proposal: Proposal, override: float | None = None) -> float:
-    """The approved hourly rate for planning or Gov pricing: request override, then proposal override, then the client's rate.
-
-    The calculator never picks a rate (spec 2.5), so a proposal with no rate anywhere is an error, not 125/hour.
-    """
-    if override:
-        return float(override)
-    if proposal.billing_rate_override:
-        return float(proposal.billing_rate_override)
-    if client is not None and client.billing_rate:
-        return float(client.billing_rate)
-    raise PlanningPricingError("no billing rate for this planning price: pass billing_rate_override or set the client's rate; the calculator never picks a rate")
-
-
-resolve_planning_billing_rate = resolve_billing_rate
-
-
 def create_planning_pricing(session: Session, proposal: Proposal, request: PlanningProposalPricingRequest) -> PricingModel:
-    """Price a scope for a proposal using the request rate, else the proposal override, else the client rate."""
+    """Price a scope for a proposal at the resolved rate (app.services.commercial): the request rate, the proposal
+    override, the client rate, then the organization default. With none of them: BillingRateMissing, a 422."""
+    from app.services.commercial import billing_rate_for
+
     client = session.get(Client, proposal.client_id)
-    table = price_planning_scope(request.scope, resolve_planning_billing_rate(client, proposal, request.billing_rate))
+    table = price_planning_scope(request.scope, billing_rate_for(session, client, proposal, request.billing_rate))
     return save_planning_pricing(session, proposal.id, table)

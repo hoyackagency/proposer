@@ -103,7 +103,8 @@ def init_db(engine: Engine | None = None) -> None:
     _ensure_default_agent_configs()
     _ensure_visual_agent_config()
     _ensure_thunderstaff_seeds()
-    _ensure_company_profile()
+    # After the agent configs: the settings seed reads the active proposal_writer config's pace and short-bid cutoff.
+    _ensure_settings()
 
 
 def _ensure_default_campaigns() -> None:
@@ -342,7 +343,10 @@ def get_session(request: Request) -> Generator[Session, None, None]:
         if principal is not None:
             from app.core import tenancy
 
-            tenancy.scope(session, principal.organization_id)
+            tenancy.scope(
+                session, principal.organization_id, getattr(request.state, "membership_id", None),
+                private_only=getattr(request.state, "membership_key", False),
+            )
         yield session
 
 
@@ -356,8 +360,10 @@ def session_of(obj) -> Session:
     return session
 
 
-def _ensure_company_profile() -> None:
-    from app.services.company_profile import get_profile
+def _ensure_settings() -> None:
+    """The settings store's null row; on SQLite also the copy of any company profile agent-config row (0025 does it
+    on Postgres)."""
+    from app.services import settings_store
 
     with Session(engine) as session:
-        get_profile(session)
+        settings_store.ensure_null_row(session)

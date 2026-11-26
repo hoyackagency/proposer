@@ -165,3 +165,146 @@ def test_main_keepalive_covers_long_calls(monkeypatch) -> None:
     monkeypatch.setattr(http_app.uvicorn, "run", lambda app, **kw: seen.update(kw))
     http_app.main()
     assert seen["timeout_keep_alive"] >= 660 and seen["host"] == "0.0.0.0"
+
+
+# --- Proposer API keys (prop_...) and any-host -------------------------------------------------------------------
+
+KEY = "prop_" + "k" * 40
+
+
+class KeyRecordingClient(FakeClient):
+    """Records which caller key each backend call ran as."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.keys: list[str | None] = []
+
+    def request(self, method, path, *, params=None, json=None, timeout=None):
+        from proposer_mcp.client import caller_key
+
+        self.keys.append(caller_key.get())
+        return super().request(method, path, params=params, json=json, timeout=timeout)
+
+
+def key_app(verify=lambda k: k == KEY, client=None):
+    return TestClient(create_app(client or FakeClient(), TOKEN, verify=verify), base_url="http://localhost")
+
+
+def call_list_proposals(c: TestClient, headers: dict):
+    c.post("/mcp", json=INIT, headers=headers)
+    return c.post("/mcp", json=rpc("tools/call", {"name": "list_proposals", "arguments": {}}, id=2), headers=headers)
+
+
+@pytest.mark.parametrize("header", ["Authorization", "X-API-Key"])
+def test_valid_api_key_is_accepted_and_forwarded(header) -> None:
+    client = KeyRecordingClient()
+    value = f"Bearer {KEY}" if header == "Authorization" else KEY
+    with key_app(client=client) as c:
+        r = call_list_proposals(c, {**MCP_HEADERS, header: value})
+    assert r.status_code == 200, r.text
+    assert client.keys and set(client.keys) == {KEY}
+
+
+def test_mcp_token_calls_run_as_the_server_key() -> None:
+    client = KeyRecordingClient()
+    with key_app(client=client) as c:
+        r = call_list_proposals(c, auth())
+    assert r.status_code == 200 and client.keys and set(client.keys) == {None}
+
+
+def test_unknown_api_key_is_refused() -> None:
+    with key_app(verify=lambda k: False) as c:
+        r = c.post("/mcp", json=INIT, headers={**MCP_HEADERS, "X-API-Key": KEY})
+    assert r.status_code == 401 and KEY not in r.text
+
+
+def test_key_in_query_string_is_not_read() -> None:
+    with key_app() as c:
+        r = c.post(f"/mcp?token={KEY}", json=INIT, headers=MCP_HEADERS)
+    assert r.status_code == 401
+
+
+def test_non_prop_value_is_never_sent_to_the_backend() -> None:
+    seen: list[str] = []
+    with key_app(verify=lambda k: seen.append(k) or True) as c:
+        r = c.post("/mcp", json=INIT, headers=auth("not-a-key-and-not-the-token"))
+    assert r.status_code == 401 and seen == []
+
+
+def test_key_verification_is_cached() -> None:
+    seen: list[str] = []
+    with key_app(verify=lambda k: seen.append(k) or True) as c:
+        for _ in range(3):
+            assert c.post("/mcp", json=INIT, headers={**MCP_HEADERS, "X-API-Key": KEY}).status_code == 200
+    assert seen == [KEY]
+
+
+def test_verify_api_key_needs_sign_in_on(monkeypatch) -> None:
+    class R:
+        def __init__(self, code, body):
+            self.status_code, self._body = code, body
+
+        def json(self):
+            return self._body
+
+    monkeypatch.setattr(http_app.httpx, "get", lambda *a, **k: R(200, {"auth": "on", "via": "api_key"}))
+    assert http_app.verify_api_key(KEY) is True
+    monkeypatch.setattr(http_app.httpx, "get", lambda *a, **k: R(200, {"auth": "off"}))
+    assert http_app.verify_api_key(KEY) is False
+    monkeypatch.setattr(http_app.httpx, "get", lambda *a, **k: R(401, {}))
+    assert http_app.verify_api_key(KEY) is False
+
+
+def test_star_allows_any_host(monkeypatch) -> None:
+    monkeypatch.setenv("PROPOSER_MCP_ALLOWED_HOSTS", "*")
+    with TestClient(create_app(FakeClient(), TOKEN), base_url="http://anything.example:8810") as c:
+        r = c.post("/mcp", json=INIT, headers=auth())
+    assert r.status_code == 200
+
+
+def test_unlisted_host_still_refused_without_star(monkeypatch) -> None:
+    monkeypatch.delenv("PROPOSER_MCP_ALLOWED_HOSTS", raising=False)
+    with TestClient(create_app(FakeClient(), TOKEN), base_url="http://anything.example:8810") as c:
+        r = c.post("/mcp", json=INIT, headers=auth())
+    assert r.status_code == 421
+
+
+def test_real_client_sends_the_caller_key_instead_of_its_own() -> None:
+    import httpx
+
+    from proposer_mcp.client import ProposerClient, caller_key
+
+    sent: list[str | None] = []
+    client = ProposerClient(base_url="http://backend/api/v1", api_key="prop_server_own_key_xxxxxxxxxxxxxxxxxxxxxx")
+    client._client = httpx.Client(
+        base_url=client.base_url, headers=client._client.headers,
+        transport=httpx.MockTransport(lambda req: sent.append(req.headers.get("authorization")) or httpx.Response(200, json={})),
+    )
+    client.request("GET", "/proposals")
+    reset = caller_key.set(KEY)
+    try:
+        client.request("GET", "/proposals")
+        assert client.auth_headers() == {"Authorization": f"Bearer {KEY}"}
+    finally:
+        caller_key.reset(reset)
+    assert sent == ["Bearer prop_server_own_key_xxxxxxxxxxxxxxxxxxxxxx", f"Bearer {KEY}"]
+
+
+@pytest.mark.parametrize("bad", ["prop_short", "prop_" + "k" * 41, "prop_" + "k" * 39 + "!"])
+def test_malformed_prop_key_never_reaches_the_backend(bad) -> None:
+    seen: list[str] = []
+    with key_app(verify=lambda k: seen.append(k) or True) as c:
+        r = c.post("/mcp", json=INIT, headers={**MCP_HEADERS, "X-API-Key": bad})
+    assert r.status_code == 401 and seen == []
+
+
+def test_key_cache_is_bounded(monkeypatch) -> None:
+    monkeypatch.setattr(http_app, "KEY_CACHE_MAX", 5)
+    app = create_app(FakeClient(), TOKEN, verify=lambda k: False)
+    with TestClient(app, base_url="http://localhost") as c:
+        for i in range(12):
+            c.post("/mcp", json=INIT, headers={**MCP_HEADERS, "X-API-Key": "prop_" + f"{i:040d}"})
+        auth_mw = app.middleware_stack
+        while not isinstance(auth_mw, http_app.BearerAuth):
+            auth_mw = auth_mw.app
+        assert len(auth_mw._seen) <= 5

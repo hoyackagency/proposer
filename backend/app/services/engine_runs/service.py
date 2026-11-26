@@ -1,5 +1,5 @@
 # backend/app/services/engine_runs/service.py
-"""Store, adopt and offer engine runs. Commercial settings are stamped from the proposal and the company profile."""
+"""Store, adopt and offer engine runs. Commercial values are stamped from the proposal and the organization's settings."""
 
 import hashlib
 import json
@@ -17,10 +17,12 @@ from app.estimation.registry import default_paths, registry
 from app.models import Proposal
 from app.models.engine_run import EngineRun
 from app.models.estimation_evidence import EngineRunTrace
-from app.services.company_profile import get_profile
+from app.schemas.org_settings import profile_payment_terms, recorded_payment_terms
+from app.services.defaults_snapshot import snapshot_payment_terms
 from app.services.engine_runs.pipeline import run_engines
 from app.services.engine_runs.schemas import Commercial, EngineRunInput
 from app.services.pricing.sliding_rate import load_plan
+from app.services.settings_store import get_org_settings
 
 logger = logging.getLogger(__name__)
 
@@ -77,22 +79,28 @@ def get_run(session: Session, proposal_id: UUID, run_id: UUID) -> EngineRun:
 
 
 def current_commercial(session: Session, proposal: Proposal) -> Commercial:
-    profile = get_profile(session)
-    terms = proposal.payment_terms or (profile.default_payment_terms.model_dump() if profile.default_payment_terms else None)
-    advance = terms["advance_percent"] if terms and terms.get("advance_percent") is not None else 20
+    """The commercial values a run is stamped with. The advance is the proposal's terms, then the terms its defaults
+    snapshot records (the organization's hourly terms when it has none), as payment_terms_text prints them; a
+    snapshot's none stands for the hourly terms at the seed. The rate floor and the Upwork fee are the organization's
+    internal pricing. All three are always stamped: the schema's defaults only parse runs stored before them."""
+    settings = get_org_settings(session, proposal.organization_id)
+    recorded = recorded_payment_terms(
+        snapshot_payment_terms(proposal, profile_payment_terms(settings.commercial.payment_terms.hourly)))
+    terms = proposal.payment_terms or recorded.model_dump()
+    advance = terms["advance_percent"] if terms.get("advance_percent") is not None else recorded.advance_percent
     override = proposal.billing_rate_override
     return Commercial(
         approved_rate=_plain(override) if override and override > 0 else None,
         upwork_safe=bool(proposal.upwork_safe),
-        upwork_fee_percent=_plain(profile.upwork_fee_percent),
-        rate_floor=_plain(profile.rate_floor),
+        upwork_fee_percent=_plain(settings.internal_pricing.upwork_fee_percent),
+        rate_floor=_plain(settings.internal_pricing.rate_floor),
         advance_percent=_plain(advance),
     )
 
 
-def current_labor_cost(session: Session) -> LaborCostBasis:
-    """Hoyack's labor cost rates from the company profile (ECO-01); ``rates`` is None when none are set."""
-    rates = get_profile(session).labor_cost_rates
+def current_labor_cost(session: Session, organization_id: UUID | None = None) -> LaborCostBasis:
+    """The organization's labor cost rates (internal pricing, ECO-01); ``rates`` is None when none are set."""
+    rates = get_org_settings(session, organization_id).internal_pricing.labor_cost_rates
     return LaborCostBasis(rates=None if not rates else {role: Decimal(str(rate)) for role, rate in rates.items()})
 
 
@@ -105,7 +113,7 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
     # Public runs never trust caller commercials or labor rates. Comparisons preserve the base's already-stamped values.
     stamped = inputs.model_copy(update={
         "commercial": current_commercial(session, proposal),
-        "labor_cost": current_labor_cost(session) if inputs.packages else None,
+        "labor_cost": current_labor_cost(session, proposal.organization_id) if inputs.packages else None,
         "delivery_block_cap_hours": (
             Decimal(proposal.max_block_hours) if proposal.max_block_hours is not None else inputs.delivery_block_cap_hours
         ),

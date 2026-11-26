@@ -55,8 +55,9 @@ def test_even_split_does_not_mention_a_different_final_installment() -> None:
     assert "final" not in sp.pricing_paragraph(sp.support_terms(proposal(), draft(1_000_000)))
 
 
-def test_new_proposals_default_to_15_percent() -> None:
-    assert Proposal(client_id=Client().id, title="t").support_annual_percent == 15.0
+def test_new_proposals_carry_no_percent_of_their_own() -> None:
+    """The organization default fills it when a request leaves it out (tests/test_support_default.py)."""
+    assert Proposal(client_id=Client().id, title="t").support_annual_percent is None
 
 
 def test_markdown_pricing_and_sow_carry_the_support_offer(tmp_path) -> None:
@@ -88,7 +89,7 @@ def test_writer_context_carries_the_support_line(db_session, monkeypatch) -> Non
     import app.services.proposal_writer_service as pws
     from app.schemas.proposal_writer import ProposalWriterRequest
 
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _s, _k: {"default_weekly_hours": 15})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _s, _k, _organization=None: {"default_weekly_hours": 15})
     client = Client(company_name="Spokehouse", billing_rate=175)
     context = pws._proposal_context(proposal(15.0), client, [], None, ProposalWriterRequest(), session=db_session)
     assert "Ongoing support: offered at 15% of the project price per year, as an option" in context

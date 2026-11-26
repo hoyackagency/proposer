@@ -15,7 +15,7 @@ from app.services.engine_pricing import bind_standard
 from app.services.export_check import extract
 from app.services.layout.measure import sentinel_html
 from app.services.layout.overrides import FillerInsert, LayoutOverrides, SectionInsert, SectionReplace, prose_html
-from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
+from tests.identity_fixtures import SEED_EXECUTIVE_SIGNATURE as EXECUTIVE_SIGNATURE_BLOCK
 from tests.layout.test_measure import SENTINEL_LINE, sentinel_slugs
 from tests.test_charts_binding import fake_render  # noqa: F401
 from tests.test_engagement_binding import standard_bound  # noqa: F401

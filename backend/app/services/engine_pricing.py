@@ -187,12 +187,15 @@ def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
 
 
 def payment_terms_text(session, proposal) -> str:
+    """The proposal's resolved terms as the writer prints them. With none (no stored terms, and a defaults snapshot or
+    profile that records none), the hourly sentence of the terms that none stands for: the hourly terms at the seed,
+    which the snapshot recorded, not today's live value (owner ruling Q1)."""
+    from app.schemas.org_settings import recorded_payment_terms
     from app.services.company_profile import get_profile
     from app.services.export_check.facts import resolve_terms
-    from app.services.proposal_writer_service import PRICING_PAYMENT_TERMS, _structured_payment_terms
+    from app.services.proposal_writer_service import _structured_payment_terms
 
-    terms = resolve_terms(proposal, get_profile(session))
-    return _structured_payment_terms(terms) if terms else PRICING_PAYMENT_TERMS
+    return _structured_payment_terms(recorded_payment_terms(resolve_terms(proposal, get_profile(session, proposal.organization_id))))
 
 
 def _resolve_charts(session, proposal, draft, view, mask=None):
