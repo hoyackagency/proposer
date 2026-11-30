@@ -663,14 +663,14 @@ def test_run_write_is_the_route_body(engine, proposal, monkeypatch):
 
 
 def test_the_claim_locks_and_skips_on_postgres():
-    """The claim is one UPDATE whose oldest-queued subquery is FOR UPDATE SKIP LOCKED on Postgres."""
+    """The claim is one UPDATE whose oldest-queued subquery locks its job row FOR UPDATE SKIP LOCKED on Postgres."""
     from sqlalchemy.dialects import postgresql
 
     from app.services import write_jobs
 
     sql = str(write_jobs.claim_statement(2, datetime.now(timezone.utc), postgres=True)
               .compile(dialect=postgresql.dialect()))
-    assert sql.startswith("UPDATE write_job SET") and "FOR UPDATE SKIP LOCKED" in sql and "RETURNING" in sql
+    assert sql.startswith("UPDATE write_job SET") and "FOR UPDATE OF waiting SKIP LOCKED" in sql and "RETURNING" in sql
     assert "count(" in sql.lower()
 
 
@@ -696,7 +696,7 @@ def test_migration_0013_up_down():
             migration.upgrade()
         inspector = inspect(connection)
         assert {c["name"] for c in inspector.get_columns("write_job")} == {
-            c.name for c in SQLModel.metadata.tables["write_job"].columns}
+            c.name for c in SQLModel.metadata.tables["write_job"].columns} - {"membership_id"}  # added by 0029
         [fk] = inspector.get_foreign_keys("write_job")
         assert (fk["referred_table"], fk["options"].get("ondelete")) == ("proposal", "CASCADE")
         indexes = {index["name"]: index for index in inspector.get_indexes("write_job")}

@@ -426,6 +426,10 @@ Gateway topology and history: [docs/hermes-single-gateway-operations.md](docs/he
 - A queued job reports `held: "model rotation pending"` while a model rotation is waiting; neither worker starts new
   work until it is applied.
 - `PIPELINE_CONCURRENCY` sets how many background writes, and how many review panels, run at once.
+- One background write runs at a time per member (the signed-in member who queued it): a member's second write (for
+  another proposal) is accepted and stays `queued` until their first has settled, while other members' writes are
+  started past it. A write queued by no member (sign-in off, an organization's machine key, a Sales-Funnel-Hub
+  handoff) is limited by `PIPELINE_CONCURRENCY` alone.
 - A write the previous process was running is failed at startup, so it can be submitted again.
 - A fixed-price write the model will not price fails terminally for that input, so do not retry it unchanged. The
   failed run's `error_message` **starts with** `pricing_zero_scope:`. A synchronous write answers HTTP 502, and a
@@ -800,7 +804,7 @@ Other backend settings (`backend/app/core/config.py`, set as env vars; `backend/
 | `ADVERSARIAL_WORKER_ENABLED` | `true`: the review worker and the layout worker (set `false` for API-only processes) |
 | `WRITE_WORKER_ENABLED` | `true`: the write worker runs background writes (`?background=true`) and planning-document generation; set `false` for API-only processes |
 | `VISUALS_WORKER_ENABLED` | `true`: cover art generation and the cover judge |
-| `PIPELINE_CONCURRENCY` | `1` in code, `3` in compose: how many background writes, and how many review panels, run at once (each counted separately; an owner-answer pass counts as a panel). Neither worker starts new work while a model rotation request is queued. Each panel runs up to 8 reviewers at once, so the Hermes gateway's `gateway.api_server.max_concurrent_runs` (declared in `hermes/profiles.yaml`, 32) must cover 8 × this value plus writers; a reviewer that meets the cap's HTTP 429 waits up to 300 s before failing |
+| `PIPELINE_CONCURRENCY` | `1` in code, `3` in compose: how many background writes, and how many review panels, run at once (each counted separately; an owner-answer pass counts as a panel). Within that, one background write runs at a time per member. Neither worker starts new work while a model rotation request is queued. Each panel runs up to 8 reviewers at once, so the Hermes gateway's `gateway.api_server.max_concurrent_runs` (declared in `hermes/profiles.yaml`, 32) must cover 8 × this value plus writers; a reviewer that meets the cap's HTTP 429 waits up to 300 s before failing |
 | `OFFERING_PLANNING_BUDGET_SECONDS` | `1800`: the time budget of an offering's planning chain before a background write |
 | `PLANNING_HOURS_PER_STORY_POINT` | `4`: the owner's hours per story point for story-point proposals; generation states it in the Jira plan prompt and overwrites the model's `hours_per_story_point` on every task (empty or `0` keeps the model's rate) |
 | `PLANNING_EFFICIENCY_FACTOR`, `PLANNING_SPRINT_HOURS`, `PLANNING_POC_FLOOR_HOURS`, `PLANNING_MAX_HOURS` | `5.0`, `100`, `16`, `1000` |

@@ -909,7 +909,8 @@ FastAPI lifespan (`backend/app/main.py`) drain them:
 | `visuals-worker` | Cover art generation and the cover judge | `VISUALS_WORKER_ENABLED` |
 | `conch-inbox-worker` | Imports transcripts after a Conch callback | `CONCH_ENABLED` and `CONCH_INBOX_WORKER_ENABLED` |
 
-`PIPELINE_CONCURRENCY` bounds how many writes and how many review panels run at once. A job that the previous process
+`PIPELINE_CONCURRENCY` bounds how many writes and how many review panels run at once. Within that bound one write runs
+at a time per member (`write_jobs.claim_statement`, `WriteJob.membership_id`); the rest of their writes stay queued. A job that the previous process
 was running is recovered at startup. Callers poll a status route (`GET .../agents/write-jobs/{job_id}`,
 `GET .../automatic-review`); there are no webhooks or real-time pushes.
 
