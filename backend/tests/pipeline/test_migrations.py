@@ -361,7 +361,7 @@ def test_0013_write_jobs_up_down(postgres) -> None:
     _alembic(postgres, "upgrade", "0013")
     inspector = inspect(postgres)
     assert {c["name"] for c in inspector.get_columns("write_job")} == {
-        c.name for c in SQLModel.metadata.tables["write_job"].columns}
+        c.name for c in SQLModel.metadata.tables["write_job"].columns} - {"membership_id"}  # added by 0029
     assert _delete_actions(postgres)["write_job_proposal_id_fkey"] == "c"
     with postgres.connect() as connection:
         definition = connection.execute(text(

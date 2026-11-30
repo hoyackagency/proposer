@@ -2,7 +2,9 @@
 
 Proposal writes and planning-document generation queue a WriteJob and answer 202 at once; the caller polls
 ``GET …/agents/write-jobs/{id}``. The write worker claims the oldest queued job while fewer than
-``settings.pipeline_concurrency`` jobs are running and runs each in a daemon thread of its own.
+``settings.pipeline_concurrency`` jobs are running and runs each in a daemon thread of its own. One job runs at a time
+per member (the signed-in member who queued it, WriteJob.membership_id): a member's second write stays queued until
+their first has settled, and the other members' jobs are claimed past it.
 
 The synchronous routes and the job run the same body: ``prepare`` (the kind-specific request and immutable snapshot,
 saving write-from-input notes only for that legacy kind, then, on the background path only, running the offering's
@@ -27,7 +29,7 @@ from typing import Any
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import func, select as sql_select, text, update
+from sqlalchemy import func, or_, select as sql_select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -348,12 +350,16 @@ def enqueue(
 ) -> WriteJob:
     """Queue one write. WriteBusy when the proposal already has one queued or running (the unique index backs this), or
     while a synchronous write for it is running. With ``commit=False``, add the job to the caller's transaction without
-    flushing; the caller owns commit and rollback."""
+    flushing; the caller owns commit and rollback.
+
+    The job records the member the session is held to (app.core.tenancy.scope, set for a signed-in member's request),
+    which is who the one-at-a-time rule counts it against; a session held to no member records none."""
     if kind not in WRITE_KINDS:
         raise ValueError(f"unknown write kind {kind!r}")
     if job_active(session, proposal_id) or writer_running(session, proposal_id):
         raise WriteBusy()
-    job = WriteJob(proposal_id=proposal_id, kind=kind, payload_json=json.dumps(payload), status="queued")
+    job = WriteJob(proposal_id=proposal_id, kind=kind, payload_json=json.dumps(payload), status="queued",
+                   membership_id=session.info.get("membership_id"))
     session.add(job)
     if not commit:
         return job
@@ -368,12 +374,21 @@ def enqueue(
 
 
 def claim_statement(cap: int, now: datetime, *, postgres: bool):
-    """UPDATE the oldest queued job to running, only while fewer than ``cap`` are running; RETURNING its id."""
+    """UPDATE the oldest claimable queued job to running, only while fewer than ``cap`` are running; RETURNING its id.
+
+    Claimable: no job queued by the same member is running. So each member has one write running at a time and their
+    next one waits its turn behind the other members' older jobs. A job with no member (WriteJob.membership_id) is
+    limited by the cap alone."""
     table = WriteJob.__table__
-    oldest = (sql_select(table.c.id).where(table.c.status == "queued")
-              .order_by(table.c.created_at, table.c.id).limit(1))
+    waiting, busy = table.alias("waiting"), table.alias("busy")
+    member_running = (sql_select(busy.c.id)
+                      .where(busy.c.status == "running", busy.c.membership_id == waiting.c.membership_id)
+                      .exists())
+    oldest = (sql_select(waiting.c.id)
+              .where(waiting.c.status == "queued", or_(waiting.c.membership_id.is_(None), ~member_running))
+              .order_by(waiting.c.created_at, waiting.c.id).limit(1))
     if postgres:
-        oldest = oldest.with_for_update(skip_locked=True)
+        oldest = oldest.with_for_update(skip_locked=True, of=waiting)
     running = sql_select(func.count()).select_from(table).where(table.c.status == "running").scalar_subquery()
     return (update(table)
             .where(table.c.id == oldest.scalar_subquery(), running < cap)
@@ -382,7 +397,8 @@ def claim_statement(cap: int, now: datetime, *, postgres: bool):
 
 
 def claim_next(engine, cap: int) -> UUID | None:
-    """Atomically flip the oldest queued job to running while fewer than ``cap`` run. None when nothing is claimed.
+    """Atomically flip the oldest claimable queued job (claim_statement: its member has none running) to running
+    while fewer than ``cap`` run. None when nothing is claimed.
 
     Nothing is claimed while a model rotation request waits for the host (spec B5): the host checks in-flight work once
     and then restarts the gateway, so a write claimed after that check would start on one model and finish on the next.

@@ -3,6 +3,9 @@
 The write worker (app.services.write_jobs) claims the oldest queued job while fewer than the pipeline cap are running
 and runs the same body the synchronous route runs. ``agent_run_id`` is the writer run the job produced, once known.
 At most one job per proposal is queued or running: the partial unique index holds that even for two racing requests.
+``membership_id`` (alembic 0029) is the member who queued the job, when a signed-in member did: the worker runs one job
+at a time per member. It is null for a job queued without one (sign-in off, an organization's machine key, a
+Sales-Funnel-Hub handoff), and such a job is limited by the pipeline cap alone.
 """
 
 from datetime import datetime, timezone
@@ -32,6 +35,7 @@ class WriteJob(SQLModel, table=True):
     kind: str  # write_from_input | write_proposal | planning_documents
     payload_json: str = Field(default="{}", sa_column=Column(Text, nullable=False))
     status: str = Field(default="queued", index=True)  # queued | running | completed | failed
+    membership_id: UUID | None = Field(default=None, index=True)  # who queued it; no key (core is another schema)
     agent_run_id: UUID | None = None
     error: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     created_at: datetime = Field(default_factory=_now)
