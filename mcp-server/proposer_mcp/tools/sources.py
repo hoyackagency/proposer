@@ -1,7 +1,8 @@
-"""Read and review tools for a proposal's Conch recordings and sources.
+"""Read and review tools for a proposal's Conch recordings and sources, and a tool to add a notes source.
 
 Recordings are uploaded and started only by the owner in the Proposer UI (the Start button runs GPU work). This module
-has no tool that uploads, imports, starts, cancels, retries or reconciles a recording. Path arguments are UUIDs so a
+has no tool that uploads, imports, starts, cancels, retries or reconciles a recording. A notes source is plain text
+the caller supplies (a SOW, call notes); adding one starts no model or Conch work. Path arguments are UUIDs so a
 value cannot carry path text to another route.
 """
 
@@ -38,6 +39,18 @@ def register(mcp: Any, client: ProposerClient) -> None:
         get_definition_preview for the full composed text."""
         rows = client.get(f"/proposals/{str(proposal_id)}/sources")
         return [_truncate(row) for row in rows] if isinstance(rows, list) else rows
+
+    @mcp.tool()
+    def add_note_source(proposal_id: UUID, title: str, text: str, supersedes_id: UUID | None = None,
+                        selected: bool | None = None) -> Any:
+        """Add a notes source (plain text such as a SOW or call notes) to the proposal; the proposal becomes
+        source-backed. Omit selected and a new note starts selected, or a revision keeps its predecessor's choice;
+        pass selected=false for text to review before it reaches the definition. To revise a note, pass the latest
+        version's id as supersedes_id (the old version is deselected; 409 if it was already revised). Starts no model
+        or Conch work. Then get_definition_preview and create_definition_snapshot."""
+        body: dict[str, Any] = {"title": title, "text": text}
+        body.update(compact(supersedes_id=str(supersedes_id) if supersedes_id else None, selected=selected))
+        return client.post(f"/proposals/{str(proposal_id)}/sources/notes", json=body)
 
     @mcp.tool()
     def review_source(proposal_id: UUID, source_id: UUID, reviewed: bool | None = None, selected: bool | None = None,

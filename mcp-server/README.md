@@ -3,7 +3,7 @@
 An [MCP](https://modelcontextprotocol.io) server that exposes the Hoyack proposal-writing app as
 tools, so an AI assistant (Claude Desktop, Claude Code, or the Hermes `ceo` profile) can drive the whole workflow:
 manage clients, campaigns, offerings and contracts, run discovery, generate and edit proposal drafts, price with the
-engines, and produce DOCX/PDF/Markdown deliverables. It registers 122 tools (as of 2026-11-17).
+engines, and produce DOCX/PDF/Markdown deliverables. It registers 123 tools (as of 2026-12-01).
 
 It is a thin layer over the app's REST API — it makes HTTP calls to the backend, so the backend
 must be running (locally or in Docker).
@@ -113,9 +113,10 @@ scene). `get_visuals` lists each candidate with its preview URL, who picked (`pi
 retry budget. `pick_cover` records a pick the owner names. `retry_cover` starts paid image generation from the judge's
 revised scene; it is not part of the automatic flow, so call it only when the owner asks.
 
-Recordings and sources (read and review only; upload and Start transcription are the owner's actions in the UI):
-`list_recordings`, `list_sources`, `review_source`, `get_definition_preview`, `create_definition_snapshot`, then
-`write_proposal_from_input(definition_snapshot_id=...)`.
+Recordings and sources (recordings are read and review only; upload and Start transcription are the owner's actions
+in the UI): `list_recordings`, `list_sources`, `add_note_source` (plain text such as a SOW or notes, added as a notes
+source), `review_source`, `get_definition_preview`, `create_definition_snapshot`, then
+`write_proposal_from_input(definition_snapshot_id=...)` or `generate_planning_documents`.
 
 Planning documents (optional, versioned drafts): `get_planning_document_catalog`,
 `list_planning_documents`, `update_planning_document_settings`, `generate_planning_documents`,

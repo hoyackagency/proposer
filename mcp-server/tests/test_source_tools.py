@@ -32,7 +32,7 @@ def unwrap(result):
 
 
 def test_source_tools_are_registered() -> None:
-    assert {"list_recordings", "list_sources", "review_source", "get_definition_preview",
+    assert {"list_recordings", "list_sources", "add_note_source", "review_source", "get_definition_preview",
             "create_definition_snapshot"} <= tool_names(build_server(FakeClient()))
 
 
@@ -53,6 +53,28 @@ def test_tools_proxy_the_routes() -> None:
         ("GET", f"/proposals/{PID}/definition", None, None),
         ("POST", f"/proposals/{PID}/definition/snapshots", None, {"expected_hash": "abc"}),
     ]
+
+
+def test_add_note_source_posts_the_note() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    call(mcp, "add_note_source", {"proposal_id": PID, "title": "SOW", "text": "Build a portal."})
+    call(mcp, "add_note_source", {"proposal_id": PID, "title": "SOW v2", "text": "Build a portal and an API.",
+                                  "supersedes_id": SID, "selected": False})
+    assert fake.calls == [
+        ("POST", f"/proposals/{PID}/sources/notes", None, {"title": "SOW", "text": "Build a portal."}),
+        ("POST", f"/proposals/{PID}/sources/notes", None,
+         {"title": "SOW v2", "text": "Build a portal and an API.", "supersedes_id": SID, "selected": False}),
+    ]
+
+
+def test_add_note_source_requires_title_and_text() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    for args in ({"proposal_id": PID, "text": "t"}, {"proposal_id": PID, "title": "t"}):
+        with pytest.raises(ToolError):
+            call(mcp, "add_note_source", args)
+    assert fake.calls == []
 
 
 def test_list_sources_truncates_text_and_flags_it() -> None:
@@ -91,6 +113,8 @@ def test_path_arguments_must_be_uuids(bad) -> None:
     for name, args in (("list_recordings", {"proposal_id": bad}), ("list_sources", {"proposal_id": bad}),
                        ("get_definition_preview", {"proposal_id": bad}),
                        ("review_source", {"proposal_id": PID, "source_id": bad, "reviewed": True}),
+                       ("add_note_source", {"proposal_id": bad, "title": "t", "text": "x"}),
+                       ("add_note_source", {"proposal_id": PID, "title": "t", "text": "x", "supersedes_id": bad}),
                        ("create_definition_snapshot", {"proposal_id": bad, "expected_hash": "h"})):
         with pytest.raises(ToolError):
             call(mcp, name, args)
