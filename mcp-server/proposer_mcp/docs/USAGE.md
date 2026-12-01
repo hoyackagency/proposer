@@ -71,6 +71,35 @@ Local stdio client (Claude Code, Hermes `ceo`; unchanged):
 The exact polling, review and edit rules are the server's `instructions` string (`INSTRUCTIONS` in
 `proposer_mcp/server.py`, returned by `initialize`); follow those rather than a copy here.
 
+## Planning documents
+
+Planning documents (`lean_canvas`, `brd`, `frd`, `nfr`, `ux`, `backend`, `openapi`, `database`, `jira_plan`,
+`jira_register`) are written from a frozen definition snapshot, not from `input_text`. The MCP flow end to end:
+
+1. `create_client(company_name, ...)`, then `create_proposal(client_id, title, ...)`.
+2. Give the proposal its definition: `add_note_source(proposal_id, title, text)` with the SOW or notes (a new note
+   starts selected; pass `selected=false` to hold it back, `supersedes_id` to revise a note), or the discovery
+   interview (`interview_status` / `answer_interview_question`). Transcripts from the owner's recordings need
+   `review_source(reviewed=true, selected=true)` after you read them; `list_sources` shows what is in.
+3. `get_definition_preview(proposal_id)`: the full composed text and its `definition_hash`.
+4. `create_definition_snapshot(proposal_id, expected_hash=<definition_hash>)`. 409 means the sources changed since
+   the preview; preview again.
+5. `update_planning_document_settings(proposal_id, profile="software_development", apply_profile=true)` sets that
+   profile's kinds, methodology and block cap. Without `apply_profile`, only the fields you pass change.
+   `get_planning_document_catalog` lists the kinds, dependency order and formats.
+6. `generate_planning_documents(proposal_id, definition_snapshot_id, kinds)`. It returns a write job at once;
+   `jira_register` needs `jira_plan` in the same job.
+7. Poll `get_write_job(proposal_id, job_id)` every 30-60 s until `completed` or `failed`. Kinds that succeeded stay
+   as drafts when a later kind fails; do not resubmit them blindly.
+8. `list_planning_documents(proposal_id)`: one content item per document, with its current version, review state and
+   selection. `get_planning_document` reads one.
+9. `download_planning_document(proposal_id, document_id, format=markdown|json|yaml|svg|csv)`. Markdown and JSON work
+   for every kind; `yaml` is OpenAPI only, `svg` the database ERD, `csv` the two Jira kinds.
+10. `review_planning_document(proposal_id, document_id)` after reading the exact version. This records an agent
+    review in the visible agent channel; it is not owner approval. It makes the version a proposal source.
+11. `set_planning_document_selection(proposal_id, document_id, selected=true)` includes a reviewed version (false
+    leaves it out). `edit_planning_document` saves a new draft version, which needs review again.
+
 ## Errors
 
 - 401: missing or wrong token or API key (or a key sent in the URL). 421: the `Host` header is not in
