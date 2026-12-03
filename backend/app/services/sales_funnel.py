@@ -16,7 +16,7 @@ from sqlmodel import Session, select
 
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument, Proposal, SalesFunnelHandoff, WriteJob
-from app.services import defaults_snapshot, write_jobs
+from app.services import defaults_snapshot, generation_usage, write_jobs
 from app.services.commercial import apply_support_default
 from app.services.creation_defaults import apply_creation_defaults
 from app.services.adversarial.service import IN_PROGRESS, delivery_guard
@@ -170,6 +170,15 @@ def receive(session: Session, raw: bytes, idempotency_key: str, brief: Discovery
     ).first()
     if duplicate is not None:
         raise SalesFunnelRejected(409, "This discovery revision was already received")
+    # Before anything is made: a handoff the organization's plan has no generation left for creates no client, no
+    # proposal and no job, and Sales-Funnel-Hub is told why (402).
+    try:
+        generation_usage.check_organization(session, brief.organization_id)
+    except generation_usage.GenerationLimitReached as exc:
+        session.rollback()
+        LOGGER.warning("sales_funnel.handoff_refused organization=%s source_id=%s reason=%s", brief.organization_id,
+                    brief.source_id, generation_usage.CODE)
+        raise SalesFunnelRejected(402, str(exc)) from exc
 
     previous = session.exec(
         select(SalesFunnelHandoff)

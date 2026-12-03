@@ -725,6 +725,30 @@ server-to-server routes (`/api/v1/integrations/sales-funnel-hub/...` and the Con
 signature, replay protection and organization id are their check. Disabling the app therefore does not stop a signed
 Sales-Funnel-Hub handoff (`test_the_signed_sfh_integration_route_does_not_check_the_app` pins this).
 
+### Plans and the monthly generation limit
+
+An organization's plan (`core.plans`, read through northstar-auth; `core` revision 0015) may limit its proposal
+generations in a calendar month, UTC: the plan's `proposal_generations_per_month`. The free plan allows 5. A plan
+without that limit allows any number, and so does an installation with sign-in off, or one whose `core` is older than
+0015 (logged once as `auth.plans_unavailable`).
+
+- **What counts.** One generation is one proposal write that produced a draft: `write-proposal` and
+  `write-from-input`, queued or synchronous, a first draft and a rewrite alike. A write that fails counts nothing.
+  Planning documents and section regeneration do not count. Each counted write is a row of `generation_usage`
+  (alembic 0030), which outlives its proposal: deleting a proposal does not give the generation back.
+- **Whose it is.** The proposal's organization, whoever asked: a member, a machine key or a Sales-Funnel-Hub
+  handoff. A member's private draft counts against the organization.
+- **At the limit.** A new write is refused with 402 and
+  `detail: {"code": "generation_limit_reached", "message", "used", "in_progress", "limit", "plan", "plan_name",
+  "resets_at"}`. Queued and running background writes hold a place (`in_progress`), so a burst cannot queue past the
+  limit; one that fails frees its place. A handoff is refused with 402 before it creates a client or a proposal.
+  Reading, editing and exporting what exists is not affected.
+- **`GET /api/v1/usage`** answers `{"proposal_generations": {"used", "in_progress", "limit", "plan", "plan_name",
+  "resets_at", "reached"}}` for the caller's organization; `limit` is null when nothing limits it.
+
+Synchronous writes are checked like queued ones but are not counted while they run, so several started at the same
+moment on different proposals can pass together (`app/services/generation_usage.py`).
+
 northstar-auth is on no package index; it comes from a tag of the private `northstar-spine` repo, so installing the
 backend needs read access to it:
 
@@ -734,7 +758,7 @@ backend needs read access to it:
   passes `--secret id=spine_token,env=SPINE_READ_TOKEN` (`backend/Dockerfile` has the line).
 - **uv**: `uv sync` in `backend/` fetches it with your git credentials.
 - **pip on a host**: install it first, then the backend as before:
-  `pip install "northstar-auth @ git+https://github.com/hoyackagency/northstar-spine@auth-v0.2.1#subdirectory=packages/northstar-auth"`.
+  `pip install "northstar-auth @ git+https://github.com/hoyackagency/northstar-spine@auth-v0.4.0#subdirectory=packages/northstar-auth"`.
   It needs Python 3.12.
 
 ## File storage

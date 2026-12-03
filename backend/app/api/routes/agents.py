@@ -16,7 +16,7 @@ from app.schemas.proposal_writer import ProposalDraftUpdate, ProposalSectionRege
 from app.services.agent_service import run_cross_examination, run_pain_chain
 from app.services.exhibits import ExhibitValidationError
 from app.services.hermes_client import redact
-from app.services import write_jobs
+from app.services import generation_usage, write_jobs
 from app.services.commercial import BillingRateMissing
 from app.services.engine_pricing import ConflictError
 from app.services.proposal_writer_service import (
@@ -76,6 +76,9 @@ def _queue_write(session: SessionDep, proposal_id: UUID, kind: str, payload) -> 
         job = write_jobs.enqueue(session, proposal_id, kind, write_jobs.payload_for(payload))
     except write_jobs.WriteBusy as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except generation_usage.GenerationLimitReached as exc:
+        session.rollback()
+        raise HTTPException(status_code=402, detail=exc.detail()) from exc
     return JSONResponse(status_code=202, content=_job_read(job).model_dump(mode="json"))
 
 
@@ -90,6 +93,18 @@ def _refuse_sync_write(session: SessionDep, proposal_id: UUID) -> None:
         write_jobs.refuse_sync_write(session, proposal_id)
     except write_jobs.WriteBusy as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    _refuse_over_limit(session, proposal_id)
+
+
+def _refuse_over_limit(session: SessionDep, proposal_id: UUID) -> None:
+    """402 when the proposal's organization has used the generations its plan allows this month. Both callers are
+    proposal writes, which is what the plan counts."""
+    try:
+        generation_usage.check(session, proposal_id, "write_proposal")
+    except generation_usage.GenerationLimitReached as exc:
+        session.rollback()
+        raise HTTPException(status_code=402, detail=exc.detail()) from exc
+    session.rollback()  # the check's lock and read end here; the write starts its own transaction
 
 
 @router.post("/write-proposal", response_model=AgentRunRead, responses={202: {"model": WriteJobRead}})

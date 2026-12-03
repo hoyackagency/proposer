@@ -65,6 +65,18 @@ def _organization_kinds(monkeypatch):
     monkeypatch.setattr(auth, "organization_kind", lambda organization_id: KINDS.get(organization_id))
 
 
+@pytest.fixture(autouse=True)
+def _organization_plans(monkeypatch):
+    """app.core.auth.organization_plan answers None, as it does with sign-in off: the unit suite has no `core`, so a
+    test that turns sign-in on would otherwise ask SQLite for `core.organization_plan`. No plan means no generation
+    limit. tests/test_generation_usage.py sets plans itself, and it and tests/test_auth_postgres.py, which has the real
+    `core`, override this fixture with one of the same name that does nothing.
+    """
+    from app.core import auth
+
+    monkeypatch.setattr(auth, "organization_plan", lambda organization_id: None)
+
+
 @pytest.fixture
 def db_session(isolated_global_engine):
     """A session on the test's module engine, for code that reads through the caller's session (WS15)."""

@@ -38,7 +38,7 @@ from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.models.write_job import ACTIVE, WRITE_KINDS, WriteJob
 from app.schemas.planning_document import PlanningGenerateRequest
 from app.schemas.proposal_writer import ProposalWriterInputRequest, ProposalWriterRequest
-from app.services import defaults_snapshot, llm_ledger, proposal_writer_service
+from app.services import defaults_snapshot, generation_usage, llm_ledger, proposal_writer_service
 from app.services.offering_letter import offering_letter_structure
 from app.services.hermes_client import redact
 from app.services.import_service import strip_nul_bytes
@@ -229,6 +229,10 @@ def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writ
         raise
     if redraft and run.status in defaults_snapshot.UNDRAFTED_STATUSES:
         defaults_snapshot.restore_snapshot(session, proposal_id, previous)
+    if redraft:
+        # One generation against the organization's plan, for a queued and a synchronous write alike; a run that
+        # left no draft counts nothing (app.services.generation_usage).
+        generation_usage.record(session.get_bind(), run)
     if chain is not None:
         _record_chain(session, run, chain)
     return run
@@ -353,9 +357,13 @@ def enqueue(
     flushing; the caller owns commit and rollback.
 
     The job records the member the session is held to (app.core.tenancy.scope, set for a signed-in member's request),
-    which is who the one-at-a-time rule counts it against; a session held to no member records none."""
+    which is who the one-at-a-time rule counts it against; a session held to no member records none.
+
+    A proposal write is refused with generation_usage.GenerationLimitReached when the proposal's organization has
+    used the generations its plan allows this month, counting the writes it already has queued or running."""
     if kind not in WRITE_KINDS:
         raise ValueError(f"unknown write kind {kind!r}")
+    generation_usage.check(session, proposal_id, kind)
     if job_active(session, proposal_id) or writer_running(session, proposal_id):
         raise WriteBusy()
     job = WriteJob(proposal_id=proposal_id, kind=kind, payload_json=json.dumps(payload), status="queued",

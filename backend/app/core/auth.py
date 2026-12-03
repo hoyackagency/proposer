@@ -24,9 +24,10 @@ from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from northstar_auth import (ROLE_RANK, AuthError, AuthSettings, InsufficientRole, NorthstarAuth, Principal,
-                            scope_to_organization)
+from northstar_auth import (ROLE_RANK, AuthError, AuthSettings, InsufficientRole, NorthstarAuth, Plan, Principal,
+                            plan_for, scope_to_organization)
 from sqlalchemy import Engine, select, text
+from sqlalchemy.exc import ProgrammingError
 from sqlmodel import Session
 
 from app.core import db
@@ -76,6 +77,31 @@ def organization_kind(organization_id: UUID) -> str | None:
     if kind is not None:
         _kinds[organization_id] = kind
     return kind
+
+
+_UNDEFINED_FUNCTION = "42883"  # Postgres: core.organization_plan is not there
+_plans_missing_logged = False
+
+
+def organization_plan(organization_id: UUID) -> Plan | None:
+    """The plan in force for the organization (northstar-auth, `core.organization_plan`), or None when nothing sets
+    one: sign-in is off, or the shared `core` schema is older than the revision that has plans (0015), which is logged
+    once. Asked on every call, so a change of plan or of a limit applies to the next request. It needs only the id, so a
+    background job and a signed integration ask as a request does. Any other database error propagates."""
+    global _plans_missing_logged
+    if not enabled():
+        return None
+    try:
+        with _connect() as connection:
+            return plan_for(connection, organization_id)
+    except ProgrammingError as exc:
+        if getattr(exc.orig, "sqlstate", None) != _UNDEFINED_FUNCTION:
+            raise
+        if not _plans_missing_logged:
+            LOGGER.warning("auth.plans_unavailable: core has no organization_plan (older than revision 0015); "
+                           "no plan limit is applied")
+            _plans_missing_logged = True
+        return None
 
 
 @lru_cache

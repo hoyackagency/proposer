@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.routes import agent_configs, agents, assets, campaigns, catalog, clients, dashboard, documents, engine_runs, imports, integrations, interviews, llm, model_bindings, msa_templates, offerings, planning_documents, planning_pricing, pricing, proposals, quote, session, transcripts
+from app.api.routes import agent_configs, agents, assets, campaigns, catalog, clients, dashboard, documents, engine_runs, imports, integrations, interviews, llm, model_bindings, msa_templates, offerings, planning_documents, planning_pricing, pricing, proposals, quote, session, transcripts, usage
 from app.core.auth import Caller
 
 # Every router takes `dependencies=[Caller]` (app/core/auth.py): its routes need a signed-in caller or a machine key
@@ -9,6 +9,7 @@ from app.core.auth import Caller
 # tests/test_auth_routes.py fails on a route that has no caller and is not listed there as public.
 api_router = APIRouter()
 api_router.include_router(session.router, dependencies=[Caller])
+api_router.include_router(usage.router, dependencies=[Caller])
 api_router.include_router(agent_configs.router, dependencies=[Caller])
 api_router.include_router(assets.router)
 api_router.include_router(campaigns.router, dependencies=[Caller])
