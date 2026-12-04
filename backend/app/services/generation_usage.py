@@ -45,6 +45,7 @@ LOG = logging.getLogger(__name__)
 LIMIT = "proposal_generations_per_month"  # the key in a plan's limits (core.plans)
 COUNTED_KINDS = ("write_proposal", "write_from_input")
 CODE = "generation_limit_reached"
+KIND_WRITE, KIND_SECTION = "write", "section"  # generation_usage.kind
 UNCOUNTED_STATUSES = ("failed", "running")  # a run that left no draft
 
 _usage, _job, _proposal = GenerationUsage.__table__, WriteJob.__table__, Proposal.__table__
@@ -114,8 +115,8 @@ def usage_for(session: Session, organization_id: UUID, *, now: datetime | None =
     connection = session.connection()
     used = connection.execute(
         select(func.count()).select_from(_usage)
-        .where(_usage.c.organization_id == organization_id, _usage.c.created_at >= start,
-               _usage.c.created_at < following)
+        .where(_usage.c.organization_id == organization_id, _usage.c.kind == KIND_WRITE,
+               _usage.c.created_at >= start, _usage.c.created_at < following)
     ).scalar_one()
     in_progress = connection.execute(
         select(func.count()).select_from(_job.join(_proposal, _proposal.c.id == _job.c.proposal_id))
@@ -162,8 +163,9 @@ def check(session: Session, proposal_id: UUID, kind: str) -> None:
         check_organization(session, organization_of_proposal(session, proposal_id))
 
 
-def record(bind, run: AgentRun) -> bool:
-    """Count the generation a proposal write just made, in a session of its own. True when a row was written.
+def record(bind, run: AgentRun, kind: str = KIND_WRITE) -> bool:
+    """Record the generation a proposal write (``kind`` 'write') or a section regeneration ('section') just made, in a
+    session of its own. True when a row was written. Only 'write' rows are counted against the monthly limit.
 
     Nothing is counted for a run that left no draft, for a proposal of no organization, or twice for one run. It never
     raises: a draft the customer has is not failed over its bookkeeping, and the miss is logged."""
@@ -180,10 +182,10 @@ def record(bind, run: AgentRun) -> bool:
             if connection.execute(select(_usage.c.id).where(_usage.c.agent_run_id == run.id)).first() is not None:
                 return False
             session.add(GenerationUsage(organization_id=row.organization_id, membership_id=row.membership_id,
-                                        written_proposal_id=run.proposal_id, agent_run_id=run.id))
+                                        written_proposal_id=run.proposal_id, agent_run_id=run.id, kind=kind))
             session.commit()
-        LOG.info("generation_usage.recorded organization=%s proposal_id=%s agent_run_id=%s", row.organization_id,
-                 run.proposal_id, run.id)
+        LOG.info("generation_usage.recorded organization=%s proposal_id=%s agent_run_id=%s kind=%s", row.organization_id,
+                 run.proposal_id, run.id, kind)
         return True
     except Exception:
         LOG.exception("generation_usage.not_recorded proposal_id=%s agent_run_id=%s", run.proposal_id, run.id)

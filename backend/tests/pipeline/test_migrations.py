@@ -888,3 +888,29 @@ def test_0028_identity_contract_document_settings_up_down(postgres) -> None:
     assert (event_version, actor, group) == (3, "system", "settings_upgrade")
     assert {change["field"] for change in changes} >= {"identity.legal_name", "contract.default_msa_template"}
     assert all(change["new"] is None for change in changes)
+
+
+def test_0031_generation_usage_kind_up_down(postgres) -> None:
+    """0031: kind is NOT NULL, defaults to 'write', and the rows already there become writes; downgrade drops it."""
+    _alembic(postgres, "upgrade", "0030")
+    run, proposal = uuid4(), uuid4()
+    with postgres.begin() as connection:
+        connection.execute(text(
+            "INSERT INTO generation_usage (id, organization_id, written_proposal_id, agent_run_id, created_at) "
+            "VALUES (:id, :org, :proposal, :run, now())"),
+            {"id": uuid4(), "org": uuid4(), "proposal": proposal, "run": run})
+    assert "kind" not in {c["name"] for c in inspect(postgres).get_columns("generation_usage")}
+
+    _alembic(postgres, "upgrade", "0031")
+    columns = {c["name"]: c for c in inspect(postgres).get_columns("generation_usage")}
+    assert set(columns) == {c.name for c in SQLModel.metadata.tables["generation_usage"].columns}
+    assert columns["kind"]["nullable"] is False
+    with postgres.begin() as connection:
+        assert connection.execute(text("SELECT kind FROM generation_usage")).scalars().all() == ["write"]
+        connection.execute(text(
+            "INSERT INTO generation_usage (id, organization_id, written_proposal_id, agent_run_id, created_at, kind) "
+            "VALUES (:id, :org, :proposal, :run, now(), 'section')"),
+            {"id": uuid4(), "org": uuid4(), "proposal": proposal, "run": uuid4()})
+
+    _alembic(postgres, "downgrade", "0030")
+    assert "kind" not in {c["name"] for c in inspect(postgres).get_columns("generation_usage")}

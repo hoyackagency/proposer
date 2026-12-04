@@ -264,6 +264,59 @@ def test_planning_documents_are_not_counted(engine, plans, monkeypatch):
     assert _usage(engine).used == 0
 
 
+def _kinds(engine) -> list[str]:
+    with Session(engine) as session:
+        return [row.kind for row in session.exec(select(GenerationUsage)).all()]
+
+
+def test_write_rows_are_kind_write(engine, plans):
+    _generate(engine, ACME, 2)
+    assert _kinds(engine) == ["write", "write"]
+
+
+def _regenerating(monkeypatch, status: str):
+    import app.api.routes.agents as routes
+
+    def regenerate(session, proposal_id, request):
+        run = AgentRun(proposal_id=proposal_id, agent_name="proposal_writer", status=status)
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+        return run
+
+    monkeypatch.setattr(routes, "regenerate_proposal_section", regenerate)
+
+
+def test_section_regeneration_is_recorded_as_section(api, engine, plans, monkeypatch):
+    _regenerating(monkeypatch, "completed")
+    proposal_id = _proposal(engine)
+    response = api.post(f"/api/v1/proposals/{proposal_id}/agents/draft/regenerate-section",
+                        json={"section_key": "technical_approach"})
+    assert response.status_code == 200, response.text
+    with Session(engine) as session:
+        rows = session.exec(select(GenerationUsage)).all()
+    assert [(row.kind, row.organization_id, row.written_proposal_id, str(row.agent_run_id)) for row in rows] == [
+        ("section", ACME, proposal_id, response.json()["id"])]
+    assert _usage(engine).used == 0  # recorded, not counted against the month: that is the next task
+
+
+def test_failed_section_regeneration_records_nothing(api, engine, plans, monkeypatch):
+    _regenerating(monkeypatch, "failed")
+    proposal_id = _proposal(engine)
+    api.post(f"/api/v1/proposals/{proposal_id}/agents/draft/regenerate-section", json={"section_key": "pricing"})
+    assert _kinds(engine) == []
+
+
+def test_a_failure_to_record_a_section_never_fails_the_regeneration(api, engine, plans, monkeypatch, caplog):
+    _regenerating(monkeypatch, "completed")
+    monkeypatch.setattr(generation_usage, "GenerationUsage", None)  # the insert raises
+    proposal_id = _proposal(engine)
+    response = api.post(f"/api/v1/proposals/{proposal_id}/agents/draft/regenerate-section",
+                        json={"section_key": "pricing"})
+    assert response.status_code == 200
+    assert "generation_usage.not_recorded" in caplog.text
+
+
 def test_a_failure_to_record_never_fails_the_write(engine, plans, monkeypatch, caplog):
     run = _run(engine, _proposal(engine))
     monkeypatch.setattr(generation_usage, "GenerationUsage", None)  # the insert raises
@@ -577,7 +630,7 @@ def test_migration_0030_makes_the_table_the_model_describes_and_takes_it_away():
         with Operations.context(MigrationContext.configure(connection)):
             migration.upgrade()
         columns = {column["name"]: column["nullable"] for column in inspect(connection).get_columns(table.name)}
-        assert columns == {column.name: column.nullable for column in table.columns}
+        assert columns == {column.name: column.nullable for column in table.columns if column.name != "kind"}  # 0031
         assert {index["name"] for index in inspect(connection).get_indexes(table.name)} == {
             index.name for index in table.indexes}
         assert [unique["column_names"] for unique in inspect(connection).get_unique_constraints(table.name)] == [
@@ -586,3 +639,39 @@ def test_migration_0030_makes_the_table_the_model_describes_and_takes_it_away():
         with Operations.context(MigrationContext.configure(connection)):
             migration.downgrade()
         assert not inspect(connection).has_table(table.name)
+
+
+def test_migration_0031_adds_the_kind_and_takes_it_away():
+    import importlib.util
+    from pathlib import Path
+
+    from alembic.operations import Operations
+    from alembic.runtime.migration import MigrationContext
+    from sqlalchemy import create_engine, inspect
+    from sqlalchemy.pool import StaticPool
+
+    versions = Path(__file__).resolve().parents[1] / "alembic" / "versions"
+
+    def load(name):
+        spec = importlib.util.spec_from_file_location(name, versions / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    first, migration = load("0030_generation_usage"), load("0031_generation_usage_kind")
+    assert (migration.revision, migration.down_revision) == ("0031", "0030")
+    scratch = create_engine("sqlite://", poolclass=StaticPool)
+    with scratch.begin() as connection:
+        with Operations.context(MigrationContext.configure(connection)):
+            first.upgrade()
+        connection.execute(text(
+            "INSERT INTO generation_usage (id, organization_id, written_proposal_id, agent_run_id, created_at) "
+            "VALUES ('a', 'o', 'p', 'r', '2026-12-01 00:00:00')"))
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+        columns = {column["name"]: column["nullable"] for column in inspect(connection).get_columns("generation_usage")}
+        assert columns == {column.name: column.nullable for column in GenerationUsage.__table__.columns}
+        assert connection.execute(text("SELECT kind FROM generation_usage")).scalars().all() == ["write"]
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.downgrade()
+        assert "kind" not in {column["name"] for column in inspect(connection).get_columns("generation_usage")}

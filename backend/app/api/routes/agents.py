@@ -242,7 +242,10 @@ def regenerate_draft_section(
     payload: ProposalSectionRegenerateRequest,
 ) -> AgentRun:
     try:
-        return regenerate_proposal_section(session, proposal_id, payload)
+        run = regenerate_proposal_section(session, proposal_id, payload)
+        # Recorded, never counted against the monthly limit; a run that failed leaves nothing (generation_usage.record).
+        generation_usage.record(session.get_bind(), run, generation_usage.KIND_SECTION)
+        return run
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except WriterOutputError as exc:

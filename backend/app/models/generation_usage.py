@@ -1,4 +1,4 @@
-"""One row per proposal generation that counts against an organization's plan (alembic 0030, NRST-121).
+"""One row per proposal generation that counts against an organization's plan (alembic 0030, kind: 0031, NRST-121).
 
 A row is written when a proposal write produces a draft (app.services.generation_usage.record). The rows of a
 calendar month are what the plan's ``proposal_generations_per_month`` is compared with.
@@ -12,7 +12,7 @@ must not hand the generation back), and a table with a ``proposal_id`` is filter
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
-from sqlalchemy import Index
+from sqlalchemy import Column, Index, Text
 from sqlmodel import Field, SQLModel
 
 
@@ -29,4 +29,6 @@ class GenerationUsage(SQLModel, table=True):
     membership_id: UUID | None = None  # the member whose private draft it was, if it was one
     written_proposal_id: UUID  # no key: the row stays when the proposal is deleted
     agent_run_id: UUID = Field(unique=True)  # the writer run that produced the draft; one row per run
+    # 'write' (a full proposal write, the generations the plan limits) or 'section' (a section regeneration)
+    kind: str = Field(default="write", sa_column=Column(Text, nullable=False, server_default="write"))
     created_at: datetime = Field(default_factory=_now)
