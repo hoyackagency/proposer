@@ -721,12 +721,13 @@ def test_a_queued_rewrite_holds_a_revision_not_a_proposal(engine, plans):
 
 
 def test_a_section_regeneration_never_starts_a_proposal(engine, plans):
-    """A proposal with no ledger row (written before the ledger) is not refused a section, even at no plan."""
-    plans[ACME] = make_plan("none", "No plan", **{PROPOSALS: 0})
+    """A proposal with no ledger row (written before the ledger) is not refused a section when the month's proposals
+    are used up: a section is never a proposal."""
+    _generate(engine, ACME, 3)
     proposal_id = _proposal(engine)
     _check(engine, proposal_id, generation_usage.SECTION_KIND)
     _write(engine, proposal_id, generation_usage.KIND_SECTION)
-    assert _usage(engine).proposals.used == 0
+    assert _usage(engine).proposals.used == 3
     assert _revisions(engine, proposal_id).used == 1  # every row of a proposal without a write is a revision
 
 
@@ -805,8 +806,9 @@ def test_a_section_regeneration_under_the_revisions_runs_and_is_one(api, engine,
 
 def test_a_planning_document_cannot_be_section_regenerated_and_counts_nothing(api, engine, plans):
     """Planning documents count as nothing. Their runs (agent_name planning_documents) are never what a section
-    regeneration acts on: it needs a proposal_writer run, so it refuses (400) and records nothing, also at no plan."""
-    plans[ACME] = make_plan("none", "No plan", **{PROPOSALS: 0})
+    regeneration acts on: it needs a proposal_writer run, so it refuses (400) and records nothing, also when the
+    month's proposals are used up."""
+    _generate(engine, ACME, 3)
     proposal_id = _proposal(engine)
     with Session(engine) as session:
         session.add(AgentRun(proposal_id=proposal_id, agent_name="planning_documents", status="completed",
@@ -814,7 +816,7 @@ def test_a_planning_document_cannot_be_section_regenerated_and_counts_nothing(ap
         session.commit()
     response = _regenerate(api, proposal_id)
     assert response.status_code == 400, response.text
-    assert _kinds(engine) == []
+    assert _kinds(engine) == ["write"] * 3  # the other proposals' writes; nothing for this one
 
 
 def test_usage_route_shape(api, engine, plans):
@@ -857,8 +859,187 @@ def test_proposal_usage_route(api, engine, plans):
     _write(engine, proposal_id, generation_usage.KIND_SECTION)
     response = api.get(f"/api/v1/proposals/{proposal_id}/usage")
     assert response.status_code == 200, response.text
-    assert response.json() == {"revisions": {"used": 2, "in_progress": 0, "limit": 3, "reached": False}}
+    assert response.json() == {"revisions": {"used": 2, "in_progress": 0, "limit": 3, "reached": False},
+                               "written": True}
     assert api.get(f"/api/v1/proposals/{uuid4()}/usage").status_code == 404
+
+
+# --- fix round 1: scope, section-only proposals, no plan --------------------------------------------------------------
+
+NONE = make_plan("none", "No plan", **{PROPOSALS: 0})
+NONE_0018 = make_plan("none", "No plan", **{PROPOSALS: 0, REVISIONS: 0})  # the seed as it is about to be
+
+
+def test_a_section_regeneration_of_a_missing_proposal_is_a_404_before_any_limit(api, engine, plans):
+    response = _regenerate(api, uuid4())
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "Proposal not found"}
+
+
+@pytest.fixture
+def api_as_globex(engine):
+    """The API with every request's session held to GLOBEX (app.core.tenancy.scope), as a signed-in GLOBEX member's."""
+    from app.api.deps import get_session
+    from app.core import tenancy
+    from app.main import app
+
+    def session():
+        with Session(engine) as item:
+            tenancy.scope(item, GLOBEX)
+            yield item
+
+    app.dependency_overrides[get_session] = session
+    yield TestClient(app)
+    app.dependency_overrides.pop(get_session, None)
+
+
+def test_another_organizations_capped_proposal_is_not_found_and_tells_nothing(api_as_globex, engine, plans,
+                                                                              monkeypatch):
+    """The limit check reads past tenancy, so the proposal is looked up in the caller's scope first: a section
+    regeneration or the usage of ACME's proposal, asked as GLOBEX, is a 404 that names neither plan nor usage."""
+    import app.api.routes.agents as routes
+
+    def regenerate(*args, **kwargs):
+        raise AssertionError("the regeneration must not run")
+
+    monkeypatch.setattr(routes, "regenerate_proposal_section", regenerate)
+    (proposal_id,) = _generate(engine)
+    for _ in range(3):
+        _write(engine, proposal_id)
+    for response in (_regenerate(api_as_globex, proposal_id),
+                     api_as_globex.get(f"/api/v1/proposals/{proposal_id}/usage")):
+        assert response.status_code == 404, response.text
+        assert response.json() == {"detail": "Proposal not found"}
+
+
+def test_a_first_full_write_after_only_sections_is_a_new_proposal(engine, plans):
+    """A proposal with only 'section' rows (written before the ledger, then regenerated) has not started this month:
+    its first full write is checked against proposals_per_month and then counts as one."""
+    proposal_id = _proposal(engine)
+    _write(engine, proposal_id, generation_usage.KIND_SECTION)
+    _write(engine, proposal_id, generation_usage.KIND_SECTION)
+    assert _revisions(engine, proposal_id) == generation_usage.Meter(used=2, in_progress=0, limit=3)
+    _generate(engine, ACME, 3)
+    with pytest.raises(GenerationLimitReached) as refused:
+        _check(engine, proposal_id)
+    assert refused.value.detail()["limit_kind"] == "proposals_per_month"
+    _check(engine, proposal_id, generation_usage.SECTION_KIND)  # a section is still a revision: two of three used
+
+
+def test_a_first_full_write_after_only_sections_counts_one_proposal(engine, plans):
+    proposal_id = _proposal(engine)
+    _write(engine, proposal_id, generation_usage.KIND_SECTION)
+    _generate(engine, ACME, 2)
+    _check(engine, proposal_id)
+    _write(engine, proposal_id)
+    assert _usage(engine).proposals.used == 3
+    # Its rows less the first write: the section before it stays a revision.
+    assert _revisions(engine, proposal_id).used == 1
+    with pytest.raises(GenerationLimitReached):
+        _check(engine, _proposal(engine))
+
+
+def test_a_queued_first_write_after_only_sections_holds_a_proposal(engine, plans):
+    proposal_id = _proposal(engine)
+    _write(engine, proposal_id, generation_usage.KIND_SECTION)
+    with Session(engine) as session:
+        write_jobs.enqueue(session, proposal_id, "write_proposal", {})
+    assert _usage(engine).proposals == generation_usage.Meter(used=0, in_progress=1, limit=3)
+    assert _revisions(engine, proposal_id) == generation_usage.Meter(used=1, in_progress=0, limit=3)
+
+
+@pytest.mark.parametrize("plan", [NONE, NONE_0018], ids=["none", "none-0018"])
+@pytest.mark.parametrize("kind", ["write_proposal", "write_from_input", generation_usage.SECTION_KIND])
+def test_no_plan_refuses_every_generation_of_an_existing_proposal(engine, plans, plan, kind):
+    """A proposal written while subscribed: on `none` a rewrite and a section regeneration are refused as
+    plan_required too, whatever the plan says of revisions."""
+    (proposal_id,) = _generate(engine)
+    plans[ACME] = plan
+    with pytest.raises(GenerationLimitReached) as refused:
+        _check(engine, proposal_id, kind)
+    detail = refused.value.detail()
+    assert (detail["code"], detail["limit_kind"], detail["limit"]) == ("plan_required", "proposals_per_month", 0)
+    assert detail["message"] == "This organization has no plan that includes proposals. Choose a plan to write one."
+
+
+@pytest.mark.parametrize("plan", [NONE, NONE_0018], ids=["none", "none-0018"])
+def test_no_plan_refuses_a_section_regeneration_through_the_api(api, engine, plans, monkeypatch, plan):
+    import app.api.routes.agents as routes
+
+    (proposal_id,) = _generate(engine)
+    plans[ACME] = plan
+
+    def regenerate(*args, **kwargs):
+        raise AssertionError("the regeneration must not run")
+
+    monkeypatch.setattr(routes, "regenerate_proposal_section", regenerate)
+    response = _regenerate(api, proposal_id)
+    assert response.status_code == 402, response.text
+    assert (response.json()["detail"]["code"], response.json()["detail"]["limit_kind"]) == (
+        "plan_required", "proposals_per_month")
+
+
+def test_no_plan_refuses_a_section_of_a_proposal_never_written(engine, plans):
+    plans[ACME] = NONE
+    with pytest.raises(GenerationLimitReached) as refused:
+        _check(engine, _proposal(engine), generation_usage.SECTION_KIND)
+    assert refused.value.detail()["code"] == "plan_required"
+
+
+@pytest.mark.parametrize("plan", [NONE, NONE_0018], ids=["none", "none-0018"])
+def test_usage_route_on_no_plan_says_plan_required(api, engine, plans, plan):
+    from app.core import auth
+    from app.main import app
+
+    plans[ACME] = plan
+    app.dependency_overrides[auth.require_caller] = lambda: _as(ACME)
+    try:
+        body = api.get("/api/v1/usage").json()
+    finally:
+        app.dependency_overrides.pop(auth.require_caller, None)
+    assert (body["plan"], body["plan_required"], body["proposals"]["reached"]) == ("none", True, True)
+
+
+def _written(api, proposal_id: UUID) -> bool:
+    response = api.get(f"/api/v1/proposals/{proposal_id}/usage")
+    assert response.status_code == 200, response.text
+    return response.json()["written"]
+
+
+def test_written_without_rows_is_false_and_the_next_write_is_a_proposal(api, engine, plans):
+    _generate(engine, ACME, 3)
+    proposal_id = _proposal(engine)
+    assert _written(api, proposal_id) is False
+    with pytest.raises(GenerationLimitReached) as refused:
+        _check(engine, proposal_id)
+    assert refused.value.detail()["limit_kind"] == "proposals_per_month"
+
+
+def test_written_with_a_write_row_is_true_and_the_next_write_is_a_revision(api, engine, plans):
+    made = _generate(engine, ACME, 3)
+    assert _written(api, made[0]) is True
+    _check(engine, made[0])  # a revision: the month's proposals are not asked
+
+
+def test_written_with_only_section_rows_is_false(api, engine, plans):
+    proposal_id = _proposal(engine)
+    _write(engine, proposal_id, generation_usage.KIND_SECTION)
+    assert _written(api, proposal_id) is False
+
+
+def test_written_after_a_first_draft_and_a_failed_rewrite_is_true(api, engine, plans):
+    (proposal_id,) = _generate(engine)
+    assert generation_usage.record(engine, _run(engine, proposal_id, "failed")) is False
+    assert _written(api, proposal_id) is True
+
+
+def test_written_is_what_the_check_asks(engine, plans, monkeypatch):
+    """One definition: the check decides "revision or new proposal" through generation_usage.is_written."""
+    proposal_id = _generate(engine, ACME, 3)[0]
+    monkeypatch.setattr(generation_usage, "is_written", lambda session, proposal_id: False)
+    with pytest.raises(GenerationLimitReached) as refused:
+        _check(engine, proposal_id)
+    assert refused.value.detail()["limit_kind"] == "proposals_per_month"
 
 
 # --- where the plan comes from -------------------------------------------------------------------------------------

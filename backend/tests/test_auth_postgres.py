@@ -537,7 +537,7 @@ def test_the_plan_in_core_limits_proposals_and_revisions_and_a_subscription_sets
     assert (usage["plan"], usage["plan_required"], usage["revisions_per_proposal"]) == ("free", False, 3)
     assert usage["proposals"] == {"used": 3, "in_progress": 0, "limit": 3, "reached": True}
     assert client.get(f"/api/v1/proposals/{proposal_id}/usage", headers=sam).json() == {
-        "revisions": {"used": 3, "in_progress": 0, "limit": 3, "reached": True}}
+        "revisions": {"used": 3, "in_progress": 0, "limit": 3, "reached": True}, "written": True}
 
     refused = client.post(write, headers=sam, json={"input_text": "Notes."})
     assert refused.status_code == 402, refused.text
@@ -556,3 +556,33 @@ def test_the_plan_in_core_limits_proposals_and_revisions_and_a_subscription_sets
     assert queued.status_code == 202, queued.text
     usage = client.get("/api/v1/usage", headers=sam).json()
     assert (usage["plan"], usage["proposals"]["limit"], usage["revisions_per_proposal"]) == ("enterprise", None, None)
+
+
+def test_another_organizations_capped_proposal_is_not_found_and_tells_nothing_of_its_plan(client, world, app_engine,
+                                                                                         superuser):
+    """A section regeneration or the usage of another organization's proposal is a 404, before any limit is asked:
+    the body names neither the proposal's plan nor its usage."""
+    from app.models import GenerationUsage
+
+    world.run("UPDATE core.apps SET allowed_kinds = '{internal,client}' WHERE key = 'proposer'")
+    shop = world.organization("shop", kind="client", apps=())
+    world.set_app(shop)
+    sam = _bearer(world.member(shop, "sam@shop.test", "member"))
+    with superuser.begin() as conn:
+        conn.execute(text("INSERT INTO core.organization_billing (organization_id, plan_key, status) "
+                          "VALUES (:org, 'free', 'active')"), {"org": shop})
+    _, proposal_id = _work(client, sam, "Portal")
+    with Session(app_engine) as session:  # written and revised three times: capped
+        for _ in range(4):
+            session.add(GenerationUsage(organization_id=shop, written_proposal_id=uuid.UUID(proposal_id),
+                                        agent_run_id=uuid.uuid4()))
+        session.commit()
+    regenerate = f"/api/v1/proposals/{proposal_id}/agents/draft/regenerate-section"
+    assert client.post(regenerate, headers=sam, json={"section_key": "pricing"}).status_code == 402
+
+    acme = world.organization("acme")
+    ana = _bearer(world.member(acme, "ana@acme.test", "member"))
+    for response in (client.post(regenerate, headers=ana, json={"section_key": "pricing"}),
+                     client.get(f"/api/v1/proposals/{proposal_id}/usage", headers=ana)):
+        assert response.status_code == 404, response.text
+        assert response.json() == {"detail": "Proposal not found"}

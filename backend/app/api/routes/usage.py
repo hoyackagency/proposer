@@ -42,8 +42,11 @@ def read_usage(session: SessionDep, principal: Principal | None = Caller) -> dic
 
 @router.get("/proposals/{proposal_id}/usage")
 def read_proposal_usage(proposal_id: UUID, session: SessionDep) -> dict:
-    """The proposal's revisions: every generation after its first write, a rewrite and a section regeneration one each.
-    ``in_progress`` is its queued or running write once it has been written; ``limit`` is null when nothing sets it."""
+    """The proposal's revisions: every generation after its first write, a rewrite and a section regeneration one each;
+    for a proposal not yet written (only section rows, from before the ledger), those section rows. ``in_progress`` is
+    its queued or running write once it has been written; ``limit`` is null when nothing sets it. ``written`` is true
+    when its next full write is a revision, false when that write starts a new proposal of the month."""
     if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
-    return {"revisions": generation_usage.proposal_revisions(session, proposal_id).as_dict()}
+    return {"revisions": generation_usage.proposal_revisions(session, proposal_id).as_dict(),
+            "written": generation_usage.is_written(session, proposal_id)}

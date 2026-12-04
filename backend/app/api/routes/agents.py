@@ -98,7 +98,10 @@ def _refuse_sync_write(session: SessionDep, proposal_id: UUID) -> None:
 
 def _refuse_over_limit(session: SessionDep, proposal_id: UUID, kind: str = "write_proposal") -> None:
     """402 when the generation would go past a limit of the proposal's organization's plan: a new proposal past the
-    month's proposals, a revision past the proposal's revisions (generation_usage.check)."""
+    month's proposals, a revision past the proposal's revisions (generation_usage.check). The proposal is looked up in
+    the caller's scope first (404): the check reads past tenancy, and its 402 names the plan and the usage."""
+    if session.get(Proposal, proposal_id) is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
     try:
         generation_usage.check(session, proposal_id, kind)
     except generation_usage.GenerationLimitReached as exc:
