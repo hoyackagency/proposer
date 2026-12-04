@@ -2,6 +2,7 @@
 
 import re
 
+from app.core.config import get_settings
 from app.models import Client, Proposal
 from app.schemas.defaults_snapshot import MsaFieldDefaults
 from app.schemas.proposal_writer import EngagementTerm, Exhibit, ProposalDraft
@@ -34,6 +35,27 @@ DEFAULTS = {
     ),
     "client_content_definition": "all data, content, materials, trademarks and information that Client or its agents provide to Hoyack in connection with this Agreement",
 }
+# Keep the historical placeholder keys so previously uploaded templates continue to work.
+_PROVIDER_KEYS = ("hoyack_content_definition", "client_content_definition")
+
+
+def provider_definitions(values: dict, provider: str) -> dict:
+    """Reword only the built-in definitions. Preserve customer-authored text verbatim."""
+    return {key: DEFAULTS[key].replace("Hoyack", provider) for key in _PROVIDER_KEYS
+            if values.get(key) == DEFAULTS[key]}
+
+
+def _proposal_provider(proposal: Proposal) -> str:
+    from app.services.identity import current_identity, export_name
+
+    identity = current_identity()
+    if identity.organization_id == proposal.organization_id:
+        return export_name(identity) or "the provider"
+    if proposal.organization_id == get_settings().legacy_msa_organization_id:
+        return "Hoyack"
+    return "the provider"
+
+
 _ONES = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
          "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen")
 _TENS = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
@@ -200,7 +222,7 @@ def sow_term_sentence(term: EngagementTerm | None) -> str | None:
 def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> dict[str, str]:
     schedules = sow_schedules(draft.exhibits)
     scope = (
-        f'The Product and Services are described in Hoyack\'s proposal "{_scalar(proposal.title)}" (sections Overview & '
+        f'The Product and Services are described in {_proposal_provider(proposal)}\'s proposal "{_scalar(proposal.title)}" (sections Overview & '
         "Objectives and Solutions That Define Success), which is incorporated into this Statement of Work."
     )
     schedule = (
@@ -225,13 +247,16 @@ def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> di
     return {SOW_KEYS[section]: _with_schedules(texts[section], schedules[section]) for section in SOW_ORDER}
 
 
-def msa_values_and_gaps(proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None) -> tuple[dict[str, str], list[str]]:
+def msa_values_and_gaps(proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None, *,
+                        defaults: MsaFieldDefaults | None = None) -> tuple[dict[str, str], list[str]]:
     """Every placeholder value (later sources winning: the proposal's defaults snapshot, client, proposal, commitment,
     Upwork, SOW, overrides), plus the client keys that print a generic word because nothing supplied them."""
     from app.services import defaults_snapshot  # lazy: defaults_snapshot reads DEFAULTS from this module at import time
 
     overrides = proposal.msa_fields if proposal else {}
-    values = msa_default_values(defaults_snapshot.snapshot_msa_defaults(proposal))
+    values = msa_default_values(defaults or defaults_snapshot.snapshot_msa_defaults(proposal))
+    if proposal is not None:
+        values.update(provider_definitions(values, _proposal_provider(proposal)))
     if client:
         for key, value in (
             ("client_legal_name", (client.legal_name or "").strip() or client.company_name),

@@ -59,7 +59,8 @@ SIGN_IN_OFF = Actor("sign-in-off", "Sign-in off")
 DEFAULT_SETTINGS: OrgSettings = seed_settings(None)
 # A client or partner organization: the commercial seed with no support offered, a rate floor of 0, the neutral
 # (blank) identity and contract, and the seed's document defaults.
-NEUTRAL_SETTINGS: OrgSettings = from_profile(NEUTRAL_PROFILE, seed_commercial(None), base=seed_settings(None).model_copy(
+NEUTRAL_SETTINGS: OrgSettings = from_profile(NEUTRAL_PROFILE, seed_commercial(None).model_copy(
+    update={"default_billing_rate": None}), base=seed_settings(None).model_copy(
     update={"identity": neutral_identity(), "contract": neutral_contract()}))
 
 

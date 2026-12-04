@@ -14,7 +14,8 @@ dist/
 *.tsbuildinfo
 
 # Sensitive/non-source project materials
-docs/
+/docs/*
+!/docs/qwen-image-convert.md
 !mcp-server/proposer_mcp/docs/
 assets/*
 !assets/fonts/

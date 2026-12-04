@@ -129,9 +129,14 @@ def http(db_session: Session, tmp_path, monkeypatch):
         yield db_session
 
     app.dependency_overrides[get_session] = override
-    with TestClient(app) as client:
+    # The route and the fixture share one in-memory SQLite connection. Starting the
+    # lifespan would let a background status query roll back the request transaction.
+    client = TestClient(app)
+    try:
         yield client, db_session
-    app.dependency_overrides.pop(get_session, None)
+    finally:
+        client.close()
+        app.dependency_overrides.pop(get_session, None)
 
 
 def test_proposal_settings_schema_and_route_round_trip(http) -> None:

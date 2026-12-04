@@ -198,6 +198,8 @@ def test_drafts_written_while_disabled_are_settled_not_reviewed_on_enable(env):
         old_id, new_id = old.id, new.id
         signal = automatic_result(s, pid)
         assert signal["status"] == "disabled" and signal["terminal"]
+        assert signal["manual_review_enabled"] is False
+        assert "manually" not in signal["error"]
         assert delivery_guard(s, pid) is None  # Disabled review never holds export.
     dispatch_pending(engine)  # The worker settles the queue while the panel is off.
     with Session(engine) as s:
@@ -214,6 +216,7 @@ def test_drafts_written_while_disabled_are_settled_not_reviewed_on_enable(env):
         signal = automatic_result(s, pid)
         assert signal["status"] == "disabled" and signal["terminal"]
         assert signal["finalized_run_id"] == str(new_id)
+        assert signal["manual_review_enabled"] is True
         assert pws._latest_writer_run(s, pid).id == new_id
         # A fresh draft written while the panel is on is reviewed as usual.
         fresh = AgentRun(

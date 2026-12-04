@@ -21,6 +21,8 @@ from app.schemas.offering import (
     OfferingUpdate,
 )
 
+from app.services.creation_defaults import campaign_billing_rate
+
 OFFERING_KIND = "offering"
 
 
@@ -59,6 +61,7 @@ def create_offering(session: Session, data: OfferingCreate) -> Campaign:
     if session.exec(select(Campaign).where(Campaign.offering_key == key)).first() is not None:
         raise DuplicateOfferingKey(f"Offering {key!r} already exists")
     fields = data.model_dump(exclude={"profile"})
+    fields["default_billing_rate"] = campaign_billing_rate(session, data)
     campaign = Campaign(**fields, kind=OFFERING_KIND, **_profile_columns(data.profile))
     session.add(campaign)
     session.commit()

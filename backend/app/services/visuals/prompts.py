@@ -30,9 +30,23 @@ NEGATIVES = (
     "symbols that read as characters (such as currency signs). No people, faces, hands or human silhouettes."
 )
 
+QWEN_NEGATIVES = (
+    "text, letters, words, numbers, digits, labels, signage, signs, logos, brand marks, watermark, screens, "
+    "displays, user interface, currency signs, symbols, icons, characters, people, person, face, hands, human "
+    "silhouette, border, frame, letterbox, black bars, photograph, photorealistic, cluttered, noisy"
+)
 
-def build(slot_key: str, scene: str, style: str) -> str:
+
+def build(slot_key: str, scene: str, style: str, *, local: bool = False) -> str:
     slot = slots.get(slot_key)
     if style not in STYLE_PRESETS:
         raise ValueError(f"Unknown visual style: {style}")
-    return "\n\n".join([STYLE_PRESETS[style], f"Scene: {' '.join(scene.split())}", COMPOSITION[slot.kind], NEGATIVES])
+    paragraphs = [STYLE_PRESETS[style], f"Scene: {' '.join(scene.split())}"]
+    if local:
+        paragraphs.append(
+            "Very wide panoramic composition. Full-bleed artwork that runs edge to edge. "
+            "Keep the main subject near the vertical centre. Clean unmarked surfaces."
+        )
+    else:
+        paragraphs.extend([COMPOSITION[slot.kind], NEGATIVES])
+    return "\n\n".join(paragraphs)

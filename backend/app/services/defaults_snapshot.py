@@ -36,10 +36,11 @@ from app.services.org_settings_seed import seed_contract
 logger = logging.getLogger(__name__)
 
 
-def msa_defaults_of(contract: ContractSettings) -> MsaFieldDefaults:
+def msa_defaults_of(contract: ContractSettings, provider: str = "Hoyack") -> MsaFieldDefaults:
     """The MSA defaults record of a contract group: its nine placeholder values, and the six no setting owns from
     `msa_fields.DEFAULTS` (the early termination payment days are 30)."""
     fixed = {key: value for key, value in msa_fields.DEFAULTS.items() if key != "early_termination_payment_days"}
+    fixed.update(msa_fields.provider_definitions(fixed, provider))
     return MsaFieldDefaults(**contract.msa_field_defaults.as_placeholders(), **fixed, early_termination_payment_days=30)
 
 
@@ -54,12 +55,15 @@ def settings_version(session: Session, organization_id: UUID | None) -> int:
 
 def current_defaults(session: Session, organization_id: UUID | None) -> DefaultsSnapshot:
     """The defaults that apply today to a proposal of the organization. It never writes."""
+    from app.services.identity import ExportIdentity, export_name
+
     settings = settings_store.get_org_settings(session, organization_id)
+    provider = export_name(ExportIdentity(settings.identity, organization_id)) or "the provider"
     return DefaultsSnapshot(
         settings_version=settings_version(session, organization_id),
         payment_terms=get_profile(session, organization_id).default_payment_terms,
         quote_terms=settings.commercial.quote_defaults,
-        msa_fields=msa_defaults_of(settings.contract),
+        msa_fields=msa_defaults_of(settings.contract, provider),
     )
 
 

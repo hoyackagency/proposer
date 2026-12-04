@@ -15,10 +15,7 @@ from app.services.proposal_writer_service import _latest_writer_run
 log = logging.getLogger(__name__)
 
 
-DISABLED_NOTE = (
-    "Automatic review was off when this draft was written; it was not reviewed. "
-    "Start a review manually if this draft needs one."
-)
+DISABLED_NOTE = "Automatic review was off when this draft was written."
 
 
 def settle_disabled(session):
@@ -285,6 +282,7 @@ def automatic_result(session, proposal_id, run_id=None):
     from app.services import model_rotation
 
     return dict(
+        manual_review_enabled=proposal.membership_id is None and cfg.enabled,
         automatic_enabled=proposal.membership_id is None and cfg.enabled and cfg.auto_review_on_draft,
         writer_run_id=str(run.id) if run else None,
         status=status,
@@ -316,5 +314,7 @@ def automatic_result(session, proposal_id, run_id=None):
         report_path=f"/proposals/{proposal_id}/adversarial-reviews/{panel.id}/report"
         if panel
         else None,
-        error=panel.error if panel else dispatch.error if dispatch else None,
+        # Older disabled dispatch records included instructions to start a manual review,
+        # even for a workspace whose reviewer panel is disabled today.
+        error=DISABLED_NOTE if status == "disabled" else panel.error if panel else dispatch.error if dispatch else None,
     )
