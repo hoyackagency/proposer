@@ -4,43 +4,45 @@ An organization's plan (read from the shared `core` schema through northstar-aut
 set three limits. A limit the plan does not set does not limit, and an installation without sign-in has no plan.
 
     proposals_per_month            new proposals a calendar month (UTC)
-    revisions_per_proposal         generations of one proposal after its first
+    revisions_per_proposal         generations of one proposal after the one that started it
     proposal_generations_per_month the older limit: every proposal write of the month, first draft and rewrite alike
 
 What counts
-    Each generation is a row of `generation_usage`, written by ``record`` once the writer has returned a run that is
-    not failed: kind 'write' for a proposal write (``write_proposal`` and ``write_from_input``, queued or synchronous),
-    'section' for a section regeneration. A run that fails counts nothing; nor do planning documents, which a section
-    regeneration also never acts on (it needs a proposal_writer run). Rows outlive their proposal: deleting a proposal
-    gives nothing back.
+    Each generation is a row of `generation_usage`, written by ``record`` once the writer has returned a run that left
+    a draft: kind 'write' for a proposal write (``write_proposal`` and ``write_from_input``, queued or synchronous),
+    'section' for a section regeneration. A run that fails counts nothing, nor does the deterministic fallback draft
+    written when the LLM is unavailable, nor do planning documents (a section regeneration never acts on them: it
+    needs a proposal_writer run). Rows outlive their proposal: deleting a proposal gives nothing back.
 
-    A proposal's first write is its earliest 'write' row; the proposal counts toward the month that row is in. Every
-    other row of the proposal is a revision, a rewrite and a section regeneration one each. A proposal with only
-    'section' rows (written before the ledger, then regenerated) has not started: those rows are its revisions so far,
-    and its first full write is a new proposal. A revision of a proposal first written in an earlier
-    month counts only against that proposal's revisions, never as a proposal this month. A section regeneration never
-    starts a proposal. Only 'write' rows count toward ``proposal_generations_per_month``.
+    A proposal is started by its first counted generation of either kind, a full write or a section regeneration: its
+    earliest row, and it counts toward the month that row is in. Every later row of the proposal, of either kind, is a
+    revision. So a proposal imported, or written before the ledger, starts with its first regenerated section. A
+    revision of a proposal started in an earlier month counts only against that proposal's revisions, never as a
+    proposal this month. Only 'write' rows count toward ``proposal_generations_per_month``.
 
     The generation belongs to the proposal's organization, whoever asked for it: a member, a machine key, or a
     Sales-Funnel-Hub handoff. A member's private draft counts against the organization too.
 
 The check
     ``check`` runs before the work starts and refuses it (``GenerationLimitReached``, HTTP 402). The caller has
-    already found the proposal in its own scope. A full write on a proposal with no 'write' row is a new proposal:
-    ``proposals_per_month`` applies, counting the queued and running background writes of the organization on
-    proposals with no 'write' row. A full write on a proposal that has one is a revision: ``revisions_per_proposal``
-    applies, counting its queued or running write. A section regeneration is a revision of a proposal with any row and
-    applies neither limit to a proposal with none. ``proposal_generations_per_month`` applies to every write when the plan sets it. A
-    queued write holds its place, so a burst cannot queue past a limit; if it then fails, the place is free again.
+    already found the proposal in its own scope. A generation of a proposal with no row (``is_written`` false) starts
+    it: ``proposals_per_month`` applies, counting the organization's generations in progress on proposals with no
+    row. A generation of a proposal with a row is a revision: ``revisions_per_proposal`` applies, counting the
+    proposal's generations in progress. ``proposal_generations_per_month`` applies to every full write when the plan
+    sets it.
+
+    In progress are the queued and running background writes (write_job) and the running synchronous generations,
+    each of which holds a reservation (write_jobs.reserve) from the check until it is recorded or fails. A place held
+    this way is free again when the generation fails; a reservation left by a process that died stops counting after
+    write_job.RESERVATION_TTL and is deleted at the next start.
 
     On Postgres the check takes a transaction-level advisory lock on the organization, held until the caller's
-    transaction ends, so two requests cannot both read "one left" and both queue. Synchronous writes and section
-    regenerations are checked the same way but are not counted while they run: several started at the same moment can
-    pass together. The front end queues its writes, so this is left as it is.
+    transaction ends, and the caller queues the job or makes the reservation in that transaction, so two requests
+    cannot both read "one left" and both start.
 
-    A plan that allows no proposals (``proposals_per_month`` 0, as `none`, the plan of an organization that has not
-    subscribed) refuses every generation, rewrites and section regenerations included, with the code
-    ``plan_required`` and the limit kind ``proposals_per_month``, whatever it says of revisions.
+    A plan that allows no proposals (``proposals_per_month`` 0, or the plan `none`, the plan of an organization that
+    has not subscribed, whatever limits it sets) refuses every generation, rewrites and section regenerations included,
+    with the code ``plan_required`` and the limit kind ``proposals_per_month``, whatever it says of revisions.
 
 Every count here is asked on the session's connection, past app.core.tenancy: the organization's whole usage is
 counted, including drafts the caller cannot see.
@@ -53,12 +55,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import func, select, text
+from sqlalchemy import and_, delete, func, or_, select, text
 from sqlmodel import Session
 
 from app.models import AgentRun, Proposal
 from app.models.generation_usage import GenerationUsage
-from app.models.write_job import ACTIVE, WriteJob
+from app.models.write_job import ACTIVE, RESERVATION_TTL, RESERVED, WriteJob
 
 LOG = logging.getLogger(__name__)
 
@@ -71,7 +73,7 @@ CODE = "generation_limit_reached"
 PLAN_REQUIRED = "plan_required"  # the code when the plan in force is `none`
 NO_PLAN = "none"
 KIND_WRITE, KIND_SECTION = "write", "section"  # generation_usage.kind
-UNCOUNTED_STATUSES = ("failed", "running")  # a run that left no draft
+UNCOUNTED_STATUSES = ("failed", "running", "fallback")  # no draft, or the deterministic one written without the LLM
 
 _usage, _job, _proposal = GenerationUsage.__table__, WriteJob.__table__, Proposal.__table__
 _LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
@@ -79,7 +81,8 @@ _LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
 
 @dataclass(frozen=True)
 class Meter:
-    """How much of one limit is used, and held by queued or running writes. ``limit`` is None when nothing limits."""
+    """How much of one limit is used, and held by generations in progress (queued or running background writes and
+    running synchronous generations). ``limit`` is None when nothing limits."""
 
     used: int
     in_progress: int
@@ -180,24 +183,32 @@ def _plan(organization_id: UUID):
     return auth.organization_plan(organization_id)
 
 
-def _active_writes(organization_id: UUID):
-    """The organization's queued and running proposal writes whose run is not yet counted (a job whose run has a row
-    is about to settle: it is in the rows, not here as well)."""
+def _holding(*, sections: bool):
+    """The write_job rows that hold a place: queued and running background writes, and the reservations of running
+    synchronous generations (write_jobs.reserve) made within RESERVATION_TTL, a section regeneration's only with
+    ``sections``. A job whose run already has a row is about to settle: it is in the rows, not here as well."""
+    reserved_kinds = COUNTED_KINDS + ((SECTION_KIND,) if sections else ())
+    fresh = datetime.now(timezone.utc) - RESERVATION_TTL
+    return and_(
+        or_(and_(_job.c.status.in_(ACTIVE), _job.c.kind.in_(COUNTED_KINDS)),
+            and_(_job.c.status == RESERVED, _job.c.kind.in_(reserved_kinds), _job.c.created_at >= fresh)),
+        ~select(_usage.c.id).where(_usage.c.agent_run_id == _job.c.agent_run_id).exists())
+
+
+def _active_writes(organization_id: UUID, *, sections: bool = False):
+    """How many generations of the organization hold a place (``_holding``)."""
     return (select(func.count()).select_from(_job.join(_proposal, _proposal.c.id == _job.c.proposal_id))
-            .where(_proposal.c.organization_id == organization_id, _job.c.status.in_(ACTIVE),
-                   _job.c.kind.in_(COUNTED_KINDS),
-                   ~select(_usage.c.id).where(_usage.c.agent_run_id == _job.c.agent_run_id).exists()))
+            .where(_proposal.c.organization_id == organization_id, _holding(sections=sections)))
 
 
-def _has_row(proposal_id, kind: str | None = None):
-    """Whether the proposal has a ledger row (of ``kind``, when given)."""
-    condition = _usage.c.written_proposal_id == proposal_id
-    return select(_usage.c.id).where(condition if kind is None else condition & (_usage.c.kind == kind)).exists()
+def _has_row(proposal_id):
+    """Whether the proposal has a ledger row of either kind: it has started."""
+    return select(_usage.c.id).where(_usage.c.written_proposal_id == proposal_id).exists()
 
 
 def usage_for(session: Session, organization_id: UUID, *, now: datetime | None = None, plan=...) -> Usage:
-    """The organization's generations and new proposals this month, its queued and running background writes, and its
-    plan's limits."""
+    """The organization's full writes and new proposals this month, its generations in progress, and its plan's
+    limits."""
     start, following = month_bounds(now)
     connection = session.connection()
     in_month = (_usage.c.created_at >= start, _usage.c.created_at < following)
@@ -206,15 +217,17 @@ def usage_for(session: Session, organization_id: UUID, *, now: datetime | None =
         .where(_usage.c.organization_id == organization_id, _usage.c.kind == KIND_WRITE, *in_month)
     ).scalar_one()
     in_progress = connection.execute(_active_writes(organization_id)).scalar_one()
-    first_writes = (
-        select(_usage.c.written_proposal_id).where(_usage.c.organization_id == organization_id,
-                                                   _usage.c.kind == KIND_WRITE)
-        .group_by(_usage.c.written_proposal_id)
-        .having(func.min(_usage.c.created_at) >= start).having(func.min(_usage.c.created_at) < following)
-    ).subquery()
-    proposals_used = connection.execute(select(func.count()).select_from(first_writes)).scalar_one()
+    # A proposal is started by its earliest row of either kind: a row this month with none of the proposal before it.
+    earlier = _usage.alias("earlier")
+    proposals_used = connection.execute(
+        select(func.count(func.distinct(_usage.c.written_proposal_id)))
+        .where(_usage.c.organization_id == organization_id, *in_month,
+               ~select(earlier.c.id).where(earlier.c.written_proposal_id == _usage.c.written_proposal_id,
+                                           earlier.c.organization_id == organization_id,
+                                           earlier.c.created_at < start).exists())
+    ).scalar_one()
     proposals_in_progress = connection.execute(
-        _active_writes(organization_id).where(~_has_row(_job.c.proposal_id, KIND_WRITE))).scalar_one()
+        _active_writes(organization_id, sections=True).where(~_has_row(_job.c.proposal_id))).scalar_one()
     plan = _plan(organization_id) if plan is ... else plan
     return Usage(used=used, in_progress=in_progress, limit=plan.limit(LIMIT) if plan else None, resets_at=following,
                  plan_key=plan.key if plan else None, plan_name=plan.name if plan else None,
@@ -226,27 +239,25 @@ def _revisions(session: Session, proposal_id: UUID, limit: int | None) -> Meter:
     connection = session.connection()
     rows = connection.execute(
         select(func.count()).select_from(_usage).where(_usage.c.written_proposal_id == proposal_id)).scalar_one()
-    has_write = is_written(session, proposal_id)
     in_progress = 0
-    if has_write:  # a queued first write holds a proposal, not a revision
+    if rows:  # a generation of a proposal not started yet holds a proposal, not a revision
         in_progress = connection.execute(
-            select(func.count()).select_from(_job)
-            .where(_job.c.proposal_id == proposal_id, _job.c.status.in_(ACTIVE), _job.c.kind.in_(COUNTED_KINDS),
-                   ~select(_usage.c.id).where(_usage.c.agent_run_id == _job.c.agent_run_id).exists())
+            select(func.count()).select_from(_job).where(_job.c.proposal_id == proposal_id, _holding(sections=True))
         ).scalar_one()
-    return Meter(used=rows - 1 if has_write else rows, in_progress=in_progress, limit=limit)
+    return Meter(used=max(rows - 1, 0), in_progress=in_progress, limit=limit)
 
 
 def is_written(session: Session, proposal_id: UUID) -> bool:
-    """Whether the proposal has been written: it has a 'write' row, so its next full write is a revision. False means
-    its next full write starts a new proposal, checked against ``proposals_per_month``. The check asks this, and the
-    API answers it (GET /proposals/{id}/usage ``written``)."""
-    return session.connection().execute(select(_has_row(proposal_id, KIND_WRITE))).scalar_one()
+    """Whether the proposal has started: it has a ledger row of either kind, so its next generation, a full write or a
+    section regeneration, is a revision. False means its next generation starts a new proposal, checked against
+    ``proposals_per_month``. The check asks this, and the API answers it (GET /proposals/{id}/usage ``written``)."""
+    return session.connection().execute(select(_has_row(proposal_id))).scalar_one()
 
 
 def proposal_revisions(session: Session, proposal_id: UUID) -> Meter:
-    """The proposal's revisions, its queued or running write once it has been written, and what its organization's
-    plan allows a proposal. Counted past what the caller can see; the caller looks the proposal up first."""
+    """The proposal's revisions (its rows less the one that started it), its generations in progress once it has
+    started, and what its organization's plan allows a proposal. Counted past what the caller can see; the caller looks
+    the proposal up first."""
     organization_id = organization_of_proposal(session, proposal_id)
     plan = _plan(organization_id) if organization_id is not None else None
     return _revisions(session, proposal_id, plan.limit(REVISIONS) if plan else None)
@@ -273,29 +284,27 @@ def _refuse(organization_id: UUID, usage: Usage, limit_kind: str, meter: Meter) 
         raise GenerationLimitReached(usage, limit_kind, meter)
 
 
-def _check(session: Session, organization_id: UUID | None, proposal_id: UUID | None, kind: str) -> None:
+def _check(session: Session, organization_id: UUID | None, proposal_id: UUID | None, kind: str) -> bool:
     if organization_id is None:  # sign-in off, or a proposal from before it: never limited
-        return
+        return False
     plan = _plan(organization_id)
-    if plan is None or all(plan.limit(name) is None for name in (PROPOSALS, REVISIONS, LIMIT)):
-        return
+    if plan is None:
+        return False
+    plan_required = plan.key == NO_PLAN or plan.limit(PROPOSALS) == 0
+    if not plan_required and all(plan.limit(name) is None for name in (PROPOSALS, REVISIONS, LIMIT)):
+        return False
     _lock(session, organization_id)
     usage = usage_for(session, organization_id, plan=plan)
-    if usage.plan_required:  # nothing at all until a plan is chosen, revisions included
+    if plan_required:  # nothing at all until a plan is chosen, revisions included
         _refuse(organization_id, usage, PROPOSALS, Meter(usage.proposals.used, usage.proposals.in_progress, 0))
-    section = kind == SECTION_KIND
-    if proposal_id is None:
-        revision = False
-    elif section:  # a section is a revision of a proposal with any row, and never a proposal
-        revision = session.connection().execute(select(_has_row(proposal_id))).scalar_one()
-    else:
-        revision = is_written(session, proposal_id)
-    if revision:
+    # The proposal's first counted generation of either kind starts it; every later one is a revision.
+    if proposal_id is not None and is_written(session, proposal_id):
         _refuse(organization_id, usage, REVISIONS, _revisions(session, proposal_id, usage.revisions_limit))
-    elif not section:
+    else:
         _refuse(organization_id, usage, PROPOSALS, usage.proposals)
-    if not section:
+    if kind != SECTION_KIND:  # the older limit counts full writes only
         _refuse(organization_id, usage, LIMIT, Meter(usage.used, usage.in_progress, usage.limit))
+    return True
 
 
 def check_organization(session: Session, organization_id: UUID | None) -> None:
@@ -304,38 +313,60 @@ def check_organization(session: Session, organization_id: UUID | None) -> None:
     _check(session, organization_id, None, COUNTED_KINDS[0])
 
 
-def check(session: Session, proposal_id: UUID, kind: str) -> None:
+def check(session: Session, proposal_id: UUID, kind: str) -> bool:
     """Raise GenerationLimitReached when a generation of ``kind`` (a COUNTED_KINDS value or SECTION_KIND) for the
-    proposal would go past a limit of its organization's plan. Any other kind is never refused."""
+    proposal would go past a limit of its organization's plan. Any other kind is never refused.
+
+    True when the plan limits it: then the organization's lock is held (Postgres) to the end of the caller's
+    transaction, and the caller makes the generation count before that ends, by queueing it (write_jobs.enqueue) or
+    reserving its place (write_jobs.reserve). False when nothing limits it."""
     if kind in COUNTED_KINDS or kind == SECTION_KIND:
-        _check(session, organization_of_proposal(session, proposal_id), proposal_id, kind)
+        return _check(session, organization_of_proposal(session, proposal_id), proposal_id, kind)
+    return False
 
 
-def record(bind, run: AgentRun, kind: str = KIND_WRITE) -> bool:
+def record(bind, run: AgentRun, kind: str = KIND_WRITE, *, reservation: UUID | None = None) -> bool:
     """Record the generation a proposal write (``kind`` 'write') or a section regeneration ('section') just made, in a
-    session of its own. True when a row was written. Both kinds are revisions after a proposal's first write; only
-    'write' rows count toward ``proposal_generations_per_month``.
+    session of its own. True when a row was written. The proposal's first row starts it; every later row, of either
+    kind, is a revision. Only 'write' rows count toward ``proposal_generations_per_month``.
 
-    Nothing is counted for a run that left no draft, for a proposal of no organization, or twice for one run. It never
-    raises: a draft the customer has is not failed over its bookkeeping, and the miss is logged."""
+    ``reservation`` is the place a synchronous generation held (write_jobs.reserve): it is deleted in the same
+    transaction as the row is written, so the generation is never counted twice nor not at all. When nothing is
+    recorded the caller releases it (write_jobs.release).
+
+    Nothing is counted for a run that left no draft (UNCOUNTED_STATUSES), for a proposal of no organization, or twice
+    for one run. It never raises: a draft the customer has is not failed over its bookkeeping, and the miss is logged."""
     if run.status in UNCOUNTED_STATUSES:
         return False
     try:
         with Session(bind) as session:
-            connection = session.connection()
-            row = connection.execute(
-                select(_proposal.c.organization_id, _proposal.c.membership_id).where(_proposal.c.id == run.proposal_id)
-            ).first()
-            if row is None or row.organization_id is None:
-                return False
-            if connection.execute(select(_usage.c.id).where(_usage.c.agent_run_id == run.id)).first() is not None:
-                return False
-            session.add(GenerationUsage(organization_id=row.organization_id, membership_id=row.membership_id,
-                                        written_proposal_id=run.proposal_id, agent_run_id=run.id, kind=kind))
+            added = add_row(session, run, kind)
+            if reservation is not None:
+                session.connection().execute(
+                    delete(_job).where(_job.c.id == reservation, _job.c.status == RESERVED))
             session.commit()
-        LOG.info("generation_usage.recorded organization=%s proposal_id=%s agent_run_id=%s kind=%s", row.organization_id,
-                 run.proposal_id, run.id, kind)
-        return True
+        return added
     except Exception:
         LOG.exception("generation_usage.not_recorded proposal_id=%s agent_run_id=%s", run.proposal_id, run.id)
         return False
+
+
+def add_row(session: Session, run: AgentRun, kind: str = KIND_WRITE) -> bool:
+    """``record``'s row, added to the caller's session (the caller commits); for write_jobs' recovery, which settles a
+    job whose writer run completed before its row was written. False, and nothing added, when ``record`` would write
+    nothing."""
+    if run.status in UNCOUNTED_STATUSES:
+        return False
+    connection = session.connection()
+    row = connection.execute(
+        select(_proposal.c.organization_id, _proposal.c.membership_id).where(_proposal.c.id == run.proposal_id)
+    ).first()
+    if row is None or row.organization_id is None:
+        return False
+    if connection.execute(select(_usage.c.id).where(_usage.c.agent_run_id == run.id)).first() is not None:
+        return False
+    session.add(GenerationUsage(organization_id=row.organization_id, membership_id=row.membership_id,
+                                written_proposal_id=run.proposal_id, agent_run_id=run.id, kind=kind))
+    LOG.info("generation_usage.recorded organization=%s proposal_id=%s agent_run_id=%s kind=%s", row.organization_id,
+             run.proposal_id, run.id, kind)
+    return True

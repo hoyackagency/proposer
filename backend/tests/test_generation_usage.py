@@ -19,7 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 from northstar_auth.testing import make_plan
 from sqlalchemy import text
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlmodel import Session, SQLModel, select
 
 from app.models import AgentRun, Client, GenerationUsage, Proposal
@@ -156,7 +156,7 @@ def test_a_write_that_left_a_draft_is_one_generation(engine, plans):
     assert _usage(engine).used == 1
 
 
-@pytest.mark.parametrize("status", ["failed", "running"])
+@pytest.mark.parametrize("status", ["failed", "running", "fallback"])
 def test_a_write_that_left_no_draft_counts_nothing(engine, plans, status):
     assert generation_usage.record(engine, _run(engine, _proposal(engine), status)) is False
     assert _usage(engine).used == 0
@@ -720,15 +720,18 @@ def test_a_queued_rewrite_holds_a_revision_not_a_proposal(engine, plans):
     assert _revisions(engine, proposal_id) == generation_usage.Meter(used=0, in_progress=1, limit=3)
 
 
-def test_a_section_regeneration_never_starts_a_proposal(engine, plans):
-    """A proposal with no ledger row (written before the ledger) is not refused a section when the month's proposals
-    are used up: a section is never a proposal."""
-    _generate(engine, ACME, 3)
+def test_a_section_regeneration_of_a_proposal_with_no_row_starts_a_proposal(engine, plans):
+    """A proposal with no ledger row (imported, or written before the ledger): its first section regeneration starts
+    it, checked against proposals_per_month and counted in the month of its row (final review P1)."""
+    _generate(engine, ACME, 2)
     proposal_id = _proposal(engine)
     _check(engine, proposal_id, generation_usage.SECTION_KIND)
     _write(engine, proposal_id, generation_usage.KIND_SECTION)
     assert _usage(engine).proposals.used == 3
-    assert _revisions(engine, proposal_id).used == 1  # every row of a proposal without a write is a revision
+    assert _revisions(engine, proposal_id) == generation_usage.Meter(used=0, in_progress=0, limit=3)
+    with pytest.raises(GenerationLimitReached) as refused:
+        _check(engine, _proposal(engine), generation_usage.SECTION_KIND)
+    assert refused.value.detail()["limit_kind"] == "proposals_per_month"
 
 
 def test_the_older_limit_still_applies_beside_the_new_ones(engine, plans):
@@ -806,9 +809,8 @@ def test_a_section_regeneration_under_the_revisions_runs_and_is_one(api, engine,
 
 def test_a_planning_document_cannot_be_section_regenerated_and_counts_nothing(api, engine, plans):
     """Planning documents count as nothing. Their runs (agent_name planning_documents) are never what a section
-    regeneration acts on: it needs a proposal_writer run, so it refuses (400) and records nothing, also when the
-    month's proposals are used up."""
-    _generate(engine, ACME, 3)
+    regeneration acts on: it needs a proposal_writer run, so it refuses (400) and records nothing."""
+    _generate(engine, ACME, 2)
     proposal_id = _proposal(engine)
     with Session(engine) as session:
         session.add(AgentRun(proposal_id=proposal_id, agent_name="planning_documents", status="completed",
@@ -816,7 +818,7 @@ def test_a_planning_document_cannot_be_section_regenerated_and_counts_nothing(ap
         session.commit()
     response = _regenerate(api, proposal_id)
     assert response.status_code == 400, response.text
-    assert _kinds(engine) == ["write"] * 3  # the other proposals' writes; nothing for this one
+    assert _kinds(engine) == ["write"] * 2  # the other proposals' writes; nothing for this one
 
 
 def test_usage_route_shape(api, engine, plans):
@@ -912,40 +914,104 @@ def test_another_organizations_capped_proposal_is_not_found_and_tells_nothing(ap
         assert response.json() == {"detail": "Proposal not found"}
 
 
-def test_a_first_full_write_after_only_sections_is_a_new_proposal(engine, plans):
-    """A proposal with only 'section' rows (written before the ledger, then regenerated) has not started this month:
-    its first full write is checked against proposals_per_month and then counts as one."""
-    proposal_id = _proposal(engine)
-    _write(engine, proposal_id, generation_usage.KIND_SECTION)
-    _write(engine, proposal_id, generation_usage.KIND_SECTION)
-    assert _revisions(engine, proposal_id) == generation_usage.Meter(used=2, in_progress=0, limit=3)
-    _generate(engine, ACME, 3)
-    with pytest.raises(GenerationLimitReached) as refused:
-        _check(engine, proposal_id)
-    assert refused.value.detail()["limit_kind"] == "proposals_per_month"
-    _check(engine, proposal_id, generation_usage.SECTION_KIND)  # a section is still a revision: two of three used
-
-
-def test_a_first_full_write_after_only_sections_counts_one_proposal(engine, plans):
+def test_a_full_write_after_a_section_is_a_revision(engine, plans):
+    """A proposal whose first counted generation was a section regeneration has started: a full write after it is a
+    revision, so the month's proposals are not asked."""
     proposal_id = _proposal(engine)
     _write(engine, proposal_id, generation_usage.KIND_SECTION)
     _generate(engine, ACME, 2)
+    assert _usage(engine).proposals.used == 3
     _check(engine, proposal_id)
     _write(engine, proposal_id)
     assert _usage(engine).proposals.used == 3
-    # Its rows less the first write: the section before it stays a revision.
-    assert _revisions(engine, proposal_id).used == 1
-    with pytest.raises(GenerationLimitReached):
-        _check(engine, _proposal(engine))
+    assert _revisions(engine, proposal_id) == generation_usage.Meter(used=1, in_progress=0, limit=3)
 
 
-def test_a_queued_first_write_after_only_sections_holds_a_proposal(engine, plans):
+def test_a_queued_write_after_a_section_holds_a_revision(engine, plans):
     proposal_id = _proposal(engine)
     _write(engine, proposal_id, generation_usage.KIND_SECTION)
     with Session(engine) as session:
         write_jobs.enqueue(session, proposal_id, "write_proposal", {})
-    assert _usage(engine).proposals == generation_usage.Meter(used=0, in_progress=1, limit=3)
-    assert _revisions(engine, proposal_id) == generation_usage.Meter(used=1, in_progress=0, limit=3)
+    assert _usage(engine).proposals == generation_usage.Meter(used=1, in_progress=0, limit=3)
+    assert _revisions(engine, proposal_id) == generation_usage.Meter(used=0, in_progress=1, limit=3)
+
+
+def test_an_imported_proposal_regenerated_counts_as_a_proposal_and_is_refused_at_three(api, engine, plans,
+                                                                                      monkeypatch):
+    """The walk the final review found: Free at 3/3 proposals, an imported proposal (a writer run, no ledger row)
+    regenerated section by section. The first section is a proposal, so it is refused."""
+    import app.api.routes.agents as routes
+
+    _generate(engine, ACME, 3)
+    imported = _proposal(engine)
+    _run(engine, imported)  # what POST /proposals/import saves: a completed writer run and no ledger row
+
+    def regenerate(*args, **kwargs):
+        raise AssertionError("the regeneration must not run")
+
+    monkeypatch.setattr(routes, "regenerate_proposal_section", regenerate)
+    response = _regenerate(api, imported)
+    assert response.status_code == 402, response.text
+    assert response.json()["detail"]["limit_kind"] == "proposals_per_month"
+
+
+def test_sections_alone_start_one_proposal_then_three_revisions(engine, plans):
+    proposal_id = _proposal(engine)
+    for _ in range(4):
+        _check(engine, proposal_id, generation_usage.SECTION_KIND)
+        _write(engine, proposal_id, generation_usage.KIND_SECTION)
+    assert _usage(engine).proposals.used == 1
+    assert _revisions(engine, proposal_id) == generation_usage.Meter(used=3, in_progress=0, limit=3)
+    for kind in (generation_usage.SECTION_KIND, "write_proposal"):
+        with pytest.raises(GenerationLimitReached) as refused:
+            _check(engine, proposal_id, kind)
+        assert refused.value.detail()["limit_kind"] == "revisions_per_proposal"
+
+
+def test_writes_alone_start_one_proposal_then_three_revisions(engine, plans):
+    proposal_id = _proposal(engine)
+    for _ in range(4):
+        _check(engine, proposal_id)
+        _write(engine, proposal_id)
+    assert _revisions(engine, proposal_id).reached
+    with pytest.raises(GenerationLimitReached) as refused:
+        _check(engine, proposal_id)
+    assert refused.value.detail()["limit_kind"] == "revisions_per_proposal"
+
+
+def test_sections_never_let_an_organization_past_three_proposals(engine, plans):
+    for _ in range(3):
+        proposal_id = _proposal(engine)
+        _check(engine, proposal_id, generation_usage.SECTION_KIND)
+        _write(engine, proposal_id, generation_usage.KIND_SECTION)
+    assert _usage(engine).proposals.used == 3
+    fourth = _proposal(engine)
+    for kind in (generation_usage.SECTION_KIND, "write_proposal"):
+        with pytest.raises(GenerationLimitReached) as refused:
+            _check(engine, fourth, kind)
+        assert refused.value.detail()["limit_kind"] == "proposals_per_month"
+
+
+def test_a_proposal_counts_in_the_month_of_its_first_row_of_either_kind(engine, plans):
+    proposal_id = _proposal(engine)
+    _write(engine, proposal_id, generation_usage.KIND_SECTION)
+    last_month = generation_usage.month_bounds()[0] - timedelta(days=2)
+    with Session(engine) as session:
+        row = session.exec(select(GenerationUsage)).one()
+        row.created_at = last_month
+        session.add(row)
+        session.commit()
+    _write(engine, proposal_id)
+    assert _usage(engine).proposals.used == 0
+    assert _usage(engine, now=last_month).proposals.used == 1
+
+
+def test_a_plan_keyed_none_with_no_limits_is_still_refused(engine, plans):
+    """plan_required is decided before "this plan sets no limits" (final review P3)."""
+    plans[ACME] = make_plan("none", "No plan")
+    with pytest.raises(GenerationLimitReached) as refused:
+        _check(engine, _proposal(engine))
+    assert refused.value.detail()["code"] == "plan_required"
 
 
 @pytest.mark.parametrize("plan", [NONE, NONE_0018], ids=["none", "none-0018"])
@@ -1021,10 +1087,11 @@ def test_written_with_a_write_row_is_true_and_the_next_write_is_a_revision(api, 
     _check(engine, made[0])  # a revision: the month's proposals are not asked
 
 
-def test_written_with_only_section_rows_is_false(api, engine, plans):
+def test_written_with_only_section_rows_is_true(api, engine, plans):
+    """Any ledger row means the proposal has started, so its next generation is a revision (final review P1)."""
     proposal_id = _proposal(engine)
     _write(engine, proposal_id, generation_usage.KIND_SECTION)
-    assert _written(api, proposal_id) is False
+    assert _written(api, proposal_id) is True
 
 
 def test_written_after_a_first_draft_and_a_failed_rewrite_is_true(api, engine, plans):
@@ -1040,6 +1107,251 @@ def test_written_is_what_the_check_asks(engine, plans, monkeypatch):
     with pytest.raises(GenerationLimitReached) as refused:
         _check(engine, proposal_id)
     assert refused.value.detail()["limit_kind"] == "proposals_per_month"
+
+
+# --- final review P2: a synchronous generation holds its place while it runs -------------------------------------------
+
+def _reservations(engine) -> list[WriteJob]:
+    with Session(engine) as session:
+        return list(session.exec(select(WriteJob).where(WriteJob.status == write_jobs.RESERVED)))
+
+
+def _sync_writer(monkeypatch, during=None, status: str = "completed"):
+    """The synchronous routes' writer (write-proposal, write-from-input) and section regeneration, replaced by one
+    that calls ``during(proposal_id)`` while it runs."""
+    import app.api.routes.agents as routes
+
+    def writer(session, proposal_id, request, **kwargs):
+        if during is not None:
+            during(proposal_id)
+        run = AgentRun(proposal_id=proposal_id, agent_name="proposal_writer", status=status)
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+        return run
+
+    monkeypatch.setattr(routes, "run_proposal_writer", writer)
+    monkeypatch.setattr(routes, "regenerate_proposal_section", writer)
+
+
+@pytest.mark.parametrize("path, body", [("write-proposal", None), ("write-from-input", {"input_text": "Notes."}),
+                                        ("draft/regenerate-section", {"section_key": "pricing"})])
+def test_a_running_synchronous_generation_holds_a_proposal(api, engine, plans, monkeypatch, path, body):
+    _generate(engine, ACME, 2)
+    other = _proposal(engine)
+    seen = {}
+
+    def during(proposal_id):
+        seen["usage"] = _usage(engine).proposals
+        seen["reserved"] = [(job.proposal_id, job.kind) for job in _reservations(engine)]
+        with pytest.raises(GenerationLimitReached) as refused:
+            _check(engine, other)
+        seen["detail"] = refused.value.detail()
+
+    _sync_writer(monkeypatch, during)
+    proposal_id = _proposal(engine)
+    response = api.post(f"/api/v1/proposals/{proposal_id}/agents/{path}", json=body)
+    assert response.status_code == 200, response.text
+    assert seen["usage"] == generation_usage.Meter(used=2, in_progress=1, limit=3)
+    kind = generation_usage.SECTION_KIND if path.startswith("draft") else path.replace("-", "_")
+    assert seen["reserved"] == [(proposal_id, kind)]
+    assert (seen["detail"]["limit_kind"], seen["detail"]["used"], seen["detail"]["in_progress"]) == (
+        "proposals_per_month", 2, 1)
+    assert _reservations(engine) == []  # released once recorded
+    assert _usage(engine).proposals == generation_usage.Meter(used=3, in_progress=0, limit=3)
+
+
+def test_a_running_section_regeneration_holds_a_revision(api, engine, plans, monkeypatch):
+    (proposal_id,) = _generate(engine)
+    _write(engine, proposal_id)
+    _write(engine, proposal_id)
+    seen = {}
+
+    def during(_):
+        seen["revisions"] = _revisions(engine, proposal_id)
+        seen["usage"] = _usage(engine).proposals
+        with pytest.raises(GenerationLimitReached) as refused:
+            _check(engine, proposal_id, generation_usage.SECTION_KIND)
+        seen["limit_kind"] = refused.value.detail()["limit_kind"]
+
+    _sync_writer(monkeypatch, during)
+    assert _regenerate(api, proposal_id).status_code == 200
+    assert seen == {"revisions": generation_usage.Meter(used=2, in_progress=1, limit=3),
+                    "usage": generation_usage.Meter(used=1, in_progress=0, limit=3),
+                    "limit_kind": "revisions_per_proposal"}
+    assert _revisions(engine, proposal_id) == generation_usage.Meter(used=3, in_progress=0, limit=3)
+    assert _reservations(engine) == []
+
+
+@pytest.mark.parametrize("status", ["failed", "raises"])
+def test_a_synchronous_generation_that_fails_frees_its_place(api, engine, plans, monkeypatch, status):
+    import app.api.routes.agents as routes
+
+    if status == "raises":
+        def broken(*args, **kwargs):
+            raise RuntimeError("model unavailable")
+
+        monkeypatch.setattr(routes, "run_proposal_writer", broken)
+    else:
+        _sync_writer(monkeypatch, status="failed")
+    _generate(engine, ACME, 2)
+    proposal_id = _proposal(engine)
+    api.post(f"/api/v1/proposals/{proposal_id}/agents/write-proposal")
+    assert _reservations(engine) == []
+    assert _usage(engine).proposals == generation_usage.Meter(used=2, in_progress=0, limit=3)
+
+
+def test_a_refused_or_unlimited_synchronous_generation_reserves_nothing(api, engine, plans, monkeypatch):
+    seen = []
+    _sync_writer(monkeypatch, lambda _: seen.append(_reservations(engine)))
+    _generate(engine, ACME, 3)
+    assert api.post(f"/api/v1/proposals/{_proposal(engine)}/agents/write-proposal").status_code == 402
+    assert _reservations(engine) == []
+    plans[ACME] = make_plan("founders")  # no limits: no lock, no reservation
+    assert api.post(f"/api/v1/proposals/{_proposal(engine)}/agents/write-proposal").status_code == 200
+    assert seen == [[]]
+
+
+def _reserve(engine, proposal_id: UUID, age: timedelta = timedelta(0)) -> UUID:
+    with Session(engine) as session:
+        job_id = write_jobs.reserve(session, proposal_id, "write_proposal")
+        job = session.get(WriteJob, job_id)
+        job.created_at = job.created_at - age
+        session.add(job)
+        session.commit()
+        return job_id
+
+
+def test_a_stale_reservation_expires_and_a_start_drops_every_reservation(engine, plans):
+    """A reservation whose request died with its process: it stops counting after write_jobs.RESERVATION_TTL, and
+    the next start of the backend deletes it (write_jobs.recover_at_startup)."""
+    _reserve(engine, _proposal(engine), age=write_jobs.RESERVATION_TTL + timedelta(minutes=1))
+    assert _usage(engine).proposals.in_progress == 0
+    _reserve(engine, _proposal(engine))
+    assert _usage(engine).proposals.in_progress == 1
+    write_jobs.recover_at_startup(engine)
+    assert _reservations(engine) == []
+    assert _usage(engine).proposals.in_progress == 0
+
+
+def test_a_reservation_is_not_a_write_job(api, engine, plans):
+    """It is never claimed, never takes a pipeline slot, never listed, and never blocks a queued write."""
+    proposal_id = _proposal(engine)
+    _reserve(engine, proposal_id)
+    assert write_jobs.claim_next(engine, 1) is None
+    assert api.get(f"/api/v1/proposals/{proposal_id}/agents/write-jobs").json() == []
+    with Session(engine) as session:
+        assert not write_jobs.job_active(session, proposal_id)
+        queued = write_jobs.enqueue(session, _proposal(engine), "write_proposal", {})
+    assert write_jobs.claim_next(engine, 1) == queued.id
+
+
+@pytest.fixture
+def blocking_writer(monkeypatch):
+    """A writer that runs until ``release`` is set (at most 60 s)."""
+    from threading import Event
+
+    gate = {"release": Event()}
+
+    def during(_):
+        gate["release"].wait(60)
+
+    _sync_writer(monkeypatch, during)
+    return gate
+
+
+def _run_concurrently(api, gate, count: int, call) -> list[int]:
+    """``count`` requests at once (a barrier), each from a thread, client and connection of its own: ``call(client,
+    index)``. A generation that passes blocks in the writer until every other request has answered, so a second one
+    can only be refused by counting the first while it runs. Returns the status codes, sorted."""
+    from concurrent.futures import FIRST_COMPLETED, wait
+
+    barrier = Barrier(count)
+
+    def ask(index):
+        barrier.wait()
+        return call(TestClient(api.app), index).status_code
+
+    with ThreadPoolExecutor(count) as pool:
+        futures = [pool.submit(ask, index) for index in range(count)]
+        pending = set(futures)
+        while len(pending) > 1:
+            done, pending = wait(pending, timeout=30, return_when=FIRST_COMPLETED)
+            if not done:
+                break  # every request is in the writer: nothing refused them
+        gate["release"].set()
+        return sorted(future.result() for future in futures)
+
+
+@pytest.mark.skipif(not POSTGRES_URL, reason="requests only race on Postgres (PIPELINE_DATABASE_URL)")
+def test_concurrent_synchronous_writes_for_the_last_proposal_run_one(api, engine, plans, blocking_writer):
+    _generate(engine, ACME, 2)
+    proposals = [_proposal(engine) for _ in range(6)]
+    answers = _run_concurrently(api, blocking_writer, len(proposals), lambda client, index: client.post(
+        f"/api/v1/proposals/{proposals[index]}/agents/write-proposal"))
+    assert answers == [200] + [402] * 5
+    assert _usage(engine).proposals == generation_usage.Meter(used=3, in_progress=0, limit=3)
+    assert _reservations(engine) == []
+
+
+@pytest.mark.skipif(not POSTGRES_URL, reason="requests only race on Postgres (PIPELINE_DATABASE_URL)")
+def test_concurrent_section_regenerations_for_the_last_revision_run_one(api, engine, plans, blocking_writer):
+    (proposal_id,) = _generate(engine)
+    _write(engine, proposal_id)
+    _write(engine, proposal_id)
+    answers = _run_concurrently(api, blocking_writer, 6, lambda client, index: _regenerate(client, proposal_id))
+    assert answers == [200] + [402] * 5
+    assert _revisions(engine, proposal_id) == generation_usage.Meter(used=3, in_progress=0, limit=3)
+    assert _reservations(engine) == []
+
+
+# --- final review P3: the crash window ------------------------------------------------------------------------------
+
+def _running_job(engine, proposal_id: UUID, run: AgentRun, kind: str = "write_proposal") -> UUID:
+    with Session(engine) as session:
+        job = WriteJob(proposal_id=proposal_id, kind=kind, status="running", agent_run_id=run.id)
+        session.add(job)
+        session.commit()
+        return job.id
+
+
+def _settle_cut_job(engine, job_id: UUID, how: str) -> None:
+    import threading
+
+    if how == "recover":
+        write_jobs.recover_interrupted(engine)
+    else:
+        ended = threading.Thread(target=lambda: None)
+        ended.start()
+        ended.join()
+        write_jobs.reap_dead(engine, {job_id: ended})
+
+
+@pytest.mark.parametrize("how", ["recover", "reap"])
+def test_settling_a_cut_job_whose_run_completed_records_its_row(engine, plans, how):
+    """The writer's run completed but the process stopped before the row was written: recovery and the reaper,
+    completing the job, record the generation."""
+    proposal_id = _proposal(engine)
+    run = _run(engine, proposal_id)
+    job_id = _running_job(engine, proposal_id, run)
+    _settle_cut_job(engine, job_id, how)
+    with Session(engine) as session:
+        assert session.get(WriteJob, job_id).status == "completed"
+        rows = session.exec(select(GenerationUsage)).all()
+    assert [(row.agent_run_id, row.kind, row.written_proposal_id) for row in rows] == [(run.id, "write", proposal_id)]
+
+
+@pytest.mark.parametrize("how", ["recover", "reap"])
+def test_settling_a_cut_job_records_nothing_twice_nor_for_planning_documents(engine, plans, how):
+    counted = _proposal(engine)
+    run = _run(engine, counted)
+    assert generation_usage.record(engine, run)
+    planning = _proposal(engine)
+    jobs = [_running_job(engine, counted, run),
+            _running_job(engine, planning, _run(engine, planning), kind="planning_documents")]
+    for job_id in jobs:
+        _settle_cut_job(engine, job_id, how)
+    assert _kinds(engine) == ["write"]
 
 
 # --- where the plan comes from -------------------------------------------------------------------------------------
@@ -1113,7 +1425,7 @@ def test_migration_0030_makes_the_table_the_model_describes_and_takes_it_away():
         columns = {column["name"]: column["nullable"] for column in inspect(connection).get_columns(table.name)}
         assert columns == {column.name: column.nullable for column in table.columns if column.name != "kind"}  # 0031
         assert {index["name"] for index in inspect(connection).get_indexes(table.name)} == {
-            index.name for index in table.indexes}
+            index.name for index in table.indexes} - {"ix_generation_usage_written_proposal_created"}  # 0031
         assert [unique["column_names"] for unique in inspect(connection).get_unique_constraints(table.name)] == [
             ["agent_run_id"]]
         assert inspect(connection).get_foreign_keys(table.name) == []  # a row outlives its proposal and its run
@@ -1153,6 +1465,21 @@ def test_migration_0031_adds_the_kind_and_takes_it_away():
         columns = {column["name"]: column["nullable"] for column in inspect(connection).get_columns("generation_usage")}
         assert columns == {column.name: column.nullable for column in GenerationUsage.__table__.columns}
         assert connection.execute(text("SELECT kind FROM generation_usage")).scalars().all() == ["write"]
+        indexes = {index["name"]: index["column_names"] for index in inspect(connection).get_indexes("generation_usage")}
+        assert indexes == {index.name: [column.name for column in index.columns]
+                           for index in GenerationUsage.__table__.indexes}
+        assert indexes["ix_generation_usage_written_proposal_created"] == ["written_proposal_id", "created_at"]
+        connection.execute(text(
+            "INSERT INTO generation_usage (id, organization_id, written_proposal_id, agent_run_id, created_at, kind) "
+            "VALUES ('b', 'o', 'p', 's', '2026-12-02 00:00:00', 'section')"))
+        with pytest.raises(IntegrityError), connection.begin_nested():  # only 'write' and 'section'
+            connection.execute(text(
+                "INSERT INTO generation_usage (id, organization_id, written_proposal_id, agent_run_id, created_at, kind) "
+                "VALUES ('c', 'o', 'p', 't', '2026-12-02 00:00:00', 'other')"))
         with Operations.context(MigrationContext.configure(connection)):
             migration.downgrade()
         assert "kind" not in {column["name"] for column in inspect(connection).get_columns("generation_usage")}
+        # The section row is gone: code before 0031 would read it as a full write.
+        assert connection.execute(text("SELECT id FROM generation_usage")).scalars().all() == ["a"]
+        assert "ix_generation_usage_written_proposal_created" not in {
+            index["name"] for index in inspect(connection).get_indexes("generation_usage")}
