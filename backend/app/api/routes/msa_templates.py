@@ -6,6 +6,7 @@ from app.api.deps import SessionDep
 from app.core.tenancy import organization_of
 from app.models import Client
 from app.schemas.msa_template import MSATemplateCreate, MSATemplateRead, MSATemplateRename
+from app.services.defaults_snapshot import current_defaults
 from app.services.document_service import _populate_msa_customer_fields
 from app.services.settings_store import get_org_settings
 from app.services.msa_template_service import (
@@ -53,7 +54,8 @@ def preview_template(filename: str, session: SessionDep, client_id: UUID | None 
         raise HTTPException(status_code=404, detail="Client not found")
     from app.services.document_service import _fill_msa_template
 
-    populated = _populate_msa_customer_fields(_fill_msa_template(raw, None, client, None), client)
+    defaults = current_defaults(session, organization_of(session)).msa_fields
+    populated = _populate_msa_customer_fields(_fill_msa_template(raw, None, client, None, defaults=defaults), client)
     return {
         "filename": filename,
         "client": client.company_name if client else None,

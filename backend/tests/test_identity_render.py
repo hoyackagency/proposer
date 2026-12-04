@@ -464,3 +464,15 @@ def get_org_settings_default_commercial():
     from app.services.org_settings_seed import seed_commercial
 
     return seed_commercial(None)
+
+
+def test_chart_source_follows_the_export_identity_and_keeps_authored_sources():
+    from app.services.charts.render import _prepare
+
+    spec = {"title": "Pilot budget", "height": 80, "source": "Hoyack estimate"}
+    assert _prepare(spec)["source"] == "Hoyack estimate"
+    with identity_scope(_other()):
+        assert _prepare(spec)["source"] == f"{other_identity().legal_name} estimate"
+        assert _prepare({**spec, "source": "Customer survey"})["source"] == "Customer survey"
+    with identity_scope(ExportIdentity(neutral_identity(), CLIENT_ORG)):
+        assert _prepare(spec)["source"] == "Proposal estimate"

@@ -88,3 +88,8 @@ class LiveSecret:
 
 FIREFLIES = LiveSecret("fireflies_api_key")
 COMFY_CLOUD = LiveSecret("comfy_cloud_api_key")
+COMFYUI = LiveSecret("comfyui_api_key")
+
+
+def comfy_cloud_secret() -> LiveSecret:
+    return COMFYUI if get_settings().comfyui_api_key else COMFY_CLOUD

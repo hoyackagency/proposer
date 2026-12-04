@@ -1,4 +1,4 @@
-"""Comfy Cloud REST client for WS5: submit a Nano Banana Pro graph, poll it, fetch the image.
+"""Comfy REST client for local Qwen-Image and the existing Cloud Gemini workflow.
 
 The key goes only in the X-API-Key header and extra_data (partner nodes need it). The image redirect is
 followed by a second client without the key, so it never reaches the storage host.
@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 
 import httpx
+
+from app.services.visuals.prompts import QWEN_NEGATIVES
 
 MAX_IMAGE_BYTES = 30 * 1024 * 1024
 SUCCESS = {"success", "completed"}
@@ -69,6 +71,25 @@ def graph(prompt: str, *, model: str, seed: int, aspect_ratio: str, resolution: 
     }
 
 
+def qwen_graph(prompt: str, *, model: str, text_encoder: str, vae: str, seed: int) -> dict:
+    return {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": model, "weight_dtype": "default"}},
+        SAVE_NODE: {"class_type": "SaveImage", "inputs": {"filename_prefix": "proposer_visual", "images": ["9", 0]}},
+        "3": {"class_type": "QwenImage21Cache", "inputs": {"model": ["1", 0], "device": "auto", "dtype": "default"}},
+        "4": {"class_type": "CLIPLoader", "inputs": {"clip_name": text_encoder, "type": "qwen_image"}},
+        "5": {"class_type": "TextEncodeQwenImage21", "inputs": {
+            "clip": ["4", 0], "prompt": prompt, "negative_prompt": QWEN_NEGATIVES, "resolution": 1024,
+        }},
+        "6": {"class_type": "EmptyLatentImage", "inputs": {"width": 2048, "height": 880, "batch_size": 1}},
+        "7": {"class_type": "KSampler", "inputs": {
+            "model": ["3", 0], "seed": seed, "steps": 25, "cfg": 3, "sampler_name": "euler",
+            "scheduler": "simple", "denoise": 1, "positive": ["5", 0], "negative": ["5", 1], "latent_image": ["6", 0],
+        }},
+        "8": {"class_type": "VAELoader", "inputs": {"vae_name": vae}},
+        "9": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["8", 0]}},
+    }
+
+
 def _saved_image(outputs: dict) -> dict | None:
     """The finished job's image: the SaveImage node's first, then any output-type image, then the lowest node id's.
     The sort is stable, so ties keep node-id order (which was the only rule before)."""
@@ -78,16 +99,18 @@ def _saved_image(outputs: dict) -> dict | None:
 
 
 class ComfyClient:
-    def __init__(self, base_url: str, api_key: str, *, timeout: float = 60.0,
+    def __init__(self, base_url: str, api_key: str = "", *, text_encoder: str = "", vae: str = "", timeout: float = 60.0,
                  transport: httpx.BaseTransport | None = None) -> None:
         self._key = api_key
+        self._text_encoder = text_encoder
+        self._vae = vae
         # What an error message must never carry: the key as it is, and as the JSON body it travels in would show it
         # (a server may echo that body back). Longest first, so one form never breaks up another. An empty key
         # redacts nothing: replacing "" would put the marker between every character.
         forms = {api_key, json.dumps(api_key)[1:-1]} - {""}
         self._secrets = sorted(forms, key=len, reverse=True)
         self._api = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout, transport=transport,
-                                 headers={"X-API-Key": api_key})
+                                 headers={"X-API-Key": api_key} if api_key else None)
         self._storage = httpx.Client(timeout=timeout, transport=transport, follow_redirects=True)
 
     def close(self) -> None:
@@ -107,9 +130,13 @@ class ComfyClient:
         """The new job's prompt id. A plain ComfyError means the job surely never reached Comfy (safe to retry);
         ComfyCreditsExhausted means Comfy refused it for credits (HTTP 402; no job, and a retry is refused too);
         every other failure is a ComfySubmitFailed, because the job may be queued and charged."""
-        body = {"prompt": graph(prompt, model=model, seed=seed, aspect_ratio=aspect_ratio, resolution=resolution),
-                "extra_data": {"api_key_comfy_org": self._key}}
-        data = self._json("POST", "/api/prompt", uncertain=ComfySubmitFailed, refused=ComfyCreditsExhausted, json=body)
+        if self._key:
+            body = {"prompt": graph(prompt, model=model, seed=seed, aspect_ratio=aspect_ratio, resolution=resolution),
+                    "extra_data": {"api_key_comfy_org": self._key}}
+        else:
+            body = {"prompt": qwen_graph(prompt, model=model, text_encoder=self._text_encoder, vae=self._vae, seed=seed)}
+        path = "/api/prompt" if self._key else "/prompt"
+        data = self._json("POST", path, uncertain=ComfySubmitFailed, refused=ComfyCreditsExhausted, json=body)
         if data.get("error"):
             raise ComfySubmitFailed(f"Comfy rejected the workflow: {self._brief(data['error'])}")
         prompt_id = data.get("prompt_id")
@@ -118,17 +145,25 @@ class ComfyClient:
         return str(prompt_id)
 
     def status(self, prompt_id: str) -> tuple[str, str]:
-        raw = str(self._json("GET", f"/api/job/{prompt_id}/status").get("status") or "")
+        if self._key:
+            raw = str(self._json("GET", f"/api/job/{prompt_id}/status").get("status") or "")
+        else:
+            status = self._local_history(prompt_id).get("status") or {}
+            raw = str(status.get("status_str") or "")
         return map_status(raw), raw
+
+    def _local_history(self, prompt_id: str) -> dict:
+        return self._json("GET", f"/history/{prompt_id}").get(prompt_id) or {}
 
     def fetch_image(self, prompt_id: str) -> bytes:
         """The job's saved image. ValueError when the finished job has no usable image."""
-        outputs = self._json("GET", f"/api/jobs/{prompt_id}").get("outputs") or {}
+        job = self._json("GET", f"/api/jobs/{prompt_id}") if self._key else self._local_history(prompt_id)
+        outputs = job.get("outputs") or {}
         image = _saved_image(outputs)
         if not image or not image.get("filename"):
             raise ValueError("the finished job has no image output")
         params = {"filename": image["filename"], "subfolder": image.get("subfolder") or "", "type": image.get("type") or "output"}
-        response = self._send(self._api, "GET", "/api/view", params=params)
+        response = self._send(self._api, "GET", "/api/view" if self._key else "/view", params=params)
         redirects = 0
         while response.status_code in REDIRECTS:
             redirects += 1
@@ -162,8 +197,8 @@ class ComfyClient:
         except httpx.HTTPError as exc:
             error = ComfyError if isinstance(exc, NEVER_REACHED) else uncertain
             if isinstance(exc, httpx.TimeoutException):
-                raise error("Comfy Cloud did not answer before the timeout") from exc
-            raise error(f"Comfy Cloud is unreachable ({type(exc).__name__})") from exc
+                raise error("Comfy did not answer before the timeout") from exc
+            raise error(f"Comfy is unreachable ({type(exc).__name__})") from exc
 
     def _json(self, method: str, path: str, *, uncertain: type[ComfyError] = ComfyError,
               refused: type[ComfyError] | None = None, **kwargs) -> dict:
@@ -171,7 +206,8 @@ class ComfyClient:
         failed status."""
         response = self._send(self._api, method, path, uncertain=uncertain, **kwargs)
         if response.status_code >= 400:
-            message = f"Comfy Cloud returned HTTP {response.status_code}: {self._brief(response.text)}"
+            server = "Comfy Cloud" if self._key else "Comfy"
+            message = f"{server} returned HTTP {response.status_code}: {self._brief(response.text)}"
             if response.status_code == 402 and refused is not None:
                 raise refused(message)
             error = ComfyError if response.status_code in REFUSED_STATUSES else uncertain
@@ -179,7 +215,7 @@ class ComfyClient:
         try:
             data = response.json()
         except ValueError as exc:
-            raise uncertain("Comfy Cloud returned a non-JSON response") from exc
+            raise uncertain("Comfy returned a non-JSON response") from exc
         if not isinstance(data, dict):
-            raise uncertain("Comfy Cloud returned an unexpected response")
+            raise uncertain("Comfy returned an unexpected response")
         return data

@@ -9,10 +9,25 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
 
 import app.api.routes.agents as agent_routes
+from app.services import proposal_writer_service as writer
 from app.core.db import get_session
 from app.main import app
 from app.models import Client, Proposal
 from app.schemas.proposal_writer import PricingCostModel
+from tests.test_exhibits_writer import writer_draft
+
+
+def test_writer_accepts_unescaped_paragraph_breaks_and_tabs_without_changing_fields():
+    raw = writer_draft().model_dump_json().replace("Plan the pilot.", "Intake\n\nStage one:\tPilot.")
+    draft = writer._writer_draft(raw, fixed_price=True, decline=lambda _: pytest.fail("unexpected correction"))
+    assert draft.overview_objectives == "Intake\n\nStage one:\tPilot."
+
+
+@pytest.mark.parametrize("bad", ["Intake\x00\nPilot", 'Intake\n"unterminated'])
+def test_writer_rejects_binary_control_characters_and_broken_syntax(bad):
+    raw = writer_draft().model_dump_json().replace("Plan the pilot.", bad)
+    with pytest.raises(ValidationError):
+        writer._writer_draft(raw, fixed_price=False, decline=lambda _: pytest.fail("unexpected correction"))
 
 
 def test_constraint_rationale_list_is_joined_into_a_string() -> None:

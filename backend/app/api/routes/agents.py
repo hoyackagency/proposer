@@ -2,7 +2,7 @@ import logging
 import traceback
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlmodel import select
@@ -193,13 +193,15 @@ def list_agent_runs(proposal_id: UUID, session: SessionDep) -> list[AgentRun]:
 
 
 @router.get("/runs/latest/proposal-writer", response_model=AgentRunRead)
-def latest_proposal_writer_run(proposal_id: UUID, session: SessionDep) -> AgentRun:
+def latest_proposal_writer_run(proposal_id: UUID, session: SessionDep, allow_empty: bool = False) -> AgentRun | Response:
     run = session.exec(
         select(AgentRun)
         .where(AgentRun.proposal_id == proposal_id, AgentRun.agent_name == "proposal_writer")
         .order_by(AgentRun.created_at.desc())
     ).first()
     if run is None:
+        if allow_empty and session.get(Proposal, proposal_id) is not None:
+            return Response(status_code=204)
         raise HTTPException(status_code=404, detail="Proposal writer run not found")
     return run
 

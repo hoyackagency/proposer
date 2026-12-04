@@ -15,6 +15,7 @@ from uuid import uuid4
 from sqlalchemy import func
 from sqlmodel import select
 
+from app.core.config import COMFYUI_LOCAL_MODEL, get_settings
 from app.models import Client, Proposal
 from app.models.visual import (CoverJudgeState, ProposalVisualCandidate, ProposalVisualJudgement, ProposalVisualRequest,
                                ProposalVisualSlot)
@@ -284,12 +285,15 @@ def queue_candidates(session, proposal_id, key: str, scene: str, cfg: VisualConf
     if proposal is not None and proposal.membership_id is not None:
         raise VisualConflict("Cover generation is unavailable for private drafts")
     slot = slots.get(key)
-    prompt = prompts.build(key, scene, cfg.style)
+    settings = get_settings()
+    local = not settings.comfyui_cloud
+    model = settings.comfyui_model.strip() or (COMFYUI_LOCAL_MODEL if local else cfg.image_model)
+    prompt = prompts.build(key, scene, cfg.style, local=local)
     batch_id = uuid4()
     queued = []
     for _ in range(cfg.candidates_per_slot):
         candidate = ProposalVisualCandidate(proposal_id=proposal_id, slot=key, scene=scene, prompt=prompt, batch_id=batch_id,
-                                            model=cfg.image_model, resolution=cfg.resolution,
+                                            model=model, resolution="2K" if local else cfg.resolution,
                                             aspect_ratio=slot.aspect_ratio, seed=random.randint(0, 2**31 - 1))
         session.add(candidate)
         queued.append(candidate)

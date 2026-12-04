@@ -107,6 +107,12 @@ def require_caller(request: Request) -> Principal | None:
     # The organization must have the `proposer` app, for a person and for a machine key alike (AppNotEnabled, 403).
     # The lookup is live, so turning the app off applies to the next request.
     northstar.check_app(principal, APP_KEY)
+    route = request.url.path.removeprefix(get_settings().api_v1_prefix).rstrip("/")
+    operator_routes = ("/agent-configs", "/adversarial/config", "/adversarial/preflight",
+                       "/integrations/fireflies", "/llm")
+    if any(route == prefix or route.startswith(prefix + "/") for prefix in operator_routes):
+        if route not in ("/llm/usage", "/llm/usage/calls") and organization_kind(principal.organization_id) != "internal":
+            raise InsufficientRole("This operation requires an internal workspace.")
     private_only = principal.via == "api_key" and principal.person is not None
     if private_only:
         northstar.check_app(principal, "updraft", needed)
