@@ -100,7 +100,11 @@ class ProposerClient:
         except ValueError:
             return response.text or response.reason_phrase
         if isinstance(payload, dict) and "detail" in payload:
-            detail = str(payload["detail"])
+            detail = payload["detail"]
+            if isinstance(detail, dict) and "message" in detail:
+                # A structured refusal, such as a 402 past the plan's limits: its message, then its code.
+                detail = f"{detail['message']} ({detail['code']})" if detail.get("code") else str(detail["message"])
+            detail = str(detail)
             report = payload.get("check_report")
             if isinstance(report, dict) and report.get("findings"):
                 lines = []

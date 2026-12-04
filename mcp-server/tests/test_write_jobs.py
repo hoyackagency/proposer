@@ -63,3 +63,33 @@ def test_a_held_write_says_what_to_do() -> None:
         flat = " ".join(text.split())
         assert "If held is set, a model switch is pending" in flat
         assert "tell the owner, and do not resubmit" in flat
+
+
+def test_a_402_is_shown_as_its_message_and_code() -> None:
+    """A write past the plan's limit (402) reads as the backend's message and code, not a Python dict."""
+    import httpx
+    import pytest
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from .test_review_tools import http_client
+
+    message = "This organization has no plan that includes proposals. Choose a plan to write one."
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(402, json={"detail": {"code": "plan_required", "message": message,
+                                                    "limit_kind": "proposals_per_month", "used": 0, "in_progress": 0,
+                                                    "limit": 0, "resets_at": "2027-01-01T00:00:00Z", "plan": "none",
+                                                    "plan_name": "No plan"}})
+
+    with pytest.raises(ToolError) as excinfo:
+        call(build_server(http_client(handler)), "write_proposal", {"proposal_id": "p1"})
+    text = str(excinfo.value)
+    assert "402" in text and f"{message} (plan_required)" in text
+    assert "{" not in text
+
+
+def test_instructions_say_what_a_402_means() -> None:
+    from proposer_mcp.server import INSTRUCTIONS
+
+    flat = " ".join(INSTRUCTIONS.split())
+    assert "402" in flat and "plan_required" in flat and "Settings → Billing" in flat
