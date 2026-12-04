@@ -1354,6 +1354,46 @@ def test_settling_a_cut_job_records_nothing_twice_nor_for_planning_documents(eng
     assert _kinds(engine) == ["write"]
 
 
+# --- final review P3: the shapes in OpenAPI --------------------------------------------------------------------------
+
+def _schema(spec: dict, ref_or_schema: dict) -> dict:
+    ref = ref_or_schema.get("$ref")
+    return spec["components"]["schemas"][ref.rsplit("/", 1)[1]] if ref else ref_or_schema
+
+
+def test_openapi_carries_the_usage_shapes_and_the_402():
+    from app.main import app
+
+    spec = app.openapi()
+    usage = _schema(spec, spec["paths"]["/api/v1/usage"]["get"]["responses"]["200"]["content"]["application/json"]
+                    ["schema"])
+    assert set(usage["properties"]) == {"plan", "plan_name", "plan_required", "resets_at", "proposals",
+                                        "revisions_per_proposal", "proposal_generations"}
+    assert set(_schema(spec, usage["properties"]["proposals"])["properties"]) == {"used", "in_progress", "limit",
+                                                                                 "reached"}
+    assert set(_schema(spec, usage["properties"]["proposal_generations"])["properties"]) == {
+        "used", "in_progress", "limit", "reached", "resets_at", "plan", "plan_name"}
+    proposal = _schema(spec, spec["paths"]["/api/v1/proposals/{proposal_id}/usage"]["get"]["responses"]["200"]
+                       ["content"]["application/json"]["schema"])
+    assert set(proposal["properties"]) == {"revisions", "written"}
+    for path in ("write-proposal", "write-from-input", "draft/regenerate-section"):
+        refused = spec["paths"][f"/api/v1/proposals/{{proposal_id}}/agents/{path}"]["post"]["responses"]["402"]
+        body = _schema(spec, refused["content"]["application/json"]["schema"])
+        detail = _schema(spec, body["properties"]["detail"])
+        assert set(detail["properties"]) == {"code", "message", "limit_kind", "used", "in_progress", "limit",
+                                             "resets_at", "plan", "plan_name"}
+
+
+def test_the_402_body_is_what_its_model_documents(engine, plans):
+    from app.schemas.usage import GenerationLimitDetail
+
+    _generate(engine, ACME, 3)
+    with pytest.raises(GenerationLimitReached) as refused:
+        _check(engine, _proposal(engine))
+    detail = refused.value.detail()
+    assert GenerationLimitDetail.model_validate(detail).model_dump(mode="json") == detail
+
+
 # --- where the plan comes from -------------------------------------------------------------------------------------
 
 def test_no_plan_with_sign_in_off():

@@ -10,19 +10,21 @@ from northstar_auth import Principal
 from app.api.deps import SessionDep
 from app.core.auth import Caller
 from app.models import Proposal
+from app.schemas.usage import ProposalUsageRead, UsageRead
 from app.services import generation_usage
 
 router = APIRouter(tags=["usage"])
 
 
-@router.get("/usage")
+@router.get("/usage", response_model=UsageRead)
 def read_usage(session: SessionDep, principal: Principal | None = Caller) -> dict:
     """``plan`` is the plan in force and ``plan_required`` true when it is `none` (no proposals until the organization
     chooses a plan). ``proposals`` are the new proposals of the month (a proposal counts in the month of its first
-    write); ``revisions_per_proposal`` what the plan allows each proposal after its first write. ``proposal_generations``
-    is the older monthly limit on every write. A ``limit`` is null when nothing sets it: the plan has no such limit, or
-    sign-in is off (then there is no organization and nothing is used). ``in_progress`` are the queued and running
-    background writes, which hold a place until they finish. ``resets_at`` is the first instant of next month, UTC."""
+    counted generation, a full write or a section regeneration); ``revisions_per_proposal`` what the plan allows each
+    proposal after that. ``proposal_generations`` is the older monthly limit on every full write. A ``limit`` is null
+    when nothing sets it: the plan has no such limit, or sign-in is off (then there is no organization and nothing is
+    used). ``in_progress`` are the generations running or queued, background and synchronous, which hold a place until
+    they finish. ``resets_at`` is the first instant of next month, UTC."""
     if principal is None:
         _, following = generation_usage.month_bounds()
         usage = generation_usage.Usage(used=0, in_progress=0, limit=None, resets_at=following)
@@ -40,12 +42,12 @@ def read_usage(session: SessionDep, principal: Principal | None = Caller) -> dic
     }
 
 
-@router.get("/proposals/{proposal_id}/usage")
+@router.get("/proposals/{proposal_id}/usage", response_model=ProposalUsageRead)
 def read_proposal_usage(proposal_id: UUID, session: SessionDep) -> dict:
-    """The proposal's revisions: every generation after its first write, a rewrite and a section regeneration one each;
-    for a proposal not yet written (only section rows, from before the ledger), those section rows. ``in_progress`` is
-    its queued or running write once it has been written; ``limit`` is null when nothing sets it. ``written`` is true
-    when its next full write is a revision, false when that write starts a new proposal of the month."""
+    """The proposal's revisions: every generation after the one that started it, a full write and a section
+    regeneration one each. ``in_progress`` is its generation running or queued once it has started; ``limit`` is null
+    when nothing sets it. ``written`` is true when the proposal has started, so its next generation of either kind is
+    a revision, false when that generation starts a new proposal of the month."""
     if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     return {"revisions": generation_usage.proposal_revisions(session, proposal_id).as_dict(),

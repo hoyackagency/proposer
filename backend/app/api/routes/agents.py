@@ -13,6 +13,7 @@ from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.schemas.agent import AgentRunRead, WriteJobRead
 from app.schemas.gov import GovDraftUpdate
 from app.schemas.proposal_writer import ProposalDraftUpdate, ProposalSectionRegenerateRequest, ProposalWriterInputRequest, ProposalWriterRequest
+from app.schemas.usage import GenerationLimitResponse
 from app.services.agent_service import run_cross_examination, run_pain_chain
 from app.services.exhibits import ExhibitValidationError
 from app.services.hermes_client import redact
@@ -118,7 +119,11 @@ def _refuse_over_limit(session: SessionDep, proposal_id: UUID, kind: str) -> UUI
     return write_jobs.reserve(session, proposal_id, kind)  # its commit ends the check's lock
 
 
-@router.post("/write-proposal", response_model=AgentRunRead, responses={202: {"model": WriteJobRead}})
+_LIMIT_REACHED = {402: {"model": GenerationLimitResponse,
+                         "description": "The generation would go past a limit of the organization's plan."}}
+
+
+@router.post("/write-proposal", response_model=AgentRunRead, responses={202: {"model": WriteJobRead}, **_LIMIT_REACHED})
 def write_proposal(
     proposal_id: UUID,
     session: SessionDep,
@@ -149,7 +154,8 @@ def write_proposal(
         write_jobs.release(session.get_bind(), reservation)
 
 
-@router.post("/write-from-input", response_model=AgentRunRead, responses={202: {"model": WriteJobRead}})
+@router.post("/write-from-input", response_model=AgentRunRead,
+             responses={202: {"model": WriteJobRead}, **_LIMIT_REACHED})
 def write_proposal_from_input(
     proposal_id: UUID,
     session: SessionDep,
@@ -259,7 +265,7 @@ def update_proposal_draft(proposal_id: UUID, session: SessionDep, payload: GovDr
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/draft/regenerate-section", response_model=AgentRunRead)
+@router.post("/draft/regenerate-section", response_model=AgentRunRead, responses=_LIMIT_REACHED)
 def regenerate_draft_section(
     proposal_id: UUID,
     session: SessionDep,

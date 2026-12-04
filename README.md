@@ -734,40 +734,45 @@ is older than 0015 (logged once as `auth.plans_unavailable`), limits nothing.
 | Limit | What it counts |
 |---|---|
 | `proposals_per_month` | new proposals in a calendar month, UTC |
-| `revisions_per_proposal` | generations of one proposal after its first write |
-| `proposal_generations_per_month` | the older limit: every proposal write of the month; still applied when a plan sets it |
+| `revisions_per_proposal` | generations of one proposal after the one that started it |
+| `proposal_generations_per_month` | the older limit: every full proposal write of the month; still applied when a plan sets it |
 
 As seeded: `none` (an organization that has not subscribed) allows 0 proposals; `free` 3 proposals a month and 3
 revisions per proposal; `internal`, `founders` and `enterprise` set no limits.
 
 - **What counts.** Each proposal write that produced a draft (`write-proposal` and `write-from-input`, queued or
   synchronous) and each section regeneration is a row of `generation_usage` (alembic 0030, `kind` 0031: `write` or
-  `section`). A run that fails counts nothing; planning documents count nothing (a section regeneration needs a
-  proposal-writer run, so it never acts on one). Rows outlive their proposal: deleting a proposal gives nothing back.
-- **Proposals and revisions.** A proposal counts toward the month of its first write. Every later generation of it is
-  a revision, a full rewrite and a section regeneration one each. A revision of a proposal first written in an
-  earlier month counts only against that proposal's revisions. A section regeneration never starts a proposal.
+  `section`). A run that fails counts nothing, nor does the deterministic fallback draft written when the LLM is
+  unavailable; planning documents count nothing (a section regeneration needs a proposal-writer run, so it never acts
+  on one). Rows outlive their proposal: deleting a proposal gives nothing back.
+- **Proposals and revisions.** A proposal is started by its first counted generation of either kind, a full write or
+  a section regeneration, and counts toward the month that generation falls in. Every later generation of it, of
+  either kind, is a revision; its revisions used are its rows less one. So a proposal that has no row yet (imported,
+  or written before the ledger) starts with its first regenerated section, which is checked against
+  `proposals_per_month`, and sections never take an organization past its proposals. A revision of a proposal started
+  in an earlier month counts only against that proposal's revisions.
 - **Whose it is.** The proposal's organization, whoever asked: a member, a machine key or a Sales-Funnel-Hub
   handoff. A member's private draft counts against the organization.
-- **The check.** Before the work starts, after the proposal is found in the caller's scope (404 otherwise). A full
-  write on a proposal with no full write yet applies `proposals_per_month`; a full write on a written proposal, or a
-  section regeneration on a proposal with any row, applies `revisions_per_proposal`. A plan that allows no proposals
-  (`none`) refuses every generation, rewrites and sections included, with `plan_required`. A refusal is a 402 with
-  `detail: {"code", "message", "limit_kind", "used", "in_progress", "limit", "plan", "plan_name", "resets_at"}`;
-  `code` is `plan_required` on the plan `none`, otherwise `generation_limit_reached`, and `limit_kind` names the
-  limit. Queued and running background writes hold a place (`in_progress`); one that fails frees it. A handoff is a new
-  proposal, refused with 402 before it creates a client or a proposal. Reading, editing and exporting is not affected.
+- **The check.** Before the work starts, after the proposal is found in the caller's scope (404 otherwise). A
+  generation of a proposal with no row applies `proposals_per_month`; one of a proposal with a row applies
+  `revisions_per_proposal`; a full write also applies `proposal_generations_per_month` when the plan sets it. Any plan
+  that allows no proposals (`proposals_per_month` 0, or the plan `none` whatever it sets) refuses every generation,
+  rewrites and sections included, with `plan_required`. A refusal is a 402 with
+  `detail: {"code", "message", "limit_kind", "used", "in_progress", "limit", "plan", "plan_name", "resets_at"}`
+  (`GenerationLimitResponse` in OpenAPI); `code` is `plan_required` then, otherwise `generation_limit_reached`, and
+  `limit_kind` names the limit. A handoff is a new proposal, refused with 402 before it creates a client or a
+  proposal. Reading, editing and exporting is not affected.
+- **In progress.** A generation holds its place while it runs (`in_progress`): a queued or running background write,
+  and a synchronous write or section regeneration, which reserves its place under the same per-organization lock as
+  the check (a `write_job` row of status `reserved`, never claimed or listed) and gives it back when it is recorded
+  or fails. A reservation left by a process that died stops counting after two hours and is deleted at the next start.
 - **`GET /api/v1/usage`** answers `{"plan", "plan_name", "plan_required", "resets_at", "proposals": {"used",
-  "in_progress", "limit", "reached"}, "revisions_per_proposal", "proposal_generations": {...}}` for the caller's
-  organization; a `limit` is null when nothing sets it.
+  "in_progress", "limit", "reached"}, "revisions_per_proposal", "proposal_generations": {...}}` (`UsageRead`) for the
+  caller's organization; a `limit` is null when nothing sets it.
 - **`GET /api/v1/proposals/{id}/usage`** answers `{"revisions": {"used", "in_progress", "limit", "reached"},
-  "written"}` (404 for a proposal the caller cannot see). `written` is true when the proposal has a full write, so its
-  next one is a revision; false when its next full write starts a new proposal. A proposal with only section rows
-  (written before the ledger) is not written: its full write is checked against `proposals_per_month`, and its
-  `revisions.used` are its section rows.
-
-Synchronous writes and section regenerations are checked like queued writes but are not counted while they run, so
-several started at the same moment can pass together (`app/services/generation_usage.py`).
+  "written"}` (`ProposalUsageRead`; 404 for a proposal the caller cannot see). `written` is true when the proposal has
+  started (it has a row of either kind), so its next generation is a revision; false when its next generation starts
+  a new proposal.
 
 northstar-auth is on no package index; it comes from a tag of the private `northstar-spine` repo, so installing the
 backend needs read access to it:
