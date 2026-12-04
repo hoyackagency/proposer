@@ -142,6 +142,7 @@ def world(superuser, app_engine):
     yield World(superuser)
     with superuser.begin() as conn:
         conn.execute(text("TRUNCATE auth.users, core.people, core.organizations CASCADE"))
+        conn.execute(text("UPDATE core.apps SET allowed_kinds = '{internal}' WHERE key = 'proposer'"))
         conn.execute(text("TRUNCATE proposer.api_credential, proposer.client CASCADE"))
         conn.execute(text("TRUNCATE proposer.org_settings, proposer.settings_event, proposer.generation_usage"))
 
@@ -498,42 +499,60 @@ def test_organization_kind_reads_core_and_a_client_organization_starts_neutral(c
         assert session.exec(select(OrgSettingsRow).where(OrgSettingsRow.organization_id.in_([acme, shop]))).all() == []
 
 
-def test_the_plan_in_core_limits_generations_and_a_subscription_lifts_the_limit(client, world, app_engine, superuser):
-    """NRST-122 end to end: the free plan of `core.plans` (revision 0015) refuses the sixth generation of the month,
-    and the same request is queued once the organization has a live subscription to a plan without the limit."""
+def test_the_plan_in_core_limits_proposals_and_revisions_and_a_subscription_sets_them(client, world, app_engine,
+                                                                                       superuser):
+    """NRST-122 end to end against `core` 0018: an internal organization is on `internal`, which limits nothing; an
+    organization that has not subscribed is on `none` and is refused with plan_required; on `free` the fourth proposal
+    of the month and a proposal's fourth revision are refused; a live subscription to `enterprise` lifts both."""
     from app.core import auth
     from app.models import GenerationUsage
 
-    acme, globex = world.organization("acme"), world.organization("globex")
-    ana = world.member(acme, "ana@acme.test", "member")
-    gil = world.member(globex, "gil@globex.test", "member")
-    plan = auth.organization_plan(acme)
-    assert (plan.key, plan.limit("proposal_generations_per_month")) == ("free", 5)
-
-    _, proposal_id = _work(client, _bearer(ana), "Portal")
-    with Session(app_engine) as session:
-        for _ in range(5):
-            session.add(GenerationUsage(organization_id=acme, written_proposal_id=uuid.UUID(proposal_id),
-                                        agent_run_id=uuid.uuid4()))
-        session.commit()
-    usage = client.get("/api/v1/usage", headers=_bearer(ana)).json()["proposal_generations"]
-    assert (usage["used"], usage["limit"], usage["plan"], usage["reached"]) == (5, 5, "free", True)
-
+    acme = world.organization("acme")
+    assert (auth.organization_plan(acme).key, dict(auth.organization_plan(acme).limits)) == ("internal", {})
+    # Proposer for an outside organization (seeded for internal ones only in 0010).
+    world.run("UPDATE core.apps SET allowed_kinds = '{internal,client}' WHERE key = 'proposer'")
+    shop = world.organization("shop", kind="client", apps=())
+    world.set_app(shop)
+    sam = _bearer(world.member(shop, "sam@shop.test", "member"))
+    _, proposal_id = _work(client, sam, "Portal")
     write = f"/api/v1/proposals/{proposal_id}/agents/write-from-input?background=true"
-    refused = client.post(write, headers=_bearer(ana), json={"input_text": "Notes."})
-    assert refused.status_code == 402, refused.text
-    assert refused.json()["detail"]["code"] == "generation_limit_reached"
 
-    # Another organization is on its own count.
-    _, other = _work(client, _bearer(gil), "Intranet")
-    assert client.post(f"/api/v1/proposals/{other}/agents/write-from-input?background=true", headers=_bearer(gil),
-                       json={"input_text": "Notes."}).status_code == 202
+    usage = client.get("/api/v1/usage", headers=sam).json()
+    assert (usage["plan"], usage["plan_required"], usage["proposals"]["limit"]) == ("none", True, 0)
+    refused = client.post(write, headers=sam, json={"input_text": "Notes."})
+    assert refused.status_code == 402, refused.text
+    assert (refused.json()["detail"]["code"], refused.json()["detail"]["limit_kind"]) == (
+        "plan_required", "proposals_per_month")
 
     with superuser.begin() as conn:
         conn.execute(text("INSERT INTO core.organization_billing (organization_id, plan_key, status) "
-                          "VALUES (:org, 'premium', 'active')"), {"org": acme})
-    queued = client.post(write, headers=_bearer(ana), json={"input_text": "Notes."})
+                          "VALUES (:org, 'free', 'active')"), {"org": shop})
+    plan = auth.organization_plan(shop)
+    assert (plan.key, plan.limit("proposals_per_month"), plan.limit("revisions_per_proposal")) == ("free", 3, 3)
+    with Session(app_engine) as session:  # the proposal written and revised three times, and two more proposals
+        for written in [uuid.UUID(proposal_id)] * 4 + [uuid.uuid4(), uuid.uuid4()]:
+            session.add(GenerationUsage(organization_id=shop, written_proposal_id=written, agent_run_id=uuid.uuid4()))
+        session.commit()
+    usage = client.get("/api/v1/usage", headers=sam).json()
+    assert (usage["plan"], usage["plan_required"], usage["revisions_per_proposal"]) == ("free", False, 3)
+    assert usage["proposals"] == {"used": 3, "in_progress": 0, "limit": 3, "reached": True}
+    assert client.get(f"/api/v1/proposals/{proposal_id}/usage", headers=sam).json() == {
+        "revisions": {"used": 3, "in_progress": 0, "limit": 3, "reached": True}}
+
+    refused = client.post(write, headers=sam, json={"input_text": "Notes."})
+    assert refused.status_code == 402, refused.text
+    assert (refused.json()["detail"]["code"], refused.json()["detail"]["limit_kind"]) == (
+        "generation_limit_reached", "revisions_per_proposal")
+    _, other = _work(client, sam, "Intranet")
+    refused = client.post(f"/api/v1/proposals/{other}/agents/write-from-input?background=true", headers=sam,
+                          json={"input_text": "Notes."})
+    assert refused.status_code == 402, refused.text
+    assert refused.json()["detail"]["limit_kind"] == "proposals_per_month"
+
+    with superuser.begin() as conn:
+        conn.execute(text("UPDATE core.organization_billing SET plan_key = 'enterprise' WHERE organization_id = :org"),
+                     {"org": shop})
+    queued = client.post(write, headers=sam, json={"input_text": "Notes."})
     assert queued.status_code == 202, queued.text
-    usage = client.get("/api/v1/usage", headers=_bearer(ana)).json()["proposal_generations"]
-    assert (usage["used"], usage["in_progress"], usage["limit"], usage["plan"], usage["reached"]) == (
-        5, 1, None, "premium", False)
+    usage = client.get("/api/v1/usage", headers=sam).json()
+    assert (usage["plan"], usage["proposals"]["limit"], usage["revisions_per_proposal"]) == ("enterprise", None, None)

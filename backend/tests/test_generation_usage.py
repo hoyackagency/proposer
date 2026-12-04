@@ -29,7 +29,9 @@ from app.services.generation_usage import GenerationLimitReached
 
 POSTGRES_URL = os.environ.get("PIPELINE_DATABASE_URL")
 ACME, GLOBEX = uuid4(), uuid4()
-FREE = make_plan(proposal_generations_per_month=5)
+PROPOSALS, REVISIONS = generation_usage.PROPOSALS, generation_usage.REVISIONS
+FREE = make_plan(**{PROPOSALS: 3, REVISIONS: 3})  # the seeded free plan (core 0018)
+MONTHLY = make_plan("monthly", proposal_generations_per_month=5)  # the older limit, for a plan that still sets it
 
 
 @pytest.fixture
@@ -62,15 +64,22 @@ def _organization_plans():
 
 @pytest.fixture
 def plans(monkeypatch):
-    """Which plan each organization is on; one that is not listed is on FREE. Set ``plans[None]`` to stand for an
-    installation where nothing sets a plan (sign-in off)."""
+    """Which plan each organization is on; one that is not listed is on ``plans["default"]``, FREE unless set. Set
+    ``plans[None]`` to stand for an installation where nothing sets a plan (sign-in off)."""
     table: dict = {}
 
     def plan(organization_id):
-        return None if None in table else table.get(organization_id, FREE)
+        return None if None in table else table.get(organization_id, table.get("default", FREE))
 
     monkeypatch.setattr(generation_usage, "_plan", plan)
     return table
+
+
+@pytest.fixture
+def monthly(plans):
+    """Every organization on a plan that sets only the older monthly generation limit (5)."""
+    plans["default"] = MONTHLY
+    return plans
 
 
 @pytest.fixture
@@ -297,7 +306,7 @@ def test_section_regeneration_is_recorded_as_section(api, engine, plans, monkeyp
         rows = session.exec(select(GenerationUsage)).all()
     assert [(row.kind, row.organization_id, row.written_proposal_id, str(row.agent_run_id)) for row in rows] == [
         ("section", ACME, proposal_id, response.json()["id"])]
-    assert _usage(engine).used == 0  # recorded, not counted against the month: that is the next task
+    assert _usage(engine).used == 0  # a revision, never counted toward proposal_generations_per_month
 
 
 def test_failed_section_regeneration_records_nothing(api, engine, plans, monkeypatch):
@@ -326,20 +335,20 @@ def test_a_failure_to_record_never_fails_the_write(engine, plans, monkeypatch, c
 
 # --- the limit (NRST-122) ----------------------------------------------------------------------------------------
 
-def test_the_fifth_generation_is_queued_and_the_sixth_refused(engine, plans):
+def test_the_fifth_generation_is_queued_and_the_sixth_refused(engine, monthly):
     _generate(engine, ACME, 4)
     fifth = _queue(engine)
     assert _usage(engine).in_progress == 1
     with pytest.raises(GenerationLimitReached) as refused:
         _queue(engine)
     usage = refused.value.usage
-    assert (usage.used, usage.in_progress, usage.limit, usage.plan_key) == (4, 1, 5, "free")
+    assert (usage.used, usage.in_progress, usage.limit, usage.plan_key) == (4, 1, 5, "monthly")
     assert usage.resets_at == generation_usage.month_bounds()[1]
     with Session(engine) as session:
         assert [job.id for job in session.exec(select(WriteJob))] == [fifth]  # the refused one left no job
 
 
-def test_the_refusal_says_how_many_and_when_it_starts_again(engine, plans):
+def test_the_refusal_says_how_many_and_when_it_starts_again(engine, monthly):
     _generate(engine, ACME, 5)
     with pytest.raises(GenerationLimitReached) as refused:
         _queue(engine)
@@ -347,14 +356,15 @@ def test_the_refusal_says_how_many_and_when_it_starts_again(engine, plans):
     resets = generation_usage.month_bounds()[1]
     assert detail == {
         "code": "generation_limit_reached",
-        "message": (f"This organization has used all 5 proposal generations the Free plan allows this month. "
+        "message": (f"This organization has used all 5 proposal generations the Monthly plan allows this month. "
                     f"The count starts again on {resets.day} {resets:%B %Y}."),
-        "used": 5, "in_progress": 0, "limit": 5, "plan": "free", "plan_name": "Free",
+        "limit_kind": "proposal_generations_per_month", "used": 5, "in_progress": 0, "limit": 5, "plan": "monthly",
+        "plan_name": "Monthly",
         "resets_at": resets.isoformat().replace("+00:00", "Z"),
     }
 
 
-def test_a_queued_write_that_fails_frees_its_place(engine, plans):
+def test_a_queued_write_that_fails_frees_its_place(engine, monthly):
     _generate(engine, ACME, 4)
     fifth = _queue(engine)
     with pytest.raises(GenerationLimitReached):
@@ -363,7 +373,7 @@ def test_a_queued_write_that_fails_frees_its_place(engine, plans):
     _queue(engine)
 
 
-def test_a_job_whose_run_is_already_counted_is_not_counted_twice(engine, plans):
+def test_a_job_whose_run_is_already_counted_is_not_counted_twice(engine, monthly):
     """Between the writer finishing and its job settling, the generation is in `used` only."""
     _generate(engine, ACME, 3)
     job_id = _queue(engine)
@@ -379,8 +389,8 @@ def test_a_job_whose_run_is_already_counted_is_not_counted_twice(engine, plans):
     _queue(engine)  # the fifth
 
 
-def test_a_plan_with_a_higher_limit_uses_its_own(engine, plans):
-    plans[ACME] = make_plan("premium", proposal_generations_per_month=7)
+def test_a_plan_with_a_higher_limit_uses_its_own(engine, monthly):
+    monthly[ACME] = make_plan("premium", proposal_generations_per_month=7)
     _generate(engine, ACME, 6)
     _queue(engine)
     with pytest.raises(GenerationLimitReached) as refused:
@@ -388,40 +398,40 @@ def test_a_plan_with_a_higher_limit_uses_its_own(engine, plans):
     assert (refused.value.usage.limit, refused.value.usage.plan_name) == (7, "Premium")
 
 
-def test_a_plan_without_the_limit_is_not_limited(engine, plans):
-    plans[ACME] = make_plan("premium")
+def test_a_plan_without_the_limit_is_not_limited(engine, monthly):
+    monthly[ACME] = make_plan("premium")
     _generate(engine, ACME, 12)
     _queue(engine)
     assert _usage(engine).limit is None and not _usage(engine).reached
 
 
-def test_one_organization_at_its_limit_does_not_stop_another(engine, plans):
+def test_one_organization_at_its_limit_does_not_stop_another(engine, monthly):
     _generate(engine, ACME, 5)
     _queue(engine, GLOBEX)
     with pytest.raises(GenerationLimitReached):
         _queue(engine, ACME)
 
 
-def test_nothing_is_limited_where_nothing_sets_a_plan(engine, plans):
+def test_nothing_is_limited_where_nothing_sets_a_plan(engine, monthly):
     """Sign-in off: app.core.auth.organization_plan answers None."""
-    plans[None] = True
+    monthly[None] = True
     _generate(engine, ACME, 9)
     _queue(engine)
     _queue(engine, None)
 
 
-def test_a_proposal_of_no_organization_is_never_refused(engine, plans):
+def test_a_proposal_of_no_organization_is_never_refused(engine, monthly):
     _generate(engine, ACME, 5)
     _queue(engine, None)
 
 
-def test_planning_documents_are_not_refused_at_the_limit(engine, plans):
+def test_planning_documents_are_not_refused_at_the_limit(engine, monthly):
     _generate(engine, ACME, 5)
     _queue(engine, kind="planning_documents")
     assert _usage(engine).in_progress == 0
 
 
-def test_a_member_cannot_get_past_the_limit_with_a_private_draft(engine, plans):
+def test_a_member_cannot_get_past_the_limit_with_a_private_draft(engine, monthly):
     from app.core import tenancy
 
     ada = uuid4()
@@ -433,7 +443,7 @@ def test_a_member_cannot_get_past_the_limit_with_a_private_draft(engine, plans):
 
 
 @pytest.mark.skipif(not POSTGRES_URL, reason="two requests only race on Postgres (PIPELINE_DATABASE_URL)")
-def test_two_requests_for_the_last_generation_queue_one(engine, plans):
+def test_two_requests_for_the_last_generation_queue_one(engine, monthly):
     _generate(engine, ACME, 4)
     proposals = [_proposal(engine) for _ in range(6)]
     barrier = Barrier(len(proposals))
@@ -455,20 +465,20 @@ def test_two_requests_for_the_last_generation_queue_one(engine, plans):
 
 # --- the API -------------------------------------------------------------------------------------------------------
 
-def test_a_queued_write_at_the_limit_is_a_402_with_the_numbers(api, engine, plans):
+def test_a_queued_write_at_the_limit_is_a_402_with_the_numbers(api, engine, monthly):
     _generate(engine, ACME, 5)
     proposal_id = _proposal(engine)
     response = api.post(f"/api/v1/proposals/{proposal_id}/agents/write-from-input?background=true",
                         json={"input_text": "Notes."})
     assert response.status_code == 402, response.text
     detail = response.json()["detail"]
-    assert (detail["code"], detail["used"], detail["limit"], detail["plan"]) == ("generation_limit_reached", 5, 5, "free")
+    assert (detail["code"], detail["used"], detail["limit"], detail["plan"]) == ("generation_limit_reached", 5, 5, "monthly")
     with Session(engine) as session:
         assert session.exec(select(WriteJob)).all() == []
 
 
 @pytest.mark.parametrize("path, body", [("write-from-input", {"input_text": "Notes."}), ("write-proposal", None)])
-def test_a_synchronous_write_at_the_limit_is_a_402_and_runs_nothing(api, engine, plans, monkeypatch, path, body):
+def test_a_synchronous_write_at_the_limit_is_a_402_and_runs_nothing(api, engine, monthly, monkeypatch, path, body):
     import app.api.routes.agents as routes
 
     def writer(*args, **kwargs):
@@ -484,7 +494,7 @@ def test_a_synchronous_write_at_the_limit_is_a_402_and_runs_nothing(api, engine,
         assert session.exec(select(routes.QARecord)).all() == []  # refused before the notes were saved
 
 
-def test_a_synchronous_write_under_the_limit_runs_and_is_counted(api, engine, plans, monkeypatch):
+def test_a_synchronous_write_under_the_limit_runs_and_is_counted(api, engine, monthly, monkeypatch):
     import app.api.routes.agents as routes
 
     def writer(session, proposal_id, request, **kwargs):
@@ -503,12 +513,15 @@ def test_a_synchronous_write_under_the_limit_runs_and_is_counted(api, engine, pl
 
 
 def test_usage_with_sign_in_off_is_unlimited(api, engine):
-    body = api.get("/api/v1/usage").json()["proposal_generations"]
+    whole = api.get("/api/v1/usage").json()
+    assert (whole["plan"], whole["plan_required"], whole["revisions_per_proposal"]) == (None, False, None)
+    assert whole["proposals"] == {"used": 0, "in_progress": 0, "limit": None, "reached": False}
+    body = whole["proposal_generations"]
     assert (body["used"], body["in_progress"], body["limit"], body["reached"]) == (0, 0, None, False)
     assert body["resets_at"].endswith("Z")
 
 
-def test_usage_for_a_signed_in_caller(api, engine, plans, monkeypatch):
+def test_usage_for_a_signed_in_caller(api, engine, monthly, monkeypatch):
     from northstar_auth import Principal
 
     from app.core import auth
@@ -522,15 +535,19 @@ def test_usage_for_a_signed_in_caller(api, engine, plans, monkeypatch):
         body = api.get("/api/v1/usage").json()
     finally:
         app.dependency_overrides.pop(auth.require_caller, None)
-    assert body == {"proposal_generations": {
-        "used": 4, "in_progress": 1, "limit": 5, "plan": "free", "plan_name": "Free", "reached": True,
-        "resets_at": generation_usage.month_bounds()[1].isoformat().replace("+00:00", "Z"),
-    }}
+    resets_at = generation_usage.month_bounds()[1].isoformat().replace("+00:00", "Z")
+    assert body == {
+        "plan": "monthly", "plan_name": "Monthly", "plan_required": False, "resets_at": resets_at,
+        "proposals": {"used": 4, "in_progress": 1, "limit": None, "reached": False},
+        "revisions_per_proposal": None,
+        "proposal_generations": {"used": 4, "in_progress": 1, "limit": 5, "plan": "monthly", "plan_name": "Monthly",
+                                 "reached": True, "resets_at": resets_at},
+    }
 
 
 # --- Sales-Funnel-Hub ----------------------------------------------------------------------------------------------
 
-def test_a_handoff_at_the_limit_is_refused_and_makes_nothing(api, engine, plans, monkeypatch, caplog):
+def test_a_handoff_at_the_limit_is_refused_and_makes_nothing(api, engine, monthly, monkeypatch, caplog):
     from app.core.config import get_settings
     from tests import test_sales_funnel as hub
 
@@ -550,7 +567,7 @@ def test_a_handoff_at_the_limit_is_refused_and_makes_nothing(api, engine, plans,
         assert session.exec(select(WriteJob)).all() == []
 
 
-def test_a_handoff_under_the_limit_holds_a_place(api, engine, plans, monkeypatch):
+def test_a_handoff_under_the_limit_holds_a_place(api, engine, monthly, monkeypatch):
     from app.core.config import get_settings
     from tests import test_sales_funnel as hub
 
@@ -559,6 +576,289 @@ def test_a_handoff_under_the_limit_holds_a_place(api, engine, plans, monkeypatch
     _generate(engine, hub.ORGANIZATION_ID, 4)
     assert hub.receive(api, hub.brief()).status_code == 202
     assert _usage(engine, hub.ORGANIZATION_ID).in_progress == 1
+
+
+# --- proposals per month and revisions per proposal (NRST-122, core 0018) ------------------------------------------
+
+def _write(engine, proposal_id: UUID, kind: str = generation_usage.KIND_WRITE) -> None:
+    assert generation_usage.record(engine, _run(engine, proposal_id), kind)
+
+
+def _check(engine, proposal_id: UUID, kind: str = "write_proposal") -> None:
+    with Session(engine) as session:
+        generation_usage.check(session, proposal_id, kind)
+
+
+def _revisions(engine, proposal_id: UUID) -> generation_usage.Meter:
+    with Session(engine) as session:
+        return generation_usage.proposal_revisions(session, proposal_id)
+
+
+def _as(principal_organization: UUID):
+    from northstar_auth import Principal
+
+    return Principal(person=None, organization_id=principal_organization, organization_slug="acme", role="member",
+                     via="api_key")
+
+
+def test_third_proposal_allowed_fourth_refused(engine, plans):
+    _generate(engine, ACME, 2)
+    third = _proposal(engine)
+    _check(engine, third)
+    _write(engine, third)
+    with pytest.raises(GenerationLimitReached) as refused:
+        _check(engine, _proposal(engine))
+    detail = refused.value.detail()
+    assert (detail["limit_kind"], detail["code"], detail["limit"], detail["used"]) == (
+        "proposals_per_month", "generation_limit_reached", 3, 3)
+    resets = generation_usage.month_bounds()[1]
+    assert detail["message"] == (f"This organization has started all 3 proposals the Free plan allows this month. "
+                                 f"The count starts again on {resets.day} {resets:%B %Y}.")
+
+
+def test_rewrite_is_a_revision_not_a_proposal(engine, plans):
+    (proposal_id,) = _generate(engine)
+    _write(engine, proposal_id)
+    _write(engine, proposal_id)
+    assert _usage(engine).proposals.used == 1
+    assert _revisions(engine, proposal_id) == generation_usage.Meter(used=2, in_progress=0, limit=3)
+
+
+def test_fourth_revision_refused(engine, plans):
+    (proposal_id,) = _generate(engine)
+    _write(engine, proposal_id)
+    _write(engine, proposal_id)
+    _check(engine, proposal_id, generation_usage.SECTION_KIND)  # the third revision is allowed
+    _write(engine, proposal_id, generation_usage.KIND_SECTION)
+    assert _revisions(engine, proposal_id).reached
+    for kind in ("write_proposal", "write_from_input", generation_usage.SECTION_KIND):
+        with pytest.raises(GenerationLimitReached) as refused:
+            _check(engine, proposal_id, kind)
+        detail = refused.value.detail()
+        assert (detail["limit_kind"], detail["code"], detail["used"], detail["limit"]) == (
+            "revisions_per_proposal", "generation_limit_reached", 3, 3)
+        assert detail["message"] == "This proposal has had all 3 revisions the Free plan allows."
+
+
+def test_revisions_are_per_proposal(engine, plans):
+    first, second = _generate(engine, ACME, 2)
+    for _ in range(3):
+        _write(engine, first)
+    with pytest.raises(GenerationLimitReached):
+        _check(engine, first)
+    _check(engine, second)
+    _check(engine, second, generation_usage.SECTION_KIND)
+    assert _revisions(engine, second).used == 0
+
+
+def test_revision_of_last_months_proposal_does_not_count_this_month(engine, plans):
+    (old,) = _generate(engine)
+    last_month = generation_usage.month_bounds()[0] - timedelta(days=3)
+    with Session(engine) as session:
+        row = session.exec(select(GenerationUsage)).one()
+        row.created_at = last_month
+        session.add(row)
+        session.commit()
+    _generate(engine, ACME, 2)
+    _check(engine, old)  # a revision: the month is not asked
+    _write(engine, old)
+    assert _usage(engine).proposals.used == 2
+    assert _revisions(engine, old).used == 1
+    _check(engine, _proposal(engine))  # the third proposal of this month
+
+
+def test_deleting_a_proposal_gives_nothing_back(engine, plans):
+    made = _generate(engine, ACME, 3)
+    with Session(engine) as session:
+        session.delete(session.get(Proposal, made[0]))
+        session.commit()
+    assert _usage(engine).proposals.used == 3
+    with pytest.raises(GenerationLimitReached):
+        _check(engine, _proposal(engine))
+
+
+def test_plan_none_refuses_with_plan_required(api, engine, plans):
+    plans[ACME] = make_plan("none", "No plan", **{PROPOSALS: 0})
+    proposal_id = _proposal(engine)
+    response = api.post(f"/api/v1/proposals/{proposal_id}/agents/write-from-input?background=true",
+                        json={"input_text": "Notes."})
+    assert response.status_code == 402, response.text
+    detail = response.json()["detail"]
+    assert (detail["code"], detail["limit_kind"], detail["limit"], detail["plan"]) == (
+        "plan_required", "proposals_per_month", 0, "none")
+    assert detail["message"] == "This organization has no plan that includes proposals. Choose a plan to write one."
+
+
+def test_founders_is_unlimited(engine, plans):
+    plans[ACME] = make_plan("founders")
+    for _ in range(10):
+        proposal_id = _proposal(engine)
+        _check(engine, proposal_id)
+        _write(engine, proposal_id)
+    for kind in ("write_proposal", generation_usage.SECTION_KIND) * 5:
+        _check(engine, proposal_id, kind)
+        _write(engine, proposal_id, generation_usage.KIND_SECTION if kind == generation_usage.SECTION_KIND else "write")
+    usage = _usage(engine)
+    assert (usage.proposals.used, usage.proposals.limit, usage.revisions_limit) == (10, None, None)
+    assert _revisions(engine, proposal_id) == generation_usage.Meter(used=10, in_progress=0, limit=None)
+
+
+def test_queued_first_writes_hold_places(engine, plans):
+    _generate(engine, ACME, 2)
+    _queue(engine)
+    assert _usage(engine).proposals == generation_usage.Meter(used=2, in_progress=1, limit=3)
+    with pytest.raises(GenerationLimitReached) as refused:
+        _queue(engine)
+    assert refused.value.detail()["limit_kind"] == "proposals_per_month"
+
+
+def test_a_queued_rewrite_holds_a_revision_not_a_proposal(engine, plans):
+    (proposal_id,) = _generate(engine)
+    with Session(engine) as session:
+        write_jobs.enqueue(session, proposal_id, "write_proposal", {})
+    assert _usage(engine).proposals == generation_usage.Meter(used=1, in_progress=0, limit=3)
+    assert _revisions(engine, proposal_id) == generation_usage.Meter(used=0, in_progress=1, limit=3)
+
+
+def test_a_section_regeneration_never_starts_a_proposal(engine, plans):
+    """A proposal with no ledger row (written before the ledger) is not refused a section, even at no plan."""
+    plans[ACME] = make_plan("none", "No plan", **{PROPOSALS: 0})
+    proposal_id = _proposal(engine)
+    _check(engine, proposal_id, generation_usage.SECTION_KIND)
+    _write(engine, proposal_id, generation_usage.KIND_SECTION)
+    assert _usage(engine).proposals.used == 0
+    assert _revisions(engine, proposal_id).used == 1  # every row of a proposal without a write is a revision
+
+
+def test_the_older_limit_still_applies_beside_the_new_ones(engine, plans):
+    plans[ACME] = make_plan("legacy", proposal_generations_per_month=2, **{PROPOSALS: 3, REVISIONS: 3})
+    (proposal_id,) = _generate(engine)
+    _write(engine, proposal_id)
+    with pytest.raises(GenerationLimitReached) as refused:
+        _check(engine, _proposal(engine))
+    assert refused.value.detail()["limit_kind"] == "proposal_generations_per_month"
+    _check(engine, proposal_id, generation_usage.SECTION_KIND)  # a section never counted toward it
+
+
+@pytest.mark.skipif(not POSTGRES_URL, reason="requests only race on Postgres (PIPELINE_DATABASE_URL)")
+def test_six_at_once_for_the_last_proposal(engine, plans):
+    _generate(engine, ACME, 2)
+    proposals = [_proposal(engine) for _ in range(6)]
+    barrier = Barrier(len(proposals))
+
+    def ask(proposal_id):
+        barrier.wait()
+        with Session(engine) as session:
+            try:
+                write_jobs.enqueue(session, proposal_id, "write_from_input", {})
+                return "queued"
+            except GenerationLimitReached:
+                return "refused"
+
+    with ThreadPoolExecutor(len(proposals)) as pool:
+        answers = sorted(pool.map(ask, proposals))
+    assert answers == ["queued"] + ["refused"] * 5
+    assert _usage(engine).proposals.in_progress == 1
+
+
+def test_handoff_refused_at_three_proposals(api, engine, plans, monkeypatch):
+    from app.core.config import get_settings
+    from tests import test_sales_funnel as hub
+
+    monkeypatch.setattr(get_settings(), "sales_funnel_hub_signing_secret", hub.SECRET)
+    monkeypatch.setattr(get_settings(), "sales_funnel_hub_organization_id", hub.ORGANIZATION_ID)
+    _generate(engine, hub.ORGANIZATION_ID, 3)
+    response = hub.receive(api, hub.brief())
+    assert response.status_code == 402, response.text
+    assert "started all 3 proposals" in response.json()["detail"]
+    with Session(engine) as session:
+        assert session.exec(select(WriteJob)).all() == []
+
+
+def _regenerate(api, proposal_id: UUID):
+    return api.post(f"/api/v1/proposals/{proposal_id}/agents/draft/regenerate-section",
+                    json={"section_key": "technical_approach"})
+
+
+def test_a_section_regeneration_past_the_revisions_is_a_402_and_runs_nothing(api, engine, plans, monkeypatch):
+    import app.api.routes.agents as routes
+
+    (proposal_id,) = _generate(engine)
+    for _ in range(3):
+        _write(engine, proposal_id)
+
+    def regenerate(*args, **kwargs):
+        raise AssertionError("the regeneration must not run")
+
+    monkeypatch.setattr(routes, "regenerate_proposal_section", regenerate)
+    response = _regenerate(api, proposal_id)
+    assert response.status_code == 402, response.text
+    assert response.json()["detail"]["limit_kind"] == "revisions_per_proposal"
+
+
+def test_a_section_regeneration_under_the_revisions_runs_and_is_one(api, engine, plans, monkeypatch):
+    _regenerating(monkeypatch, "completed")
+    (proposal_id,) = _generate(engine)
+    assert _regenerate(api, proposal_id).status_code == 200
+    assert _revisions(engine, proposal_id).used == 1
+
+
+def test_a_planning_document_cannot_be_section_regenerated_and_counts_nothing(api, engine, plans):
+    """Planning documents count as nothing. Their runs (agent_name planning_documents) are never what a section
+    regeneration acts on: it needs a proposal_writer run, so it refuses (400) and records nothing, also at no plan."""
+    plans[ACME] = make_plan("none", "No plan", **{PROPOSALS: 0})
+    proposal_id = _proposal(engine)
+    with Session(engine) as session:
+        session.add(AgentRun(proposal_id=proposal_id, agent_name="planning_documents", status="completed",
+                             output_json="{}"))
+        session.commit()
+    response = _regenerate(api, proposal_id)
+    assert response.status_code == 400, response.text
+    assert _kinds(engine) == []
+
+
+def test_usage_route_shape(api, engine, plans):
+    from app.core import auth
+    from app.main import app
+
+    _generate(engine)
+    app.dependency_overrides[auth.require_caller] = lambda: _as(ACME)
+    try:
+        body = api.get("/api/v1/usage").json()
+    finally:
+        app.dependency_overrides.pop(auth.require_caller, None)
+    resets_at = generation_usage.month_bounds()[1].isoformat().replace("+00:00", "Z")
+    assert body == {
+        "plan": "free", "plan_name": "Free", "plan_required": False, "resets_at": resets_at,
+        "proposals": {"used": 1, "in_progress": 0, "limit": 3, "reached": False},
+        "revisions_per_proposal": 3,
+        "proposal_generations": {"used": 1, "in_progress": 0, "limit": None, "plan": "free", "plan_name": "Free",
+                                 "reached": False, "resets_at": resets_at},
+    }
+
+
+def test_usage_route_plan_required(api, engine, plans):
+    from app.core import auth
+    from app.main import app
+
+    plans[ACME] = make_plan("none", "No plan", **{PROPOSALS: 0})
+    app.dependency_overrides[auth.require_caller] = lambda: _as(ACME)
+    try:
+        body = api.get("/api/v1/usage").json()
+    finally:
+        app.dependency_overrides.pop(auth.require_caller, None)
+    assert (body["plan"], body["plan_required"]) == ("none", True)
+    assert body["proposals"] == {"used": 0, "in_progress": 0, "limit": 0, "reached": True}
+
+
+def test_proposal_usage_route(api, engine, plans):
+    (proposal_id,) = _generate(engine)
+    _write(engine, proposal_id)
+    _write(engine, proposal_id, generation_usage.KIND_SECTION)
+    response = api.get(f"/api/v1/proposals/{proposal_id}/usage")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"revisions": {"used": 2, "in_progress": 0, "limit": 3, "reached": False}}
+    assert api.get(f"/api/v1/proposals/{uuid4()}/usage").status_code == 404
 
 
 # --- where the plan comes from -------------------------------------------------------------------------------------

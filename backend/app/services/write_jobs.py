@@ -359,8 +359,9 @@ def enqueue(
     The job records the member the session is held to (app.core.tenancy.scope, set for a signed-in member's request),
     which is who the one-at-a-time rule counts it against; a session held to no member records none.
 
-    A proposal write is refused with generation_usage.GenerationLimitReached when the proposal's organization has
-    used the generations its plan allows this month, counting the writes it already has queued or running."""
+    A proposal write is refused with generation_usage.GenerationLimitReached when it would go past a limit of the
+    proposal's organization's plan: a new proposal past the month's proposals, a rewrite past the proposal's revisions,
+    counting the writes already queued or running."""
     if kind not in WRITE_KINDS:
         raise ValueError(f"unknown write kind {kind!r}")
     generation_usage.check(session, proposal_id, kind)

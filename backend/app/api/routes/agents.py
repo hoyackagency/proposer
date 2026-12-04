@@ -96,15 +96,15 @@ def _refuse_sync_write(session: SessionDep, proposal_id: UUID) -> None:
     _refuse_over_limit(session, proposal_id)
 
 
-def _refuse_over_limit(session: SessionDep, proposal_id: UUID) -> None:
-    """402 when the proposal's organization has used the generations its plan allows this month. Both callers are
-    proposal writes, which is what the plan counts."""
+def _refuse_over_limit(session: SessionDep, proposal_id: UUID, kind: str = "write_proposal") -> None:
+    """402 when the generation would go past a limit of the proposal's organization's plan: a new proposal past the
+    month's proposals, a revision past the proposal's revisions (generation_usage.check)."""
     try:
-        generation_usage.check(session, proposal_id, "write_proposal")
+        generation_usage.check(session, proposal_id, kind)
     except generation_usage.GenerationLimitReached as exc:
         session.rollback()
         raise HTTPException(status_code=402, detail=exc.detail()) from exc
-    session.rollback()  # the check's lock and read end here; the write starts its own transaction
+    session.rollback()  # the check's lock and read end here; the generation starts its own transaction
 
 
 @router.post("/write-proposal", response_model=AgentRunRead, responses={202: {"model": WriteJobRead}})
@@ -241,9 +241,12 @@ def regenerate_draft_section(
     session: SessionDep,
     payload: ProposalSectionRegenerateRequest,
 ) -> AgentRun:
+    # A revision of the proposal: refused (402) before it runs once the proposal has had what its plan allows. A
+    # proposal not written yet is never refused a section; planning documents never reach here (no proposal_writer run).
+    _refuse_over_limit(session, proposal_id, generation_usage.SECTION_KIND)
     try:
         run = regenerate_proposal_section(session, proposal_id, payload)
-        # Recorded, never counted against the monthly limit; a run that failed leaves nothing (generation_usage.record).
+        # One revision; never counted toward proposal_generations_per_month. A failed run leaves nothing.
         generation_usage.record(session.get_bind(), run, generation_usage.KIND_SECTION)
         return run
     except ConflictError as exc:

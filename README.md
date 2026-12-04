@@ -725,29 +725,44 @@ server-to-server routes (`/api/v1/integrations/sales-funnel-hub/...` and the Con
 signature, replay protection and organization id are their check. Disabling the app therefore does not stop a signed
 Sales-Funnel-Hub handoff (`test_the_signed_sfh_integration_route_does_not_check_the_app` pins this).
 
-### Plans and the monthly generation limit
+### Plans: proposals per month and revisions per proposal
 
-An organization's plan (`core.plans`, read through northstar-auth; `core` revision 0015) may limit its proposal
-generations in a calendar month, UTC: the plan's `proposal_generations_per_month`. The free plan allows 5. A plan
-without that limit allows any number, and so does an installation with sign-in off, or one whose `core` is older than
-0015 (logged once as `auth.plans_unavailable`).
+An organization's plan (`core.plans`, read through northstar-auth; `core` revision 0015, plans as seeded by 0018) may
+set three limits. A limit the plan does not set does not limit; an installation with sign-in off, or one whose `core`
+is older than 0015 (logged once as `auth.plans_unavailable`), limits nothing.
 
-- **What counts.** One generation is one proposal write that produced a draft: `write-proposal` and
-  `write-from-input`, queued or synchronous, a first draft and a rewrite alike. A write that fails counts nothing.
-  Planning documents and section regeneration do not count. Each counted write is a row of `generation_usage`
-  (alembic 0030), which outlives its proposal: deleting a proposal does not give the generation back.
+| Limit | What it counts |
+|---|---|
+| `proposals_per_month` | new proposals in a calendar month, UTC |
+| `revisions_per_proposal` | generations of one proposal after its first write |
+| `proposal_generations_per_month` | the older limit: every proposal write of the month; still applied when a plan sets it |
+
+As seeded: `none` (an organization that has not subscribed) allows 0 proposals; `free` 3 proposals a month and 3
+revisions per proposal; `internal`, `founders` and `enterprise` set no limits.
+
+- **What counts.** Each proposal write that produced a draft (`write-proposal` and `write-from-input`, queued or
+  synchronous) and each section regeneration is a row of `generation_usage` (alembic 0030, `kind` 0031: `write` or
+  `section`). A run that fails counts nothing; planning documents count nothing (a section regeneration needs a
+  proposal-writer run, so it never acts on one). Rows outlive their proposal: deleting a proposal gives nothing back.
+- **Proposals and revisions.** A proposal counts toward the month of its first write. Every later generation of it is
+  a revision, a full rewrite and a section regeneration one each. A revision of a proposal first written in an
+  earlier month counts only against that proposal's revisions. A section regeneration never starts a proposal.
 - **Whose it is.** The proposal's organization, whoever asked: a member, a machine key or a Sales-Funnel-Hub
   handoff. A member's private draft counts against the organization.
-- **At the limit.** A new write is refused with 402 and
-  `detail: {"code": "generation_limit_reached", "message", "used", "in_progress", "limit", "plan", "plan_name",
-  "resets_at"}`. Queued and running background writes hold a place (`in_progress`), so a burst cannot queue past the
-  limit; one that fails frees its place. A handoff is refused with 402 before it creates a client or a proposal.
-  Reading, editing and exporting what exists is not affected.
-- **`GET /api/v1/usage`** answers `{"proposal_generations": {"used", "in_progress", "limit", "plan", "plan_name",
-  "resets_at", "reached"}}` for the caller's organization; `limit` is null when nothing limits it.
+- **The check.** Before the work starts. A write on a proposal with no row yet applies `proposals_per_month`; a write
+  or section regeneration on a proposal with a row applies `revisions_per_proposal`. A refusal is a 402 with
+  `detail: {"code", "message", "limit_kind", "used", "in_progress", "limit", "plan", "plan_name", "resets_at"}`;
+  `code` is `plan_required` on the plan `none`, otherwise `generation_limit_reached`, and `limit_kind` names the
+  limit. Queued and running background writes hold a place (`in_progress`); one that fails frees it. A handoff is a new
+  proposal, refused with 402 before it creates a client or a proposal. Reading, editing and exporting is not affected.
+- **`GET /api/v1/usage`** answers `{"plan", "plan_name", "plan_required", "resets_at", "proposals": {"used",
+  "in_progress", "limit", "reached"}, "revisions_per_proposal", "proposal_generations": {...}}` for the caller's
+  organization; a `limit` is null when nothing sets it.
+- **`GET /api/v1/proposals/{id}/usage`** answers `{"revisions": {"used", "in_progress", "limit", "reached"}}`
+  (404 for a proposal the caller cannot see).
 
-Synchronous writes are checked like queued ones but are not counted while they run, so several started at the same
-moment on different proposals can pass together (`app/services/generation_usage.py`).
+Synchronous writes and section regenerations are checked like queued writes but are not counted while they run, so
+several started at the same moment can pass together (`app/services/generation_usage.py`).
 
 northstar-auth is on no package index; it comes from a tag of the private `northstar-spine` repo, so installing the
 backend needs read access to it:
