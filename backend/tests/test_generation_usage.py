@@ -1222,16 +1222,18 @@ def _reserve(engine, proposal_id: UUID, age: timedelta = timedelta(0)) -> UUID:
         return job_id
 
 
-def test_a_stale_reservation_expires_and_a_start_drops_every_reservation(engine, plans):
-    """A reservation whose request died with its process: it stops counting after write_jobs.RESERVATION_TTL, and
-    the next start of the backend deletes it (write_jobs.recover_at_startup)."""
-    _reserve(engine, _proposal(engine), age=write_jobs.RESERVATION_TTL + timedelta(minutes=1))
+def test_a_stale_reservation_expires_and_a_start_drops_only_stale_ones(engine, plans):
+    """A reservation whose request died with its process stops counting after write_jobs.RESERVATION_TTL, and the
+    next start of a backend deletes it (write_jobs.recover_at_startup). A live one, perhaps another process's still
+    serving (an overlapping deploy), is left to its own request or to expire."""
+    stale = _reserve(engine, _proposal(engine), age=write_jobs.RESERVATION_TTL + timedelta(minutes=1))
     assert _usage(engine).proposals.in_progress == 0
-    _reserve(engine, _proposal(engine))
+    live = _reserve(engine, _proposal(engine))
     assert _usage(engine).proposals.in_progress == 1
     write_jobs.recover_at_startup(engine)
-    assert _reservations(engine) == []
-    assert _usage(engine).proposals.in_progress == 0
+    assert [job.id for job in _reservations(engine)] == [live]
+    assert stale != live
+    assert _usage(engine).proposals.in_progress == 1
 
 
 def test_a_reservation_is_not_a_write_job(api, engine, plans):
@@ -1303,6 +1305,44 @@ def test_concurrent_section_regenerations_for_the_last_revision_run_one(api, eng
     assert answers == [200] + [402] * 5
     assert _revisions(engine, proposal_id) == generation_usage.Meter(used=3, in_progress=0, limit=3)
     assert _reservations(engine) == []
+
+
+@pytest.fixture
+def record_before_in_progress_is_read(engine):
+    """Records a reserved generation (``arm(run, reservation)``) on another connection just before the first
+    statement that reads write_job: the moment a generation finishing between the reads of used and in_progress
+    would land if in_progress were read second. Read first, the race can only over-count."""
+    from sqlalchemy import event
+
+    pending = []
+
+    def before(conn, cursor, statement, parameters, context, executemany):
+        if pending and "write_job" in statement and statement.lstrip().upper().startswith("SELECT"):
+            run, reservation = pending.pop()
+            assert generation_usage.record(engine, run, reservation=reservation)
+
+    event.listen(engine, "before_cursor_execute", before)
+    yield lambda run, reservation: pending.append((run, reservation))
+    event.remove(engine, "before_cursor_execute", before)
+
+
+def test_a_generation_recorded_while_the_month_is_read_is_counted(engine, plans, record_before_in_progress_is_read):
+    _generate(engine, ACME, 2)
+    proposal_id = _proposal(engine)
+    reservation = _reserve(engine, proposal_id)
+    record_before_in_progress_is_read(_run(engine, proposal_id), reservation)
+    usage = _usage(engine)
+    assert usage.proposals.used + usage.proposals.in_progress == 3
+    assert usage.used + usage.in_progress == 3
+
+
+def test_a_revision_recorded_while_the_proposal_is_read_is_counted(engine, plans, record_before_in_progress_is_read):
+    (proposal_id,) = _generate(engine)
+    _write(engine, proposal_id)
+    reservation = _reserve(engine, proposal_id)
+    record_before_in_progress_is_read(_run(engine, proposal_id), reservation)
+    meter = _revisions(engine, proposal_id)
+    assert meter.used + meter.in_progress == 2
 
 
 # --- final review P3: the crash window ------------------------------------------------------------------------------

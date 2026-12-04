@@ -352,7 +352,7 @@ def reserve(session: Session, proposal_id: UUID, kind: str) -> UUID:
 
     The place is given back when the generation is recorded (generation_usage.record deletes it with the same commit)
     or ends without a draft (``release``, in the route's ``finally``). A reservation whose process died is not counted
-    after RESERVATION_TTL and is deleted at the next start (``drop_reservations``)."""
+    after RESERVATION_TTL and is deleted at a start after that (``drop_reservations``)."""
     job = WriteJob(proposal_id=proposal_id, kind=kind, status=RESERVED, payload_json="{}",
                    membership_id=session.info.get("membership_id"))
     session.add(job)
@@ -375,9 +375,13 @@ def release(bind, reservation: UUID | None) -> None:
 
 
 def drop_reservations(engine) -> int:
-    """At startup: no synchronous generation outlives its process, so every reservation is stale. Returns the count."""
+    """At startup: delete the reservations past RESERVATION_TTL, which no longer count. A live one may be another
+    backend process's, still serving (an overlapping deploy): it is left to its own request or to expire. Returns the
+    count."""
+    stale = _now() - RESERVATION_TTL
     with Session(engine) as session:
-        count = session.execute(delete(WriteJob).where(WriteJob.status == RESERVED)).rowcount
+        count = session.execute(
+            delete(WriteJob).where(WriteJob.status == RESERVED, WriteJob.created_at < stale)).rowcount
         session.commit()
     if count:
         LOG.warning("write_job.reservations_dropped count=%d", count)

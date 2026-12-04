@@ -34,7 +34,7 @@ The check
     In progress are the queued and running background writes (write_job) and the running synchronous generations,
     each of which holds a reservation (write_jobs.reserve) from the check until it is recorded or fails. A place held
     this way is free again when the generation fails; a reservation left by a process that died stops counting after
-    write_job.RESERVATION_TTL and is deleted at the next start.
+    write_job.RESERVATION_TTL and is deleted at a later start.
 
     On Postgres the check takes a transaction-level advisory lock on the organization, held until the caller's
     transaction ends, and the caller queues the job or makes the reservation in that transaction, so two requests
@@ -212,11 +212,16 @@ def usage_for(session: Session, organization_id: UUID, *, now: datetime | None =
     start, following = month_bounds(now)
     connection = session.connection()
     in_month = (_usage.c.created_at >= start, _usage.c.created_at < following)
+    # In progress first, then used: ``record`` commits a row and frees its job or reservation without the lock, so a
+    # generation finishing between the reads is then counted twice, never zero times (read the other way, it is in
+    # neither read).
+    in_progress = connection.execute(_active_writes(organization_id)).scalar_one()
+    proposals_in_progress = connection.execute(
+        _active_writes(organization_id, sections=True).where(~_has_row(_job.c.proposal_id))).scalar_one()
     used = connection.execute(
         select(func.count()).select_from(_usage)
         .where(_usage.c.organization_id == organization_id, _usage.c.kind == KIND_WRITE, *in_month)
     ).scalar_one()
-    in_progress = connection.execute(_active_writes(organization_id)).scalar_one()
     # A proposal is started by its earliest row of either kind: a row this month with none of the proposal before it.
     earlier = _usage.alias("earlier")
     proposals_used = connection.execute(
@@ -226,8 +231,6 @@ def usage_for(session: Session, organization_id: UUID, *, now: datetime | None =
                                            earlier.c.organization_id == organization_id,
                                            earlier.c.created_at < start).exists())
     ).scalar_one()
-    proposals_in_progress = connection.execute(
-        _active_writes(organization_id, sections=True).where(~_has_row(_job.c.proposal_id))).scalar_one()
     plan = _plan(organization_id) if plan is ... else plan
     return Usage(used=used, in_progress=in_progress, limit=plan.limit(LIMIT) if plan else None, resets_at=following,
                  plan_key=plan.key if plan else None, plan_name=plan.name if plan else None,
@@ -237,13 +240,15 @@ def usage_for(session: Session, organization_id: UUID, *, now: datetime | None =
 
 def _revisions(session: Session, proposal_id: UUID, limit: int | None) -> Meter:
     connection = session.connection()
+    # In progress first, then the rows, as in usage_for: a generation recorded between the reads is counted twice,
+    # never zero times.
+    in_progress = connection.execute(
+        select(func.count()).select_from(_job).where(_job.c.proposal_id == proposal_id, _holding(sections=True))
+    ).scalar_one()
     rows = connection.execute(
         select(func.count()).select_from(_usage).where(_usage.c.written_proposal_id == proposal_id)).scalar_one()
-    in_progress = 0
-    if rows:  # a generation of a proposal not started yet holds a proposal, not a revision
-        in_progress = connection.execute(
-            select(func.count()).select_from(_job).where(_job.c.proposal_id == proposal_id, _holding(sections=True))
-        ).scalar_one()
+    if not rows:  # a generation of a proposal not started yet holds a proposal, not a revision
+        in_progress = 0
     return Meter(used=max(rows - 1, 0), in_progress=in_progress, limit=limit)
 
 

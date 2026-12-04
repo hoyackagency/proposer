@@ -93,3 +93,24 @@ def test_instructions_say_what_a_402_means() -> None:
 
     flat = " ".join(INSTRUCTIONS.split())
     assert "402" in flat and "plan_required" in flat and "Settings → Billing" in flat
+
+
+def test_another_structured_detail_keeps_everything_it_says() -> None:
+    """Only the limit shape (a dict with a code) is reduced to message and code: a 422 for bad exhibits keeps which
+    exhibits to fix."""
+    import httpx
+    import pytest
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from .test_review_tools import http_client
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(422, json={"detail": {"message": "Invalid exhibits",
+                                                    "problems": ["exhibit A: missing title", "exhibit C: no rows"]}})
+
+    with pytest.raises(ToolError) as excinfo:
+        call(build_server(http_client(handler)), "update_draft", {"proposal_id": "p1", "draft": {}})
+    text = str(excinfo.value)
+    assert "422" in text and "Invalid exhibits" in text
+    assert "exhibit A: missing title" in text and "exhibit C: no rows" in text
+    assert text.index("Invalid exhibits") < text.index("exhibit A")

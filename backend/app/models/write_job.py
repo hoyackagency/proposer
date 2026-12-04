@@ -10,8 +10,8 @@ Sales-Funnel-Hub handoff), and such a job is limited by the pipeline cap alone.
 A row of status ``reserved`` is not a queued write: it is the place a synchronous generation (a write or a section
 regeneration run in the request) holds against the organization's plan while it runs (app.services.write_jobs.reserve,
 final review P2). The worker never claims it, the API never lists it, and the one-active-write index does not cover it.
-It is deleted when the generation is recorded or fails, and at the backend's next start; until then it stops counting
-after RESERVATION_TTL.
+It is deleted when the generation is recorded or fails. One whose process died stops counting after RESERVATION_TTL
+and is deleted at a backend start after that; a start leaves live ones alone (another process may still be serving).
 """
 
 from datetime import datetime, timedelta, timezone

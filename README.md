@@ -765,7 +765,8 @@ revisions per proposal; `internal`, `founders` and `enterprise` set no limits.
 - **In progress.** A generation holds its place while it runs (`in_progress`): a queued or running background write,
   and a synchronous write or section regeneration, which reserves its place under the same per-organization lock as
   the check (a `write_job` row of status `reserved`, never claimed or listed) and gives it back when it is recorded
-  or fails. A reservation left by a process that died stops counting after two hours and is deleted at the next start.
+  or fails. A reservation left by a process that died stops counting after two hours and is deleted at a backend
+  start after that; a start leaves live reservations alone, since another process may still be serving them.
 - **`GET /api/v1/usage`** answers `{"plan", "plan_name", "plan_required", "resets_at", "proposals": {"used",
   "in_progress", "limit", "reached"}, "revisions_per_proposal", "proposal_generations": {...}}` (`UsageRead`) for the
   caller's organization; a `limit` is null when nothing sets it.
