@@ -12,12 +12,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from app.models import Campaign
+from app.models.quote import OfferingItem
 from app.models.offer_template import OfferingCommercial, OfferingTemplateActivation, OfferingVersion
 from app.offer_templates.contracts import Issue, OfferTemplate, ValidationResult
 from app.offer_templates.registry import UnknownTemplate, get_template
 from app.schemas.offer_template import OfferingCommercialRead
+from app.schemas.offering import OfferingCreate
 from app.services import catalog, offerings
 from app.services.offer_templates import Refusal
+from app.services.creation_defaults import MissingCampaignRate
 from app.services.offer_templates.costs import resolve_costs
 
 
@@ -285,3 +288,62 @@ def refuse_activation(session: Session, campaign: Campaign) -> None:
     commercial = session.exec(select(OfferingCommercial).where(OfferingCommercial.offering_id == campaign.id)).first()
     if commercial is not None and commercial.status != "published":
         raise Refusal(409, "Publish this offering to make it active.", "offering_not_published")
+
+
+def _commit_or_drop_campaign(session: Session, campaign: Campaign) -> None:
+    """Commits the commercial row made beside a campaign that is already stored. If that commit fails, the campaign (and
+    any offering items it was given) is removed again, so no half-made offering is left behind, and the error re-raised."""
+    campaign_id = campaign.id
+    try:
+        session.commit()
+    except Exception:
+        session.rollback()
+        for mapping in session.exec(select(OfferingItem).where(OfferingItem.offering_id == campaign_id)).all():
+            session.delete(mapping)
+        stored = session.get(Campaign, campaign_id)
+        if stored is not None:
+            session.delete(stored)
+        session.commit()
+        raise
+
+
+def _new_offering(session: Session, create: OfferingCreate) -> Campaign:
+    try:
+        return offerings.create_offering(session, create)
+    except offerings.DuplicateOfferingKey:
+        session.rollback()
+        raise Refusal(409, f"Offering {create.profile.key!r} already exists.", "offering_key_taken") from None
+    except IntegrityError:
+        session.rollback()
+        raise Refusal(409, f"Offering {create.profile.key!r} already exists.", "offering_key_taken") from None
+
+
+def clone(session: Session, key: str, *, offering_key: str, name: str) -> OfferingCommercial:
+    """An independent inactive draft of a templated offering: its own campaign, items and working configuration."""
+    source, commercial = get_commercial(session, key)
+    if commercial.status == "archived":
+        raise Refusal(409, "An archived offering cannot be cloned.", "offering_archived")
+    require_enabled(session, commercial.commercial_template)
+    if session.exec(select(Campaign).where(Campaign.offering_key == offering_key)).first() is not None:
+        raise Refusal(409, f"Offering {offering_key!r} already exists.", "offering_key_taken")
+    fields = {f: getattr(source, f) for f in (
+        "description", "philosophy", "voice_and_tone", "win_themes_json", "target_client_profile", "default_deliverables_json",
+        "default_exclusions_json", "default_pricing_table_json", "default_pricing_method", "variant")}
+    profile = offerings.offering_profile(source).model_copy(update={"key": offering_key})
+    mappings = [(m.item_id, m.quantity, m.requirement, m.position, m.scope_note, m.unit_price, m.term_months)
+                for m in session.exec(select(OfferingItem).where(OfferingItem.offering_id == source.id)).all()]
+    sample_key, template_version, config = commercial.sample_key, commercial.template_version, json.loads(commercial.config_json)
+    commercial_template = commercial.commercial_template
+    try:
+        created = _new_offering(session, OfferingCreate(
+            name=name, **fields, default_billing_rate=float(source.default_billing_rate), is_active=False, profile=profile))
+    except MissingCampaignRate as exc:
+        raise Refusal(422, str(exc), "billing_rate_required") from None
+    for item_id, quantity, requirement, position, scope_note, unit_price, term_months in mappings:
+        session.add(OfferingItem(offering_id=created.id, item_id=item_id, quantity=quantity, requirement=requirement,
+                                 position=position, scope_note=scope_note, unit_price=unit_price, term_months=term_months))
+    cloned = create_commercial(session, created, commercial_template=commercial_template, template_version=template_version,
+                               config=config, sample_key=sample_key)
+    _commit_or_drop_campaign(session, created)
+    session.refresh(cloned)
+    return cloned

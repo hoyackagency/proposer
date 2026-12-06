@@ -7,8 +7,9 @@ from app.api.deps import OfferTemplates, SessionDep
 from app.core.auth import Caller, Member, is_member
 from app.models import Campaign
 from app.offer_templates.contracts import ValidationResult
-from app.schemas.offer_template import CommercialWrite, OfferingCommercialRead, OfferingVersionRead, OfferingVersionSummary
-from app.services.offer_templates import Refusal, lifecycle
+from app.schemas.offer_template import (CloneRequest, CommercialWrite, OfferingCommercialRead, OfferingVersionRead,
+                                         OfferingVersionSummary, SampleImportRequest, SampleImportResult)
+from app.services.offer_templates import Refusal, lifecycle, samples
 from app.schemas.offering import OfferingCreate, OfferingRead, OfferingUpdate
 from app.schemas.quote import CatalogItemRead, OfferingItemDetail, OfferingItemWrite
 from app.services import catalog as catalog_service
@@ -157,4 +158,18 @@ def publish_offering_version(key: str, session: SessionDep, request: Request, re
 def archive_offering(key: str, session: SessionDep):
     commercial = lifecycle.archive(session, key)
     campaign, _ = lifecycle.get_commercial(session, key)
+    return lifecycle.commercial_read(session, campaign, commercial)
+
+
+@router.post("/import-sample", response_model=SampleImportResult, status_code=201, dependencies=[OfferTemplates])
+def import_sample_offering(body: SampleImportRequest, session: SessionDep, response: Response):
+    result = samples.import_sample(session, body)
+    response.status_code = 201 if result.created else 200
+    return result
+
+
+@router.post("/{key}/clone", response_model=OfferingCommercialRead, status_code=201, dependencies=[OfferTemplates])
+def clone_offering(key: str, body: CloneRequest, session: SessionDep):
+    commercial = lifecycle.clone(session, key, offering_key=body.offering_key, name=body.name)
+    campaign, _ = lifecycle.get_commercial(session, body.offering_key)
     return lifecycle.commercial_read(session, campaign, commercial)

@@ -1,6 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import Field, model_validator
@@ -8,6 +8,7 @@ from pydantic import Field, model_validator
 from app.offer_templates.contracts import ExactDecimal
 from app.offer_templates.shared.commitments import SupplierTerms
 from app.schemas.gov import StrictModel
+from app.schemas.offering import OFFERING_KEY_PATTERN
 
 
 class ActivationWrite(StrictModel):
@@ -136,3 +137,37 @@ class OfferingVersionSummary(StrictModel):
 
 class OfferingVersionRead(OfferingVersionSummary):
     content: dict
+
+
+class SampleImportRequest(StrictModel):
+    sample_key: str
+    offering_key: str = Field(pattern=OFFERING_KEY_PATTERN)
+    name: str | None = None
+    import_key: str = Field(pattern=r"^[!-~]{1,255}$")
+    catalog_mapping: dict[str, UUID] = {}
+    dry_run: bool = False
+
+
+class ImportCatalogEntry(StrictModel):
+    sample_item_key: str
+    name: str
+    kind: str
+    unit: str
+    billing: str
+    sku: str | None
+    action: Literal["create", "mapped", "conflict"]
+    catalog_item_id: UUID | None
+    detail: str = ""
+
+
+class SampleImportResult(StrictModel):
+    dry_run: bool
+    created: bool
+    offering_key: str
+    commercial: OfferingCommercialRead | None
+    catalog: list[ImportCatalogEntry]
+
+
+class CloneRequest(StrictModel):
+    offering_key: str = Field(pattern=OFFERING_KEY_PATTERN)
+    name: str
