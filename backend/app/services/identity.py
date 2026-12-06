@@ -85,7 +85,10 @@ def _bound_for_proposal(engine: Engine, proposal_id: UUID) -> Iterator[ExportIde
     with Session(engine) as session:
         proposal = session.get(Proposal, proposal_id)
         identity = identity_for(session, proposal=proposal) if proposal is not None else seed_identity_scope()
-    with identity_scope(identity):
+    from app.services import runtime_resolver
+
+    # Code bound to a proposal's identity also calls Hermes for it: its owner's runtime (staging 04).
+    with identity_scope(identity), runtime_resolver.bind_proposal(proposal_id):
         yield identity
 
 

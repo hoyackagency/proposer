@@ -859,7 +859,21 @@ def process_panel(
 ):
     """One review round (16 reviewers x shots), then at most one writer master revision.
 
-    There is no loop and no second round, ever."""
+    There is no loop and no second round, ever. Every Hermes call of the panel goes to its proposal owner's runtime
+    in runtime-gateway mode (staging 04): the transport captures the binding for its pool threads, and the master
+    revision runs in _call_waiting, which copies the context."""
+    from app.services import runtime_resolver
+
+    with Session(engine) as s:
+        panel = s.get(ReviewPanel, panel_id)
+        proposal_id = panel.proposal_id if panel else None
+    if proposal_id is None:
+        return _process_panel(engine, panel_id, transport_factory, reviser, auditor)
+    with runtime_resolver.bind_proposal(proposal_id):
+        return _process_panel(engine, panel_id, transport_factory, reviser, auditor)
+
+
+def _process_panel(engine, panel_id, transport_factory, reviser, auditor):
     owner = str(uuid4())
     key = "panel:" + str(panel_id)
     panel_started = time.perf_counter()

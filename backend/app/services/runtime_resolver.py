@@ -92,6 +92,16 @@ def bind_membership(organization_id: UUID, membership_id: UUID):
     return bound(Binding(organization_id=organization_id, membership_id=membership_id))
 
 
+def bind_caller(request):
+    """The signed-in caller's own runtime, for status probes that are not about a proposal. With no member (sign-in
+    off, an organization key) nothing is bound and a gateway-mode call is refused as unbound."""
+    principal = getattr(request.state, "principal", None)
+    membership_id = getattr(request.state, "membership_id", None)
+    if principal is None or membership_id is None:
+        return bound(current_binding())
+    return bind_membership(principal.organization_id, membership_id)
+
+
 def _owner_of(proposal_id: UUID) -> tuple[UUID, UUID]:
     with _lock:
         cached = _owners.get(proposal_id)

@@ -352,6 +352,13 @@ def run_layout_worker(engine, stop_event, *, poll_seconds: float = 2) -> None:
 
 
 def _process(engine, job_id: UUID, proposal_id: UUID) -> bool:
+    from app.services import runtime_resolver
+
+    with runtime_resolver.bind_proposal(proposal_id):  # its owner's Hermes runtime (staging 04)
+        return _process_bound(engine, job_id, proposal_id)
+
+
+def _process_bound(engine, job_id: UUID, proposal_id: UUID) -> bool:
     with Session(engine) as s:
         run = s.get(AgentRun, job_id)
         if run is None or run.status != "queued":

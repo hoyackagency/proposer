@@ -9,14 +9,14 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from sqlmodel import select
 
 from app.core import config as app_config
 from app.core.config import get_settings
 from app.api.deps import SessionDep
 from app.models.llm_call import LlmCall
-from app.services import hermes_client, llm_status
+from app.services import hermes_client, llm_status, runtime_resolver
 import app.services.proposal_writer_service as pws
 
 router = APIRouter(prefix="/llm", tags=["llm"])
@@ -42,7 +42,13 @@ def _probe(url: str, api_key: str | None, timeout: float = 10.0) -> tuple[int | 
 
 
 @router.get("/hermes/health")
-def hermes_health(session: SessionDep, profile: str | None = None) -> dict:
+def hermes_health(session: SessionDep, request: Request, profile: str | None = None) -> dict:
+    """See _hermes_health. In runtime-gateway mode (staging 04) it probes the signed-in caller's own runtime."""
+    with runtime_resolver.bind_caller(request):
+        return _hermes_health(session, profile)
+
+
+def _hermes_health(session, profile: str | None) -> dict:
     """Is the Hermes gateway reachable, does the profile accept our key, is it tool-less, and may Proposer write with it?
 
     It applies the predicates of hermes_client.preflight (a model is advertised, the toolsets are reported, and none is
@@ -55,10 +61,15 @@ def hermes_health(session: SessionDep, profile: str | None = None) -> dict:
     profile = (profile or default_profile).strip()
     if not pws.HERMES_PROFILE_RE.match(profile):
         raise HTTPException(status_code=422, detail="Invalid Hermes profile name.")
-    api_key = app_config.get_hermes_api_key()
+    api_base, api_key, route_error = settings.hermes_api_base, app_config.get_hermes_api_key(), None
+    if runtime_resolver.gateway_enabled():
+        try:
+            api_base, api_key = hermes_client.hermes_route()
+        except hermes_client.HermesError as exc:
+            api_base, api_key, route_error = None, None, str(exc)
     writer_allowed = profile in app_config.writer_profiles()
     result: dict[str, object] = {
-        "api_base": settings.hermes_api_base,
+        "api_base": api_base,
         "profile": profile,
         "default_profile": default_profile,
         "key_configured": bool(api_key),
@@ -82,10 +93,10 @@ def hermes_health(session: SessionDep, profile: str | None = None) -> dict:
     result["attested"] = hermes_client.manifest_profile(profile) is not None
     result["roles"] = llm_status.roles(session)
     attestation_ok = result["attested"] or not settings.hermes_require_attestation
-    if not settings.hermes_api_base:
-        result["errors"] = ["HERMES_API_BASE is not set."] + ([] if writer_allowed else [NOT_A_WRITER])
+    if not api_base:
+        result["errors"] = [route_error or "HERMES_API_BASE is not set."] + ([] if writer_allowed else [NOT_A_WRITER])
         return result
-    profile_url = pws._hermes_base_url(settings.hermes_api_base, profile)
+    profile_url = pws._hermes_base_url(api_base, profile)
     root = profile_url[: -len("/v1")] if profile == "default" else profile_url.split("/p/")[0]
     result["profile_url"] = profile_url
     status, _, error = _probe(f"{root}/health", None)

@@ -187,8 +187,11 @@ def _process_request(engine, deps: Deps) -> None:
     if not requested:  # only retired keys: nothing to write
         _finish_request(engine, request_id, None, deps.now())
         return
+    from app.services import runtime_resolver
+
     try:
-        _write_scenes(engine, deps, request_id, proposal_id, requested)
+        with runtime_resolver.bind_proposal(proposal_id):  # its owner's Hermes runtime (staging 04)
+            _write_scenes(engine, deps, request_id, proposal_id, requested)
     except Exception:
         # The request is claimed ("writing"). Left that way it blocks Generate, Regenerate and scene edits for its slots
         # with a 409, and only recover() at startup would release it. _apply_scenes is one transaction, so a failure
@@ -591,7 +594,10 @@ def _judge_batch(engine, deps: Deps, proposal_id, batch_id) -> bool:
         return False
     started = time.perf_counter()
     try:
-        with llm_ledger.attribution("visuals.judge", proposal_id=proposal_id):
+        from app.services import runtime_resolver
+
+        with llm_ledger.attribution("visuals.judge", proposal_id=proposal_id), \
+                runtime_resolver.bind_proposal(proposal_id):
             verdict = deps.judge(context, scene, previews, cfg, timeout=JUDGE_TIMEOUT_SECONDS)
     except (HermesError, judge_module.JudgeError) as exc:
         _finish_judgement(engine, judgement_id, owner, deps.now(), status="failed", error=str(exc))

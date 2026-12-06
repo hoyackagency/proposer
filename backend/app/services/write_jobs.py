@@ -538,8 +538,11 @@ def execute(engine, job_id: UUID) -> None:
                 if kind not in ("write_proposal", "write_from_input"):
                     raise ValueError("This workflow is unavailable for private drafts")
                 tenancy.scope(session, proposal.organization_id, proposal.membership_id, private_only=True)
-            run = run_write(session, proposal_id, kind, json.loads(job.payload_json or "{}"), background=True,
-                            on_run_created=lambda created: _record_run(engine, job_id, created.id))
+            from app.services import runtime_resolver
+
+            with runtime_resolver.bind_proposal(proposal_id):  # its owner's Hermes runtime (staging 04)
+                run = run_write(session, proposal_id, kind, json.loads(job.payload_json or "{}"), background=True,
+                                on_run_created=lambda created: _record_run(engine, job_id, created.id))
         except Exception as exc:
             session.rollback()
             error = describe_error(exc)
