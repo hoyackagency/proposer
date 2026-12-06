@@ -158,6 +158,7 @@ class Settings(BaseSettings):
     supabase_url: str | None = None
     supabase_jwt_secret: str | None = None  # only while the Supabase project still signs with HS256
     auth_required: bool = False
+    offer_templates_enabled: bool = False  # commercial templates, sample offerings and their routes answer 404 while false
 
     # File storage (app/services/file_store.py). With these set, files written under the generated-documents, client
     # assets and MSA directories are also kept in an S3-compatible bucket and fetched from it when the disk lacks

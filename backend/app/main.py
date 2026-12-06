@@ -12,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.deps import install_refusal_handler
 from app.api.routes import api_router
 from app.core import auth
 from app.services import file_store, runtime_resolver
@@ -96,6 +97,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title=settings.project_name, lifespan=lifespan)
 auth.install_error_handler(app)
+install_refusal_handler(app)
 
 
 @app.exception_handler(file_store.StorageError)
