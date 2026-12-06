@@ -6,14 +6,16 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import event
-from sqlmodel import Session, SQLModel
+from sqlmodel import Session, SQLModel, select
 
 import app.core.db as db
 import app.services.gov_writer_service as gov
 import app.services.planning_writer_service as planning
 import app.services.proposal_writer_service as pws
 from app.models import AgentRun, Client, Proposal
+from app.models.adversarial import ReviewDispatch
 from app.schemas.proposal_writer import ProposalWriterRequest
+from tests.test_planning_writer import FAKE_LLM, narrative, saas_scope
 
 SNAPSHOT = str(uuid4())
 
@@ -58,6 +60,20 @@ def test_planning_completion_commit_carries_the_snapshot(setup, monkeypatch) -> 
     assert run.status == "failed"
     assert flushed and all(item.get("definition_snapshot_id") == SNAPSHOT for item in flushed)
     assert json.loads(run.input_json)["variant"] == "planning_fixed"
+
+
+def test_planning_success_commit_carries_the_snapshot_and_queues_the_review(setup, monkeypatch) -> None:
+    """The success path: the snapshot id is in the very commit where the outbox queues the ReviewDispatch."""
+    session, client, proposal, run, flushed = setup
+    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request, role="writer", **_: dict(FAKE_LLM))
+    monkeypatch.setattr(planning, "_write_narrative_with_llm", lambda context, request, **_: narrative())
+    request = ProposalWriterRequest(engagement_kind="greenfield", planning_scope_override=saas_scope())
+    planning.run_planning_writer(session=session, proposal=proposal, client=client, qa_records=[], campaigns=[],
+                                 pricing=None, request=request, run=run)
+    assert run.status == "completed"
+    assert flushed and all(item.get("definition_snapshot_id") == SNAPSHOT for item in flushed)
+    # The review was queued in that same completion commit, with the snapshot already recorded.
+    assert session.exec(select(ReviewDispatch).where(ReviewDispatch.writer_run_id == run.id)).first() is not None
 
 
 def test_gov_every_input_commit_carries_the_snapshot(setup, monkeypatch) -> None:
