@@ -56,6 +56,9 @@ COPY backend/alembic.ini ./
 COPY backend/alembic ./alembic
 COPY backend/scripts ./scripts
 COPY hermes ./hermes
+# Fonts the design tokens embed (app.services.design_tokens checks them at import; REPO_ROOT/assets is /assets here).
+# Compose mounts ./assets over this; an image-only deployment (staging Railway) needs the baked copy.
+COPY assets/fonts /assets/fonts
 # The Supabase Root 2021 CA (vendored from northstar-spine packages/northstar-deploy): a deployment that connects to
 # Supabase Postgres with sslmode=verify-full points sslrootcert here. Unused unless a DSN names it.
 COPY backend/certs/supabase-root-2021.crt /etc/ssl/northstar/supabase-root-2021.crt
@@ -66,7 +69,7 @@ EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM runtime AS test
-# REPO_ROOT / "assets" resolves to /assets in-image (the runtime stage gets it from the compose mount).
+# REPO_ROOT / "assets" resolves to /assets in-image (the runtime stage bakes assets/fonts; .dockerignore keeps only fonts).
 COPY assets /assets
 COPY mcp-server ./mcp-server
 COPY scripts/mcp_token.py ./scripts/mcp_token.py
