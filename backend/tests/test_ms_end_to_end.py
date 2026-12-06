@@ -54,6 +54,7 @@ def filled(owner, member, key, draft) -> dict:
     return config
 
 
+@pytest.mark.filterwarnings("error:Pydantic serializer warnings")      # a stored config serializes without a type surprise
 def test_ac01_import_fill_publish_preview_and_simulate(clients):
     owner, member = clients
     drafts = {key: imported(member, key, key) for key in ("managed_it", "managed_devops")}

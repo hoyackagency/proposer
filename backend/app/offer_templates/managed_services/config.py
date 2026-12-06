@@ -3,6 +3,7 @@
 Structure only: numeric ranges are reported as issues by the validator, not refused here.
 """
 
+from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -26,7 +27,7 @@ class Driver(StrictModel):
 class DriverQuantity(StrictModel):
     kind: Literal["driver"] = "driver"
     driver: str
-    multiplier: ExactDecimal = 1
+    multiplier: ExactDecimal = Decimal(1)  # a Decimal, as an explicit "1" parses to: both serialize as "1"
 
 
 class ExcessQuantity(StrictModel):

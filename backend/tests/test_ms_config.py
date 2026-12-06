@@ -76,3 +76,20 @@ def test_exact_numbers_are_kept_exactly():
     source["policies"]["margin_floor"] = 0
     c = ManagedServicesConfig.model_validate(source)
     assert (c.components[0].cost.unit_cost, str(c.package.price.margin), c.policies.margin_floor) == (D("12.5"), "0.50", D(0))
+
+
+def test_a_defaulted_multiplier_serializes_like_an_explicit_one_and_a_dump_is_a_fixed_point():
+    import json
+    import warnings
+
+    from app.offer_templates.managed_services.template import ManagedServicesTemplate
+    from app.services.offer_templates.lifecycle import canonical
+    defaulted = ManagedServicesConfig.model_validate(fx.raw()).components[0].quantity
+    explicit = fx.raw(); explicit["components"][0]["quantity"]["multiplier"] = "1"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                                    # no serializer warning either
+        assert defaulted.model_dump(mode="json") == fx.config(explicit).components[0].quantity.model_dump(mode="json")
+        sources = [fx.raw(), fx.extended(), *(json.loads(json.dumps(s.config)) for s in ManagedServicesTemplate().samples())]
+        for source in sources:
+            once = canonical(ManagedServicesConfig.model_validate(source).model_dump(mode="json"))[0]
+            assert canonical(ManagedServicesConfig.model_validate(json.loads(once)).model_dump(mode="json"))[0] == once
