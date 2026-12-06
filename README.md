@@ -395,56 +395,63 @@ still gets 401 first.
 | `POST /offerings/{key}/archive` | owner | Archive |
 | `GET /offerings/{key}/discovery-schema` | viewer | The quantities a quote needs; `?version=` (integer) and a repeated `?selected=` (optional component keys) |
 | `POST /offerings/{key}/quote-preview` | member | A quote from `QuoteRequest` fields plus `version`; never writes |
-| `POST /offerings/{key}/simulate` | member who sees internal pricing | The same fields plus `scenarios` (at most 20); 403 otherwise |
+| `POST /offerings/{key}/simulate` | member role and sees internal pricing: an owner, a member-role organization-wide machine key, or anyone with sign-in off | The same fields plus `scenarios` (at most 20); 403 `internal_pricing_required` otherwise |
 | `GET`, `POST /catalog/items/{item_id}/cost-versions` | viewer (costs shown only to those who see internal pricing), owner | Cost versions |
 | `GET`, `POST`, `PATCH /labor-roles`, `/labor-roles/{role_id}` | viewer (costs shown only to those who see internal pricing), owner | Labor roles |
 
 **Roles.** A viewer reads the library, the discovery schema and published versions; in a version a viewer reads,
 `content.config` is null, and the version `content_hash` a viewer receives is the hash of that content, not of the
-stored version. A member (and
-an organization-wide machine key, which is what the MCP server holds) imports, clones, edits a draft's configuration,
-validates and previews. A signed-in member sees the customer projection of a quote: lines, amounts and totals, and no
-cost, margin, workload cost or cost snapshot. An organization-wide machine key and an owner (and any caller when sign-in
-is off) see internal economics. Owner decision, 2026-12-06: members who can configure pricing may infer cost-version and
-labor-role costs, through draft previews and through the markups and margins of published configurations; the
-cost-version and labor-role routes still hide the raw figures from members. Publishing, archiving, activation and cost
-entry are owner calls to the API until Plan 2 ships screens; no MCP tool does any of them.
+stored version. A member, and an organization-wide machine key with the member role, imports, clones, edits a draft's
+configuration, validates and previews; a key bound to a membership (Updraft's kind) may make none of these writes (403).
+Internal economics follow `sees_internal_pricing`: an owner, any organization-wide machine key (a viewer-role one
+included, which reads unit costs through the labor-role and cost-version GETs), a key bound to an owner's membership,
+and any caller when sign-in is off see them. A signed-in member sees the customer projection of a quote: lines, amounts
+and totals, and no cost, margin, workload cost or cost snapshot. The MCP server acts as the caller's Proposer key when
+one is presented, so that key's role and pricing access apply (a membership-bound or viewer-role key gets 403 on the six
+write tools); with the MCP token it acts as its own key, `PROPOSER_API_KEY`. Owner decision, 2026-12-06: members who can
+configure pricing may infer cost-version and labor-role costs, through draft previews and through the markups and
+margins of published configurations; the cost-version and labor-role routes still hide the raw figures from members.
+Publishing, archiving, activation and cost entry are owner calls to the API until Plan 2 ships screens; no MCP tool does
+any of them.
 
 **Activation.** An organization with no `offering_template_activation` row has the template disabled, and only an
-owner enables it. Import, clone, publish and preview all need the template enabled for the organization (409 otherwise).
+owner enables it; two first activations at once resolve last writer wins. Import, clone, publish and preview all need
+the template enabled for the organization (409 otherwise).
 
-**Lifecycle.** An offering is `draft`, `published` or `archived`. Archive is terminal, and an archived offering cannot be
-cloned, edited, published or quoted. Publishing needs a configuration with no `error` issues, sets `is_active` and
+**Lifecycle.** An offering is `draft`, `published` or `archived`. Archive is terminal, and an archived offering cannot
+be cloned, edited, published or quoted. Publishing needs a configuration with no `error` issues, sets `is_active` and
 snapshots an immutable `offering_version` (canonical JSON with a content hash); publishing unchanged content returns the
-latest version, and two first activations at once resolve last writer wins. Editing a published offering changes only the
-working copy. `PATCH /offerings/{key}` and `PATCH /campaigns/{campaign_id}` answer 409 `offering_not_published` when they
-would set `is_active` true on a templated offering that is not published, whatever the setting. A campaign that has a
-commercial row or a published version cannot be deleted (409).
+latest version (a concurrent publish is settled by the unique version number). Editing a published offering changes only
+the working copy. `PATCH /offerings/{key}` and `PATCH /campaigns/{campaign_id}` answer 409 `offering_not_published` when
+they would set `is_active` true on a templated offering that is not published, whatever the setting. A campaign that has
+a commercial row or a published version cannot be deleted (409).
 
 **Costs.** `catalog_cost_version` rows are append-only costs of a catalog item with `effective_from` and optional
 `effective_to`; `labor_role` holds an hourly cost (or an annual loaded cost, paid hours and utilization from which it is
-derived). A quote resolves each cost reference as of `as_of`, which can never be after today (422 `as_of_in_future`): the
-cost version in force, else the catalog item's own `unit_cost` (flagged not replayable, because that column is mutable),
-else missing. A labor role costs under `role:<key>`, a prefix no component key or allocation key may start with, and the
-component key `package` is reserved for the package line. An inactive or missing labor role, and a catalog item that was
-deleted or cannot be read, resolve to a null cost and never raise. Replay is exact only for entries marked replayable:
-labor role costs have no versions, and a cost version entered later with an earlier `effective_from` changes an earlier
-replay (Plan 5 stores the cost snapshot with the quote). Cost resolution runs one query per cost reference; it needs
-batching before the backend is pointed at a remote pooled database.
+derived). A quote resolves each cost reference as of `as_of`, which can never be after today (422 `as_of_in_future`):
+the cost version in force, else the catalog item's own `unit_cost` (flagged not replayable, because that column is
+mutable), else missing. A labor role costs under `role:<key>`, a prefix no component key or allocation key may start
+with, and the component key `package` is reserved for the package line. An inactive or missing labor role, and a catalog
+item that was deleted or cannot be read, resolve to a null cost and never raise. Replay is exact only for entries marked
+replayable: labor role costs have no versions, and a cost version entered later with an earlier `effective_from` changes
+an earlier replay (Plan 5 stores the cost snapshot with the quote). Cost resolution runs up to two queries per cost
+reference (a catalog item and its cost version; a labor role takes one); it needs batching before the backend is pointed
+at a remote pooled database.
 
 **Managed Services.** The template covers drivers (users, endpoints, servers, sites), priced components, labor
 activities, a package price and policies (margin floor, missing and stale costs, commitment exposure, maximum discount,
 rounding). A configuration holds at most 500 components, 2000 activities and 5000 dependency edges, and a term of at
 most 600 months. A quote is a pure function of the request, the configuration and the resolved costs, so the same three
 give the same `content_hash`. That is the hash of the full result, which only a caller who sees internal pricing
-receives. Any other caller (a signed-in member, or a key bound to a non-owner's membership) receives the customer projection, and its
+receives. Any other caller that may preview (a signed-in member) receives the customer projection, and its
 `content_hash` is the hash of that projection, of what the caller receives, so it differs from the internal hash of the
-same quote; the same holds for a viewer's version `content_hash` (see Roles). This deviates from the design record (5.3 and
-9.4 call the quote `content_hash` the hash of the result): a hash of the full result would let a caller who knows the
-prices and picks the quantities test a guessed unit cost offline. When a margin floor is set and a discount is asked for but the blended margin cannot be worked out (a cost is
-missing), the quote carries an `approval_required` issue `margin_unverifiable`. Two samples ship, `managed_it` and `managed_devops`; importing one
-creates an inactive draft with no prices and catalog items at price 0 under `SAMPLE-...` SKUs (a second import reports
-the existing items as a conflict to map).
+same quote; the same holds for a viewer's version `content_hash` (see Roles). This deviates from the design record (5.3
+and 9.4 call the quote `content_hash` the hash of the result): a hash of the full result would let a caller who knows
+the prices and picks the quantities test a guessed unit cost offline. When a margin floor is set and a discount is asked
+for but the blended margin cannot be worked out (a cost is missing), the quote carries an `approval_required` issue
+`margin_unverifiable`. Two samples ship, `managed_it` and `managed_devops`; importing one creates an inactive draft with
+no prices and catalog items at price 0 under `SAMPLE-...` SKUs (a second import reports the existing items as a conflict
+to map).
 
 **Refusals and number rules.** A refusal is `{"detail", "code"}`, with the fields to fix written inside `detail`: the
 codes include `invalid_config`, `offering_invalid`, `catalog_conflict` and `stale_revision`, and `publish_conflict`,
@@ -943,7 +950,7 @@ Other backend settings (`backend/app/core/config.py`, set as env vars; `backend/
 |---|---|
 | `DATABASE_URL` | `sqlite:///./proposer.db`; compose sets the compose Postgres, or `PROPOSER_DATABASE_URL` from `.env` ([Sign-in](#sign-in)) |
 | `SUPABASE_URL`, `SUPABASE_JWT_SECRET`, `AUTH_REQUIRED` | unset, unset, `false`: [Sign-in](#sign-in) |
-| `OFFER_TEMPLATES_ENABLED` | `false`: commercial templates, sample offerings and their routes answer 404 until set |
+| `OFFER_TEMPLATES_ENABLED` | `false`: commercial templates, sample offerings and their routes answer 404 until set. It must also be listed in every compose override passed with `-f`: an override replaces the backend's environment list (`environment: !override`), so a value only in `.env` never reaches the container; read at start, so recreate the backend after a change |
 | `STORAGE_BUCKET`, `STORAGE_S3_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY` | unset (`us-east-1` for the region): [File storage](#file-storage) |
 | `HERMES_API_KEY_FILE`, `HERMES_MODEL_ALIAS`, `HERMES_TIMEOUT_SECONDS` | `/run/secrets/hermes.env`, `hermes-agent`, `1800` |
 | `HERMES_WRITER_PROFILES` | `proposal-writer`: extra profiles a write may name, comma-separated; the role profiles are always allowed |
@@ -1157,9 +1164,9 @@ window short. If the redeploy was not stopped, the failed image run is expected:
 ## Repository conventions
 
 `docs/`, `assets/` (except `assets/fonts/`), `inputs/`, `outputs/`, `temp/`, generated documents, client assets and
-`*.db` are gitignored. `docs/` holds the MSA templates and local specs. Only seven docs are committed (force-added):
+`*.db` are gitignored. `docs/` holds the MSA templates and local specs. Only eight docs are committed (force-added):
 `gov-proposal-template-spec.md`, `gov-template-validation.md`, `hermes-adversarial-review-swarm-spec.md`,
-`hermes-adversarial-review-implementation.md`, `hermes-single-gateway-operations.md`,
+`hermes-adversarial-review-implementation.md`, `hermes-single-gateway-operations.md`, `qwen-image-convert.md`,
 `offer-template-system-spec.md` and `offer-template-system-design-record.md`. To commit a new
 doc there, use `git add -f`. [AGENT.md](AGENT.md) is the founding brief with a current implementation summary;
 [hermes/README.md](hermes/README.md) is the Hermes runbook and [mcp-server/README.md](mcp-server/README.md) the MCP
