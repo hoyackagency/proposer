@@ -8,7 +8,7 @@ from uuid import UUID
 import pytest
 from pydantic import AfterValidator
 
-from app.offer_templates import ENGINE_VERSION
+from app.offer_templates import ENGINE_VERSION, registry
 from app.offer_templates.contracts import (
     CostEntry, CostRef, CostSnapshot, ExactDecimal, InternalEconomics, Issue, PricedLine, QuantityInput, QuoteResult,
     QuoteTotals, RiskResult, SampleOffering, ScenarioResult, ValidationResult, WorkloadLine, WorkloadResult, result_hash,
@@ -107,3 +107,11 @@ class StubTemplate:
                       "billing": "monthly", "sku": "SAMPLE-WIDGET"}],  # SAMPLE-<KEY>, the shipped form (record 9.4, 9.11)
             config={"commercial_template": STUB_KEY, "unit_price": None,
                     "catalog_item_id": str(sample_item_placeholder("stub_basic", "widget"))})]
+
+
+@pytest.fixture
+def stub_template(monkeypatch):
+    """Registers the stub for one test. setitem, never a replacement dict: a builtin imported meanwhile stays registered."""
+    template = StubTemplate()
+    monkeypatch.setitem(registry._TEMPLATES, STUB_KEY, template)
+    return template
