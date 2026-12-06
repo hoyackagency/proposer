@@ -99,6 +99,9 @@ class NoCost(StrictModel):
     kind: Literal["none"] = "none"
 
 
+PACKAGE_KEY = "package"
+ROLE_PREFIX = "role:"
+
 QuantityRule = Annotated[DriverQuantity | ExcessQuantity | FixedQuantity, Field(discriminator="kind")]
 PricePolicy = Annotated[
     FixedRate | FixedAmount | TargetMargin | Markup | PassThrough | Included | CustomerProvided, Field(discriminator="kind")
@@ -123,6 +126,22 @@ class Component(StrictModel):
     depends_on: list[str] = []
     excludes: list[str] = []
     supplier: SupplierTerms | None = None
+
+    @field_validator("key")
+    @classmethod
+    def _unreserved_key(cls, v: str) -> str:
+        if v == PACKAGE_KEY:  # the package line owns this key and category (record 9.4)
+            raise ValueError(f"'{PACKAGE_KEY}' is reserved for the package line")
+        if v.startswith(ROLE_PREFIX):  # a component key is its cost key unless allocation_key is set
+            raise ValueError(f"a component key cannot start with '{ROLE_PREFIX}', which names labor-role costs")
+        return v
+
+    @field_validator("allocation_key")
+    @classmethod
+    def _not_a_role_key(cls, v: str | None) -> str | None:
+        if v is not None and v.startswith(ROLE_PREFIX):  # the cost snapshot keys labor roles as "role:<key>"
+            raise ValueError(f"an allocation key cannot start with '{ROLE_PREFIX}', which names labor-role costs")
+        return v
 
     @property
     def cost_key(self) -> str:

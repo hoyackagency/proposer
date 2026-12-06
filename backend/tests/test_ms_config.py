@@ -37,6 +37,9 @@ def test_in_quote_and_drivers_used():
     (lambda r: r.update(currency="dollars"), "currency"),
     (lambda r: r.update(currency=123), "currency"),
     (lambda r: r["components"][0].update(vendor="x"), "Extra inputs are not permitted"),
+    (lambda r: r["components"][1].update(key="package"), r"components\.1\.key\n.*reserved for the package line"),
+    (lambda r: r["components"][1].update(key="role:l1"), r"components\.1\.key\n.*cannot start with 'role:'"),
+    (lambda r: r["components"][1].update(allocation_key="role:l1"), r"components\.1\.allocation_key\n.*cannot start with 'role:'"),
 ])
 def test_structure_errors_are_pydantic_errors(mutate, message):
     source = fx.raw(); mutate(source)
