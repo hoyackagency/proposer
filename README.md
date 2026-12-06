@@ -978,16 +978,63 @@ review or answer pass is running. Tag the current images for rollback first (exi
 cd /home/hoyack/work/proposer
 test -f .env && test -f ~/.hermes/secrets/proposer-ceo-api.env && test -f ~/.hermes/proposer-manifest/review-profiles.json && test -d hermes/state/requests
 curl -s -H "Authorization: Bearer $PROPOSER_API_KEY" http://localhost:8000/api/v1/llm/in-flight   # nothing a restart would cut (the key only with sign-in on)
+docker logs proposer-backend-1 2>&1 | grep db.migrate | tail -1   # the rollback target: its to= value
 docker tag proposer-backend:latest proposer-backend:before-<change>-<yyyymmdd>
 docker tag proposer-frontend:latest proposer-frontend:before-<change>-<yyyymmdd>
-docker compose up -d --build backend frontend
+docker tag proposer-mcp:latest proposer-mcp:before-<change>-<yyyymmdd>
+docker compose up -d --build backend mcp frontend
 curl -s http://localhost:8000/health
 docker compose exec backend ls -l /run/hermes-manifest/review-profiles.json   # must be a regular file
+docker logs proposer-backend-1 2>&1 | grep db.migrate | tail -1   # its to= value is the new head
+docker tag proposer-backend:latest proposer-backend:<change>-<yyyymmdd>   # the new build, kept for a redeploy
+docker tag proposer-frontend:latest proposer-frontend:<change>-<yyyymmdd>
+docker tag proposer-mcp:latest proposer-mcp:<change>-<yyyymmdd>
 ```
+
+Run every `docker compose` command of a deploy or rollback with the `-f` list the running project uses
+(`docker inspect proposer-backend-1 --format '{{ index .Config.Labels "com.docker.compose.project.config_files" }}'`).
 
 Rebuild the image after a change to `hermes/profiles.yaml` too: the backend carries a copy of the declaration.
 
-Rollback: the backend runs `alembic upgrade head` at start, and an image that does not contain the revision recorded in the database does not start (Alembic: "Can't locate revision identified by ..."). A retag alone therefore works only when the newer build added no revision. Otherwise, with the newer backend still running: first turn off any setting that gates the new feature (`OFFER_TEMPLATES_ENABLED=false` removes commercial templates by itself). If the image must go back, run `docker compose exec backend alembic -c /app/alembic.ini downgrade <revision the old image ends at>`, or, when tables the newer build added hold rows worth keeping, `docker compose exec backend alembic -c /app/alembic.ini stamp <revision the old image ends at>`. Then retag the saved images as `latest` and run `docker compose up -d --no-build --force-recreate backend frontend`. After a `stamp`, the newer image needs `docker compose run --rm --no-deps backend alembic -c /app/alembic.ini stamp head` before it is started again. Write down the revision to go back to before every deploy: it is the `to=` value of the running backend's last `db.migrate from=... to=...` log line, never a number taken from the files of a checkout.
+**Rollback.** Write down two revisions at every deploy, both read from the running backend's last
+`db.migrate from=... to=...` log line and never taken from the files of a checkout: the rollback target, its `to=`
+value before the deploy, and the new head, its `to=` value after it.
+
+1. **Turn the feature off first.** This step is reversible and keeps the new image. Set the gating setting off
+   (`OFFER_TEMPLATES_ENABLED=false` in the deploy directory's `.env`, which reaches the backend only through the
+   environment list of every compose file passed with `-f`; see the settings table) and recreate the backend:
+   `docker compose up -d --no-build --force-recreate backend`. Settings are read at start, so editing `.env` alone
+   changes nothing. Then the commercial-template routes, and so the fifteen MCP tools (the MCP server
+   reads no setting; it relays the backend's 404), answer 404. The code stays in the image, and an offering already
+   published stays an active offering (see "What the setting does and does not protect" under Commercial templates).
+2. **Image rollback.** The backend runs `alembic upgrade head` at start, and an image that does not contain the
+   revision recorded in the database does not start (Alembic: "Can't locate revision identified by ..."). A retag
+   alone therefore works only when the newer build added no revision. Otherwise, with the newer backend still
+   running, list the revisions to undo, `docker compose exec backend alembic -c /app/alembic.ini history -r
+   <target>:head`, and read each one's downgrade. For this release, `0033`'s downgrade drops the five
+   commercial-template tables (`offering_template_activation`, `offering_commercial`, `offering_version`,
+   `catalog_cost_version`, `labor_role`) with their rows, and `0032_retire_thunderstaff`, a data revision, restores
+   nothing; an older revision in the range runs its own downgrade too. Before downgrading, list the templated
+   offerings with a read-only query, `SELECT c.offering_key, c.is_active, oc.status FROM campaign c JOIN
+   offering_commercial oc ON oc.offering_id = c.id`. The downgrade leaves their `campaign` rows (drafts included) and the sample catalog items (`source`
+   `sample`, `SAMPLE-...` SKUs, price 0) in place as legacy rows without the activation guard: under the old image
+   `PATCH /offerings/{key}` can activate one, and it then shows in `GET /offerings` and in Updraft's drift report.
+   Keep the list and leave every listed key inactive while the old image runs. Then, from the newer image,
+   `docker compose exec backend alembic -c /app/alembic.ini downgrade <target>`, retag the saved
+   `before-<change>-<yyyymmdd>` images of backend, frontend and mcp as `latest`, and run
+   `docker compose up -d --no-build --force-recreate backend mcp frontend`.
+3. **Prefer `downgrade`; use `stamp` only to keep the five tables' rows, and never below `0032`.** A `stamp` moves
+   the recorded revision without running anything, and a later stamp forward skips every upgrade in between. It
+   suits only a target whose skipped revisions add tables that the stamp left in place: here a target of `0032` (an
+   image that already contains it) when the five tables hold rows worth keeping. Below `0032`, use `downgrade`: the
+   old image re-seeds the retired Thunderstaff rows, and a stamp forward would skip `0032`'s cleanup. The stamp path is
+   `docker compose exec backend alembic -c /app/alembic.ini stamp <target>` from the newer image, then the same
+   retag and `up` as above. To start the newer image again after a stamp, never use `docker compose up --build`: it
+   starts the image at once, whose `upgrade head` re-creates the tables that are still there, and the backend does
+   not start. First make the newer build `latest` without starting it (retag its saved `<change>-<yyyymmdd>`
+   images), then run `docker compose run --rm --no-deps backend alembic -c /app/alembic.ini stamp <new head>` (that
+   container runs the newer image, which knows that revision), then
+   `docker compose up -d --no-build --force-recreate backend mcp frontend`.
 
 Backend `http://localhost:8000`, frontend `http://localhost:5175`. Without Docker, run
 `pip install -e ".[dev]" && uvicorn app.main:app --reload` in `backend/` (SQLite unless `DATABASE_URL` is
@@ -1062,7 +1109,9 @@ is a Playwright UI smoke test of that draft against an isolated test server (`GO
 
 ## Migrations
 
-Alembic owns the Postgres schema (revisions `0001` to `0019` in `backend/alembic/versions/`); `docs/schema.md`
+Alembic owns the Postgres schema (revisions `0001` to `0033` in `backend/alembic/versions/`; `0032` is the
+data-only Thunderstaff retirement, whose downgrade restores nothing, and `0033` adds the five commercial-template
+tables, which its downgrade drops); `docs/schema.md`
 (local, not committed) describes the tables, delete semantics and the workflow. From the repository root, with
 `DATABASE_URL` naming a Postgres:
 
