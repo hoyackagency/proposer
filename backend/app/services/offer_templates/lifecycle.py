@@ -113,10 +113,20 @@ def latest_version(session: Session, offering_id: UUID) -> OfferingVersion | Non
         col(OfferingVersion.number).desc())).first()
 
 
+def _list_or_empty(raw: str | None) -> list:
+    """The legacy campaign routes store any string in these columns; what is not a JSON list reads as [] (as
+    proposal_writer_service._loads_list does)."""
+    try:
+        value = json.loads(raw or "[]")
+    except (json.JSONDecodeError, TypeError):
+        return []
+    return value if isinstance(value, list) else []
+
+
 def working_content(session: Session, campaign: Campaign, commercial: OfferingCommercial) -> dict:
     return {"offering": {"key": campaign.offering_key, "name": campaign.name, "description": campaign.description or "",
-                         "deliverables": json.loads(campaign.default_deliverables_json or "[]"),
-                         "exclusions": json.loads(campaign.default_exclusions_json or "[]"),
+                         "deliverables": _list_or_empty(campaign.default_deliverables_json),
+                         "exclusions": _list_or_empty(campaign.default_exclusions_json),
                          "default_pricing_method": campaign.default_pricing_method},
             "profile": offerings.offering_profile(campaign).model_dump(mode="json"),
             "items": [{"item_id": str(item.id), "sku": item.sku, "name": item.name, "description": item.description,

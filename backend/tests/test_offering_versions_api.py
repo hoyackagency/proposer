@@ -116,3 +116,19 @@ def test_two_publishes_at_once_never_make_two_versions(db_session, stub_template
             lifecycle.publish(db_session, "one", actor="me")
         assert (refused.value.status, refused.value.code) == (409, "publish_conflict")
     assert [v.number for v in db_session.exec(select(OfferingVersion)).all()] == [1]
+
+def test_plain_text_deliverables_and_exclusions_read_as_empty_lists(signed_in, db_session, stub_template, offer_templates_on):
+    make_templated(db_session, "one", organization_id=ACME, config=PRICED)
+    acme = clients(signed_in)
+    assert acme.owner.post(V).status_code == 201                                  # a version exists: reads compare content
+    for text in ({"default_deliverables_json": "a site survey", "default_exclusions_json": "none"},   # the legacy routes
+                 {"default_deliverables_json": '{"not": "a list"}', "default_exclusions_json": "42"}):  # store any string
+        assert acme.owner.patch("/api/v1/offerings/one", json=text).status_code == 200
+        assert acme.member.get(C).json()["has_unpublished_changes"] is False   # [] as before: nothing visible changed
+    put = acme.member.put(C, json={"config": {**PRICED, "unit_price": "120"}, "expected_revision": 1})
+    assert put.status_code == 200 and put.json()["has_unpublished_changes"] is True
+    published = acme.owner.post(V)
+    assert published.status_code == 201
+    assert (published.json()["content"]["offering"]["deliverables"], published.json()["content"]["offering"]["exclusions"]) == ([], [])
+    archived = acme.owner.post("/api/v1/offerings/one/archive")
+    assert archived.status_code == 200 and archived.json()["status"] == "archived"
