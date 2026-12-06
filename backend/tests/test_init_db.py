@@ -23,9 +23,9 @@ def test_init_db_on_sqlite_uses_create_all_and_seeds(monkeypatch) -> None:
     finally:
         engine.dispose()
     assert tables == set(SQLModel.metadata.tables)  # every model table and no alembic_version: SQLite never migrates
-    assert keys == {"proposal_writer", "visual_art_director", "thunderstaff_writer"}
+    assert keys == {"proposal_writer", "visual_art_director"}
     assert null_row.organization_id is None
-    assert campaigns == {"AI Automation", "ThunderStaff Subscription", "Founding Design Partner"}
+    assert campaigns == {"AI Automation"}
 
 
 def test_init_db_dispatches_on_dialect(monkeypatch) -> None:

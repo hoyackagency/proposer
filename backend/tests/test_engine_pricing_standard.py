@@ -150,7 +150,6 @@ def test_thunderstaff_docx_renders_subheadings_not_literal_hashes(offered, monke
 
     s, proposal, run, tmp_path = offered
     monkeypatch.setattr(writer, "_proposal_campaigns", lambda p: [Campaign(name="T", variant="thunderstaff_subscription")])
-    from app.services.variants import thunderstaff  # noqa: F401  (its pricing text uses ### subheadings)
 
     monkeypatch.setattr(docs, "_pricing_text", lambda proposal, draft: "Intro.\n\n### Payment Schedule\n\n| A | B |\n|---|---|\n| 1 | 2 |")
     record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "ts-docx")

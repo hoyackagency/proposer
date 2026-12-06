@@ -1,5 +1,4 @@
 """Regressions from the WS2 final review: false blocks on real client text, and lost earlier exports."""
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -7,7 +6,6 @@ import pytest
 import app.services.document_service as docs_module
 from app.models import Client
 from app.schemas.payment_terms import PaymentTerms
-from app.services.export_check.extract import from_markdown
 from app.services.export_check.model import ExportBlocked, ExportFacts, ExportText, Section
 from app.services.export_check.runner import run
 
@@ -20,15 +18,6 @@ def blocks(text: ExportText, facts: ExportFacts) -> list[str]:
 
 def doc(heading: str, body: str) -> ExportText:
     return ExportText(sections=[Section(heading=heading, top=heading, text=body)])
-
-
-def test_thunderstaff_pricing_section_does_not_block() -> None:
-    from app.services.pricing.thunderstaff import compute_pricing
-    from app.services.variants.thunderstaff import render_pricing_section
-
-    pricing = compute_pricing(connector_count=15, complexity="medium", term_months=24, build_cost=1875, setup_fee=750)
-    markdown = "# Pricing\n\n" + render_pricing_section(pricing, None)
-    assert blocks(from_markdown(markdown), ExportFacts(format="md")) == []
 
 
 @pytest.mark.parametrize("sentence", [

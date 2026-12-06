@@ -105,7 +105,7 @@ def standard_template(session, proposal, draft) -> bool:
 
 
 def offer_applies(session, proposal, draft) -> bool:
-    """Whether an engine offer prices this draft at all. Planning and Thunderstaff ignore offers (WS3c)."""
+    """Whether an engine offer prices this draft at all. Planning and retired-variant drafts ignore offers (WS3c)."""
     from app.schemas.gov import GovProposalDraft
 
     if isinstance(draft, GovProposalDraft):
@@ -244,7 +244,7 @@ def bind_standard(session, proposal, draft, *, charts: bool = False, mask=None):
     from app.services.exhibits import TASK_BREAKDOWN_TITLE
 
     if not isinstance(draft, ProposalDraft) or not offer_applies(session, proposal, draft):
-        return draft  # Planning and Thunderstaff ignore offers
+        return draft  # Planning and retired-variant drafts ignore offers
     view = engine_offer_view(session, proposal)
     if view is None:
         return draft
@@ -276,7 +276,7 @@ def bind_gov(session, proposal, draft, *, charts: bool = False, mask=None):
     from app.schemas.gov import BidContext, GovProposalDraft
 
     if not isinstance(draft, GovProposalDraft) or not offer_applies(session, proposal, draft):
-        return draft  # Planning and Thunderstaff ignore offers
+        return draft  # Planning and retired-variant drafts ignore offers
     view = engine_offer_view(session, proposal)
     if view is None:
         return draft

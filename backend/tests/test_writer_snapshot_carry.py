@@ -1,21 +1,18 @@
-"""Gov, Planning and Thunderstaff rebuild run.input_json at completion; the definition snapshot id must survive into
+"""Gov and Planning rebuild run.input_json at completion; the definition snapshot id must survive into
 that very commit (the one where the review outbox queues the ReviewDispatch), not only a later backstop commit."""
 
 import json
 from uuid import uuid4
 
 import pytest
-from pydantic import BaseModel
 from sqlalchemy import event
-from sqlmodel import Session, SQLModel, select
+from sqlmodel import Session, SQLModel
 
 import app.core.db as db
 import app.services.gov_writer_service as gov
 import app.services.planning_writer_service as planning
 import app.services.proposal_writer_service as pws
-import app.services.thunderstaff_writer_service as thunderstaff
 from app.models import AgentRun, Client, Proposal
-from app.models.adversarial import ReviewDispatch
 from app.schemas.proposal_writer import ProposalWriterRequest
 
 SNAPSHOT = str(uuid4())
@@ -47,27 +44,6 @@ def setup(tmp_path):
     yield session, client, proposal, run, flushed
     session.close()
     engine.dispose()
-
-
-class _Draft(BaseModel):
-    body: str = "synthetic draft"
-
-
-def test_thunderstaff_completion_commit_carries_the_snapshot(setup, monkeypatch) -> None:
-    session, client, proposal, run, flushed = setup
-    monkeypatch.setattr(thunderstaff, "_stage_one", lambda *a, **k: {})
-    monkeypatch.setattr(thunderstaff, "build_draft", lambda *a, **k: _Draft())
-    monkeypatch.setattr(thunderstaff, "campaign_defaults", lambda campaigns: {})
-    thunderstaff.run_thunderstaff_writer(
-        session=session, proposal=proposal, client=client, qa_records=[], campaigns=[],
-        request=ProposalWriterRequest(), run=run, context="ctx", payment_terms="Net 30",
-        resolve_llm=lambda request: {"model_used": "m", "model_string": "m", "hermes_profile": "writer"},
-        configure_env=lambda *a, **k: None, extract_json=lambda raw: {},
-    )
-    assert run.status == "completed"
-    assert flushed and all(item.get("definition_snapshot_id") == SNAPSHOT for item in flushed)
-    # The review was queued in that same completion commit, with the snapshot already recorded.
-    assert session.exec(select(ReviewDispatch).where(ReviewDispatch.writer_run_id == run.id)).first() is not None
 
 
 def test_planning_completion_commit_carries_the_snapshot(setup, monkeypatch) -> None:

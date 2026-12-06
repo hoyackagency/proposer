@@ -598,7 +598,7 @@ def _planning_identity_from_output(run: AgentRun) -> dict:
 
 
 # Keys a planning draft carries beside the ProposalDraft fields. Only these survive
-# an edit or a section regeneration; a Thunderstaff draft's extras are dropped on
+# an edit or a section regeneration; a retired-variant draft's extras are dropped on
 # edit exactly as they were before planning existed.
 PLANNING_DRAFT_EXTRA_KEYS = ("planning_table", "planning_scope")
 
@@ -726,7 +726,7 @@ def run_proposal_writer(
     billing_rate = None
     if _is_standard_writer_path(proposal, request) or _is_planning_request(request):
         # Resolved before the run exists: with no rate anywhere the write is refused (BillingRateMissing) and no run,
-        # fallback draft or job output is saved. The Gov writer resolves its own when it prices; Thunderstaff needs none.
+        # fallback draft or job output is saved. The Gov writer resolves its own when it prices.
         billing_rate = _effective_billing_rate(get_org_settings(session, proposal).commercial, client, request, proposal)
     snapshot_id = definition.snapshot_id if definition is not None else None
     run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request,
@@ -768,7 +768,7 @@ def run_proposal_writer(
 
 
 def _record_definition_snapshot_safely(session: Session, run: AgentRun, snapshot_id: UUID) -> None:
-    """The Gov, Planning and Thunderstaff writers record their own input; the snapshot id must survive there too (a
+    """The Gov and Planning writers record their own input; the snapshot id must survive there too (a
     failed run included), so every later reader of this run's input sees the same snapshot. Never masks the writer's
     own outcome."""
     try:
@@ -795,7 +795,7 @@ def _link_definition_snapshot(session: Session, snapshot_id: UUID, run: AgentRun
 def with_definition_snapshot(run: AgentRun, payload: dict) -> dict:
     """The payload a writer records as run.input_json, keeping the definition_snapshot_id the run was created with.
 
-    Gov, Planning and Thunderstaff rebuild their input at completion; the completion commit is where the review outbox
+    Gov and Planning rebuild their input at completion; the completion commit is where the review outbox
     reads it, so the snapshot id must already be there (_record_definition_snapshot_safely stays as a backstop)."""
     snapshot_id = _loads_dict(run.input_json).get("definition_snapshot_id")
     return {**payload, "definition_snapshot_id": snapshot_id} if snapshot_id else payload
@@ -2444,7 +2444,7 @@ def _proposal_context(
         campaigns, rate_approved=bool(request.billing_rate_override or proposal.billing_rate_override))
     pricing_method = _selected_pricing_method(request, proposal)
     # A planning request is one path: the Hoyack rules carry it even when the
-    # proposal's campaign names another variant (Thunderstaff).
+    # proposal's campaign names another variant (a retired variant).
     variant = variant_registry.get_variant(None) if _is_planning_request(request) else variant_registry.variant_for_campaigns(campaigns)
     agent_settings = _active_agent_settings(session, variant.agent_key, proposal.organization_id)
     commercial = get_org_settings(session, proposal).commercial
@@ -3253,7 +3253,7 @@ def _effective_billing_rate(commercial: CommercialSettings, client: Client | Non
 def _context_billing_rate(session: Session, client: Client | None, request: ProposalWriterRequest,
                           proposal: Proposal | None) -> float | None:
     """The rate the writer context states, or None when none applies: the context only describes the rate. A write
-    that prices is refused before it gets here (run_proposal_writer); a Thunderstaff or Gov draft prices without one."""
+    that prices is refused before it gets here (run_proposal_writer); a Gov draft prices without one."""
     try:
         return _effective_billing_rate(get_org_settings(session, proposal).commercial, client, request, proposal)
     except BillingRateMissing:

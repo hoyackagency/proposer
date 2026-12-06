@@ -323,8 +323,9 @@ def test_no_soul_is_a_placeholder(spec):
 def test_writer_soul_is_narrowed_to_section_writing(spec):
     text = _soul(spec, "proposal-writer").lower()
     assert "estimator" not in text and "pricing modeler" not in text
-    for duty in ("section", "planning", "thunderstaff", "milestone"):
+    for duty in ("section", "planning", "milestone"):
         assert duty in text, duty
+    assert "thunderstaff" not in text
 
 
 # Phase A: a specialist declares the gateway's per-attempt stale budget; render_config writes it per provider and model.

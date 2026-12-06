@@ -7,7 +7,7 @@ pricing section. Stage 3 asks the model for the narrative with the rendered
 table as a controlling fact. The model never writes a figure that reaches
 the client; any stray dollar amount marks the run needs_review.
 
-As on the Thunderstaff path there is no deterministic fallback: a pricing or
+There is no deterministic fallback: a pricing or
 LLM failure is recorded as a failed run.
 """
 

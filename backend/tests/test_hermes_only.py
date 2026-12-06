@@ -265,9 +265,8 @@ def test_seeded_writer_configs_name_a_hermes_profile_and_no_direct_model(monkeyp
     SQLModel.metadata.create_all(engine)
     monkeypatch.setattr(db, "engine", engine)
     db._ensure_default_agent_configs()
-    db._ensure_thunderstaff_seeds()
     with Session(engine) as session:
-        for key in ("proposal_writer", "thunderstaff_writer"):
+        for key in ("proposal_writer",):
             row = session.exec(select(AgentConfig).where(AgentConfig.agent_key == key)).one()
             settings = json.loads(row.settings_json)
             assert settings["hermes_profile"] == "proposal-writer"

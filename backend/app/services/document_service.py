@@ -186,7 +186,7 @@ def _glance_schedule(proposal: Proposal | None, draft, *, always: bool = False):
 
 def _glance_body(proposal: Proposal | None, draft, *, always: bool = False) -> str | None:
     """The "Engagement at a Glance" section body (no heading line), or None when the switch is off or there is no
-    schedule (Gov, Planning, Thunderstaff and degenerate drafts). The glance prints the payment table and chart;
+    schedule (Gov, Planning, retired-variant and degenerate drafts). The glance prints the payment table and chart;
     payment terms and support sentences print once, in Pricing."""
     schedule = _glance_schedule(proposal, draft, always=always)
     if schedule is None:
