@@ -50,6 +50,11 @@ PRIVATE_PROPOSAL_WRITES = UPDRAFT_WRITES | frozenset({
     *(("POST", f"proposals/{{proposal_id}}/documents/{operation}")
       for operation in ("docx", "markdown", "pdf", "check")),
 })
+MEMBER_OFFERING_WRITES = frozenset({  # the offering routes a member may call; every other offering write needs an owner
+    ("POST", "offerings/import-sample"), ("POST", "offerings/{key}/clone"), ("PUT", "offerings/{key}/commercial"),
+    ("POST", "offerings/{key}/commercial/validate"), ("POST", "offerings/{key}/quote-preview"),
+    ("POST", "offerings/{key}/simulate"),
+})
 
 
 def enabled() -> bool:
@@ -125,9 +130,13 @@ def require_caller(request: Request) -> Principal | None:
         request.url.path == f"{get_settings().api_v1_prefix}/{resource}"
         or request.url.path.startswith(f"{get_settings().api_v1_prefix}/{resource}/")
         for resource in ("agent-configs", "adversarial/config",
-                         "catalog", "offerings", "campaigns", "msa-templates")
+                         "catalog", "offerings", "campaigns", "msa-templates",
+                         "offering-templates", "labor-roles")
     ):
         needed = "owner"
+        template = request.scope["route"].path.removeprefix(get_settings().api_v1_prefix).strip("/")
+        if (request.method, template) in MEMBER_OFFERING_WRITES:
+            needed = "member"
     if ROLE_RANK.get(principal.role, 0) < ROLE_RANK[needed]:
         raise InsufficientRole()
     # The organization must have the `proposer` app, for a person and for a machine key alike (AppNotEnabled, 403).
@@ -228,6 +237,28 @@ def require_owner(principal: Principal | None = Caller) -> Principal | None:
 
 
 Owner = Depends(require_owner)
+
+
+def is_member(principal: Principal | None, request: Request) -> bool:
+    """Whether the caller ranks at least member: sign-in off, or the lower of the principal's role and the resolved
+    membership's role (a person's, or a membership-bound key's) is a member's or an owner's."""
+    if principal is None:
+        return True
+    roles = [principal.role]
+    membership_role = getattr(request.state, "membership_role", None)
+    if membership_role is not None:
+        roles.append(membership_role)
+    return min(ROLE_RANK.get(role, 0) for role in roles) >= ROLE_RANK["member"]
+
+
+def require_member(request: Request, principal: Principal | None = Caller) -> Principal | None:
+    """The reader of an offering's commercial configuration: a member or an owner. None when sign-in is off."""
+    if not is_member(principal, request):
+        raise InsufficientRole("Only a member or an owner of the organization can read an offering's commercial configuration.")
+    return principal
+
+
+Member = Depends(require_member)
 
 
 def require_history_reader(principal: Principal | None = Caller) -> Principal | None:
