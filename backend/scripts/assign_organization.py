@@ -23,7 +23,8 @@ def assign(session: Session, organization_id: UUID) -> dict[str, int]:
     from app.services import owners
 
     # A proposal of an organization has an owner (alembic 0032): the organization's owner. None stops before any change.
-    owner = owners.require_owner(session, organization_id)
+    # A database without `core` (SQLite) has no owners and no check requiring one.
+    owner = owners.require_owner(session, organization_id) if owners.has_core(session) else None
     counts = {}
     for model in (Client, Proposal):
         values = {"organization_id": organization_id}

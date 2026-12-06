@@ -117,16 +117,18 @@ def _stamp_and_check(session: OrmSession, _context, _instances) -> None:
                     raise HTTPException(status_code=404, detail="Client not found")
 
 
-def _owner_for_new_proposal(session: OrmSession, organization_id: UUID, proposal: Proposal) -> UUID:
+def _owner_for_new_proposal(session: OrmSession, organization_id: UUID, proposal: Proposal) -> UUID | None:
     """The membership that owns a proposal created in this session (alembic 0032): its member's for a private one, the
-    caller's (or an organization key's creator), else the organization's owner. None of them: 409."""
+    caller's (or an organization key's creator), else the organization's owner. None of them: 409 on Postgres, where
+    ck_proposal_owner_required would refuse the row anyway; a database without `core` (SQLite) has no owners to find
+    and no such check, so the proposal is left without one."""
     from app.services import owners
 
     owner = (proposal.membership_id or session.info.get("owner_membership_id") or session.info.get("membership_id"))
     if owner is None:
         with session.no_autoflush:
             owner = owners.organization_owner(session, organization_id)
-    if owner is None:
+    if owner is None and owners.has_core(session):
         raise HTTPException(status_code=409, detail="This organization has no owner membership to own the proposal.")
     return owner
 

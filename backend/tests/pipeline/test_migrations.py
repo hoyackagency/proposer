@@ -531,7 +531,7 @@ def test_0016_offerings_up_down(postgres) -> None:
             "SELECT kind, offering_key, planning_json, review_gate_default FROM campaign")).one()
     assert tuple(row) == ("campaign", None, "{}", False)
     inspector = inspect(postgres)
-    for name, later in (("campaign", {"organization_id"}), ("proposal", {"quote_terms_json", "organization_id", "membership_id", "defaults_snapshot", "valid_until"})):  # later: added after 0016
+    for name, later in (("campaign", {"organization_id"}), ("proposal", {"quote_terms_json", "organization_id", "membership_id", "defaults_snapshot", "valid_until", "owner_membership_id"})):  # later: added after 0016
         assert {c["name"] for c in inspector.get_columns(name)} == {
             c.name for c in SQLModel.metadata.tables[name].columns} - later
     assert {actions for actions in [_delete_actions(postgres)[n] for n in SET_NULL_FKS_0016]} == {"n"}
@@ -621,7 +621,7 @@ def test_0020_api_credentials_up_down(postgres) -> None:
     _alembic(postgres, "upgrade", "0020")
     inspector = inspect(postgres)
     assert {c["name"] for c in inspector.get_columns("api_credential")} == {
-        c.name for c in SQLModel.metadata.tables["api_credential"].columns} - {"membership_id"}
+        c.name for c in SQLModel.metadata.tables["api_credential"].columns} - {"membership_id", "created_by_membership_id"}
     assert any(constraint["column_names"] == ["key_prefix"]
                for constraint in inspector.get_unique_constraints("api_credential"))
     insert = ("INSERT INTO api_credential (id, organization_id, name, key_prefix, secret_hash, role, created_at) "
@@ -646,7 +646,7 @@ def test_0021_organization_on_root_tables_up_down(postgres) -> None:
     inspector = inspect(postgres)
     for name in ("client", "proposal"):
         assert {c["name"] for c in inspector.get_columns(name)} == {
-            c.name for c in SQLModel.metadata.tables[name].columns} - {"membership_id", "defaults_snapshot", "valid_until"}
+            c.name for c in SQLModel.metadata.tables[name].columns} - {"membership_id", "defaults_snapshot", "valid_until", "owner_membership_id"}
         assert f"ix_{name}_organization_id" in {index["name"] for index in inspector.get_indexes(name)}
     assert _delete_actions(postgres)[RESTRICT_FK_0021] == "r"
     with postgres.connect() as connection:

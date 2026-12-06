@@ -2418,7 +2418,7 @@ def _proposal_json(proposal: Proposal, exclude: set[str], session: Session, exce
     profile's name: the row's own column is legacy and its value is never passed on."""
     from app.services import company_profile
 
-    data = proposal.model_dump(mode="json", exclude=exclude | {"membership_id", "organization_id"})
+    data = proposal.model_dump(mode="json", exclude=exclude | {"membership_id", "organization_id", "owner_membership_id"})
     data["prepared_by"] = "Applicant" if proposal.membership_id is not None else company_profile.prepared_by(proposal)
     if excerpt_chars is not None:
         data["notes"] = context_excerpt(data.get("notes"), excerpt_chars)

@@ -15,6 +15,11 @@ class NoOwner(RuntimeError):
         self.organization_id = organization_id
 
 
+def has_core(session: Session) -> bool:
+    """Whether owners can be found here: Postgres has `core` (and ck_proposal_owner_required); SQLite has neither."""
+    return session.get_bind().dialect.name == "postgresql"
+
+
 def organization_owner(session: Session, organization_id: UUID) -> UUID | None:
     """The organization's owner membership (its earliest active human owner), or None. None without `core` (SQLite)."""
     if session.get_bind().dialect.name != "postgresql":

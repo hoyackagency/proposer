@@ -100,7 +100,8 @@ def test_sign_in_off_proposal_has_no_owner(http, db_session):
     assert (row.organization_id, row.owner_membership_id) == (None, None)
 
 
-def test_scoped_create_with_no_owner_anywhere_is_409(db_session):
+def test_scoped_create_with_no_owner_anywhere_is_409(db_session, monkeypatch):
+    monkeypatch.setattr(owners, "has_core", lambda session: True)  # as on Postgres
     orphan = uuid4()  # not in OWNERS
     client_id = _client_of(db_session, orphan)
     tenancy.scope(db_session, orphan)
@@ -129,7 +130,8 @@ def test_creator_of_falls_back_to_the_org_owner(db_session):
     assert api_credentials.creator_of(db_session, "prop_unknown") is None
 
 
-def test_assign_organization_sets_owner_and_refuses_ownerless(db_session):
+def test_assign_organization_sets_owner_and_refuses_ownerless(db_session, monkeypatch):
+    monkeypatch.setattr(owners, "has_core", lambda session: True)  # as on Postgres
     from scripts.assign_organization import assign
 
     client_id = _client_of(db_session, None)
@@ -167,3 +169,14 @@ def test_creator_of_ignores_a_creator_who_left(db_session, monkeypatch):
     db_session.commit()
     monkeypatch.setattr(owners, "membership_active", lambda session, organization_id, membership_id: False)
     assert api_credentials.creator_of(db_session, secret) == ACME_OWNER
+
+
+def test_scoped_create_without_core_leaves_no_owner(db_session):
+    """SQLite has no `core` and no ck_proposal_owner_required: a proposal with no owner to find keeps none."""
+    orphan = uuid4()
+    client_id = _client_of(db_session, orphan)
+    tenancy.scope(db_session, orphan)
+    proposal = Proposal(client_id=client_id, title="Nobody")
+    db_session.add(proposal)
+    db_session.commit()
+    assert proposal.owner_membership_id is None
