@@ -33,7 +33,12 @@ UNAVAILABLE = "Connect and verify Ollama for this membership and check that its 
 
 @contextmanager
 def scope(session, proposal):
-    if proposal.membership_id is None:
+    """Private drafts go through the membership's turn queue (ollama-cloud). In litellm mode (staging plan 4) there is
+    no turn queue: a private proposal takes the normal Hermes path, the owner's runtime through the resolver in
+    gateway mode or HERMES_API_BASE otherwise, and nothing here runs SQL."""
+    from app.core.config import get_settings
+
+    if proposal.membership_id is None or get_settings().northstar_llm_mode == "litellm":
         yield
         return
     if proposal.organization_id is None:
