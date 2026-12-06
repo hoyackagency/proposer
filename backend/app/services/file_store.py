@@ -72,6 +72,8 @@ def check_configuration() -> None:
     settings = get_settings()
     given = [name for name in _SETTINGS if getattr(settings, name)]
     if not given:
+        if settings.storage_required:
+            raise RuntimeError("STORAGE_REQUIRED is set but no bucket is configured (STORAGE_BUCKET and STORAGE_S3_*)")
         LOGGER.info("storage.off files are kept on this machine's disk only")
         return
     if len(given) != len(_SETTINGS):

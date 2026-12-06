@@ -914,3 +914,31 @@ def test_0031_generation_usage_kind_up_down(postgres) -> None:
 
     _alembic(postgres, "downgrade", "0030")
     assert "kind" not in {c["name"] for c in inspect(postgres).get_columns("generation_usage")}
+
+
+def test_run_migrations_off_refuses_a_database_behind_head(postgres, monkeypatch) -> None:
+    """PROPOSER_RUN_MIGRATIONS=0 (staging): a database behind head stops start-up and is left as it was."""
+    from app.core import db
+    from app.core.config import get_settings
+
+    _alembic(postgres, "upgrade", "0029")
+    monkeypatch.setattr(get_settings(), "proposer_run_migrations", False)
+    with pytest.raises(RuntimeError, match=r"at revision 0029 and this build needs"):
+        db.init_db(postgres)
+    assert _revision(postgres) == "0029"
+
+
+def test_run_migrations_off_at_head_starts_without_upgrading(postgres, monkeypatch) -> None:
+    from app.core import db
+    from app.core.config import get_settings
+
+    _alembic(postgres, "upgrade", "head")
+    monkeypatch.setattr(get_settings(), "proposer_run_migrations", False)
+
+    def refuse(_engine):
+        raise AssertionError("run_migrations must not be called with PROPOSER_RUN_MIGRATIONS=0")
+
+    monkeypatch.setattr(db, "run_migrations", refuse)
+    monkeypatch.setattr(db, "engine", postgres)  # the seeders open their sessions on the module engine
+    db.init_db(postgres)
+    assert _revision(postgres) == _head()

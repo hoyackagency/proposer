@@ -210,6 +210,22 @@ def test_startup_refuses_half_a_configuration(bucket, monkeypatch):
         file_store.check_configuration()
 
 
+def test_storage_required_without_bucket_refuses_to_start(dirs, monkeypatch):
+    monkeypatch.setattr(get_settings(), "storage_required", True)
+    with pytest.raises(RuntimeError, match="STORAGE_REQUIRED"):
+        file_store.check_configuration()
+
+
+def test_storage_required_with_bucket_starts(bucket, monkeypatch):
+    monkeypatch.setattr(get_settings(), "storage_required", True)
+    file_store.check_configuration()  # the fake bucket answers head_bucket
+
+
+def test_storage_off_by_default_still_starts(dirs):
+    assert get_settings().storage_required is False
+    file_store.check_configuration()
+
+
 class _Processed:
     print_jpeg, preview_jpeg = b"print", b"preview"
 

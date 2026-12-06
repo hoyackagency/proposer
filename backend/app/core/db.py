@@ -9,6 +9,7 @@ from typing import Any
 from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from fastapi import Request
 from sqlalchemy import Engine, event, make_url
 from sqlalchemy.orm import object_session
@@ -82,13 +83,28 @@ def run_migrations(engine: Engine) -> None:
     LOGGER.info("db.migrate from=%s to=%s seconds=%.2f", before or "none", after, time.perf_counter() - started)
 
 
+def check_schema_current(engine: Engine) -> None:
+    """Refuse to start on a Postgres database that is not at this build's head (PROPOSER_RUN_MIGRATIONS=0: the
+    migrate service upgrades it, never the app). Reads only alembic_version; changes nothing."""
+    head = ScriptDirectory.from_config(alembic_config()).get_current_head()
+    with engine.connect() as connection:
+        current = MigrationContext.configure(connection).get_current_revision()
+    if current != head:
+        raise RuntimeError(
+            f"The database is at revision {current or 'none'} and this build needs {head}: run the migrate service "
+            "first (PROPOSER_RUN_MIGRATIONS=0)."
+        )
+    LOGGER.info("db.schema_current revision=%s (migrations run by the migrate service)", head)
+
+
 def init_db(engine: Engine | None = None) -> None:
     """Bring the schema up to the models, then seed the defaults. The app lifespan calls it at startup.
 
     Postgres is migrated: run_migrations upgrades it to head, and the revisions under backend/alembic/versions are the
     only thing that changes its schema (the baseline recognises a database from before Alembic). Any other database,
     in practice the SQLite of the unit suite and of a host dev server, is built from the models with create_all and
-    never runs Alembic. The engine's dialect decides, never settings.database_url.
+    never runs Alembic. The engine's dialect decides, never settings.database_url. With PROPOSER_RUN_MIGRATIONS=0
+    (staging, where the migrate service owns the schema) Postgres is only checked to be at head (check_schema_current).
 
     engine defaults to the module engine as it is at call time, so a test that patches db.engine is honoured; the
     seeders open their sessions on the module engine.
@@ -96,7 +112,10 @@ def init_db(engine: Engine | None = None) -> None:
     if engine is None:
         engine = globals()["engine"]  # the module engine, looked up now (the parameter shadows its name)
     if engine.dialect.name == "postgresql":
-        run_migrations(engine)
+        if get_settings().proposer_run_migrations:
+            run_migrations(engine)
+        else:
+            check_schema_current(engine)
     else:
         SQLModel.metadata.create_all(engine)
     _ensure_default_campaigns()
