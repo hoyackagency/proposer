@@ -179,3 +179,29 @@ def test_middleware_binds_the_proposal_path():
         assert http.get(f"/api/v1/proposals/{proposal}/x").json() == {"proposal": str(proposal)}
         assert http.get(f"/api/v1/proposals/{proposal}").json() == {"proposal": str(proposal)}
         assert http.get("/api/v1/campaigns").json() == {"proposal": None}
+
+
+@pytest.mark.parametrize("url", [
+    "https://hermes.test/r/../admin", "https://hermes.test/r/{other}", "https://hermes.test/r/{member}?x=1",
+    "https://evil@hermes.test/r/{member}", "http://hermes.test/r/{member}", "https://hermes.test/r/{member}/extra",
+])
+def test_runtime_url_must_be_exactly_this_members_runtime(gateway, url):
+    from uuid import uuid4
+
+    with pytest.raises(runtime_resolver.RuntimeUnbound):
+        runtime_resolver._checked_base(url.format(member=OWNER, other=uuid4()), OWNER)
+    assert runtime_resolver._checked_base(f"https://hermes.test/r/{OWNER}/", OWNER) == f"https://hermes.test/r/{OWNER}"
+
+
+def test_no_runtime_row_fails_without_waiting(gateway, states):
+    states.script = [(None, None)]
+    with pytest.raises(RuntimeNotRunning):
+        runtime_resolver.wait_until_running(ACME, OWNER)
+    assert sum(states.sleeps) == 0
+
+
+def test_optional_reads_do_not_wait(gateway, states):
+    states.script = [("starting", None)]
+    with pytest.raises(RuntimeNotRunning):
+        runtime_resolver.wait_until_running(ACME, OWNER, wait=False)
+    assert sum(states.sleeps) == 0

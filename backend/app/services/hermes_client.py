@@ -109,7 +109,7 @@ def read_manifest_text() -> str:
     if not runtime_resolver.gateway_enabled():
         return Path(get_settings().hermes_review_manifest_file).read_text()
     try:
-        target = runtime_resolver.current_target()
+        target = runtime_resolver.current_target(wait=False)  # an optional read never waits for a stopped runtime
     except (runtime_resolver.RuntimeUnbound, runtime_resolver.RuntimeNotRunning) as exc:
         raise OSError(str(exc)) from exc
     with _manifest_lock:
@@ -148,6 +148,15 @@ def hermes_route() -> tuple[str | None, str]:
         key = _gateway_key()
         return get_settings().hermes_api_base, key
     return target.base, target.bearer()
+
+
+def _runtime_bearer() -> Callable[[], str] | None:
+    """In runtime-gateway mode, how to take a fresh token for the bound runtime; None in static mode."""
+    from app.services import runtime_resolver
+
+    if not runtime_resolver.gateway_enabled():
+        return None
+    return lambda: hermes_route()[1]
 
 
 _RUNTIME_PATH = re.compile(r"/r/([0-9a-fA-F-]{36})(?:/|$)")
@@ -552,7 +561,8 @@ def _retry_after_seconds(response: httpx.Response) -> int:
         return 1
 
 
-def _post_waiting_out_429(http: httpx.Client, url: str, body: dict, headers: dict[str, str]) -> httpx.Response:
+def _post_waiting_out_429(http: httpx.Client, url: str, body: dict, headers: dict[str, str],
+                          bearer: Callable[[], str] | None = None) -> httpx.Response:
     """http.post that waits out the gateway's concurrency limit: on a 429 it sleeps Retry-After seconds (doubling on
     each repeat) and posts the same body with the same headers again, so the run starts in the same gateway session.
 
@@ -568,6 +578,8 @@ def _post_waiting_out_429(http: httpx.Client, url: str, body: dict, headers: dic
             return response
         time.sleep(delay)
         waited, repeats = waited + delay, repeats + 1
+        if bearer is not None:  # a runtime token may have expired during the wait (staging 04): take a fresh one
+            headers = {**headers, "Authorization": f"Bearer {bearer()}"}
 
 
 def _json_body(response: httpx.Response) -> object:
@@ -641,7 +653,7 @@ def _post_and_record(http: httpx.Client, url: str, key: str, messages: list[dict
         if reasoning_effort:
             body["model_options"] = {"reasoning": {"enabled": True, "effort": reasoning_effort}}
         try:
-            response = _post_waiting_out_429(http, url, body, headers)
+            response = _post_waiting_out_429(http, url, body, headers, bearer=_runtime_bearer())
         except httpx.TimeoutException as exc:
             raise HermesError("Hermes did not answer before the timeout.", outcome=OUTCOME_TIMEOUT) from exc
         except httpx.HTTPError as exc:

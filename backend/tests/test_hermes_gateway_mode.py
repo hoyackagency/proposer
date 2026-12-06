@@ -206,3 +206,13 @@ def test_writer_config_uses_the_runtime_route(gateway, running, shared_proposal,
     with runtime_resolver.bind_proposal(shared_proposal.id):
         config = writer._resolve_llm_config(SimpleNamespace(), session=db_session)
     assert config["base_url"] == f"{GATEWAY}/r/{OWNER}/p/proposal-writer/v1"
+
+
+def test_a_429_retry_takes_a_fresh_runtime_token(gateway, running, shared_proposal, monkeypatch):
+    monkeypatch.setattr(hermes_client.time, "sleep", lambda seconds: None)
+    tokens = iter(["first", "second"])
+    monkeypatch.setattr(hermes_client, "hermes_route", lambda: (f"{GATEWAY}/r/{OWNER}", next(tokens)))
+    mock, calls = recorder([httpx.Response(429, headers={"Retry-After": "1"}), completion()])
+    with runtime_resolver.bind_proposal(shared_proposal.id):
+        chat_text("proposal-writer", MSGS, timeout=5, transport=mock)
+    assert [c.headers["Authorization"] for c in calls] == ["Bearer first", "Bearer second"]

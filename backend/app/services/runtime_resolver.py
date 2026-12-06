@@ -18,6 +18,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from sqlalchemy import text
@@ -129,15 +130,24 @@ def runtime_state(organization_id: UUID, membership_id: UUID) -> tuple[str | Non
     return (row[0], row[1]) if row is not None else (None, None)
 
 
-def _checked_base(url: str) -> str:
-    base = url.rstrip("/")
-    if not base.startswith(f"{get_settings().runtime_gateway_url}/r/"):
-        raise RuntimeUnbound("The runtime's address is not under RUNTIME_GATEWAY_URL; refusing to call it.")
-    return base
+def _checked_base(url: str, membership_id: UUID) -> str:
+    """The runtime URL the controller wrote, accepted only as exactly <RUNTIME_GATEWAY_URL>/r/<this membership id>:
+    same scheme and host, no user info, query, fragment or other path. Anything else would send the member's token
+    somewhere else."""
+    gateway = urlsplit(get_settings().runtime_gateway_url)
+    parts = urlsplit(url.rstrip("/"))
+    expected = f"{gateway.path.rstrip('/')}/r/{membership_id}"
+    if (parts.scheme, parts.netloc) != (gateway.scheme, gateway.netloc) or "@" in parts.netloc \
+            or parts.query or parts.fragment or parts.path.lower() != expected.lower():
+        raise RuntimeUnbound("The runtime's address is not this member's runtime under RUNTIME_GATEWAY_URL; "
+                             "refusing to call it.")
+    return f"{get_settings().runtime_gateway_url}/r/{membership_id}"
 
 
-def wait_until_running(organization_id: UUID, membership_id: UUID) -> str:
-    """The runtime's base URL once it is running; waits up to RUNTIME_WAIT_SECONDS, then RuntimeNotRunning."""
+def wait_until_running(organization_id: UUID, membership_id: UUID, wait: bool = True) -> str:
+    """The runtime's base URL once it is running; waits up to RUNTIME_WAIT_SECONDS, then RuntimeNotRunning. With
+    wait=False (optional reads: the manifest, the ledger) one look only. A membership with no runtime row (no
+    harness, or no Proposer entitlement) fails at once: waiting does not make one."""
     with _lock:
         cached = _running.get(membership_id)
     if cached is not None and time.monotonic() - cached[0] < RUNNING_CACHE_SECONDS:
@@ -146,11 +156,11 @@ def wait_until_running(organization_id: UUID, membership_id: UUID) -> str:
     while True:
         state, url = runtime_state(organization_id, membership_id)
         if state == "running" and url:
-            base = _checked_base(url)
+            base = _checked_base(url, membership_id)
             with _lock:
                 _running[membership_id] = (time.monotonic(), base)
             return base
-        if time.monotonic() + POLL_SECONDS > deadline:
+        if state is None or not wait or time.monotonic() + POLL_SECONDS > deadline:
             raise RuntimeNotRunning(state)
         time.sleep(POLL_SECONDS)
 
@@ -160,7 +170,7 @@ def mark_not_running(membership_id: UUID) -> None:
         _running.pop(membership_id, None)
 
 
-def target_for(binding: Binding | None) -> HermesTarget | None:
+def target_for(binding: Binding | None, wait: bool = True) -> HermesTarget | None:
     """Where a call bound so goes: None with the gateway off (the static HERMES_API_BASE path)."""
     if not gateway_enabled():
         return None
@@ -172,11 +182,11 @@ def target_for(binding: Binding | None) -> HermesTarget | None:
         organization_id, member = binding.organization_id, binding.membership_id
     else:
         raise RuntimeUnbound()
-    return HermesTarget(base=wait_until_running(organization_id, member), runtime_id=member)
+    return HermesTarget(base=wait_until_running(organization_id, member, wait), runtime_id=member)
 
 
-def current_target() -> HermesTarget | None:
-    return target_for(current_binding())
+def current_target(wait: bool = True) -> HermesTarget | None:
+    return target_for(current_binding(), wait)
 
 
 def reset() -> None:

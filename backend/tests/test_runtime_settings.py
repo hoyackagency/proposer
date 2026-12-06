@@ -7,7 +7,7 @@ from app.core.config import Settings, get_settings
 
 STAGING_VARIABLES = (
     "NORTHSTAR_LLM_MODE", "PROPOSER_RUN_MIGRATIONS", "RUNTIME_GATEWAY_URL", "RUNTIME_SIGNING_KEY",
-    "RUNTIME_SIGNING_KEY_FILE", "RUNTIME_SIGNING_KID", "RUNTIME_WAIT_SECONDS", "STORAGE_REQUIRED",
+    "RUNTIME_SIGNING_KEY_FILE", "RUNTIME_SIGNING_KID", "RUNTIME_WAIT_SECONDS", "STORAGE_REQUIRED", "AUTH_REQUIRED",
 )
 
 
@@ -43,6 +43,9 @@ def test_gateway_needs_litellm_key_and_kid(monkeypatch):
     with pytest.raises(ValidationError, match="RUNTIME_SIGNING_KID"):
         Settings()
     monkeypatch.setenv("RUNTIME_SIGNING_KID", "k1")
+    with pytest.raises(ValidationError, match="AUTH_REQUIRED"):
+        Settings()
+    monkeypatch.setenv("AUTH_REQUIRED", "true")
     assert Settings().runtime_gateway_url == "https://hermes.test"
 
 

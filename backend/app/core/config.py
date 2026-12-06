@@ -220,6 +220,9 @@ class Settings(BaseSettings):
                 raise ValueError("RUNTIME_GATEWAY_URL needs RUNTIME_SIGNING_KEY or RUNTIME_SIGNING_KEY_FILE")
             if not self.runtime_signing_kid:
                 raise ValueError("RUNTIME_GATEWAY_URL needs RUNTIME_SIGNING_KID")
+            # Without sign-in no caller is held to an organization, so any proposal id would reach its owner's runtime.
+            if not self.auth_required:
+                raise ValueError("RUNTIME_GATEWAY_URL needs AUTH_REQUIRED=true")
         return self
 
 
