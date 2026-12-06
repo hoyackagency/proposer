@@ -26,7 +26,11 @@ from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import SQLModel
 
 from app.models import AgentConfig, Campaign, Client, Proposal
+from app.models.offer_template import (CatalogCostVersion, LaborRole, OfferingCommercial, OfferingTemplateActivation,
+                                       OfferingVersion)
 from app.models.quote import CatalogItem, OfferingItem
+
+OFFER_TEMPLATE_MODELS = (OfferingTemplateActivation, OfferingCommercial, OfferingVersion, CatalogCostVersion, LaborRole)
 
 _ORGANIZATION = "organization_id"
 _CRITERIA = "organization_criteria"
@@ -58,7 +62,7 @@ def scope(session: OrmSession, organization_id: UUID, membership_id: UUID | None
     session.info["owner_membership_id"] = owner_membership_id
     session.info[_CRITERIA] = [
         with_loader_criteria(model, model.organization_id == organization_id, include_aliases=True)
-        for model in (AgentConfig, Campaign, CatalogItem)
+        for model in (AgentConfig, Campaign, CatalogItem, *OFFER_TEMPLATE_MODELS)
     ] + [
         with_loader_criteria(Client, visibility(Client, organization_id, membership_id, private_only),
                              include_aliases=True),
@@ -92,7 +96,7 @@ def _stamp_and_check(session: OrmSession, _context, _instances) -> None:
     organization_id = organization_of(session)
     if organization_id is None:
         return
-    roots = (AgentConfig, Campaign, CatalogItem, Client, Proposal)
+    roots = (AgentConfig, Campaign, CatalogItem, Client, Proposal, *OFFER_TEMPLATE_MODELS)
     membership_id = session.info["membership_id"]
     private_only = session.info["private_only"]
     for row in session.new:
