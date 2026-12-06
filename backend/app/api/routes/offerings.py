@@ -3,13 +3,13 @@ from uuid import UUID
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
 
 from app.api.deps import OfferTemplates, SessionDep
 from app.core.auth import Caller, Member, is_member, sees_internal_pricing
 from app.models import Campaign
 from app.offer_templates.contracts import ValidationResult
-from app.schemas.offer_template import (CloneRequest, CommercialWrite, OfferingCommercialRead, OfferingVersionRead,
+from app.schemas.offer_template import (INTEGER_MAX, CloneRequest, CommercialWrite, OfferingCommercialRead, OfferingVersionRead,
                                          OfferingVersionSummary, QuotePreviewRequest, SampleImportRequest, SampleImportResult,
                                          SimulateRequest)
 from app.services.offer_templates import Refusal, lifecycle, quoting, samples
@@ -146,7 +146,8 @@ def list_offering_versions(key: str, session: SessionDep):
 
 
 @router.get("/{key}/versions/{number}", response_model=OfferingVersionRead, dependencies=[OfferTemplates])
-def get_offering_version(key: str, number: int, session: SessionDep, request: Request, principal=Caller):
+def get_offering_version(key: str, session: SessionDep, request: Request, number: int = Path(ge=1, le=INTEGER_MAX),
+                         principal=Caller):
     return _version_read(lifecycle.get_version(session, key, number), is_member(principal, request))
 
 
@@ -191,6 +192,6 @@ def simulate_offering(key: str, body: SimulateRequest, session: SessionDep, requ
 
 
 @router.get("/{key}/discovery-schema", response_model=dict[str, Any], dependencies=[OfferTemplates])
-def get_offering_discovery_schema(key: str, session: SessionDep, version: int | None = Query(default=None, ge=1),
+def get_offering_discovery_schema(key: str, session: SessionDep, version: int | None = Query(default=None, ge=1, le=INTEGER_MAX),
                                   selected: list[str] = Query(default=[])):
     return quoting.discovery(session, key, version=version, selected=selected)

@@ -10,6 +10,8 @@ from app.offer_templates.shared.commitments import SupplierTerms
 from app.schemas.gov import StrictModel
 from app.schemas.offering import OFFERING_KEY_PATTERN
 
+INTEGER_MAX = 2_147_483_647  # the largest value an INTEGER column holds; a larger bound value is a 500 on SQLite and Postgres
+
 
 class ActivationWrite(StrictModel):
     enabled: bool
@@ -107,7 +109,7 @@ class CostVersionRead(StrictModel):
 
 class CommercialWrite(StrictModel):
     config: dict
-    expected_revision: int = Field(ge=1)
+    expected_revision: int = Field(ge=1, le=INTEGER_MAX - 1)  # the write stores expected_revision + 1
 
 
 class OfferingCommercialRead(StrictModel):
@@ -174,7 +176,7 @@ class CloneRequest(StrictModel):
 
 
 class QuotePreviewRequest(QuoteRequest):
-    version: int | None = Field(default=None, ge=1)
+    version: int | None = Field(default=None, ge=1, le=INTEGER_MAX)
 
 
 class SimulateRequest(QuotePreviewRequest):

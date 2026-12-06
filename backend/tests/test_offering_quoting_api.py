@@ -131,3 +131,19 @@ def test_boundary_values_reach_the_template_and_never_raise(world, db_session):
     assert (refused.value.status, refused.value.code) == (422, "as_of_in_future")
     for extra in ({"term_months": 1.5}, {"term_months": "soon"}, {"mode": "final"}, {"as_of": "tomorrow"}, {"version": 0}, {"surprise": 1}):
         assert world.owner.post(P, json={**ASK, **extra}).status_code == 422, extra
+
+def test_an_integer_beyond_the_integer_column_is_a_422_not_a_500(world):   # never a 500 (SQLite OverflowError, Postgres DataError)
+    big, edge = 99999999999999999999, 2_147_483_648
+    for number in (big, edge):
+        for caller in (world.viewer, world.owner):
+            assert caller.get(f"{O}/versions/{number}").status_code == 422
+        assert world.viewer.get(f"{O}/discovery-schema?version={number}").status_code == 422
+        for url in (P, O + "/simulate"):
+            answer = world.owner.post(url, json={**ASK, "version": number})
+            assert answer.status_code == 422 and ["body", "version"] in _named(answer)
+        stale = world.member.put(O + "/commercial", json={"config": PRICED, "expected_revision": number})
+        assert stale.status_code == 422 and ["body", "expected_revision"] in _named(stale)
+    # the largest stored revision still leaves room for the next one (SET revision = expected + 1)
+    assert world.member.put(O + "/commercial", json={"config": PRICED, "expected_revision": 2_147_483_647}).status_code == 422
+    assert world.owner.get(f"{O}/versions/2147483647").json()["code"] == "version_not_found"
+    assert world.member.put(O + "/commercial", json={"config": PRICED, "expected_revision": 2_147_483_646}).json()["code"] == "stale_revision"
