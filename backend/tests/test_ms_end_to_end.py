@@ -140,3 +140,34 @@ def test_a_catalog_item_deleted_after_publishing_is_a_missing_cost_not_a_500(cli
     assert missing in errors(after.json())
     kept = owner.get(offering("managed_it", "/versions/1"))
     assert kept.status_code == 200 and kept.json()["number"] == 1
+
+
+def test_an_oversized_draft_is_refused_without_resolving_a_cost(clients, monkeypatch):
+    from uuid import uuid4
+
+    from app.services.offer_templates import costs, lifecycle, quoting
+    resolved: list[int] = []
+
+    def counted(session, refs, as_of, stale_days):
+        resolved.append(len(refs))
+        return costs.resolve_costs(session, refs, as_of, stale_days)
+
+    monkeypatch.setattr(lifecycle, "resolve_costs", counted)
+    monkeypatch.setattr(quoting, "resolve_costs", counted)
+    owner, member = clients
+    draft = imported(member, "managed_it", "managed_it")
+    probe = {"name": "p", "category": "custom", "quantity": {"kind": "fixed", "quantity": "1"},
+             "price": {"kind": "fixed_rate", "unit_price": "1"}}
+    many = {**draft["config"], "components": [{**probe, "key": f"c{n}", "cost": {"kind": "catalog", "catalog_item_id": str(uuid4())}}
+                                              for n in range(501)], "activities": []}
+    busy = {**draft["config"], "activities": [{"key": f"a{n}", "name": "a", "category": "reactive", "role_key": f"r{n}",
+                                               "method": {"kind": "fixed_hours", "hours": "1"}} for n in range(2001)]}
+    url, revision = offering("managed_it", "/commercial"), draft["revision"]
+    for config, expected in ((many, ("too_many_components", "components")), (busy, ("too_many_activities", "activities"))):
+        assert member.put(url, json={"config": config, "expected_revision": revision}).status_code == 200
+        revision += 1
+        checked = member.post(url + "/validate")
+        quoted = member.post(offering("managed_it", "/quote-preview"), json={**ASK, "version": None})
+        assert checked.status_code == quoted.status_code == 200
+        assert errors(checked.json()) == errors(quoted.json()) == {expected} and quoted.json()["lines"] == []
+    assert resolved == [0, 0, 0, 0]

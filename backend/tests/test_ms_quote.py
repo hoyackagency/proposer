@@ -209,3 +209,27 @@ def test_a_number_too_large_to_round_is_an_issue_never_an_exception():
     q = fx.qty(users="999999999999", endpoints=65, licenses=50, sites=1)
     r = calculate_quote(fx.request(quantities=q), fx.config(source), fx.costs(fx.role("l1", "999999999999.99")))
     assert r.state == "invalid" and brief(r) == [("number_out_of_range", "error", "activities/0")] and r.lines == []
+
+
+def test_selection_issues_are_deduplicated_in_linear_time(monkeypatch):
+    from app.offer_templates.contracts import Issue, ValidationResult
+    from app.offer_templates.managed_services import quote as quote_module
+
+    class Counted(str):
+        hashed = 0
+
+        def __hash__(self):
+            Counted.hashed += 1
+            return str.__hash__(self)
+
+    prior = [Issue.model_construct(path=Counted(f"activities/{n}/role_key"), code="cost_missing", severity="warning",
+                                   message="m", remediation="") for n in range(1000)]
+    monkeypatch.setattr(quote_module, "validate_config", lambda config, costs: ValidationResult.model_construct(issues=prior))
+    source = fx.raw()
+    keys = [f"o{n}" for n in range(40)]
+    source["components"] += [{"key": k, "name": k, "category": "custom", "requirement": "optional",
+                              "quantity": {"kind": "fixed", "quantity": "1"}, "price": {"kind": "fixed_rate", "unit_price": "1"},
+                              "excludes": keys[n + 1:]} for n, k in enumerate(keys)]
+    r = calculate_quote(fx.request(selected_optional=keys), fx.config(source), fx.costs())
+    assert [i.code for i in r.issues].count("excluded_together") == 40 * 39 // 2 and r.state == "invalid"
+    assert Counted.hashed < 10_000                                        # rebuilding the seen set per issue is 780 x 1000

@@ -20,7 +20,7 @@ from app.offer_templates.managed_services.config import CatalogCost, ManagedServ
 from app.offer_templates.managed_services.discovery import discovery_schema
 from app.offer_templates.managed_services.quote import calculate_quote
 from app.offer_templates.managed_services.risk import evaluate_risk
-from app.offer_templates.managed_services.validation import validate_config
+from app.offer_templates.managed_services.validation import size_issue, validate_config
 from app.offer_templates.managed_services.workload import estimate_workload
 from app.offer_templates.registry import register
 
@@ -61,14 +61,17 @@ class ManagedServicesTemplate:
         return [SampleOffering.model_validate(json.loads(p.read_text(encoding="utf-8"))) for p in sorted(folder.glob("*.json"))]
 
     def cost_keys(self, config: ManagedServicesConfig) -> list[CostRef]:
+        """The costs to resolve, each once. None for a configuration above a size cap: each ref is a database lookup, and
+        validation refuses that configuration (too_many_*) without needing a cost."""
+        if size_issue(config) is not None:
+            return []
         refs = [
             CostRef(c.cost_key, "catalog_item", str(c.cost.catalog_item_id))
             for c in config.components
             if isinstance(c.cost, CatalogCost)
         ]
-        roles = dict.fromkeys(a.role_key for a in config.activities)
-        refs.extend(CostRef(f"role:{role}", "labor_role", role) for role in roles)
-        return refs
+        refs.extend(CostRef(f"role:{a.role_key}", "labor_role", a.role_key) for a in config.activities)
+        return list(dict.fromkeys(refs))
 
 
 register(ManagedServicesTemplate())

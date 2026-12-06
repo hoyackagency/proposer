@@ -47,3 +47,17 @@ def test_cost_keys_are_catalog_items_and_roles_only():
     source["components"][0].update(cost={"kind": "catalog", "catalog_item_id": str(item)}, allocation_key="rmm")
     refs = ManagedServicesTemplate().cost_keys(fx.config(source))
     assert [(r.allocation_key, r.kind, r.ref) for r in refs] == [("rmm", "catalog_item", str(item)), ("role:l1", "labor_role", "l1")]
+
+
+def test_cost_keys_are_unique_and_none_are_resolved_for_a_configuration_above_a_size_cap():
+    item = str(uuid4()); source = fx.raw()
+    source["components"] += [{**source["components"][0], "key": k, "allocation_key": "shared", "cost": {"kind": "catalog", "catalog_item_id": item}}
+                             for k in ("a", "b")]
+    refs = ManagedServicesTemplate().cost_keys(fx.config(source))
+    assert [(r.allocation_key, r.kind, r.ref) for r in refs] == [("shared", "catalog_item", item), ("role:l1", "labor_role", "l1")]
+    probe = {**fx.raw()["components"][0], "cost": {"kind": "catalog", "catalog_item_id": item}}
+    many = fx.raw(); many["components"] = [{**probe, "key": f"c{n}", "allocation_key": f"c{n}"} for n in range(501)]
+    busy = fx.raw(); busy["activities"] = [{**busy["activities"][1], "key": f"a{n}", "role_key": f"r{n}"} for n in range(2001)]
+    tangled = fx.raw(); tangled["components"][0]["excludes"] = ["licenses"] * 5001
+    for oversized in (many, busy, tangled):
+        assert ManagedServicesTemplate().cost_keys(fx.config(oversized)) == []

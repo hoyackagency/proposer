@@ -228,3 +228,14 @@ def test_repeated_entries_are_collapsed_before_the_graph_is_built():
     inputs = graph_inputs(fx.config(source))
     assert inputs.depends_on["licenses"] == ["tooling"] and inputs.excludes["tooling"] == ["licenses"]
     assert "too_many_dependencies" not in {i.code for i in run(source).issues}
+
+
+def test_the_activity_count_is_capped():
+    source = fx.raw()
+    activity = source["activities"][1]                                     # scheduled: no driver
+    source["activities"] = [{**activity, "key": f"a{n}", "role_key": f"r{n}"} for n in range(validation.MAX_ACTIVITIES + 1)]
+    result = run(source)
+    assert [(i.code, i.severity, i.path) for i in result.issues] == [("too_many_activities", "error", "activities")]
+    assert not result.ok and "too_many_activities" in CONFIG_ISSUE_CODES
+    source["activities"] = source["activities"][:validation.MAX_ACTIVITIES]
+    assert "too_many_activities" not in {i.code for i in run(source).issues}

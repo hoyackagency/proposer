@@ -46,7 +46,6 @@ from app.offer_templates.managed_services.config import (
     _quantity_drivers,
 )
 from app.offer_templates.managed_services.validation import (
-    MAX_COMPONENTS,
     MAX_TERM_MONTHS,
     _issue,
     _order,
@@ -54,7 +53,7 @@ from app.offer_templates.managed_services.validation import (
     commitment_probe,
     exposure_of,
     graph_inputs,
-    too_many_dependencies,
+    size_issue,
     validate_config,
 )
 from app.offer_templates.managed_services.workload import estimate_workload
@@ -163,7 +162,7 @@ def _selection_issues(request: QuoteRequest, config: ManagedServicesConfig, chos
     if any(key not in known for key in request.selected_optional):
         out.append(_issue("selected_optional", "unknown_component", "A selected component is not in the offering.",
                           "Select only components the offering defines."))
-    if len(config.components) <= MAX_COMPONENTS and not too_many_dependencies(config):
+    if size_issue(config) is None:
         nodes, depends_on, excludes, _ = graph_inputs(config)
         selected = {c.key for c in config.in_quote(chosen)}
         for issue in validate_graph(nodes, depends_on, excludes, selected=selected):
@@ -261,8 +260,9 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
     chosen = [key for key in dict.fromkeys(request.selected_optional) if key in known]
     issues = _with_request_term(issues, request, config, chosen)
     issues += _request_issues(request, costs)
-    issues += [i for i in _selection_issues(request, config, chosen, known) if (i.path, i.code) not in {(j.path, j.code) for j in issues}]
-    oversized = len(config.components) > MAX_COMPONENTS
+    seen = {(i.path, i.code) for i in issues}  # built once: the selection issues are checked against it in linear time
+    issues += [i for i in _selection_issues(request, config, chosen, known) if (i.path, i.code) not in seen]
+    oversized = size_issue(config) is not None
     drivers = [] if oversized else config.drivers_used(chosen)
     quantities = {d.key: request.quantities[d.key] for d in drivers if d.key in request.quantities}
     if _fatal(issues):

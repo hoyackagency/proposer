@@ -179,5 +179,8 @@ class QuotePreviewRequest(QuoteRequest):
     version: int | None = Field(default=None, ge=1, le=INTEGER_MAX)
 
 
+MAX_SCENARIOS = 20  # each scenario can rerun the whole quote
+
+
 class SimulateRequest(QuotePreviewRequest):
-    scenarios: list[Scenario] = []
+    scenarios: list[Scenario] = Field(default=[], max_length=MAX_SCENARIOS)
