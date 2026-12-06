@@ -89,3 +89,21 @@ def test_public_projection_of_a_real_quote_carries_no_cost_or_margin():
     public = public_projection(quote())
     assert all_keys(public).isdisjoint({"cost", "margin", "internal", "cost_snapshot", "hourly_cost", "unit_cost"})
     assert D(str(public["totals"]["recurring_monthly"])) == D("7110")
+
+
+def _unknown_margin(floor="0.4"):
+    source = fx.raw(); source["policies"]["missing_cost"] = "warn"
+    source["package"]["price"] = {"kind": "fixed_amount", "amount": "7110"}
+    source["policies"]["margin_floor"] = floor
+    return source
+
+
+def test_a_floor_that_cannot_be_checked_needs_approval_when_a_discount_is_given():
+    empty = CostSnapshot(as_of=fx.AS_OF, entries={})
+    r = quote(_unknown_margin(), empty, discount_percent=D("10"))
+    assert r.internal.blended_margin is None and r.state == "needs_approval"
+    flag = [i for i in r.issues if i.code == "margin_unverifiable"]
+    assert [(i.severity, i.path) for i in flag] == [("approval_required", "policies/margin_floor")]
+    assert "margin_unverifiable" in json.dumps(public_projection(r)) and not any(ch.isdigit() for ch in flag[0].message + (flag[0].remediation or ""))
+    for other in (quote(_unknown_margin(), empty), quote(_unknown_margin(None), empty, discount_percent=D("10"))):
+        assert other.state == "calculated" and "margin_unverifiable" not in {i.code for i in other.issues}

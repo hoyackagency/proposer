@@ -68,7 +68,7 @@ from app.services.pricing.money import _plain
 QUOTE_ISSUE_CODES = ("unknown_component", "dependency_not_selected", "excluded_together", "term_invalid", "as_of_mismatch",
                      "quantity_unknown", "negative_quantity", "quantity_range_invalid", "quantity_above_last_tier",
                      "number_out_of_range", "zero_cost_price", "discount_out_of_range", "discount_exceeds_maximum",
-                     "margin_below_floor", "uncovered_commitment")
+                     "margin_below_floor", "margin_unverifiable", "uncovered_commitment")
 
 _ZERO = Decimal(0)
 _SELECTION_REMEDIATION = {
@@ -492,6 +492,10 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
             issues.append(_issue("policies/margin_floor", "margin_below_floor",
                                  "The blended margin after discount is below this offering's margin floor.",
                                  "Lower the discount, raise the price, or have it approved.", "approval_required"))
+        elif blended is None and floor is not None and request.discount_percent > 0:
+            issues.append(_issue("policies/margin_floor", "margin_unverifiable",
+                                 "The blended margin after discount cannot be worked out, so this offering's margin floor cannot be checked.",
+                                 "Enter the missing costs, or have the discount approved.", "approval_required"))
         break_even = _break_even(workload, {line.key for line in lines}, revenue, recurring_cost if recurring_cost_known else None)
         terms = config.terms.model_copy(update={"customer_term_months": term})
         exposure = _ZERO
