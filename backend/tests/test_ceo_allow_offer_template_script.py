@@ -1,4 +1,6 @@
 """backend/scripts/ceo_allow_offer_template_tools.py adds the commercial-template tools to a profile's allowlist."""
+import ast
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -6,8 +8,12 @@ from pathlib import Path
 import yaml
 
 from tests.test_ceo_allow_script import CONFIG
+from tests.test_offer_template_mcp_parity import MCP_ROUTES
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "ceo_allow_offer_template_tools.py"
+# The MCP tool module: beside backend/ in the repository, inside the backend root (/app) in the test image.
+MCP_TOOLS = next(p for p in (Path(__file__).resolve().parents[n] / "mcp-server" / "proposer_mcp" / "tools" /
+                             "offer_templates.py" for n in (2, 1)) if p.is_file())
 NAMES = ["list_offering_templates", "get_offering_template", "list_sample_offerings", "import_sample_offering",
          "clone_offering", "get_offering_commercial", "update_offering_commercial", "validate_offering",
          "list_offering_versions", "get_offering_version", "get_offering_discovery_requirements",
@@ -32,3 +38,11 @@ def test_offer_template_script_idempotent_with_backup(tmp_path) -> None:
     second = run(config)
     assert config.read_text() == after_first and len(list(tmp_path.glob("config.yaml.bak-*"))) == 1
     assert "nothing to do" in second.stdout
+
+
+def test_allowlist_names_are_the_registered_mcp_tools() -> None:
+    tree = ast.parse(SCRIPT.read_text())
+    tools = next(ast.literal_eval(node.value) for node in tree.body
+                 if isinstance(node, ast.Assign) and [t.id for t in node.targets if isinstance(t, ast.Name)] == ["TOOLS"])
+    registered = re.findall(r"@mcp\.tool\(\)\s+def (\w+)\(", MCP_TOOLS.read_text())
+    assert list(tools) == NAMES == registered == list(MCP_ROUTES)

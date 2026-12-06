@@ -46,10 +46,17 @@ CASES = [  # (tool, arguments, the one call it makes)
      ("POST", f"{K}/quote-preview", None, {"discount_percent": 5})),
     ("simulate_offering_margin", {"key": "acme_it", "scenarios": SCEN, "quantities": QTY},
      ("POST", f"{K}/simulate", None, {"scenarios": SCEN, "quantities": QTY})),
+    ("simulate_offering_margin", {"key": "acme_it", "scenarios": SCEN, **FULL},  # version, discount, mode, as_of, ...
+     ("POST", f"{K}/simulate", None, {"scenarios": SCEN, **FULL})),
     ("list_labor_roles", {}, ("GET", "/labor-roles", None, None)),
     ("list_catalog_cost_versions", {"item_id": ITEM}, ("GET", f"/catalog/items/{ITEM}/cost-versions", None, None)),
 ]
 TOOLS = list(dict.fromkeys(name for name, _args, _sent in CASES))
+BASE_ARGS = {name: args for name, args, _sent in reversed(CASES)}  # each tool's first case
+# (tool, argument) for every argument a tool puts into its path, read off the calls in CASES
+PATH_ARGS = sorted(dict.fromkeys(
+    (name, arg) for name, args, (_m, path, _p, _b) in CASES for arg, value in args.items()
+    if isinstance(value, (str, int)) and not isinstance(value, bool) and f"/{value}" in path))
 ACME_KEY, GLOBEX_KEY = "prop_" + "a" * 40, "prop_" + "g" * 40
 
 
@@ -68,17 +75,17 @@ def test_every_tool_proxies_its_route():
     assert fake.calls == [sent for _name, _args, sent in CASES]
 
 
-@pytest.mark.parametrize("bad", ["x?y=1", "../a", "a#b", "Acme", ""])
-def test_path_arguments_cannot_carry_path_text(bad):
+def test_path_arguments_are_read_off_every_tool():
+    assert len(PATH_ARGS) == 13 and {name for name, _arg in PATH_ARGS} == set(TOOLS) - {
+        "list_offering_templates", "import_sample_offering", "list_labor_roles"}
+
+
+@pytest.mark.parametrize("bad", ["x?y=1", "../a", "a/b", "a#b", "Acme", ""])
+@pytest.mark.parametrize("name,arg", PATH_ARGS)
+def test_path_arguments_cannot_carry_path_text(name, arg, bad):
     fake = FakeClient()
-    mcp = build_server(fake)
-    for name, args in (("get_offering_template", {"commercial_template": bad}),
-                       ("get_offering_commercial", {"key": bad}),
-                       ("clone_offering", {"key": bad, "offering_key": "ok_key", "name": "N"}),
-                       ("get_offering_version", {"key": "ok_key", "number": bad}),
-                       ("list_catalog_cost_versions", {"item_id": bad})):
-        with pytest.raises(ToolError):
-            call(mcp, name, args)
+    with pytest.raises(ToolError):
+        call(build_server(fake), name, {**BASE_ARGS[name], arg: bad})
     assert fake.calls == []
 
 

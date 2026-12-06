@@ -1,4 +1,5 @@
 """REST and MCP parity: every route a commercial-template MCP tool calls exists, and none is an owner-only write."""
+from app.core.auth import MEMBER_OFFERING_WRITES, READ_METHODS
 from tests.test_auth_routes import _api_operations
 
 MCP_ROUTES = {  # tool -> route template; the same calls as CASES in mcp-server/tests/test_offer_template_tools.py
@@ -18,13 +19,15 @@ MCP_ROUTES = {  # tool -> route template; the same calls as CASES in mcp-server/
     "list_labor_roles": ("GET", "/labor-roles"),
     "list_catalog_cost_versions": ("GET", "/catalog/items/{item_id}/cost-versions"),
 }
-OWNER_ONLY = {("PUT", "/offering-templates/{commercial_template}/activation"), ("POST", "/offerings/{key}/versions"),
-              ("POST", "/offerings/{key}/archive"), ("POST", "/catalog/items/{item_id}/cost-versions"),
-              ("POST", "/labor-roles"), ("PATCH", "/labor-roles/{role_id}")}
 
 
 def test_every_mcp_route_exists_and_none_is_an_owner_write():
     served = {(method, path.removeprefix("/api/v1")) for method, path in _api_operations()}
     called = set(MCP_ROUTES.values())
     assert len(MCP_ROUTES) == 15 and called <= served
-    assert OWNER_ONLY <= served and not OWNER_ONLY & called
+    # The role rule of require_caller: a read needs a viewer; a write under the offering, catalog, campaign, template
+    # and labor-role prefixes needs an owner unless it is in MEMBER_OFFERING_WRITES. So every tool is a read or one of
+    # those member writes.
+    writes = {(method, path.strip("/")) for method, path in called if method not in READ_METHODS}
+    assert writes and writes <= MEMBER_OFFERING_WRITES
+    assert {method for method, path in called if (method, path.strip("/")) not in writes} == {"GET"}
