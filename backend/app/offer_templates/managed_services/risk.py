@@ -53,7 +53,7 @@ def _scenario(index: int, scenario: Scenario, quote: QuoteResult, request: Quote
               costs: CostSnapshot) -> ScenarioResult:
     path = f"scenarios/{index}"
     used = _quote_for(quote, request, config, costs, scenario)
-    if used.state == "invalid":
+    if used.state in ("invalid", "needs_input"):  # no lines were priced: carry the quote's issues, never a silent zero
         return ScenarioResult(name=scenario.name, recurring_monthly_revenue=_ZERO, recurring_monthly_cost=_ZERO,
                               blended_margin=None, issues=list(used.issues))
     issues: list[Issue] = []

@@ -51,3 +51,9 @@ def test_a_scenario_on_a_quote_with_an_unknown_labor_cost_is_an_issue_not_an_exc
                                  Scenario(name="20 off", discount_percent=D("20"))]).scenarios
     assert [i.code for i in double.issues] == ["invalid_scenario"] and double.blended_margin is None
     assert (cut.recurring_monthly_revenue, cut.recurring_monthly_cost, cut.blended_margin) == (D("5688"), D("1880"), None)
+
+
+def test_a_scenario_with_an_unknown_quantity_carries_the_quotes_issues_not_a_silent_zero():
+    unknown = risk(Scenario(name="unknown users", quantities=fx.qty(users=None))).scenarios[0]
+    assert (unknown.recurring_monthly_revenue, unknown.recurring_monthly_cost, unknown.blended_margin) == (D("0"), D("0"), None)
+    assert [(i.code, i.path) for i in unknown.issues] == [("quantity_unknown", "quantities/users")]
