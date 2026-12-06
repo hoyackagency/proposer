@@ -6,6 +6,7 @@ from app.models.client import Client
 from app.models.conch import ConchEventInbox, ConchSubmission
 from app.models.document import GeneratedDocument
 from app.models.engine_run import EngineRun
+from app.models.generation_usage import GenerationUsage
 from app.models.estimate_check import EstimateCheck, EstimateCheckReconciliation
 from app.models.estimate_comparison import EstimateComparison
 from app.models.estimation_evidence import (EngineRunTrace, EstimateAuditEvent, EstimateBaseline, EstimationArtifact,
@@ -45,6 +46,7 @@ __all__ = [
     "EstimationArtifact",
     "ImmutablePayloadError",
     "GeneratedDocument",
+    "GenerationUsage",
     "LlmCall",
     "OfferingItem",
     "OrgSettingsRow",

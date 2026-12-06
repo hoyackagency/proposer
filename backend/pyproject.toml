@@ -31,11 +31,11 @@ dependencies = [
   # index: it comes from a tag of the private northstar-spine repo. uv fetches it from there ([tool.uv.sources]
   # below); the image build makes a wheel of it for pip (backend/Dockerfile, stage `spine`); README "Sign-in" has
   # the one-line install for a host pip. The pin, the tag below and NORTHSTAR_AUTH_REF in the Dockerfile move together.
-  "northstar-auth==0.2.1",
+  "northstar-auth==0.4.0",
 ]
 
 [tool.uv.sources]
-northstar-auth = { git = "https://github.com/hoyackagency/northstar-spine", tag = "auth-v0.2.1", subdirectory = "packages/northstar-auth" }
+northstar-auth = { git = "https://github.com/hoyackagency/northstar-spine", tag = "auth-v0.4.0", subdirectory = "packages/northstar-auth" }
 
 [project.optional-dependencies]
 dev = ["pytest>=8.3.0", "playwright>=1.47,<2"]
