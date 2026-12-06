@@ -400,7 +400,8 @@ still gets 401 first.
 | `GET`, `POST`, `PATCH /labor-roles`, `/labor-roles/{role_id}` | viewer (costs shown only to those who see internal pricing), owner | Labor roles |
 
 **Roles.** A viewer reads the library, the discovery schema and published versions; in a version a viewer reads,
-`content.config` is null, and the version hash a caller receives covers only the content that caller sees. A member (and
+`content.config` is null, and the version `content_hash` a viewer receives is the hash of that content, not of the
+stored version. A member (and
 an organization-wide machine key, which is what the MCP server holds) imports, clones, edits a draft's configuration,
 validates and previews. A signed-in member sees the customer projection of a quote: lines, amounts and totals, and no
 cost, margin, workload cost or cost snapshot. An organization-wide machine key and an owner (and any caller when sign-in
@@ -435,7 +436,12 @@ batching before the backend is pointed at a remote pooled database.
 activities, a package price and policies (margin floor, missing and stale costs, commitment exposure, maximum discount,
 rounding). A configuration holds at most 500 components, 2000 activities and 5000 dependency edges, and a term of at
 most 600 months. A quote is a pure function of the request, the configuration and the resolved costs, so the same three
-give the same `content_hash`. When a margin floor is set and a discount is asked for but the blended margin cannot be worked out (a cost is
+give the same `content_hash`. That is the hash of the full result, which only a caller who sees internal pricing
+receives. Any other caller (a signed-in member, or a key bound to a non-owner's membership) receives the customer projection, and its
+`content_hash` is the hash of that projection, of what the caller receives, so it differs from the internal hash of the
+same quote; the same holds for a viewer's version `content_hash` (see Roles). This deviates from the design record (5.3 and
+9.4 call the quote `content_hash` the hash of the result): a hash of the full result would let a caller who knows the
+prices and picks the quantities test a guessed unit cost offline. When a margin floor is set and a discount is asked for but the blended margin cannot be worked out (a cost is
 missing), the quote carries an `approval_required` issue `margin_unverifiable`. Two samples ship, `managed_it` and `managed_devops`; importing one
 creates an inactive draft with no prices and catalog items at price 0 under `SAMPLE-...` SKUs (a second import reports
 the existing items as a conflict to map).
