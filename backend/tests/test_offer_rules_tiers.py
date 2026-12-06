@@ -58,12 +58,13 @@ def test_minimum_units_raise_the_billable_quantity() -> None:
 
 def test_numbers_too_large_to_compute_are_a_rule_error() -> None:
     huge = D("9" * 28)
-    tiers = [Tier(up_to=D(10), unit_price=D(20)), Tier(unit_price=D(10))]
     for price in (volume_price, graduated_price):
         with refuses("number_out_of_range"):
-            price(huge, tiers)
+            price(huge, [Tier(up_to=D(10), unit_price=D(20)), Tier(unit_price=D(10))])  # the product overflows
         with refuses("number_out_of_range"):
             price(D("NaN"), TIERS)
+    with refuses("number_out_of_range"):  # each band fits; only their sum overflows
+        graduated_price(huge, [Tier(up_to=D(10), unit_price=D(20)), Tier(unit_price=D(1))])
     with refuses("number_out_of_range"):
         apply_minimum_units(D("NaN"), D(10))
     with refuses("number_out_of_range"):
