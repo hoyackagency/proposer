@@ -153,3 +153,14 @@ def test_a_viewer_gets_the_hash_of_the_content_it_sees(signed_in, db_session, st
     assert acme.owner.patch("/api/v1/offerings/one", json={"name": "Renamed"}).status_code == 200
     assert acme.owner.post(V).json()["number"] == 3                            # visible content changed: so does its hash
     assert acme.viewer.get(f"{V}/3").json()["content_hash"] not in seen.values()
+
+def test_publish_refuses_a_disabled_template_and_a_stored_config_that_drifted(signed_in, db_session, stub_template, offer_templates_on):
+    make_templated(db_session, "one", organization_id=ACME, config=PRICED)        # record 9.5, AC-19
+    make_templated(db_session, "two", organization_id=ACME, config={"commercial_template": "stub", "surprise": 1})
+    owner = clients(signed_in).owner
+    drifted = owner.post("/api/v1/offerings/two/versions")                       # stored before the template refused the field
+    assert drifted.status_code == 409 and drifted.json()["code"] == "stored_config_invalid" and "\nsurprise: " in drifted.json()["detail"]
+    assert owner.put("/api/v1/offering-templates/stub/activation", json={"enabled": False}).json()["enabled"] is False
+    refused = owner.post(V)
+    assert refused.status_code == 409 and refused.json()["code"] == "commercial_template_disabled"
+    assert db_session.exec(select(OfferingVersion)).all() == [] and owner.get(C).json()["status"] == "draft"

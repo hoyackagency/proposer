@@ -130,3 +130,23 @@ def test_an_archived_offering_cannot_be_cloned(signed_in, db_session, stub_templ
     row.status = "archived"; db_session.add(row); db_session.commit()
     refused = acme.member.post("/api/v1/offerings/stub_one/clone", json={"offering_key": "stub_c", "name": "C"})
     assert refused.status_code == 409 and refused.json()["code"] == "offering_archived"
+
+
+def test_a_rival_import_with_the_same_key_found_only_at_the_insert_is_replayed(db_session, stub_template, monkeypatch):   # AC-02
+    """The rival's commit lands after this import's replay check and offering-key check, so its own campaign is already
+    stored when its commercial row collides on import_key. (The single-connection SQLite harness cannot interleave a
+    rival commit after this import has flushed, so the rival lands first and the replay check is told it found nothing.)"""
+    lifecycle.set_activation(db_session, STUB_KEY, True)
+    rival = samples.import_sample(db_session, SampleImportRequest(**{**BODY, "offering_key": "stub_two"}))
+    replay, missed = samples._replay, []
+    def misses_once(session, import_key):
+        if not missed:
+            missed.append(True)
+            return None
+        return replay(session, import_key)
+    monkeypatch.setattr(samples, "_replay", misses_once)
+    widget = str(db_session.exec(select(CatalogItem)).one().id)
+    late = samples.import_sample(db_session, SampleImportRequest(**{**BODY, "offering_key": "stub_three", "catalog_mapping": {"widget": widget}}))
+    assert late.created is False and late.commercial == rival.commercial                  # the rival's draft, not a 500
+    assert [c.offering_key for c in db_session.exec(select(Campaign)).all()] == ["stub_two"]   # its own campaign was removed
+    assert len(db_session.exec(select(OfferingCommercial)).all()) == 1
