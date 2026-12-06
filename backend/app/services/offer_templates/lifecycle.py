@@ -1,13 +1,23 @@
 """Template library and per-organization activation. Tenancy scopes the session to one organization, so the
 activation queries filter by commercial template only (ruling RA2-2)."""
-from datetime import datetime, timezone
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from uuid import UUID
 
-from sqlmodel import Session, select
+from pydantic import BaseModel, ValidationError
+from sqlalchemy import update
+from sqlmodel import Session, col, select
 
-from app.models.offer_template import OfferingTemplateActivation
-from app.offer_templates.contracts import OfferTemplate
+from app.models import Campaign
+from app.models.offer_template import OfferingCommercial, OfferingTemplateActivation, OfferingVersion
+from app.offer_templates.contracts import Issue, OfferTemplate, ValidationResult
 from app.offer_templates.registry import UnknownTemplate, get_template
+from app.schemas.offer_template import OfferingCommercialRead
+from app.services import catalog, offerings
 from app.services.offer_templates import Refusal
+from app.services.offer_templates.costs import resolve_costs
 
 
 def template_or_refuse(key: str) -> OfferTemplate:
@@ -45,3 +55,152 @@ def require_enabled(session: Session, commercial_template: str) -> None:
     if not is_enabled(session, commercial_template):
         raise Refusal(409, f"The {commercial_template} template is not enabled for this organization.",
                       "commercial_template_disabled")
+
+
+def issue_lines(issues: list[Issue]) -> str:
+    """The first ten issues of severity error, one ``<path>: <message>`` per line."""
+    return "\n".join(f"{i.path}: {i.message}" for i in [i for i in issues if i.severity == "error"][:10])
+
+
+def canonical(content: dict) -> tuple[str, str]:
+    text = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return text, hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def create_commercial(session: Session, campaign: Campaign, *, commercial_template: str, template_version: str, config: dict,
+                      sample_key: str | None = None, import_key: str | None = None) -> OfferingCommercial:
+    """Stores the configuration as given (never parsed here); the caller commits."""
+    commercial = OfferingCommercial(
+        organization_id=campaign.organization_id, offering_id=campaign.id, commercial_template=commercial_template,
+        template_version=template_version, config_json=canonical(config)[0], sample_key=sample_key, import_key=import_key)
+    session.add(commercial)
+    session.flush()
+    return commercial
+
+
+def get_commercial(session: Session, key: str) -> tuple[Campaign, OfferingCommercial]:
+    try:
+        campaign = offerings.get_offering(session, key)
+    except LookupError:
+        raise Refusal(404, f"Offering {key!r} not found.", "offering_not_found") from None
+    commercial = session.exec(select(OfferingCommercial).where(OfferingCommercial.offering_id == campaign.id)).first()
+    if commercial is None:
+        raise Refusal(404, f"Offering {key!r} has no commercial template.", "offering_not_templated")
+    return campaign, commercial
+
+
+def latest_version(session: Session, offering_id: UUID) -> OfferingVersion | None:
+    return session.exec(select(OfferingVersion).where(OfferingVersion.offering_id == offering_id).order_by(
+        col(OfferingVersion.number).desc())).first()
+
+
+def working_content(session: Session, campaign: Campaign, commercial: OfferingCommercial) -> dict:
+    return {"offering": {"key": campaign.offering_key, "name": campaign.name, "description": campaign.description or "",
+                         "deliverables": json.loads(campaign.default_deliverables_json or "[]"),
+                         "exclusions": json.loads(campaign.default_exclusions_json or "[]"),
+                         "default_pricing_method": campaign.default_pricing_method},
+            "profile": offerings.offering_profile(campaign).model_dump(mode="json"),
+            "items": [{"item_id": str(item.id), "sku": item.sku, "name": item.name, "description": item.description,
+                       "kind": item.kind, "unit": item.unit, "billing": item.billing, "unit_price": f"{item.unit_price:.2f}",
+                       "taxable": item.taxable, "default_term_months": item.default_term_months,
+                       "quantity": f"{mapping.quantity:.4f}", "requirement": mapping.requirement, "position": mapping.position,
+                       "scope_note": mapping.scope_note, "term_months": mapping.term_months,
+                       "offering_unit_price": None if mapping.unit_price is None else f"{mapping.unit_price:.2f}"}
+                      for mapping, item in catalog.list_offering_items(session, campaign.offering_key)],
+            "commercial_template": commercial.commercial_template, "template_version": commercial.template_version,
+            "config": json.loads(commercial.config_json)}
+
+
+def has_unpublished_changes(session: Session, campaign: Campaign, commercial: OfferingCommercial) -> bool:
+    latest = latest_version(session, campaign.id)
+    return latest is None or canonical(working_content(session, campaign, commercial))[1] != latest.content_hash
+
+
+def commercial_read(session: Session, campaign: Campaign, commercial: OfferingCommercial) -> OfferingCommercialRead:
+    latest = latest_version(session, campaign.id)
+    return OfferingCommercialRead(
+        offering_key=campaign.offering_key, offering_id=campaign.id, name=campaign.name,
+        commercial_template=commercial.commercial_template, template_version=commercial.template_version,
+        status=commercial.status, revision=commercial.revision, config=json.loads(commercial.config_json),
+        sample_key=commercial.sample_key,
+        has_unpublished_changes=has_unpublished_changes(session, campaign, commercial),
+        latest_version=None if latest is None else latest.number, is_active=campaign.is_active, updated_at=commercial.updated_at)
+
+
+@dataclass(frozen=True)
+class Loaded:
+    campaign: Campaign
+    commercial: OfferingCommercial
+    version: OfferingVersion | None
+    template: OfferTemplate
+    config: BaseModel
+
+
+def _issues(error: ValidationError) -> list[Issue]:
+    return [Issue(path="/".join(str(part) for part in e["loc"]), code=e["type"], severity="error", message=e["msg"])
+            for e in error.errors(include_input=False, include_url=False)]
+
+
+def _template_for(commercial_template: str, template_version: str) -> OfferTemplate:
+    try:
+        return get_template(commercial_template, template_version)
+    except UnknownTemplate:
+        raise Refusal(409, f"The {commercial_template} template, version {template_version}, is not available.",
+                      "commercial_template_unavailable") from None
+
+
+def load(session: Session, key: str, version: int | None = None) -> Loaded:
+    campaign, commercial = get_commercial(session, key)
+    held = None
+    if version is not None:
+        held = session.exec(select(OfferingVersion).where(
+            OfferingVersion.offering_id == campaign.id, OfferingVersion.number == version)).first()
+        if held is None:
+            raise Refusal(404, f"Offering {key!r} has no version {version}.", "version_not_found")
+        source = (held.commercial_template, held.template_version, json.loads(held.content_json)["config"])
+    else:
+        source = (commercial.commercial_template, commercial.template_version, json.loads(commercial.config_json))
+    template = _template_for(source[0], source[1])
+    try:
+        config = template.parse_config(source[2])
+    except ValidationError as error:
+        issues = _issues(error)
+        raise Refusal(409, "The stored configuration no longer matches this commercial template:\n" + issue_lines(issues),
+                      "stored_config_invalid", issues=issues) from None
+    return Loaded(campaign=campaign, commercial=commercial, version=held, template=template, config=config)
+
+
+class StaleRevision(Exception):
+    def __init__(self, current: OfferingCommercial) -> None:
+        super().__init__(f"The configuration is now at revision {current.revision}.")
+        self.current = current
+
+
+def put_config(session: Session, key: str, config: dict, expected_revision: int) -> OfferingCommercial:
+    _campaign, commercial = get_commercial(session, key)
+    if commercial.status == "archived":
+        raise Refusal(409, "An archived offering cannot be changed.", "offering_archived")
+    template = _template_for(commercial.commercial_template, commercial.template_version)
+    try:
+        parsed = template.parse_config(config)
+    except ValidationError as error:
+        issues = _issues(error)
+        raise Refusal(422, "The configuration is not valid:\n" + issue_lines(issues), "invalid_config", issues=issues) from None
+    changed = session.exec(update(OfferingCommercial).where(
+        OfferingCommercial.id == commercial.id, OfferingCommercial.revision == expected_revision).values(
+        config_json=canonical(parsed.model_dump(mode="json"))[0], revision=expected_revision + 1,
+        updated_at=datetime.now(timezone.utc))).rowcount  # one statement decides the race
+    if changed != 1:
+        session.rollback()
+        session.refresh(commercial)
+        raise StaleRevision(commercial)
+    session.commit()
+    session.refresh(commercial)
+    return commercial
+
+
+def validate(session: Session, key: str, *, today: date | None = None) -> ValidationResult:
+    loaded = load(session, key)
+    stale_days = getattr(getattr(loaded.config, "policies", None), "stale_cost_days", None)
+    costs = resolve_costs(session, loaded.template.cost_keys(loaded.config), today or datetime.now(timezone.utc).date(), stale_days)
+    return loaded.template.validate_offer(loaded.config, costs)

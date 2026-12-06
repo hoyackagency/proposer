@@ -2,8 +2,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Response
 
-from app.api.deps import SessionDep
+from app.api.deps import OfferTemplates, SessionDep
+from app.core.auth import Member
 from app.models import Campaign
+from app.offer_templates.contracts import ValidationResult
+from app.schemas.offer_template import CommercialWrite, OfferingCommercialRead
+from app.services.offer_templates import Refusal, lifecycle
 from app.schemas.offering import OfferingCreate, OfferingRead, OfferingUpdate
 from app.schemas.quote import CatalogItemRead, OfferingItemDetail, OfferingItemWrite
 from app.services import catalog as catalog_service
@@ -93,3 +97,27 @@ def delete_offering_item(key: str, item_id: UUID, session: SessionDep) -> Respon
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return Response(status_code=204)
+
+
+@router.get("/{key}/commercial", response_model=OfferingCommercialRead, dependencies=[OfferTemplates, Member])
+def get_offering_commercial(key: str, session: SessionDep):
+    campaign, commercial = lifecycle.get_commercial(session, key)
+    return lifecycle.commercial_read(session, campaign, commercial)
+
+
+@router.put("/{key}/commercial", response_model=OfferingCommercialRead, dependencies=[OfferTemplates])
+def put_offering_commercial(key: str, body: CommercialWrite, session: SessionDep):
+    try:
+        commercial = lifecycle.put_config(session, key, body.config, body.expected_revision)
+    except lifecycle.StaleRevision as stale:
+        campaign, current = lifecycle.get_commercial(session, key)
+        raise Refusal(409, f"The configuration changed and is now at revision {stale.current.revision}; "
+                           "read it again and reapply your change.", "stale_revision",
+                      current=lifecycle.commercial_read(session, campaign, current)) from None
+    campaign, _ = lifecycle.get_commercial(session, key)
+    return lifecycle.commercial_read(session, campaign, commercial)
+
+
+@router.post("/{key}/commercial/validate", response_model=ValidationResult, dependencies=[OfferTemplates])
+def validate_offering_commercial(key: str, session: SessionDep):
+    return lifecycle.validate(session, key)

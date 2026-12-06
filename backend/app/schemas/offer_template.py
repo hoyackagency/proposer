@@ -102,3 +102,24 @@ class CostVersionRead(StrictModel):
     note: str
     created_at: datetime
     created_by: str | None
+
+
+class CommercialWrite(StrictModel):
+    config: dict
+    expected_revision: int = Field(ge=1)
+
+
+class OfferingCommercialRead(StrictModel):
+    offering_key: str
+    offering_id: UUID
+    name: str
+    commercial_template: str
+    template_version: str
+    status: str
+    revision: int
+    config: dict
+    sample_key: str | None
+    has_unpublished_changes: bool
+    latest_version: int | None
+    is_active: bool
+    updated_at: datetime
