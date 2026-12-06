@@ -32,6 +32,15 @@ def membership_of_person(session: Session, organization_id: UUID, person_id: UUI
     return row.id if row is not None else None
 
 
+def membership_active(session: Session, organization_id: UUID, membership_id: UUID) -> bool:
+    """Whether the membership is still an active human membership of the organization. False without `core`."""
+    if session.get_bind().dialect.name != "postgresql":
+        return False
+    from app.services.api_credentials import resolve_membership
+
+    return resolve_membership(session, organization_id, membership_id=membership_id) is not None
+
+
 def require_owner(session: Session, organization_id: UUID) -> UUID:
     owner = organization_owner(session, organization_id)
     if owner is None:

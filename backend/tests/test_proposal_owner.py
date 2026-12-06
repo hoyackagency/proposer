@@ -143,3 +143,27 @@ def test_assign_organization_sets_owner_and_refuses_ownerless(db_session):
     db_session.commit()
     db_session.refresh(proposal)
     assert (proposal.organization_id, proposal.owner_membership_id) == (ACME, OWNERS[ACME])
+
+
+def test_creator_of_uses_an_active_creator(db_session, monkeypatch):
+    creator = uuid4()
+    credential, secret = api_credentials.create(db_session, ACME, "bot")
+    credential.created_by_membership_id = creator
+    db_session.commit()
+    asked = []
+
+    def active(session, organization_id, membership_id):
+        asked.append((organization_id, membership_id))
+        return True
+
+    monkeypatch.setattr(owners, "membership_active", active)
+    assert api_credentials.creator_of(db_session, secret) == creator
+    assert asked == [(ACME, creator)]  # checked against the key's own organization
+
+
+def test_creator_of_ignores_a_creator_who_left(db_session, monkeypatch):
+    credential, secret = api_credentials.create(db_session, ACME, "bot")
+    credential.created_by_membership_id = uuid4()  # ended, or a membership of another organization
+    db_session.commit()
+    monkeypatch.setattr(owners, "membership_active", lambda session, organization_id, membership_id: False)
+    assert api_credentials.creator_of(db_session, secret) == ACME_OWNER

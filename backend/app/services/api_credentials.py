@@ -85,11 +85,15 @@ def _valid_key(session: Session, key: str, now: datetime) -> ApiCredential | Non
 
 
 def creator_of(session: Session, key: str) -> UUID | None:
-    """Who owns what an organization key creates: the membership that created the key, else the organization's owner."""
+    """Who owns what an organization key creates: the membership that created the key while it is still an active
+    membership of the key's organization, else the organization's owner (a creator who left owns nothing new)."""
     credential = _valid_key(session, key, _now())
     if credential is None:
         return None
-    return credential.created_by_membership_id or owners.organization_owner(session, credential.organization_id)
+    creator = credential.created_by_membership_id
+    if creator is not None and owners.membership_active(session, credential.organization_id, creator):
+        return creator
+    return owners.organization_owner(session, credential.organization_id)
 
 
 def bound_membership(session: Session, key: str, org: UUID, person: UUID):
