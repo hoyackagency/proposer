@@ -279,17 +279,15 @@ def _explicit_amount_price(session, proposal, client, request, context, method):
 def _price(session, proposal, client, qa, campaigns, pricing, request, evidence):
     """Resolve existing calculators before composing a Gov narrative."""
     from app.services import proposal_writer_service as pws
-    from app.services.variants.registry import variant_for_campaigns
+    from app.services.variants.registry import refuse_retired_variant, variant_for_campaigns
     from app.services.commercial import billing_rate_for
     from app.services.pricing_service import save_planning_pricing
     from app.services.settings_store import get_org_settings
     from app.services.pricing.planning import price_planning_scope
     from app.services import planning_writer_service as planning
-    from app.services import thunderstaff_writer_service as thunder
-    from app.services.variants.thunderstaff import taxonomy_for_prompt
-    from app.schemas.thunderstaff import ThunderstaffConnector
-    from pydantic import BaseModel
 
+    if not pws._is_planning_request(request):
+        refuse_retired_variant(campaigns)
     variant = variant_for_campaigns(campaigns).key
     rows = []
     context = BidContext.model_validate(proposal.bid_context)
@@ -298,11 +296,11 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
     supplied = [item.amount is not None for item in context.price_items]
     if any(supplied) and not all(supplied):
         raise ValueError("Supply an explicit amount for every price item, or for none")
-    if any(supplied) and (pws._is_planning_request(request) or variant == "thunderstaff_subscription"):
-        # The planning and Thunderstaff calculators price their own rows; never drop the owner's amounts silently.
+    if any(supplied) and pws._is_planning_request(request):
+        # The planning calculator prices its own rows; never drop the owner's amounts silently.
         raise ValueError("Explicit price item amounts apply only to fixed-price implementation pricing, not planning or subscription calculators")
     from app.services import engine_pricing
-    engine_priced = not pws._is_planning_request(request) and variant != "thunderstaff_subscription"
+    engine_priced = not pws._is_planning_request(request)
     if engine_priced and proposal.engine_offer and context.price_items:
         raise ValueError("An engine offer prices this proposal; remove the explicit price items or clear the offer")
     view = engine_pricing.engine_offer_view(session, proposal) if engine_priced else None
@@ -321,22 +319,6 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
         content = planning.render_planning_pricing_markdown(table, terms)
         source = str(record.id)
         variant = "planning_fixed"
-    elif variant == "thunderstaff_subscription":
-        class Selection(BaseModel):
-            connectors: list[ThunderstaffConnector]
-        with llm_ledger.scope(caller="gov.connectors"):
-            selected = _call_json("Select only connectors supported by this evidence.\n" + json.dumps(evidence) + "\n" + taxonomy_for_prompt(), Selection, request, role="gov", session=session)
-        output = thunder.ThunderstaffWriterOutput(connectors=selected.connectors, overview_objectives="", issues_you_face="", solutions_that_define_success="", scope_limitations=[], executive_summary="")
-        result = thunder.build_draft(output, thunder.campaign_defaults(campaigns), qa, "")
-        price = result.subscription_pricing
-        snapshot = {"subscription_pricing": price.model_dump()}
-        values = [
-            ["Item 1", "Subscription service", str(price.term_months) + " months", f"${price.monthly_shown:,.2f} / month", f"${price.monthly_shown * price.term_months:,.2f}", f"{price.term_months}-month term", "Includes calculated discounts and amortization"],
-            ["Item 2", "Setup / build", "1", f"${price.setup_fee:,.2f}", f"${price.setup_fee:,.2f}", "One time", ""],
-        ]
-        rows = [dict(zip(GOV_BY_ID["price_cost"].columns, v)) for v in values]
-        content = f"Subscription pricing. Total for the {price.term_months}-month term: ${price.contract_total:,.2f}.\n\n{terms}"
-        source = "thunderstaff_calculator"
     elif context.price_items and all(supplied):
         rows, content, snapshot, source = _explicit_amount_price(
             session, proposal, client, request, context, request.pricing_method or proposal.pricing_method)

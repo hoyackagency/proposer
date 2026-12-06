@@ -28,6 +28,7 @@ from app.services.document_profiles import (
 )
 from app.services.gov_writer_service import outline_prompt, section_tail, shared_prefix, write_outline
 from app.services.hermes_client import HermesError
+from app.services.variants.registry import RetiredVariantError
 from tests.test_gov import acme_narrative, acme_outline, generate, seed
 
 # The inputs of the prompt builders and the section calls, in the shapes the writer passes them.
@@ -536,8 +537,8 @@ def test_a_section_failure_cancels_the_sections_not_yet_started(session, monkeyp
 
 
 def test_the_price_steps_keep_the_profiles_effort_whatever_the_section_setting(session, monkeypatch):
-    """Spec D5.5: the section effort reaches the outline and section calls only; gov.cost and gov.connectors run at
-    their profiles' own effort (owner decision O3 asks whether gov.cost should change; until then this pins it)."""
+    """Spec D5.5: the section effort reaches the outline and section calls only; gov.cost runs at
+    its profile's own effort (owner decision O3 asks whether gov.cost should change; until then this pins it)."""
     monkeypatch.setattr(get_settings(), "gov_section_reasoning_effort", "max")
     seen = []
     estimate = PricingCostModel.model_validate({"billing_rate": 150, "recommended_weekly_hours": 20,
@@ -547,15 +548,16 @@ def test_the_price_steps_keep_the_profiles_effort_whatever_the_section_setting(s
         seen.append((llm_ledger.current().caller, kw.get("reasoning_effort")))
         if model is PricingCostModel:
             return estimate
-        return model.model_validate({"connectors": [{"label": "Mailbox", "category": "email", "complexity": "low"}]})
+        raise AssertionError(f"unexpected model {model}")
 
     monkeypatch.setattr(gov, "_call_json", fake)
     proposal = seed(session)
     client = session.get(Client, proposal.client_id)
     gov._price(session, proposal, client, [], [], None, ProposalWriterRequest(pricing_method="fixed_price"), {})
     subscription = Campaign(name="Synthetic subscription", variant="thunderstaff_subscription")
-    gov._price(session, proposal, client, [], [subscription], None, ProposalWriterRequest(), {})
-    assert seen == [("gov.cost", "high"), ("gov.connectors", None)]
+    with pytest.raises(RetiredVariantError):
+        gov._price(session, proposal, client, [], [subscription], None, ProposalWriterRequest(), {})
+    assert seen == [("gov.cost", "high")]
 
 
 def test_each_outline_and_section_attempt_logs_its_section_attempt_outcome_and_seconds(fake_calls, session, caplog):

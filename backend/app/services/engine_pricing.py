@@ -88,7 +88,7 @@ GOV_UNSET_REASON = "the draft was priced from an engine offer that is no longer 
 
 
 def standard_template(session, proposal, draft) -> bool:
-    """A standard Hoyack draft: not Gov, not Planning, not the Thunderstaff variant (shared by offers and WS5 visuals)."""
+    """A standard Hoyack draft: not Gov, not Planning, not a retired variant (shared by offers and WS5 visuals)."""
     from app.schemas.gov import GovProposalDraft
     from app.schemas.proposal_writer import PlanningDraft
 
@@ -97,7 +97,7 @@ def standard_template(session, proposal, draft) -> bool:
     from app.services import proposal_writer_service as writer
     from app.services.variants import registry
 
-    if registry.variant_for_campaigns(writer._proposal_campaigns(proposal)).key == writer.THUNDERSTAFF_VARIANT_KEY:
+    if registry.retired_variant_campaign(writer._proposal_campaigns(proposal)) is not None:
         return False
     # Stored planning drafts load as plain ProposalDraft; the latest writer run says whether it is planning.
     latest = writer._latest_writer_run(session, proposal.id) if proposal.id else None
