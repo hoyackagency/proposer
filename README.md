@@ -152,8 +152,7 @@ layout-generated prose. Inconsistent block prices are not charted. Cover art and
 ## Campaigns and offerings
 
 A campaign is a reusable blueprint: voice and tone, win themes, target client, default deliverables and
-exclusions, a default pricing table and method, and the variant (`hoyack_consultative`). Attach one or more campaigns to every proposal. The first campaign that
-names a non-default variant picks the variant. The variant `thunderstaff_subscription` was retired on 2026-12-05: it cannot be set, and a proposal still attached to a campaign that has it is refused at write time (422) until the campaign is detached.
+exclusions, a default pricing table and method, and the variant (`hoyack_consultative`). Attach one or more campaigns to every proposal. The variant `thunderstaff_subscription` was retired on 2026-12-05: it cannot be set, and a proposal still attached to a campaign that has it is refused until the campaign is detached. A synchronous write answers 422; a background write ends as a failed job with the same text. Planning requests and Gov narrative-section regeneration stay allowed.
 
 An **offering** is a line of business: a campaign of kind `offering` with a validated profile. The profile holds a
 `key`, `match_criteria` (what a caller such as Updraft reads to decide whether a job fits), `planning` (which
