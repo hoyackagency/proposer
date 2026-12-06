@@ -233,3 +233,22 @@ def test_selection_issues_are_deduplicated_in_linear_time(monkeypatch):
     r = calculate_quote(fx.request(selected_optional=keys), fx.config(source), fx.costs())
     assert [i.code for i in r.issues].count("excluded_together") == 40 * 39 // 2 and r.state == "invalid"
     assert Counted.hashed < 10_000                                        # rebuilding the seen set per issue is 780 x 1000
+
+
+def test_a_workload_total_too_large_to_hold_is_an_issue_never_an_exception():
+    from tests.test_ms_workload import _huge_tickets
+    q = fx.qty(users="999999999999", endpoints=65, licenses=50, sites=1)
+    r = calculate_quote(fx.request(quantities=q), fx.config(_huge_tickets(80)), fx.costs())
+    assert r.state == "invalid" and r.lines == [] and {i.code for i in r.issues} == {"number_out_of_range"}
+    assert {i.path for i in r.issues} == {f"activities/{n}" for n in range(80)}
+
+
+def test_a_cost_roll_up_too_large_to_hold_is_an_issue_at_the_charging_line():
+    source = fx.raw()
+    source["drivers"].append({"key": "big", "label": "Big", "unit": "unit", "classification": "custom"})
+    source["components"] += [{"key": f"x{n}", "name": "x", "category": "custom", "price": dict(fx.PKG),
+                              "quantity": {"kind": "driver", "driver": "big", "multiplier": "90"},
+                              "cost": {"kind": "fixed", "unit_cost": "999999999999"}} for n in range(300)]
+    q = fx.qty(users=50, endpoints=65, licenses=50, sites=1, big="999999999999")   # each cost is below the line limit
+    r = calculate_quote(fx.request(quantities=q), fx.config(source), fx.costs())
+    assert r.state == "invalid" and r.lines == [] and brief(r) == [("number_out_of_range", "error", "package")]

@@ -51,3 +51,17 @@ def test_a_non_finite_or_overflowing_computation_skips_the_activity(monkeypatch)
     monkeypatch.setattr(workload, "resolve_quantity", boom)
     w = estimate_workload(fx.request(), fx.config(), fx.costs())
     assert [l.activity_key for l in w.lines] == ["proactive"] and w.monthly_hours == D("12")
+
+
+def _huge_tickets(count):
+    source = fx.raw()
+    source["activities"] = [{**source["activities"][0], "key": f"t{n}",
+                             "method": {"kind": "ticket_rate", "driver": "users", "tickets_per_unit": "999999999999",
+                                        "minutes_per_ticket": "9999"}} for n in range(count)]
+    return source
+
+
+def test_a_total_too_large_to_hold_drops_the_activity_and_never_raises():
+    q = fx.qty(users="999999999999", endpoints=65, licenses=50, sites=1)  # each activity is about 1.7e26 hours
+    w = estimate_workload(fx.request(quantities=q), fx.config(_huge_tickets(80)), fx.costs())
+    assert 0 < len(w.lines) < 80 and w.monthly_hours == sum(l.hours for l in w.lines) == w.hours_by_role["l1"]

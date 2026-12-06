@@ -47,8 +47,8 @@ def _hours(activity: LaborActivity, request: QuoteRequest) -> Decimal | None:
     return None
 
 
-def _add(totals: dict[str, Decimal], key: str, hours: Decimal) -> None:
-    totals[key] = _plain(CALC_CONTEXT.add(totals.get(key, Decimal(0)), hours))
+def _plus(totals: dict[str, Decimal], key: str, hours: Decimal) -> Decimal:
+    return _plain(CALC_CONTEXT.add(totals.get(key, Decimal(0)), hours))
 
 
 def estimate_workload(request: QuoteRequest, config: ManagedServicesConfig, costs: CostSnapshot) -> WorkloadResult:
@@ -66,9 +66,17 @@ def estimate_workload(request: QuoteRequest, config: ManagedServicesConfig, cost
             continue
         try:
             hours = _hours(activity, request)
+            if hours is None:
+                continue
+            # the running totals are worked out before anything is kept: a total the context cannot hold drops the
+            # activity (the quote reports it as number_out_of_range) instead of raising
+            if activity.cadence == "monthly":
+                monthly_next, one_time_next = _plain(CALC_CONTEXT.add(monthly, hours)), one_time
+            else:
+                monthly_next, one_time_next = monthly, _plain(CALC_CONTEXT.add(one_time, hours))
+            role_next = _plus(by_role, activity.role_key, hours)
+            category_next = _plus(by_category, activity.category, hours)
         except (UnknownQuantity, RuleError, InvalidOperation, Overflow):
-            continue
-        if hours is None:
             continue
         entry = costs.entries.get(f"role:{activity.role_key}")
         hourly = None if entry is None else entry.unit_cost
@@ -84,12 +92,8 @@ def estimate_workload(request: QuoteRequest, config: ManagedServicesConfig, cost
                 cadence=activity.cadence, hours=hours, hourly_cost=hourly, cost=cost, covered_by=activity.covered_by,
             )
         )
-        if activity.cadence == "monthly":
-            monthly = _plain(CALC_CONTEXT.add(monthly, hours))
-        else:
-            one_time = _plain(CALC_CONTEXT.add(one_time, hours))
-        _add(by_role, activity.role_key, hours)
-        _add(by_category, activity.category, hours)
+        monthly, one_time = monthly_next, one_time_next
+        by_role[activity.role_key], by_category[activity.category] = role_next, category_next
     return WorkloadResult(
         lines=lines, monthly_hours=monthly, one_time_hours=one_time, hours_by_role=by_role, hours_by_category=by_category
     )

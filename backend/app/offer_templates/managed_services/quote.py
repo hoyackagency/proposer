@@ -398,10 +398,15 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
     cost_base: dict[str, Decimal | None] = {}
     for item in items:
         total: Decimal | None = item.cost
-        for member in items:
-            if member is not item and member.charge == item.key and total is not None:
-                total = None if member.cost is None else _add(total, member.cost)
+        try:
+            for member in items:
+                if member is not item and member.charge == item.key and total is not None:
+                    total = None if member.cost is None else _guard(item.path, _add, total, member.cost)
+        except _Refused as refused:
+            issues.append(_issue(refused.path, refused.code, refused.message, "Reduce the quantities or the costs."))
         cost_base[item.key] = total
+    if _fatal(issues):
+        return _closed(config, costs, issues, quantities)
     unit_price_of: dict[str, Decimal] = {}
     for item in items:
         component = item.component
