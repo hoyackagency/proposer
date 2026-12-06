@@ -2,8 +2,10 @@
 activation queries filter by commercial template only (ruling RA2-2)."""
 import hashlib
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from typing import TypeVar
 from uuid import UUID
 
 from pydantic import BaseModel, ValidationError
@@ -22,6 +24,8 @@ from app.services import catalog, offerings
 from app.services.offer_templates import Refusal
 from app.services.creation_defaults import MissingCampaignRate
 from app.services.offer_templates.costs import resolve_costs
+
+T = TypeVar("T")
 
 
 def template_or_refuse(key: str) -> OfferTemplate:
@@ -290,12 +294,15 @@ def refuse_activation(session: Session, campaign: Campaign) -> None:
         raise Refusal(409, "Publish this offering to make it active.", "offering_not_published")
 
 
-def _commit_or_drop_campaign(session: Session, campaign: Campaign) -> None:
-    """Commits the commercial row made beside a campaign that is already stored. If that commit fails, the campaign (and
-    any offering items it was given) is removed again, so no half-made offering is left behind, and the error re-raised."""
+def _commit_or_drop_campaign(session: Session, campaign: Campaign, build: Callable[[], T]) -> T:
+    """Runs ``build`` (the commercial row and any offering items made beside a campaign that is already stored) and commits.
+    If either fails, the campaign (and any offering items it was given) is removed again, so no half-made offering is left
+    behind, and the error re-raised."""
     campaign_id = campaign.id
     try:
+        built = build()
         session.commit()
+        return built
     except Exception:
         session.rollback()
         for mapping in session.exec(select(OfferingItem).where(OfferingItem.offering_id == campaign_id)).all():
@@ -339,11 +346,13 @@ def clone(session: Session, key: str, *, offering_key: str, name: str) -> Offeri
             name=name, **fields, default_billing_rate=float(source.default_billing_rate), is_active=False, profile=profile))
     except MissingCampaignRate as exc:
         raise Refusal(422, str(exc), "billing_rate_required") from None
-    for item_id, quantity, requirement, position, scope_note, unit_price, term_months in mappings:
-        session.add(OfferingItem(offering_id=created.id, item_id=item_id, quantity=quantity, requirement=requirement,
-                                 position=position, scope_note=scope_note, unit_price=unit_price, term_months=term_months))
-    cloned = create_commercial(session, created, commercial_template=commercial_template, template_version=template_version,
-                               config=config, sample_key=sample_key)
-    _commit_or_drop_campaign(session, created)
+    def build() -> OfferingCommercial:
+        for item_id, quantity, requirement, position, scope_note, unit_price, term_months in mappings:
+            session.add(OfferingItem(offering_id=created.id, item_id=item_id, quantity=quantity, requirement=requirement,
+                                     position=position, scope_note=scope_note, unit_price=unit_price, term_months=term_months))
+        return create_commercial(session, created, commercial_template=commercial_template, template_version=template_version,
+                                 config=config, sample_key=sample_key)
+
+    cloned = _commit_or_drop_campaign(session, created, build)
     session.refresh(cloned)
     return cloned

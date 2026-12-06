@@ -99,3 +99,34 @@ def test_a_disabled_template_refuses_import_and_clone(signed_in, db_session, stu
                     acme.member.post("/api/v1/offerings/stub_one/clone", json={"offering_key": "stub_c", "name": "C"})):
         assert refused.status_code == 409 and refused.json()["code"] == "commercial_template_disabled"
     assert acme.member.get("/api/v1/offerings/stub_one/commercial").status_code == 200
+
+
+def _boom(*args, **kwargs):
+    raise RuntimeError("the commercial row could not be stored")
+
+
+def test_a_failure_after_the_campaign_is_made_leaves_no_campaign(db_session, stub_template, monkeypatch):   # AC-02
+    lifecycle.set_activation(db_session, STUB_KEY, True)
+    samples.import_sample(db_session, SampleImportRequest(**{**BODY, "offering_key": "stub_src", "import_key": "src"}))
+    monkeypatch.setattr(lifecycle, "create_commercial", _boom)
+    widget = db_session.exec(select(CatalogItem)).one().id
+    for attempt in (lambda: samples.import_sample(db_session, SampleImportRequest(
+                        **{**BODY, "offering_key": "stub_x", "import_key": "x", "catalog_mapping": {"widget": widget}})),
+                    lambda: lifecycle.clone(db_session, "stub_src", offering_key="stub_y", name="Y")):
+        try:
+            attempt()
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("the failure should propagate")
+    keys = {c.offering_key for c in db_session.exec(select(Campaign)).all()}
+    assert "stub_x" not in keys and "stub_y" not in keys and "stub_src" in keys
+    assert len(db_session.exec(select(OfferingCommercial)).all()) == 1
+
+
+def test_an_archived_offering_cannot_be_cloned(signed_in, db_session, stub_template, offer_templates_on):
+    acme = _ready(signed_in); acme.member.post(I, json=BODY)
+    row = db_session.exec(select(OfferingCommercial)).one()
+    row.status = "archived"; db_session.add(row); db_session.commit()
+    refused = acme.member.post("/api/v1/offerings/stub_one/clone", json={"offering_key": "stub_c", "name": "C"})
+    assert refused.status_code == 409 and refused.json()["code"] == "offering_archived"

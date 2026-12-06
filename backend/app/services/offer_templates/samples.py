@@ -112,10 +112,9 @@ def import_sample(session: Session, data: SampleImportRequest) -> SampleImportRe
                 profile=OfferingProfile(key=data.offering_key)))
         except MissingCampaignRate as exc:
             raise Refusal(422, str(exc), "billing_rate_required") from None
-        commercial = lifecycle.create_commercial(
+        commercial = lifecycle._commit_or_drop_campaign(session, campaign, lambda: lifecycle.create_commercial(
             session, campaign, commercial_template=template.key, template_version=template.version, config=config,
-            sample_key=sample.sample_key, import_key=data.import_key)
-        lifecycle._commit_or_drop_campaign(session, campaign)
+            sample_key=sample.sample_key, import_key=data.import_key))
         session.refresh(commercial)
         session.refresh(campaign)
         return SampleImportResult(dry_run=False, created=True, offering_key=data.offering_key,
