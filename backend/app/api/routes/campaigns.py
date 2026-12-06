@@ -6,9 +6,10 @@ from fastapi import APIRouter, HTTPException
 from sqlmodel import select
 
 from app.api.deps import SessionDep
-from app.models import Campaign, Proposal
+from app.models import Campaign, OfferingCommercial, OfferingVersion, Proposal
 from app.schemas.campaign import CampaignCreate, CampaignRead, CampaignUpdate
 
+from app.services.offer_templates import Refusal, lifecycle
 from app.services.creation_defaults import MissingCampaignRate, campaign_billing_rate
 
 router = APIRouter(prefix="/campaigns", tags=["campaigns"])
@@ -45,6 +46,8 @@ def update_campaign(campaign_id: UUID, payload: CampaignUpdate, session: Session
     campaign = session.get(Campaign, campaign_id)
     if campaign is None:
         raise HTTPException(status_code=404, detail="Campaign not found")
+    if payload.is_active is True:
+        lifecycle.refuse_activation(session, campaign)
     for key, value in payload.model_dump(exclude_unset=True).items():
         setattr(campaign, key, value)
     campaign.updated_at = datetime.now(timezone.utc)
@@ -68,6 +71,10 @@ def delete_campaign(campaign_id: UUID, session: SessionDep) -> dict:
                 "Detach it from those proposals or deactivate it instead of deleting."
             ),
         )
+    if session.exec(select(OfferingCommercial.id).where(OfferingCommercial.offering_id == campaign_id)).first() is not None \
+            or session.exec(select(OfferingVersion.id).where(OfferingVersion.offering_id == campaign_id)).first() is not None:
+        raise Refusal(409, "This offering has a commercial configuration or published versions; archive it instead.",
+                      "offering_has_commercial")
     session.delete(campaign)
     session.commit()
     return {"status": "deleted", "campaign_id": str(campaign_id)}

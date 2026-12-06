@@ -123,3 +123,16 @@ class OfferingCommercialRead(StrictModel):
     latest_version: int | None
     is_active: bool
     updated_at: datetime
+
+
+class OfferingVersionSummary(StrictModel):
+    number: int
+    commercial_template: str
+    template_version: str
+    content_hash: str
+    published_at: datetime
+    published_by: str | None
+
+
+class OfferingVersionRead(OfferingVersionSummary):
+    content: dict

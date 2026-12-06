@@ -1,17 +1,19 @@
+import json
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from app.api.deps import OfferTemplates, SessionDep
-from app.core.auth import Member
+from app.core.auth import Caller, Member, is_member
 from app.models import Campaign
 from app.offer_templates.contracts import ValidationResult
-from app.schemas.offer_template import CommercialWrite, OfferingCommercialRead
+from app.schemas.offer_template import CommercialWrite, OfferingCommercialRead, OfferingVersionRead, OfferingVersionSummary
 from app.services.offer_templates import Refusal, lifecycle
 from app.schemas.offering import OfferingCreate, OfferingRead, OfferingUpdate
 from app.schemas.quote import CatalogItemRead, OfferingItemDetail, OfferingItemWrite
 from app.services import catalog as catalog_service
 from app.services import offerings as service
+from app.services.settings_store import actor_of
 from app.services.variants import registry
 
 from app.services.creation_defaults import MissingCampaignRate
@@ -60,6 +62,8 @@ def update_offering(key: str, payload: OfferingUpdate, session: SessionDep) -> O
     if registry.is_retired(payload.variant):
         raise HTTPException(status_code=422, detail=registry.RETIRED_VARIANT_WRITE_REFUSAL.format(key=payload.variant.strip()))
     try:
+        if payload.is_active is True:
+            lifecycle.refuse_activation(session, service.get_offering(session, key))
         return _read(service.update_offering(session, key, payload))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -121,3 +125,36 @@ def put_offering_commercial(key: str, body: CommercialWrite, session: SessionDep
 @router.post("/{key}/commercial/validate", response_model=ValidationResult, dependencies=[OfferTemplates])
 def validate_offering_commercial(key: str, session: SessionDep):
     return lifecycle.validate(session, key)
+
+
+def _version_read(version, member: bool) -> OfferingVersionRead:
+    content = json.loads(version.content_json)
+    if not member:
+        content["config"] = None
+    return OfferingVersionRead(
+        number=version.number, commercial_template=version.commercial_template, template_version=version.template_version,
+        content_hash=version.content_hash, published_at=version.published_at, published_by=version.published_by, content=content)
+
+
+@router.get("/{key}/versions", response_model=list[OfferingVersionSummary], dependencies=[OfferTemplates])
+def list_offering_versions(key: str, session: SessionDep):
+    return [OfferingVersionSummary.model_validate(v, from_attributes=True) for v in lifecycle.list_versions(session, key)]
+
+
+@router.get("/{key}/versions/{number}", response_model=OfferingVersionRead, dependencies=[OfferTemplates])
+def get_offering_version(key: str, number: int, session: SessionDep, request: Request, principal=Caller):
+    return _version_read(lifecycle.get_version(session, key, number), is_member(principal, request))
+
+
+@router.post("/{key}/versions", response_model=OfferingVersionRead, status_code=201, dependencies=[OfferTemplates])
+def publish_offering_version(key: str, session: SessionDep, request: Request, response: Response, principal=Caller):
+    version, created = lifecycle.publish(session, key, actor=actor_of(principal).id)
+    response.status_code = 201 if created else 200
+    return _version_read(version, is_member(principal, request))
+
+
+@router.post("/{key}/archive", response_model=OfferingCommercialRead, dependencies=[OfferTemplates])
+def archive_offering(key: str, session: SessionDep):
+    commercial = lifecycle.archive(session, key)
+    campaign, _ = lifecycle.get_commercial(session, key)
+    return lifecycle.commercial_read(session, campaign, commercial)

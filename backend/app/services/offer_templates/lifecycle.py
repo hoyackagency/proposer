@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
 
 from app.models import Campaign
@@ -204,3 +205,83 @@ def validate(session: Session, key: str, *, today: date | None = None) -> Valida
     stale_days = getattr(getattr(loaded.config, "policies", None), "stale_cost_days", None)
     costs = resolve_costs(session, loaded.template.cost_keys(loaded.config), today or datetime.now(timezone.utc).date(), stale_days)
     return loaded.template.validate_offer(loaded.config, costs)
+
+
+def _stale_days(config) -> int | None:
+    return getattr(getattr(config, "policies", None), "stale_cost_days", None)
+
+
+def publish(session: Session, key: str, *, actor: str | None, today: date | None = None) -> tuple[OfferingVersion, bool]:
+    """Stores the working copy as the next immutable version; ``(version, created)``. The same content as the latest
+    version creates nothing. A concurrent publish is settled by the unique ``(offering_id, number)`` (record 9.11)."""
+    loaded = load(session, key)
+    campaign, commercial = loaded.campaign, loaded.commercial
+    if commercial.status == "archived":
+        raise Refusal(409, "An archived offering cannot be published.", "offering_archived")
+    require_enabled(session, commercial.commercial_template)
+    costs = resolve_costs(session, loaded.template.cost_keys(loaded.config), today or datetime.now(timezone.utc).date(),
+                          _stale_days(loaded.config))
+    issues = loaded.template.validate_offer(loaded.config, costs).issues
+    if any(i.severity == "error" for i in issues):
+        raise Refusal(422, "This offering cannot be published yet:\n" + issue_lines(issues), "offering_invalid", issues=issues)
+    content = working_content(session, campaign, commercial)
+    text, content_hash = canonical(content)
+    latest = latest_version(session, campaign.id)
+    if latest is not None and latest.content_hash == content_hash:
+        return latest, False
+    version = OfferingVersion(
+        organization_id=campaign.organization_id, offering_id=campaign.id, number=1 if latest is None else latest.number + 1,
+        commercial_template=commercial.commercial_template, template_version=commercial.template_version,
+        content_json=text, content_hash=content_hash, published_by=actor)
+    session.add(version)
+    commercial.status = "published"
+    commercial.updated_at = datetime.now(timezone.utc)
+    campaign.is_active = True
+    session.add(commercial)
+    session.add(campaign)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        winner = latest_version(session, campaign.id)
+        if winner is not None and winner.content_hash == content_hash:
+            return winner, False
+        raise Refusal(409, "Another publish finished first; read the offering and publish again.", "publish_conflict") from None
+    session.refresh(version)
+    return version, True
+
+
+def archive(session: Session, key: str) -> OfferingCommercial:
+    """Terminal and idempotent: the history stays, the offering stops being active and editable."""
+    campaign, commercial = get_commercial(session, key)
+    if commercial.status != "archived" or campaign.is_active:
+        commercial.status = "archived"
+        commercial.updated_at = datetime.now(timezone.utc)
+        campaign.is_active = False
+        session.add(commercial)
+        session.add(campaign)
+        session.commit()
+        session.refresh(commercial)
+    return commercial
+
+
+def list_versions(session: Session, key: str) -> list[OfferingVersion]:
+    campaign, _commercial = get_commercial(session, key)
+    return list(session.exec(select(OfferingVersion).where(OfferingVersion.offering_id == campaign.id).order_by(
+        col(OfferingVersion.number).desc())).all())
+
+
+def get_version(session: Session, key: str, number: int) -> OfferingVersion:
+    campaign, _commercial = get_commercial(session, key)
+    version = session.exec(select(OfferingVersion).where(
+        OfferingVersion.offering_id == campaign.id, OfferingVersion.number == number)).first()
+    if version is None:
+        raise Refusal(404, f"Offering {key!r} has no version {number}.", "version_not_found")
+    return version
+
+
+def refuse_activation(session: Session, campaign: Campaign) -> None:
+    """A templated offering becomes active only by publishing (record 9.5)."""
+    commercial = session.exec(select(OfferingCommercial).where(OfferingCommercial.offering_id == campaign.id)).first()
+    if commercial is not None and commercial.status != "published":
+        raise Refusal(409, "Publish this offering to make it active.", "offering_not_published")
