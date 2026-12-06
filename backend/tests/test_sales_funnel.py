@@ -16,10 +16,13 @@ from sqlmodel import Session, SQLModel, select
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument, Proposal, SalesFunnelHandoff, WriteJob
 from app.services import sales_funnel
+from tests.settings_fixtures import OWNERS, PEOPLE
 
 SECRET = "sales-funnel-test-secret"
 SOURCE_ID = uuid.uuid4()
 ORGANIZATION_ID = uuid.uuid4()
+# Its owner membership, as core.organization_owner would answer (the conftest's _organization_owners fake).
+OWNERS[ORGANIZATION_ID] = SALES_OWNER = uuid.uuid4()
 
 
 @pytest.fixture
@@ -49,12 +52,14 @@ def api(engine):
     app.dependency_overrides.pop(get_session, None)
 
 
-def brief(*, name="Acme Homes", revision=1, source_id=SOURCE_ID, organization_id=ORGANIZATION_ID) -> bytes:
+def brief(*, name="Acme Homes", revision=1, source_id=SOURCE_ID, organization_id=ORGANIZATION_ID,
+          handed_off_by=None) -> bytes:
     value = {
-        "briefVersion": 1,
+        "briefVersion": 1 if handed_off_by is None else 2,
         "sourceSystem": "sales-funnel-hub",
         "sourceId": str(source_id),
         "organizationId": str(organization_id),
+        **({} if handed_off_by is None else {"handedOffBy": str(handed_off_by)}),
         "presentationVersionId": str(uuid.uuid4()),
         "presentationVersion": "1",
         "submissionRevision": revision,
@@ -239,6 +244,7 @@ def test_idempotency_key_is_nonblank_ascii_and_bounded(api, engine):
 
 def test_organization_scopes_keys_sources_and_resource_reads(api, engine, tmp_path, monkeypatch):
     other_organization = uuid.uuid4()
+    monkeypatch.setitem(OWNERS, other_organization, uuid.uuid4())
     (tmp_path / str(ORGANIZATION_ID)).write_text(SECRET)
     (tmp_path / str(other_organization)).write_text("second-test-signer")
     monkeypatch.setattr(get_settings(), "sales_funnel_hub_signers_dir", tmp_path)
@@ -389,6 +395,7 @@ def test_failed_generation_does_not_publish_the_writer_error(api, engine):
 
 def test_signer_selection_is_bound_to_organization(api, engine, tmp_path, monkeypatch):
     other = uuid.uuid4()
+    monkeypatch.setitem(OWNERS, other, uuid.uuid4())
     body = brief(organization_id=other)
     route = "/api/v1/integrations/sales-funnel-hub/handoffs"
 
@@ -400,3 +407,41 @@ def test_signer_selection_is_bound_to_organization(api, engine, tmp_path, monkey
     monkeypatch.setattr(get_settings(), "sales_funnel_hub_signers_dir", tmp_path)
     assert send(SECRET).status_code == 401
     assert send("tenant-two-test-signer").status_code == 202
+
+
+def _proposal(engine) -> Proposal:
+    with Session(engine) as session:
+        return session.exec(select(Proposal)).one()
+
+
+def test_handoff_owner_is_the_person_who_made_the_link(api, engine, monkeypatch):
+    person, membership = uuid.uuid4(), uuid.uuid4()
+    monkeypatch.setitem(PEOPLE, (ORGANIZATION_ID, person), membership)
+    assert receive(api, brief(handed_off_by=person)).status_code == 202
+    assert _proposal(engine).owner_membership_id == membership
+
+
+def test_handoff_without_handed_off_by_is_owned_by_org_owner(api, engine):
+    assert b"handedOffBy" not in brief()  # an older Sales-Funnel-Hub body still verifies
+    assert receive(api, brief()).status_code == 202
+    assert _proposal(engine).owner_membership_id == SALES_OWNER
+
+
+def test_handoff_creator_no_longer_member_falls_back_to_owner(api, engine):
+    assert receive(api, brief(handed_off_by=uuid.uuid4())).status_code == 202
+    assert _proposal(engine).owner_membership_id == SALES_OWNER
+
+
+def test_handoff_for_org_without_owner_is_422_and_writes_nothing(api, engine, monkeypatch):
+    monkeypatch.delitem(OWNERS, ORGANIZATION_ID)
+    response = receive(api, brief())
+    assert response.status_code == 422, response.text
+    with Session(engine) as session:
+        for model in (Proposal, Client, WriteJob, SalesFunnelHandoff):
+            assert session.exec(select(model)).first() is None, model.__name__
+
+
+def test_handoff_proposal_is_not_private(api, engine):
+    assert receive(api, brief()).status_code == 202
+    proposal = _proposal(engine)
+    assert proposal.membership_id is None and proposal.owner_membership_id == SALES_OWNER
