@@ -1,6 +1,9 @@
 import json
 
 import pytest
+from uuid import uuid4
+
+from northstar_auth.testing import make_plan
 from sqlmodel import Session, SQLModel, select
 
 import app.core.db as db
@@ -8,7 +11,7 @@ import app.services.proposal_writer_service as pws
 from app.models import AgentRun, Campaign, WriteJob
 from app.models.llm_call import LlmCall
 from app.schemas.proposal_writer import ProposalDraft, ProposalSectionRegenerateRequest, ProposalWriterRequest
-from app.services import engine_pricing, write_jobs
+from app.services import engine_pricing, generation_usage, write_jobs
 from app.services.adversarial import revision
 from app.services.document_profiles import parse_draft
 from app.services.variants import registry
@@ -22,11 +25,11 @@ STORED = {"overview_objectives": "o", "issues_you_face": "i", "solutions_that_de
           "subscription_pricing": {"monthly_shown": 1953.73, "term_months": 24, "setup_fee": 750.0}, "roi": None}
 
 
-def attached(session, variant=RETIRED, **fields):
-    campaign = Campaign(name="ThunderStaff Subscription", variant=variant)
+def attached(session, variant=RETIRED, organization_id=None, **fields):
+    campaign = Campaign(name="ThunderStaff Subscription", variant=variant, organization_id=organization_id)
     session.add(campaign)
     session.commit()
-    proposal = make_proposal(session, None)
+    proposal = make_proposal(session, organization_id)
     proposal.campaign_ids_json = json.dumps([str(campaign.id)])
     for name, value in fields.items():
         setattr(proposal, name, value)
@@ -177,3 +180,55 @@ def test_a_retired_write_from_input_is_refused_before_the_planning_chain(file_en
         assert settled.status == "failed"
         assert settled.error == registry.RETIRED_VARIANT_REFUSAL.format(name=campaign.name, key=RETIRED)
         assert session.exec(select(AgentRun)).all() == [] and session.exec(select(LlmCall)).all() == []
+
+
+# --- a refusal holds and consumes no generation (NRST-121): the plan's count is the same after it ------------------
+
+ACME = uuid4()
+
+
+@pytest.fixture
+def one_generation_plan(monkeypatch):
+    """The organization's plan allows one proposal and one revision: a slot a refusal held or counted would show."""
+    plan = make_plan(**{generation_usage.PROPOSALS: 1, generation_usage.REVISIONS: 1})
+    monkeypatch.setattr(generation_usage, "_plan", lambda organization_id: plan)
+
+
+def _meter(session):
+    usage = generation_usage.usage_for(session, ACME)
+    held = session.exec(select(WriteJob).where(WriteJob.status == "reserved")).all()
+    return usage.used, usage.in_progress, usage.proposals.used, usage.proposals.in_progress, len(held)
+
+
+def test_a_refused_synchronous_write_neither_holds_nor_counts_a_generation(http, db_session, one_generation_plan):
+    seed_hoyack_settings(db_session, ACME)
+    proposal, campaign = attached(db_session, organization_id=ACME, billing_rate_override=125)
+    stored_draft(db_session, proposal)
+    proposal_id, refusal = proposal.id, registry.RETIRED_VARIANT_REFUSAL.format(name=campaign.name, key=RETIRED)
+    before = _meter(db_session)
+    for path, body in (("write-proposal", {}), ("write-from-input", {"input_text": "Call notes."}),
+                       ("draft/regenerate-section", {"section_key": "pricing"}),
+                       ("write-proposal", {}), ("write-from-input", {"input_text": "Call notes."})):
+        response = http.post(f"/api/v1/proposals/{proposal_id}/agents/{path}", json=body)
+        # 422, never 402: the one place the plan has was not held by the earlier refusals.
+        assert (response.status_code, response.json()["detail"]) == (422, refusal), path
+        assert _meter(db_session) == before, path
+    assert db_session.exec(select(generation_usage.GenerationUsage)).all() == []
+
+
+@pytest.mark.parametrize("kind, payload", [("write_proposal", {}), ("write_from_input", {"input_text": "Call notes."})])
+def test_a_refused_background_write_neither_holds_nor_counts_a_generation(file_engine, one_generation_plan, kind, payload):
+    with Session(file_engine, expire_on_commit=False) as session:
+        seed_hoyack_settings(session, ACME)
+        proposal, campaign = attached(session, organization_id=ACME, billing_rate_override=125)
+        proposal_id = proposal.id
+        before = _meter(session)
+        job = write_jobs.enqueue(session, proposal_id, kind, payload)
+        job_id = job.id
+        assert _meter(session)[1] == 1  # queued: in progress, as for any write
+    assert write_jobs.claim_next(file_engine, 1) == job_id
+    write_jobs.execute(file_engine, job_id)
+    with Session(file_engine) as session:
+        assert session.get(WriteJob, job_id).status == "failed"
+        assert _meter(session) == before  # the failed job's place is given back, and nothing was recorded
+        write_jobs.enqueue(session, proposal_id, kind, payload)  # the plan's one place is free: not a 402
