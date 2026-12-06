@@ -51,7 +51,7 @@ def volume_price(quantity: Decimal, tiers: Sequence[Tier]) -> Decimal:
     for tier in tiers:
         if tier.up_to is None or quantity <= tier.up_to:
             return _multiply(quantity, tier.unit_price)
-    raise AssertionError("unreachable: validation guarantees a containing band")
+    return _multiply(quantity, tiers[-1].unit_price)  # validation leaves only an open or exact-fit last band
 
 
 def graduated_price(quantity: Decimal, tiers: Sequence[Tier]) -> Decimal:
@@ -69,7 +69,10 @@ def graduated_price(quantity: Decimal, tiers: Sequence[Tier]) -> Decimal:
                 raise RuleError("number_out_of_range", OUT_OF_RANGE) from error
         if tier.up_to is not None:
             previous = tier.up_to
-    return _plain(total)
+    try:
+        return _plain(total)
+    except (InvalidOperation, Overflow) as error:
+        raise RuleError("number_out_of_range", OUT_OF_RANGE) from error
 
 
 def apply_minimum_units(quantity: Decimal, minimum_units: Decimal | None) -> Decimal:

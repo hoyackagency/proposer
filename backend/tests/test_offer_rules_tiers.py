@@ -54,3 +54,19 @@ def test_minimum_units_raise_the_billable_quantity() -> None:
     assert volume_price(apply_minimum_units(D(7), D(10)), TIERS) == D(200)
     with refuses("negative_quantity"):
         apply_minimum_units(D(-1), D(10))
+
+
+def test_numbers_too_large_to_compute_are_a_rule_error() -> None:
+    huge = D("9" * 28)
+    tiers = [Tier(up_to=D(10), unit_price=D(20)), Tier(unit_price=D(10))]
+    for price in (volume_price, graduated_price):
+        with refuses("number_out_of_range"):
+            price(huge, tiers)
+        with refuses("number_out_of_range"):
+            price(D("NaN"), TIERS)
+    with refuses("number_out_of_range"):
+        apply_minimum_units(D("NaN"), D(10))
+    with refuses("number_out_of_range"):
+        apply_minimum_units(D(1), D("Infinity"))
+    with refuses("negative_quantity"):
+        apply_minimum_units(D(1), D(-10))
