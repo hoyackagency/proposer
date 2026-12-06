@@ -57,9 +57,14 @@ def round_cents(value: Decimal) -> Decimal:
     if not value.is_finite():
         raise ValueError(f"not a finite number: {value!r}")
     try:
-        return value.quantize(_CENT, rounding=ROUND_HALF_UP)
+        return positive_zero(value.quantize(_CENT, rounding=ROUND_HALF_UP))
     except InvalidOperation as exc:
         raise ValueError(f"too many digits to round to cents: {value!r}") from exc
+
+
+def positive_zero(value: Decimal) -> Decimal:
+    """``-0.00`` as ``0.00``: one zero, so one canonical form and one hash; any other value unchanged."""
+    return value.copy_abs() if value.is_zero() else value
 
 
 def _plain(value: Decimal) -> Decimal:

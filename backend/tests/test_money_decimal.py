@@ -46,3 +46,9 @@ def test_a_long_near_miss_is_refused_in_linear_time(tail) -> None:   # one reque
     with pytest.raises(ValueError):
         to_decimal("9" * 100_000 + tail)
     assert time.perf_counter() - started < 1.0    # quadratic backtracking took minutes at this length
+
+
+def test_a_zero_result_is_positive_zero() -> None:   # "-0.00" changes result_hash and reads oddly to a customer
+    for tiny in ("-0.001", "-0.004999", "-0", "-0E+3", "-0.00"):
+        assert str(round_cents(D(tiny))) == "0.00", tiny
+    assert str(round_cents(D("-0.005"))) == "-0.01"            # a non-zero result keeps its sign

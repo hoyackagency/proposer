@@ -10,7 +10,7 @@ from pydantic import BaseModel, BeforeValidator, computed_field
 
 from app.estimation.canonical import canonical_json
 from app.schemas.gov import StrictModel
-from app.services.pricing.money import _plain, to_decimal
+from app.services.pricing.money import _plain, positive_zero, to_decimal
 
 INPUT_LIMIT = Decimal(10) ** 12
 
@@ -19,7 +19,7 @@ def _exact_input(raw: object) -> Decimal:
     value = to_decimal(raw)  # ValueError: not a number, not finite, not plainly written, or a float with binary noise
     if not -INPUT_LIMIT < value < INPUT_LIMIT or value.as_tuple().exponent < -6:  # comparisons are exact; abs() rounds in the context and overflows
         raise ValueError("must be below 1,000,000,000,000 and have at most 6 decimal places")
-    return _plain(value)  # "1e3" is kept as 1000
+    return positive_zero(_plain(value))  # "1e3" is kept as 1000; "-0" as 0
 
 
 ExactDecimal = Annotated[Decimal, BeforeValidator(_exact_input)]  # pydantic reports the ValueError at the field

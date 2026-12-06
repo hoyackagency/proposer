@@ -64,6 +64,7 @@ def test_rounding_is_half_up_at_the_displayed_line_only() -> None:  # AC-22
     assert str(round_money(D("7110"))) == "7110.00" and round_money(D("14.285")) == D("14.29")
     assert str(round_money(D("14.5"), WHOLE)) == "15" and round_money(D("2.5"), WHOLE) == D("3")
     assert round_money(D("-14.5"), WHOLE) == D("-15")
+    assert str(round_money(D("-0.4"), WHOLE)) == "0" and str(round_money(D("-0.004"))) == "0.00"   # no negative zero
     unit = price_from_margin(D("10"), D("0.3"))
     assert unit == D("14.28571428571428571428571429")            # the intermediate keeps 28 digits
     assert round_money(3 * unit) == D("42.86") and 3 * round_money(unit) == D("42.87")

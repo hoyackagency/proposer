@@ -128,6 +128,9 @@ def test_numbers_a_caller_sends_must_be_finite_exact_and_bounded() -> None:
     assert (str(kept.value), kept.low, kept.high) == ("1000", D(0), D("999999999999.999999"))
     assert QuantityInput(value=17.5).value == D("17.5") and QuantityInput(value=D(-1)).value == D(-1)  # the sign is a rule's business
     assert QuoteRequest(discount_percent=150).discount_percent == D(150)
+    for zero in ("-0", "-0.0", "-0E+2", D("-0"), -0.0):                       # one zero, so one result_hash
+        assert str(QuantityInput(value=zero).value) in ("0", "0.0"), zero
+        assert not QuantityInput(value=zero).value.is_signed(), zero
     assert QuoteRequest.model_validate(QuoteRequest(quantities={"users": kept}).model_dump(mode="json")).quantities["users"] == kept
 
 
