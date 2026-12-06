@@ -11,7 +11,6 @@ import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
-from pathlib import Path
 
 from app.core.config import get_settings
 from app.schemas.adversarial import default_reviewers
@@ -89,7 +88,7 @@ def roles(session, verified_at: str | None = None) -> list[dict]:
 
 def _manifest() -> dict:
     try:
-        verified_at = float(json.loads(Path(get_settings().hermes_review_manifest_file).read_text())["verified_at"])
+        verified_at = float(json.loads(hermes_client.read_manifest_text())["verified_at"])
     except (OSError, ValueError, KeyError, TypeError):
         return {"present": False, "age_seconds": None, "fresh": False, "verified_at": None}
     age = max(0.0, time.time() - verified_at)

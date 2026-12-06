@@ -50,7 +50,7 @@ from app.services import exhibits as exhibits_service
 from app.services import greeting
 from app.services import quote as quote_service
 from app.services.support_pricing import support_line
-from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks, private_runtime
+from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks, private_runtime, runtime_resolver
 from app.services.commercial import (
     BillingRateMissing, hourly_terms_sentence, org_default_terms, plain_number, resolve_billing_rate,
     subscription_prompt_sentence,
@@ -1666,8 +1666,15 @@ def _resolve_llm_config(request: ProposalWriterRequest, *, role: str = "writer",
             f"{', '.join(sorted(allowed))}. Add it to HERMES_WRITER_PROFILES once it is provisioned tool-less."
         )
     hermes_client.require_attested(profile, role)
-    base_url = _hermes_base_url(settings.hermes_api_base, profile)
-    api_key = app_config.get_hermes_api_key()
+    if runtime_resolver.gateway_enabled():  # staging: the proposal owner's runtime (app/services/runtime_resolver.py)
+        try:
+            api_base, api_key = hermes_client.hermes_route()
+        except hermes_client.HermesError as exc:
+            raise RuntimeError(str(exc)) from exc
+        base_url = _hermes_base_url(api_base, profile)
+    else:
+        base_url = _hermes_base_url(settings.hermes_api_base, profile)
+        api_key = app_config.get_hermes_api_key()
     if not api_key:
         raise RuntimeError(
             "Hermes is not configured: HERMES_API_KEY is not set and no API_SERVER_KEY was found in "
@@ -1738,11 +1745,12 @@ def _prepare_hermes(llm_config: dict[str, object]) -> None:
     if private_runtime.current.get() is not None:
         private_runtime.preflight()
         return
-    _hermes_base_url(settings.hermes_api_base, profile)
-    if not app_config.get_hermes_api_key():
-        raise RuntimeError("Hermes is not configured: HERMES_API_KEY / API_SERVER_KEY not found.")
+    if not runtime_resolver.gateway_enabled():
+        _hermes_base_url(settings.hermes_api_base, profile)
+        if not app_config.get_hermes_api_key():
+            raise RuntimeError("Hermes is not configured: HERMES_API_KEY / API_SERVER_KEY not found.")
     try:
-        hermes_client.preflight(profile)
+        hermes_client.preflight(profile)  # in gateway mode it resolves (and waits for) the owner's runtime
     except hermes_client.HermesError as exc:
         raise RuntimeError(str(exc)) from exc
 
