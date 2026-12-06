@@ -132,3 +132,24 @@ def test_plain_text_deliverables_and_exclusions_read_as_empty_lists(signed_in, d
     assert (published.json()["content"]["offering"]["deliverables"], published.json()["content"]["offering"]["exclusions"]) == ([], [])
     archived = acme.owner.post("/api/v1/offerings/one/archive")
     assert archived.status_code == 200 and archived.json()["status"] == "archived"
+
+def test_a_viewer_gets_the_hash_of_the_content_it_sees(signed_in, db_session, stub_template, offer_templates_on):   # as SEC1
+    make_templated(db_session, "one", organization_id=ACME, config=PRICED)
+    acme = clients(signed_in)
+    assert acme.owner.post(V).status_code == 201
+    assert acme.member.put(C, json={"config": {**PRICED, "unit_price": "87.50"}, "expected_revision": 1}).status_code == 200
+    assert acme.owner.post(V).json()["number"] == 2                            # differs from version 1 only in config
+    stored = {row.number: row.content_hash for row in db_session.exec(select(OfferingVersion)).all()}
+    shown = lambda content: hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+    seen = {}
+    for number in (1, 2):
+        viewer, member = acme.viewer.get(f"{V}/{number}").json(), acme.member.get(f"{V}/{number}").json()
+        assert viewer["content"]["config"] is None and member["content_hash"] == stored[number]
+        assert viewer["content_hash"] != stored[number] and viewer["content_hash"] == shown(viewer["content"])
+        seen[number] = viewer["content_hash"]
+    assert stored[1] != stored[2] and seen[1] == seen[2]                        # the hidden config changes nothing a viewer holds
+    assert {v["number"]: v["content_hash"] for v in acme.viewer.get(V).json()} == seen
+    assert {v["number"]: v["content_hash"] for v in acme.member.get(V).json()} == stored
+    assert acme.owner.patch("/api/v1/offerings/one", json={"name": "Renamed"}).status_code == 200
+    assert acme.owner.post(V).json()["number"] == 3                            # visible content changed: so does its hash
+    assert acme.viewer.get(f"{V}/3").json()["content_hash"] not in seen.values()

@@ -131,18 +131,28 @@ def validate_offering_commercial(key: str, session: SessionDep):
     return lifecycle.validate(session, key)
 
 
-def _version_read(version, member: bool) -> OfferingVersionRead:
+def _visible(version, member: bool) -> tuple[dict, str]:
+    """The content a caller may see and its hash. A viewer's content has no config (record 9.6), and a hash a caller
+    receives covers only what that caller sees (as SEC1), so a viewer cannot test guessed configs against it offline."""
     content = json.loads(version.content_json)
-    if not member:
-        content["config"] = None
+    if member:
+        return content, version.content_hash
+    content["config"] = None
+    return content, lifecycle.canonical(content)[1]
+
+
+def _version_read(version, member: bool) -> OfferingVersionRead:
+    content, content_hash = _visible(version, member)
     return OfferingVersionRead(
         number=version.number, commercial_template=version.commercial_template, template_version=version.template_version,
-        content_hash=version.content_hash, published_at=version.published_at, published_by=version.published_by, content=content)
+        content_hash=content_hash, published_at=version.published_at, published_by=version.published_by, content=content)
 
 
 @router.get("/{key}/versions", response_model=list[OfferingVersionSummary], dependencies=[OfferTemplates])
-def list_offering_versions(key: str, session: SessionDep):
-    return [OfferingVersionSummary.model_validate(v, from_attributes=True) for v in lifecycle.list_versions(session, key)]
+def list_offering_versions(key: str, session: SessionDep, request: Request, principal=Caller):
+    member = is_member(principal, request)
+    return [OfferingVersionSummary.model_validate(version, from_attributes=True).model_copy(
+                update={"content_hash": _visible(version, member)[1]}) for version in lifecycle.list_versions(session, key)]
 
 
 @router.get("/{key}/versions/{number}", response_model=OfferingVersionRead, dependencies=[OfferTemplates])
