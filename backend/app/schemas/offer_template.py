@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import Field, model_validator
 
-from app.offer_templates.contracts import ExactDecimal
+from app.offer_templates.contracts import ExactDecimal, QuoteRequest, Scenario
 from app.offer_templates.shared.commitments import SupplierTerms
 from app.schemas.gov import StrictModel
 from app.schemas.offering import OFFERING_KEY_PATTERN
@@ -171,3 +171,11 @@ class SampleImportResult(StrictModel):
 class CloneRequest(StrictModel):
     offering_key: str = Field(pattern=OFFERING_KEY_PATTERN)
     name: str
+
+
+class QuotePreviewRequest(QuoteRequest):
+    version: int | None = Field(default=None, ge=1)
+
+
+class SimulateRequest(QuotePreviewRequest):
+    scenarios: list[Scenario] = []

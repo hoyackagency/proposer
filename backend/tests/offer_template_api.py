@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 
 import pytest
-from sqlmodel import select
+from sqlmodel import SQLModel, func, select
 
 from app.core.config import get_settings
 from app.models import Campaign, OfferingTemplateActivation
@@ -26,6 +26,13 @@ JSON = {"content-type": "application/json"}
 # Decimal cannot round or hold: a 422 only with the to_decimal and _exact_input of Part A1; a 500 means that code differs.
 BAD_JSON_NUMBERS = ("NaN", "Infinity", "-Infinity", "1e400", "0.30000000000000004", '" 10 "', '"1 0"', '"1_000"', '"abc"',
                     '"1e1000000"', '"1e1000000000000000000"')
+
+
+ASK = {"quantities": {"units": {"value": "3", "source": "confirmed"}}, "as_of": "2026-03-01"}
+
+
+def table_counts(session) -> dict[str, int]:
+    return {table.name: session.exec(select(func.count()).select_from(table)).one() for table in SQLModel.metadata.sorted_tables}
 
 
 PRICED = {"commercial_template": "stub", "unit_price": "100"}

@@ -1,15 +1,18 @@
 import json
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from app.api.deps import OfferTemplates, SessionDep
-from app.core.auth import Caller, Member, is_member
+from app.core.auth import Caller, Member, is_member, sees_internal_pricing
 from app.models import Campaign
 from app.offer_templates.contracts import ValidationResult
 from app.schemas.offer_template import (CloneRequest, CommercialWrite, OfferingCommercialRead, OfferingVersionRead,
-                                         OfferingVersionSummary, SampleImportRequest, SampleImportResult)
-from app.services.offer_templates import Refusal, lifecycle, samples
+                                         OfferingVersionSummary, QuotePreviewRequest, SampleImportRequest, SampleImportResult,
+                                         SimulateRequest)
+from app.services.offer_templates import Refusal, lifecycle, quoting, samples
 from app.schemas.offering import OfferingCreate, OfferingRead, OfferingUpdate
 from app.schemas.quote import CatalogItemRead, OfferingItemDetail, OfferingItemWrite
 from app.services import catalog as catalog_service
@@ -173,3 +176,21 @@ def clone_offering(key: str, body: CloneRequest, session: SessionDep):
     commercial = lifecycle.clone(session, key, offering_key=body.offering_key, name=body.name)
     campaign, _ = lifecycle.get_commercial(session, body.offering_key)
     return lifecycle.commercial_read(session, campaign, commercial)
+
+
+@router.post("/{key}/quote-preview", response_model=dict[str, Any], dependencies=[OfferTemplates])
+def preview_offering_quote(key: str, body: QuotePreviewRequest, session: SessionDep, request: Request, principal=Caller):
+    return quoting.preview(session, key, body, version=body.version, internal=sees_internal_pricing(principal, request))
+
+
+@router.post("/{key}/simulate", response_model=dict[str, Any], dependencies=[OfferTemplates])
+def simulate_offering(key: str, body: SimulateRequest, session: SessionDep, request: Request, principal=Caller):
+    if not sees_internal_pricing(principal, request):
+        raise Refusal(403, "Simulation needs access to internal pricing.", "internal_pricing_required")
+    return quoting.simulate(session, key, body, body.scenarios, version=body.version)
+
+
+@router.get("/{key}/discovery-schema", response_model=dict[str, Any], dependencies=[OfferTemplates])
+def get_offering_discovery_schema(key: str, session: SessionDep, version: int | None = Query(default=None, ge=1),
+                                  selected: list[str] = Query(default=[])):
+    return quoting.discovery(session, key, version=version, selected=selected)
