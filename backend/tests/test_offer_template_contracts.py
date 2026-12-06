@@ -20,7 +20,7 @@ from tests.offer_template_fixtures import SECRETS, STUB_KEY, StubTemplate, stub_
 PACKAGE = Path(__file__).resolve().parents[1] / "app" / "offer_templates"
 ALLOWED_APP = ("app.offer_templates", "app.schemas.gov", "app.services.pricing.money", "app.estimation.canonical")
 IMPURE = {"sqlmodel", "sqlalchemy", "fastapi", "starlette", "httpx", "time", "random", "os", "secrets"}
-CLOCK_OR_ENTROPY_CALLS = {"now", "today", "utcnow", "uuid4"}  # RA1-2: no clock, no random id
+CLOCK_OR_ENTROPY_CALLS = {"now", "today", "utcnow", "uuid1", "uuid4"}  # RA1-2: no clock, no random id
 BAD_NUMBERS = (float("nan"), float("inf"), 1e400, 0.1 + 0.2, "NaN", "Infinity", "-Infinity", "1e400", "1e12", D("1E+12"),
                " 5 ", "5 000", "1_000", "0.1234567", True, "abc", "",
                "1e1000000", "-1e1000000", D("1E+1000000"), "1e1000000000000000000", "1e-1000000")  # 22; the last five overflow
@@ -31,22 +31,72 @@ def _costs(unit_cost: D | None) -> CostSnapshot:
         "item": CostEntry(allocation_key="item", unit_cost=unit_cost, currency="USD", source="cost_version")})
 
 
+def _impure_module(name: str) -> bool:
+    return name.split(".")[0] in IMPURE or ((name == "app" or name.startswith("app.")) and not name.startswith(ALLOWED_APP))
+
+
+def _purity_offenders(module: str, source: str) -> list[str]:
+    """What breaks purity in one module of the package (``module`` is its dotted name, for relative imports)."""
+    offenders, importers = [], {"__import__", "import_module"}
+    package = module.rsplit(".", 1)[0]
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            offenders += [f"{node.lineno}: import {a.name}" for a in node.names if _impure_module(a.name)]
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level:  # resolved against this module's package; outside app.offer_templates it meets the app rule
+                parts = package.split(".")
+                base = ".".join(parts[:len(parts) - node.level + 1] + ([node.module] if node.module else []))
+            if _impure_module(base):
+                offenders.append(f"{node.lineno}: from {'.' * node.level}{node.module or ''}")
+            for alias in node.names:
+                if alias.name in CLOCK_OR_ENTROPY_CALLS:
+                    offenders.append(f"{node.lineno}: imports {alias.name}")  # an alias would hide the call below
+                if alias.name in importers:
+                    importers.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Attribute) and node.attr in CLOCK_OR_ENTROPY_CALLS:
+            offenders.append(f"{node.lineno}: .{node.attr}")  # called or kept to call later
+        elif isinstance(node, ast.Call):
+            called = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            first = node.args[0] if node.args else None
+            named = first.value if isinstance(first, ast.Constant) and isinstance(first.value, str) else None
+            if called in CLOCK_OR_ENTROPY_CALLS:
+                offenders.append(f"{node.lineno}: {called}()")
+            elif called in importers and (named is None or _impure_module(named)):
+                offenders.append(f"{node.lineno}: {called}({named or '...'})")
+            elif called == "getattr" and len(node.args) > 1 and getattr(node.args[1], "value", None) in CLOCK_OR_ENTROPY_CALLS:
+                offenders.append(f"{node.lineno}: getattr(..., {node.args[1].value!r})")
+    return offenders
+
+
+@pytest.mark.parametrize("source", [
+    "import time", "import os.path", "from sqlmodel import select", "from app.core import db", "import app.services.quote",
+    "from ...services import quote", "from ...core.db import engine", "from ... import api",
+    "from datetime import datetime\nnow = datetime.now", "from uuid import uuid4 as fresh\nfresh()", "from uuid import uuid1",
+    "import uuid\nuuid.uuid1()", "__import__('time')", "import importlib\nimportlib.import_module('os')",
+    "from importlib import import_module as load\nload('random')", "import importlib\nimportlib.import_module(name)",
+    "import datetime\ngetattr(datetime.date, 'today')()"])
+def test_the_purity_guard_sees_through_relative_aliased_and_dynamic_imports(source) -> None:
+    assert _purity_offenders("app.offer_templates.shared.rounding", source) != []
+
+
 def test_package_is_pure_and_under_the_float_guard() -> None:
     from tests.test_estimation_registry import FLOAT_GUARD_ROOTS
 
     assert ENGINE_VERSION == "ot-1" and PACKAGE in FLOAT_GUARD_ROOTS
+    allowed = ("from . import shared", "from .contracts import Issue", "from ..contracts import Issue",
+               "from ...estimation.canonical import canonical_json", "import importlib\nimportlib.import_module('decimal')")
+    assert [s for s in allowed if _purity_offenders("app.offer_templates.shared.rounding", s)] == []
     offenders = []
     for path in sorted(PACKAGE.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            names = ([a.name for a in node.names] if isinstance(node, ast.Import)
-                     else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
-            offenders += [f"{path.name}: {n}" for n in names if n.split(".")[0] in IMPURE
-                          or ((n == "app" or n.startswith("app.")) and not n.startswith(ALLOWED_APP))]
-            if isinstance(node, ast.Call):
-                called = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-                if called in CLOCK_OR_ENTROPY_CALLS:
-                    offenders.append(f"{path.name}:{node.lineno}: {called}()")
-    assert offenders == []
+        module = ".".join(path.relative_to(PACKAGE.parents[1]).with_suffix("").parts)
+        offenders += [f"{path.name}:{o}" for o in _purity_offenders(module, path.read_text(encoding="utf-8"))]
+    # The registry's plan-mandated loader imports BUILTIN_MODULES by name, so its argument is not a constant: the guard
+    # checks that tuple instead, and every module it names is scanned above.
+    from app.offer_templates.registry import BUILTIN_MODULES
+    loader = [o for o in offenders if o.startswith("registry.py:") and o.endswith(": import_module(...)")]
+    assert len(loader) == 1 and all(m.startswith("app.offer_templates.") for m in BUILTIN_MODULES)
+    assert [o for o in offenders if o not in loader] == []
 
 
 def test_public_projection_drops_every_internal_field_at_any_depth() -> None:
