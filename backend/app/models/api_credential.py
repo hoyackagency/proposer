@@ -25,6 +25,8 @@ class ApiCredential(SQLModel, table=True):
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     organization_id: UUID = Field(index=True)
     membership_id: UUID | None = Field(default=None, index=True)
+    # The membership that created the key (alembic 0032): it owns the proposals an organization key creates.
+    created_by_membership_id: UUID | None = Field(default=None)
     name: str
     key_prefix: str = Field(unique=True)
     secret_hash: str

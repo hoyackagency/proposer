@@ -29,6 +29,11 @@ from app.services.settings_store import Actor, ensure_null_row, ensure_org_row, 
 
 ACME, GLOBEX, CLIENT_ORG = uuid4(), uuid4(), uuid4()
 KINDS: dict[UUID, str] = {ACME: "internal", GLOBEX: "internal", CLIENT_ORG: "client"}
+# Each organization's owner membership (core.organization_owner) and people's memberships (core.active_membership),
+# answered by the conftest's _organization_owners fixture: the unit suite has no `core` (app/services/owners.py).
+ACME_OWNER, GLOBEX_OWNER, CLIENT_ORG_OWNER = uuid4(), uuid4(), uuid4()
+OWNERS: dict[UUID, UUID] = {ACME: ACME_OWNER, GLOBEX: GLOBEX_OWNER, CLIENT_ORG: CLIENT_ORG_OWNER}
+PEOPLE: dict[tuple[UUID, UUID], UUID] = {}
 OLIVE = Actor(str(uuid4()), "Olive Owner")
 
 _PRINCIPAL_HEADER = "X-Test-Principal"

@@ -66,6 +66,18 @@ def _organization_kinds(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _organization_owners(monkeypatch):
+    """app.services.owners answers from tests.settings_fixtures.OWNERS and PEOPLE: the unit suite has no `core`.
+    tests/test_auth_postgres.py, which has the real `core`, overrides this fixture with one of the same name."""
+    from app.services import owners
+    from tests.settings_fixtures import OWNERS, PEOPLE
+
+    monkeypatch.setattr(owners, "organization_owner", lambda session, organization_id: OWNERS.get(organization_id))
+    monkeypatch.setattr(owners, "membership_of_person",
+                        lambda session, organization_id, person_id: PEOPLE.get((organization_id, person_id)))
+
+
+@pytest.fixture(autouse=True)
 def _organization_plans(monkeypatch):
     """app.core.auth.organization_plan answers None, as it does with sign-in off: the unit suite has no `core`, so a
     test that turns sign-in on would otherwise ask SQLite for `core.organization_plan`. No plan means no generation

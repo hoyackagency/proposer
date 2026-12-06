@@ -12,8 +12,6 @@ Needs a Postgres server and a northstar-spine checkout, and skips without them:
 
 import os
 import re
-import subprocess
-import sys
 import uuid
 from pathlib import Path
 
@@ -46,37 +44,15 @@ def _urls():
     return server.set(database="template1"), superuser, superuser.set(username=APP_ROLE, password=APP_PASSWORD)
 
 
-def _maintenance(statement: str) -> None:
-    engine = create_engine(_urls()[0], isolation_level="AUTOCOMMIT")
-    with engine.connect() as conn:
-        conn.execute(text(statement))
-    engine.dispose()
-
-
 @pytest.fixture(scope="module")
 def superuser():
     """The scratch database as the server's superuser: how the tests set identities up and clean up."""
-    _, superuser_url, _ = _urls()
-    _maintenance(f"DROP DATABASE IF EXISTS {DATABASE} WITH (FORCE)")
-    _maintenance(f"CREATE DATABASE {DATABASE} TEMPLATE template0")
-    engine = create_engine(superuser_url)
-    with engine.begin() as conn:
-        conn.execute(text((SPINE_PATH / "scripts" / "supabase_stub.sql").read_text()))
-    spine = subprocess.run(  # in its own process: the spine's alembic.ini reconfigures logging
-        [sys.executable, "-m", "alembic", "upgrade", "head"], cwd=SPINE_PATH, capture_output=True, text=True,
-        env={**os.environ, "SPINE_DATABASE_URL": superuser_url.render_as_string(hide_password=False),
-             "PYTHONDONTWRITEBYTECODE": "1"},
-    )
-    assert spine.returncode == 0, f"the spine migrations failed:\n{spine.stdout}\n{spine.stderr}"
-    with engine.begin() as conn:
-        conn.execute(text((SPINE_PATH / "scripts" / "app_schemas.sql").read_text()))
-        conn.execute(text((SPINE_PATH / "scripts" / "app_roles.sql").read_text()))
-        # Roles belong to the whole server: one that has a password keeps it.
-        if not conn.scalar(text("select rolpassword is not null from pg_authid where rolname = :r"), {"r": APP_ROLE}):
-            conn.execute(text(f"ALTER ROLE {APP_ROLE} PASSWORD '{APP_PASSWORD.replace(chr(39), chr(39) * 2)}'"))
+    from tests.spine_db import drop_database, fresh_spine_database
+
+    engine = create_engine(fresh_spine_database(DATABASE, APP_PASSWORD))
     yield engine
     engine.dispose()
-    _maintenance(f"DROP DATABASE IF EXISTS {DATABASE} WITH (FORCE)")
+    drop_database(DATABASE)
 
 
 @pytest.fixture(scope="module")
@@ -155,6 +131,11 @@ def _organization_kinds():
 @pytest.fixture(autouse=True)
 def _organization_plans():
     """Overrides tests/conftest.py's fake of the same name: here the plan is read from the real `core`."""
+
+
+@pytest.fixture(autouse=True)
+def _organization_owners():
+    """Overrides tests/conftest.py's fake of the same name: here owners are read from the real `core`."""
 
 
 @pytest.fixture

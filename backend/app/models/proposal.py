@@ -46,6 +46,10 @@ class Proposal(SQLModel, table=True):
     # Every other proposal table is reached through proposal_id and carries no organization of its own.
     organization_id: UUID | None = Field(default=None, index=True)
     membership_id: UUID | None = Field(default=None, index=True)
+    # Whose Hermes runtime writes and reviews it (alembic 0032, app/services/owners.py): the member of a private
+    # proposal, else the person who made it or the organization's owner. Required with an organization (a Postgres
+    # CHECK); its foreign key to core.membership_harnesses exists only where `core` does, as membership_id's.
+    owner_membership_id: UUID | None = Field(default=None, index=True)
     # RESTRICT, and no Client.proposals: a client with proposals is never deleted, and the database is what refuses.
     client_id: UUID = Field(foreign_key="client.id", ondelete="RESTRICT", index=True)
     title: str

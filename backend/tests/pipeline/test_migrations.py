@@ -942,3 +942,44 @@ def test_run_migrations_off_at_head_starts_without_upgrading(postgres, monkeypat
     monkeypatch.setattr(db, "engine", postgres)  # the seeders open their sessions on the module engine
     db.init_db(postgres)
     assert _revision(postgres) == _head()
+
+
+def test_0032_proposal_owner_up_down(postgres) -> None:
+    """0032 without `core`: the owner column, its index and the CHECK appear; downgrade removes them."""
+    _alembic(postgres, "upgrade", "0031")
+    _alembic(postgres, "upgrade", "0032")
+    columns = {c["name"] for c in inspect(postgres).get_columns("proposal")}
+    assert "owner_membership_id" in columns
+    assert "created_by_membership_id" in {c["name"] for c in inspect(postgres).get_columns("api_credential")}
+    assert "ix_proposal_owner_membership_id" in {i["name"] for i in inspect(postgres).get_indexes("proposal")}
+    assert "ck_proposal_owner_required" in {c["name"] for c in inspect(postgres).get_check_constraints("proposal")}
+    _alembic(postgres, "downgrade", "0031")
+    assert "owner_membership_id" not in {c["name"] for c in inspect(postgres).get_columns("proposal")}
+    assert "created_by_membership_id" not in {c["name"] for c in inspect(postgres).get_columns("api_credential")}
+
+
+def _insert_minimal(connection, table: str, values: dict) -> None:
+    """Insert a row giving every NOT NULL column without a default a plain value of its type, plus `values`."""
+    required = connection.execute(text(
+        "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema() "
+        "AND table_name = :t AND is_nullable = 'NO' AND column_default IS NULL"), {"t": table}).all()
+    plain = {"text": "", "character varying": "", "boolean": False, "integer": 0, "bigint": 0, "double precision": 0,
+             "numeric": 0, "json": "[]", "jsonb": "[]", "timestamp with time zone": datetime.now(timezone.utc),
+             "timestamp without time zone": datetime.now(), "uuid": uuid4()}
+    row = {name: plain[kind] for name, kind in required if name not in values} | values
+    columns = ", ".join(row)
+    connection.execute(text(f"INSERT INTO {table} ({columns}) VALUES ({', '.join(':' + c for c in row)})"), row)
+
+
+def test_0032_refuses_org_proposals_without_core(postgres) -> None:
+    """A proposal with an organization and no `core` to find its owner stops the upgrade; nothing changes."""
+    _alembic(postgres, "upgrade", "0031")
+    client, org = uuid4(), uuid4()
+    with postgres.begin() as connection:
+        _insert_minimal(connection, "client", {"id": client, "company_name": "Acme", "organization_id": org})
+        _insert_minimal(connection, "proposal", {"id": uuid4(), "client_id": client, "title": "T",
+                                                 "organization_id": org})
+    with pytest.raises(RuntimeError, match="no core schema"):
+        _alembic(postgres, "upgrade", "0032")
+    assert _revision(postgres) == "0031"
+    assert "owner_membership_id" not in {c["name"] for c in inspect(postgres).get_columns("proposal")}
