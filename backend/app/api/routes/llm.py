@@ -43,12 +43,6 @@ def _probe(url: str, api_key: str | None, timeout: float = 10.0) -> tuple[int | 
 
 @router.get("/hermes/health")
 def hermes_health(session: SessionDep, request: Request, profile: str | None = None) -> dict:
-    """See _hermes_health. In runtime-gateway mode (staging 04) it probes the signed-in caller's own runtime."""
-    with runtime_resolver.bind_caller(request):
-        return _hermes_health(session, profile)
-
-
-def _hermes_health(session, profile: str | None) -> dict:
     """Is the Hermes gateway reachable, does the profile accept our key, is it tool-less, and may Proposer write with it?
 
     It applies the predicates of hermes_client.preflight (a model is advertised, the toolsets are reported, and none is
@@ -56,6 +50,14 @@ def _hermes_health(session, profile: str | None) -> dict:
     (HERMES_WRITER_PROFILES; /toolsets cannot show a profile's MCP servers), so a green result means the writer accepts
     the profile.
     """
+    # In runtime-gateway mode (staging 04) it probes the signed-in caller's own runtime. The docstring above is the
+    # OpenAPI description the fe schema pin hashes; keep it as it is.
+    with runtime_resolver.bind_caller(request):
+        return _hermes_health(session, profile)
+
+
+def _hermes_health(session, profile: str | None) -> dict:
+    """The check behind hermes_health (described there), against the bound route in runtime-gateway mode."""
     settings = get_settings()
     default_profile = pws.default_hermes_profile(session)
     profile = (profile or default_profile).strip()
