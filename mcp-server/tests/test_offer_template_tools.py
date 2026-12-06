@@ -124,6 +124,8 @@ def test_docstrings_and_readme():
     assert "import_key" in d["import_sample_offering"] and "inactive draft" in d["import_sample_offering"]
     assert "catalog_mapping" in d["import_sample_offering"] and "names the items to map" in d["import_sample_offering"]
     assert all("never attach it to a proposal" in d[n] for n in ("import_sample_offering", "clone_offering"))
+    clone_copies = "copies the source's configuration, item prices and billing rate"  # lifecycle.clone; not "no prices"
+    assert clone_copies in d["clone_offering"] and "no prices" not in d["clone_offering"]
     assert "expected_revision" in d["update_offering_commercial"] and "409" in d["update_offering_commercial"]
     assert "lists the fields to fix" in d["update_offering_commercial"]
     for name in ("calculate_offering_price", "simulate_offering_margin"):
@@ -134,6 +136,8 @@ def test_docstrings_and_readme():
     assert not [n for n in TOOLS if "in the app" in d[n]]  # owner actions are API calls until Plan 2 (record 9.6)
     readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
     assert "It registers 138 tools" in readme and all(f"`{name}`" in readme for name in TOOLS)
+    flat_readme = " ".join(readme.split())
+    assert f"a clone is an inactive draft that {clone_copies}" in flat_readme and "Imports and clones" not in flat_readme
 
 
 MCP_ROUTES_COPY = {  # literal copy of MCP_ROUTES in backend/tests/test_offer_template_mcp_parity.py; change both together
@@ -170,6 +174,8 @@ def test_instructions_cover_commercial_templates():
         "the refusal text says what to fix: the config fields, the catalog items to map, or the current revision to "
         "read again.",
         "calculate_offering_price and simulate_offering_margin never save anything",
+        "which makes an inactive draft with no prices, or with clone_offering, which makes an inactive draft that "
+        "copies the source's configuration, item prices and billing rate.",
         'Pass a quantity you do not know as unknown ({"value": null, "source": "unknown"}) and never as zero',
         "still shows in list_campaigns as an inactive row: never attach it to a proposal",
         "Publishing, archiving, template activation and cost entry (cost versions, labor roles) are owner actions "

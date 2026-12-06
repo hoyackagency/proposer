@@ -72,7 +72,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
     def clone_offering(key: OfferingKey, offering_key: OfferingKey, name: str) -> dict:
         """Copy a templated offering into a new, independent inactive draft.
 
-        An archived offering cannot be cloned. The draft shows in list_campaigns as an inactive row: never attach it
+        The draft copies the source's configuration, item prices and billing rate. An archived offering cannot be
+        cloned. The draft shows in list_campaigns as an inactive row: never attach it
         to a proposal, and never report it as published.
         """
         return client.post(f"/offerings/{key}/clone", json={"offering_key": offering_key, "name": name})
