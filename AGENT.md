@@ -731,7 +731,7 @@ The backend as built (2026-11-11; list the directories for the full set):
 
 ```text
 backend/
-  alembic/versions/         0001 to 0016: the Postgres schema, upgraded in process at startup
+  alembic/versions/         0001 to 0033: the Postgres schema, upgraded in process at startup
   scripts/                  operations and validation scripts (live_smoke.py, render_samples.py, seed_offerings.py, ...)
   tests/                    unit tests, plus pipeline/ (end to end, fake gateway), smoke/ (Playwright), layout/, golden/
   app/
@@ -748,7 +748,7 @@ backend/
                             methods/, ai/, risk/, compute/, evidence/, policy/, constants/ (YAML), trace.py
     offer_templates/        commercial templates, pure (no database, settings or clock): contracts, registry, shared/
                             (rounding, margins, tiers, quantities, dependencies, commitments, adjustments),
-                            managed_services/ (config, validation, workload, quote, risk, discovery, samples/)
+                            managed_services/ (template, config, validation, workload, quote, risk, discovery, samples/)
     services/
       offer_templates/      database work for commercial templates: lifecycle, costs, labor_roles, samples, quoting
       hermes_client.py, llm_roles.py, llm_tasks.py, llm_ledger.py, llm_status.py, llm_in_flight.py
@@ -896,7 +896,9 @@ append-only `catalog_cost_version` rows and in `labor_role`.
 
 `app/offer_templates/` is pure: no database, settings or clock. `app/services/offer_templates/` does the database work
 and resolves costs into the snapshot the calculators take. Routes are in `app/api/routes/offering_templates.py`,
-`labor_roles.py` and additions to `offerings.py` and `catalog.py`; the fifteen MCP tools are in
+`labor_roles.py` and additions to `offerings.py` and `catalog.py`; `campaigns.py` refuses to delete a campaign that has
+a commercial row or a published version (409 `offering_has_commercial`) and to activate an unpublished templated
+offering (409 `offering_not_published`); the fifteen MCP tools are in
 `mcp-server/proposer_mcp/tools/offer_templates.py`. All of it answers 404 unless `OFFER_TEMPLATES_ENABLED` is true.
 README.md, Commercial templates, is the reference; the design record is `docs/offer-template-system-design-record.md`.
 
