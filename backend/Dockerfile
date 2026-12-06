@@ -56,6 +56,9 @@ COPY backend/alembic.ini ./
 COPY backend/alembic ./alembic
 COPY backend/scripts ./scripts
 COPY hermes ./hermes
+# The Supabase Root 2021 CA (vendored from northstar-spine packages/northstar-deploy): a deployment that connects to
+# Supabase Postgres with sslmode=verify-full points sslrootcert here. Unused unless a DSN names it.
+COPY backend/certs/supabase-root-2021.crt /etc/ssl/northstar/supabase-root-2021.crt
 # Last in the stage so a new commit does not bust the apt/pip layers; the test stage inherits it.
 ARG GIT_COMMIT=unknown
 ENV PROPOSER_GIT_COMMIT=$GIT_COMMIT
