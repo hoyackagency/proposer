@@ -49,6 +49,8 @@ Drive the Hoyack proposal-writing app. Typical authoring flow:
    completed or failed (a second write for the same proposal returns 409 while one is running). If status is failed,
    report error to the owner, do not poll get_review_status, and submit the write again only after fixing the cause.
    If held is set, a model switch is pending; tell the owner, and do not resubmit.
+   A write or regenerate_section answered 402 has gone past the organization's plan; with the code plan_required
+   the organization has no plan, so tell the owner to choose one in Settings → Billing, and do not retry.
    Every new draft gets one
    automatic adversarial review (16 reviewers: CEO, CFO, COO and CTO lenses across four models).
    The writer then makes one master revision within what Hoyack offers, and that revision

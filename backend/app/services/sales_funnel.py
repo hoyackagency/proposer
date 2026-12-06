@@ -170,14 +170,14 @@ def receive(session: Session, raw: bytes, idempotency_key: str, brief: Discovery
     ).first()
     if duplicate is not None:
         raise SalesFunnelRejected(409, "This discovery revision was already received")
-    # Before anything is made: a handoff the organization's plan has no generation left for creates no client, no
-    # proposal and no job, and Sales-Funnel-Hub is told why (402).
+    # Before anything is made: a handoff is a new proposal, and one the organization's plan has no room for creates no
+    # client, no proposal and no job, and Sales-Funnel-Hub is told why (402).
     try:
         generation_usage.check_organization(session, brief.organization_id)
     except generation_usage.GenerationLimitReached as exc:
         session.rollback()
-        LOGGER.warning("sales_funnel.handoff_refused organization=%s source_id=%s reason=%s", brief.organization_id,
-                    brief.source_id, generation_usage.CODE)
+        LOGGER.warning("sales_funnel.handoff_refused organization=%s source_id=%s reason=%s limit_kind=%s",
+                       brief.organization_id, brief.source_id, exc.detail()["code"], exc.limit_kind)
         raise SalesFunnelRejected(402, str(exc)) from exc
 
     previous = session.exec(

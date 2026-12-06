@@ -29,13 +29,13 @@ from typing import Any
 from uuid import UUID
 
 from pydantic import ValidationError
-from sqlalchemy import func, or_, select as sql_select, text, update
+from sqlalchemy import delete, func, or_, select as sql_select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.models import AgentRun, Proposal, QARecord
 from app.models.proposal_source import ProposalDefinitionSnapshot
-from app.models.write_job import ACTIVE, WRITE_KINDS, WriteJob
+from app.models.write_job import ACTIVE, RESERVATION_TTL, RESERVED, WRITE_KINDS, WriteJob
 from app.schemas.planning_document import PlanningGenerateRequest
 from app.schemas.proposal_writer import ProposalWriterInputRequest, ProposalWriterRequest
 from app.services import defaults_snapshot, generation_usage, llm_ledger, proposal_writer_service
@@ -193,9 +193,11 @@ def _with_offering_structure(session: Session, proposal_id: UUID, request):
 
 
 def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writer=None,
-                on_run_created: Callable[[AgentRun], None] | None = None) -> AgentRun:
+                on_run_created: Callable[[AgentRun], None] | None = None, reservation: UUID | None = None) -> AgentRun:
     """Run the writer on a prepared request. ``writer`` is the route's own name for it, so a patch there applies.
-    ``on_run_created`` (background writes only) gets the writer's running run as soon as it is saved.
+    ``on_run_created`` (background writes only) gets the writer's running run as soon as it is saved. ``reservation``
+    (synchronous writes only, ``reserve``) is released when the generation is recorded; the caller releases it
+    otherwise.
 
     A proposal redraft (any request but planning documents) first refreshes the proposal's defaults snapshot to today's
     defaults; the previous snapshot goes back when the writer raises or its run is not a draft (spec 7.5)."""
@@ -232,7 +234,7 @@ def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writ
     if redraft:
         # One generation against the organization's plan, for a queued and a synchronous write alike; a run that
         # left no draft counts nothing (app.services.generation_usage).
-        generation_usage.record(session.get_bind(), run)
+        generation_usage.record(session.get_bind(), run, reservation=reservation)
     if chain is not None:
         _record_chain(session, run, chain)
     return run
@@ -275,11 +277,11 @@ def _record_chain_safely(bind, run_id: UUID, chain) -> None:
 
 def run_write(session: Session, proposal_id: UUID, kind: str, payload: WritePayload,
               *, writer=None, on_run_created: Callable[[AgentRun], None] | None = None,
-              background: bool = False) -> AgentRun:
+              background: bool = False, reservation: UUID | None = None) -> AgentRun:
     """One write, exactly as the synchronous route runs it (the route calls the same two steps). ``background`` is the
     queued job's call: only it runs the offering planning chain."""
     return call_writer(session, proposal_id, prepare(session, proposal_id, kind, payload, background=background),
-                       writer=writer, on_run_created=on_run_created)
+                       writer=writer, on_run_created=on_run_created, reservation=reservation)
 
 
 def upsert_input_record(session: Session, proposal_id: UUID, input_text: str) -> QARecord:
@@ -342,6 +344,50 @@ def writer_running(session: Session, proposal_id: UUID) -> bool:
     )).first() is not None
 
 
+def reserve(session: Session, proposal_id: UUID, kind: str) -> UUID:
+    """Hold a synchronous generation's place against the organization's plan while it runs (final review P2): a
+    write_job row of status RESERVED, which generation_usage counts as in progress, committed in the caller's
+    transaction, the one in which generation_usage.check took the organization's lock. So two requests cannot both
+    pass the check for the last place. ``kind`` is a counted write kind or generation_usage.SECTION_KIND.
+
+    The place is given back when the generation is recorded (generation_usage.record deletes it with the same commit)
+    or ends without a draft (``release``, in the route's ``finally``). A reservation whose process died is not counted
+    after RESERVATION_TTL and is deleted at a start after that (``drop_reservations``)."""
+    job = WriteJob(proposal_id=proposal_id, kind=kind, status=RESERVED, payload_json="{}",
+                   membership_id=session.info.get("membership_id"))
+    session.add(job)
+    session.commit()
+    return job.id
+
+
+def release(bind, reservation: UUID | None) -> None:
+    """Give a reservation's place back, in a session of its own; nothing when it is None or already gone. Never raises
+    (the place then expires): it runs in a ``finally`` and must not mask the generation's own answer."""
+    if reservation is None:
+        return
+    try:
+        with Session(bind) as session:
+            session.execute(delete(WriteJob).where(WriteJob.id == reservation, WriteJob.status == RESERVED))
+            session.commit()
+    except Exception:
+        LOG.exception("write_job.reservation_not_released reservation=%s; it expires after %s", reservation,
+                      RESERVATION_TTL)
+
+
+def drop_reservations(engine) -> int:
+    """At startup: delete the reservations past RESERVATION_TTL, which no longer count. A live one may be another
+    backend process's, still serving (an overlapping deploy): it is left to its own request or to expire. Returns the
+    count."""
+    stale = _now() - RESERVATION_TTL
+    with Session(engine) as session:
+        count = session.execute(
+            delete(WriteJob).where(WriteJob.status == RESERVED, WriteJob.created_at < stale)).rowcount
+        session.commit()
+    if count:
+        LOG.warning("write_job.reservations_dropped count=%d", count)
+    return count
+
+
 def refuse_sync_write(session: Session, proposal_id: UUID) -> None:
     """One writer at a time per proposal across both paths: a synchronous write raises WriteBusy while a background
     write for the proposal is queued or running."""
@@ -359,8 +405,9 @@ def enqueue(
     The job records the member the session is held to (app.core.tenancy.scope, set for a signed-in member's request),
     which is who the one-at-a-time rule counts it against; a session held to no member records none.
 
-    A proposal write is refused with generation_usage.GenerationLimitReached when the proposal's organization has
-    used the generations its plan allows this month, counting the writes it already has queued or running."""
+    A proposal write is refused with generation_usage.GenerationLimitReached when it would go past a limit of the
+    proposal's organization's plan: a new proposal past the month's proposals, a rewrite past the proposal's revisions,
+    counting the writes already queued or running."""
     if kind not in WRITE_KINDS:
         raise ValueError(f"unknown write kind {kind!r}")
     generation_usage.check(session, proposal_id, kind)
@@ -574,11 +621,14 @@ def _execute_logged(engine, job_id: UUID) -> None:
 
 def _settle_by_run(session: Session, job: WriteJob, now: datetime, message: str) -> None:
     """Settle a running job by its recorded writer run: a completed run completes the job (only settling the job was
-    cut), a failed run fails it with the run's redacted error, and a run still running, or none recorded, fails the
+    cut) and records its generation if that was cut too (generation_usage.add_row), a failed run fails it with the run's redacted error, and a run still running, or none recorded, fails the
     job (and that run) with ``message``."""
     run = session.get(AgentRun, job.agent_run_id) if job.agent_run_id is not None else None
     if run is not None and run.status == "completed":
         job.status, job.error = "completed", None
+        if job.kind in generation_usage.COUNTED_KINDS:
+            # The process may have stopped between the writer's run and its row: count it now, at most once.
+            generation_usage.add_row(session, run)
     elif run is not None and run.status == "failed":
         job.status, job.error = "failed", redact(run.error_message) if run.error_message else message
     else:
@@ -624,6 +674,7 @@ def recover_at_startup(engine) -> int:
     if not inspect(engine).has_table(WriteJob.__tablename__):
         return 0
     count = recover_interrupted(engine)
+    drop_reservations(engine)
     fail_orphaned_writer_runs(engine)
     return count
 
@@ -649,8 +700,9 @@ def fail_orphaned_writer_runs(engine) -> int:
 
 
 def jobs_for(session: Session, proposal_id: UUID, *, active: bool = False) -> list[WriteJob]:
-    """The proposal's write jobs, newest first; with ``active`` only the queued or running one (at most one exists)."""
-    query = select(WriteJob).where(WriteJob.proposal_id == proposal_id)
+    """The proposal's write jobs, newest first; with ``active`` only the queued or running one (at most one exists).
+    A reservation (``reserve``) is not a job and is never among them."""
+    query = select(WriteJob).where(WriteJob.proposal_id == proposal_id, WriteJob.status != RESERVED)
     if active:
         query = query.where(WriteJob.status.in_(ACTIVE))
     return list(session.exec(query.order_by(WriteJob.created_at.desc())).all())
@@ -658,7 +710,7 @@ def jobs_for(session: Session, proposal_id: UUID, *, active: bool = False) -> li
 
 def job_for(session: Session, proposal_id: UUID, job_id: UUID) -> WriteJob | None:
     job = session.get(WriteJob, job_id)
-    return job if job is not None and job.proposal_id == proposal_id else None
+    return job if job is not None and job.proposal_id == proposal_id and job.status != RESERVED else None
 
 
 def held(job: WriteJob) -> str | None:

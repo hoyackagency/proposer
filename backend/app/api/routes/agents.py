@@ -13,6 +13,7 @@ from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.schemas.agent import AgentRunRead, WriteJobRead
 from app.schemas.gov import GovDraftUpdate
 from app.schemas.proposal_writer import ProposalDraftUpdate, ProposalSectionRegenerateRequest, ProposalWriterInputRequest, ProposalWriterRequest
+from app.schemas.usage import GenerationLimitResponse
 from app.services.agent_service import run_cross_examination, run_pain_chain
 from app.services.exhibits import ExhibitValidationError
 from app.services.hermes_client import redact
@@ -87,27 +88,42 @@ def _job_read(job: WriteJob) -> WriteJobRead:
     return WriteJobRead.model_validate(job).model_copy(update={"held": write_jobs.held(job)})
 
 
-def _refuse_sync_write(session: SessionDep, proposal_id: UUID) -> None:
-    """409 while a background write for the proposal is queued or running: one writer at a time per proposal."""
+def _refuse_sync_write(session: SessionDep, proposal_id: UUID, kind: str) -> UUID | None:
+    """409 while a background write for the proposal is queued or running: one writer at a time per proposal. Then
+    the plan's limits (``_refuse_over_limit``); returns the write's reservation."""
     try:
         write_jobs.refuse_sync_write(session, proposal_id)
     except write_jobs.WriteBusy as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    _refuse_over_limit(session, proposal_id)
+    return _refuse_over_limit(session, proposal_id, kind)
 
 
-def _refuse_over_limit(session: SessionDep, proposal_id: UUID) -> None:
-    """402 when the proposal's organization has used the generations its plan allows this month. Both callers are
-    proposal writes, which is what the plan counts."""
+def _refuse_over_limit(session: SessionDep, proposal_id: UUID, kind: str) -> UUID | None:
+    """402 when the generation would go past a limit of the proposal's organization's plan: a new proposal past the
+    month's proposals, a revision past the proposal's revisions (generation_usage.check). The proposal is looked up in
+    the caller's scope first (404): the check reads past tenancy, and its 402 names the plan and the usage.
+
+    When the plan limits it, the generation's place is reserved under the check's lock (write_jobs.reserve), so it is
+    counted while it runs. Returns the reservation, None when nothing limits it; the caller releases it in a
+    ``finally`` (write_jobs.release) unless generation_usage.record has."""
+    if session.get(Proposal, proposal_id) is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
     try:
-        generation_usage.check(session, proposal_id, "write_proposal")
+        limited = generation_usage.check(session, proposal_id, kind)
     except generation_usage.GenerationLimitReached as exc:
         session.rollback()
         raise HTTPException(status_code=402, detail=exc.detail()) from exc
-    session.rollback()  # the check's lock and read end here; the write starts its own transaction
+    if not limited:
+        session.rollback()  # the check's read ends here; the generation starts its own transaction
+        return None
+    return write_jobs.reserve(session, proposal_id, kind)  # its commit ends the check's lock
 
 
-@router.post("/write-proposal", response_model=AgentRunRead, responses={202: {"model": WriteJobRead}})
+_LIMIT_REACHED = {402: {"model": GenerationLimitResponse,
+                         "description": "The generation would go past a limit of the organization's plan."}}
+
+
+@router.post("/write-proposal", response_model=AgentRunRead, responses={202: {"model": WriteJobRead}, **_LIMIT_REACHED})
 def write_proposal(
     proposal_id: UUID,
     session: SessionDep,
@@ -118,9 +134,10 @@ def write_proposal(
         raise HTTPException(status_code=404, detail="Proposal not found")
     if background:
         return _queue_write(session, proposal_id, "write_proposal", payload)
-    _refuse_sync_write(session, proposal_id)
+    reservation = _refuse_sync_write(session, proposal_id, "write_proposal")
     try:
-        return write_jobs.run_write(session, proposal_id, "write_proposal", payload, writer=run_proposal_writer)
+        return write_jobs.run_write(session, proposal_id, "write_proposal", payload, writer=run_proposal_writer,
+                                    reservation=reservation)
     except ValidationError as exc:
         # A pydantic ValidationError is a ValueError; it means the model's output did not fit the draft schema.
         raise HTTPException(status_code=502, detail=f"Proposal writer failed: the model output did not match the draft schema: {redact(str(exc))}") from exc
@@ -133,9 +150,12 @@ def write_proposal(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Proposal writer failed: {redact(str(exc))}") from exc
+    finally:
+        write_jobs.release(session.get_bind(), reservation)
 
 
-@router.post("/write-from-input", response_model=AgentRunRead, responses={202: {"model": WriteJobRead}})
+@router.post("/write-from-input", response_model=AgentRunRead,
+             responses={202: {"model": WriteJobRead}, **_LIMIT_REACHED})
 def write_proposal_from_input(
     proposal_id: UUID,
     session: SessionDep,
@@ -159,14 +179,24 @@ def write_proposal_from_input(
     )
     if background:
         return _queue_write(session, proposal_id, "write_from_input", payload)
-    _refuse_sync_write(session, proposal_id)  # before the notes are saved: a refused write changes nothing
+    # Before the notes are saved: a refused write changes nothing.
+    reservation = _refuse_sync_write(session, proposal_id, "write_from_input")
+    try:
+        return _write_from_input_now(session, proposal_id, payload, reservation)
+    finally:
+        write_jobs.release(session.get_bind(), reservation)
+
+
+def _write_from_input_now(session: SessionDep, proposal_id: UUID, payload: ProposalWriterInputRequest,
+                          reservation: UUID | None) -> AgentRun:
     # The job runs these same two steps (write_jobs.run_write); the notes are saved before the writer's error mapping.
     try:
         prepared = write_jobs.prepare(session, proposal_id, "write_from_input", payload)
     except write_jobs.SnapshotNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     try:
-        run = write_jobs.call_writer(session, proposal_id, prepared, writer=run_proposal_writer)
+        run = write_jobs.call_writer(session, proposal_id, prepared, writer=run_proposal_writer,
+                                     reservation=reservation)
         LOGGER.info("write_from_input.completed proposal_id=%s agent_run_id=%s status=%s", proposal_id, run.id, run.status)
         return run
     except ValidationError as exc:
@@ -235,14 +265,21 @@ def update_proposal_draft(proposal_id: UUID, session: SessionDep, payload: GovDr
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/draft/regenerate-section", response_model=AgentRunRead)
+@router.post("/draft/regenerate-section", response_model=AgentRunRead, responses=_LIMIT_REACHED)
 def regenerate_draft_section(
     proposal_id: UUID,
     session: SessionDep,
     payload: ProposalSectionRegenerateRequest,
 ) -> AgentRun:
+    # Refused (402) before it runs when the plan has no room: a revision past the proposal's revisions, or, for a
+    # proposal with no ledger row yet (imported, or written before the ledger), a new proposal past the month's. Its
+    # place is held while it runs. Planning documents never reach here (no proposal_writer run).
+    reservation = _refuse_over_limit(session, proposal_id, generation_usage.SECTION_KIND)
     try:
-        return regenerate_proposal_section(session, proposal_id, payload)
+        run = regenerate_proposal_section(session, proposal_id, payload)
+        # Never counted toward proposal_generations_per_month. A failed run leaves nothing.
+        generation_usage.record(session.get_bind(), run, generation_usage.KIND_SECTION, reservation=reservation)
+        return run
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except WriterOutputError as exc:
@@ -253,6 +290,8 @@ def regenerate_draft_section(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Section regeneration failed: {redact(str(exc))}") from exc
+    finally:
+        write_jobs.release(session.get_bind(), reservation)
 
 
 @router.get("/runs/{agent_run_id}", response_model=AgentRunRead)

@@ -6,9 +6,15 @@ At most one job per proposal is queued or running: the partial unique index hold
 ``membership_id`` (alembic 0029) is the member who queued the job, when a signed-in member did: the worker runs one job
 at a time per member. It is null for a job queued without one (sign-in off, an organization's machine key, a
 Sales-Funnel-Hub handoff), and such a job is limited by the pipeline cap alone.
+
+A row of status ``reserved`` is not a queued write: it is the place a synchronous generation (a write or a section
+regeneration run in the request) holds against the organization's plan while it runs (app.services.write_jobs.reserve,
+final review P2). The worker never claims it, the API never lists it, and the one-active-write index does not cover it.
+It is deleted when the generation is recorded or fails. One whose process died stops counting after RESERVATION_TTL
+and is deleted at a backend start after that; a start leaves live ones alone (another process may still be serving).
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 from sqlalchemy import Index, Text, text
@@ -16,6 +22,8 @@ from sqlmodel import Column, Field, SQLModel
 
 WRITE_KINDS = ("write_from_input", "write_proposal", "planning_documents")
 ACTIVE = ("queued", "running")
+RESERVED = "reserved"  # a synchronous generation's place against the plan, not a job (see above)
+RESERVATION_TTL = timedelta(hours=2)  # past any synchronous request: the writer's own timeout is 30 minutes
 _ACTIVE_SQL = text("status IN ('queued', 'running')")
 
 
@@ -32,9 +40,9 @@ class WriteJob(SQLModel, table=True):
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     proposal_id: UUID = Field(foreign_key="proposal.id", ondelete="CASCADE", index=True)
-    kind: str  # write_from_input | write_proposal | planning_documents
+    kind: str  # write_from_input | write_proposal | planning_documents; a reservation's may be regenerate_section
     payload_json: str = Field(default="{}", sa_column=Column(Text, nullable=False))
-    status: str = Field(default="queued", index=True)  # queued | running | completed | failed
+    status: str = Field(default="queued", index=True)  # queued | running | completed | failed | reserved
     membership_id: UUID | None = Field(default=None, index=True)  # who queued it; no key (core is another schema)
     agent_run_id: UUID | None = None
     error: str | None = Field(default=None, sa_column=Column(Text, nullable=True))

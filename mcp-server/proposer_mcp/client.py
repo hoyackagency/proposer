@@ -100,7 +100,10 @@ class ProposerClient:
         except ValueError:
             return response.text or response.reason_phrase
         if isinstance(payload, dict) and "detail" in payload:
-            detail = str(payload["detail"])
+            detail = payload["detail"]
+            if isinstance(detail, dict) and "message" in detail:
+                detail = ProposerClient._structured_detail(detail)
+            detail = str(detail)
             report = payload.get("check_report")
             if isinstance(report, dict) and report.get("findings"):
                 lines = []
@@ -112,6 +115,23 @@ class ProposerClient:
                 detail += "\n" + "\n".join(lines) + "\nFix the draft (update_draft) and retry, or pass force=true to export anyway."
             return detail
         return response.text
+
+    @staticmethod
+    def _structured_detail(detail: dict) -> str:
+        """A dict detail with a message. The plan-limit refusal (402, it has a code) reads as its message and code;
+        any other keeps everything it says after the message, a list one item a line (such as a 422's problems)."""
+        if detail.get("code"):
+            return f"{detail['message']} ({detail['code']})"
+        lines = [str(detail["message"])]
+        for key, value in detail.items():
+            if key == "message":
+                continue
+            if isinstance(value, list):
+                lines.append(f"{key}:")
+                lines.extend(f"- {item}" for item in value)
+            else:
+                lines.append(f"{key}: {value}")
+        return "\n".join(lines)
 
     def get_backend_json(self, path: str) -> Any:
         """GET a JSON document served at the backend root, outside the /api/v1 prefix (such as /openapi.json)."""
