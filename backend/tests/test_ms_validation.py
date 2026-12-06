@@ -1,0 +1,195 @@
+from decimal import Decimal as D
+from uuid import uuid4
+
+import pytest
+
+from app.offer_templates.contracts import CostEntry, CostSnapshot
+from app.offer_templates.managed_services import validation
+from app.offer_templates.managed_services.validation import (
+    CONFIG_ISSUE_CODES,
+    NOT_CONFIGURED_CODES,
+    charging_key,
+    exposure_of,
+    graph_inputs,
+    validate_config,
+)
+from app.offer_templates.shared.commitments import SupplierTerms
+from tests import managed_services_fixtures as fx
+
+EMPTY = CostSnapshot(as_of=fx.AS_OF, entries={})
+OWN_PRICE = {"kind": "fixed_rate", "unit_price": "30"}
+
+
+def run(source, costs=None):
+    return validate_config(fx.config(source), costs or fx.costs())
+
+
+def codes(result, severity):
+    return sorted({i.code for i in result.issues if i.severity == severity})
+
+
+def tiers(*rows):
+    return {"kind": "fixed_rate", "unit_price": None, "tiers": [{"up_to": up_to, "unit_price": price} for up_to, price in rows]}
+
+
+def test_fixtures_have_no_issue():
+    assert run(fx.raw()).issues == [] and run(fx.extended()).issues == [] and run(fx.raw()).ok
+
+
+def test_null_numbers_and_absent_costs_are_not_configured_errors():
+    source = fx.raw()
+    source["components"][0]["cost"]["unit_cost"] = None
+    source["activities"][0]["method"]["minutes_per_ticket"] = None
+    source["package"]["price"]["margin"] = None
+    result = run(source, EMPTY)
+    assert codes(result, "error") == ["cost_missing", "cost_not_configured", "labor_not_configured", "price_not_configured"]
+    assert {i.path for i in result.issues} == {"components/0/cost/unit_cost", "activities/0/method/minutes_per_ticket",
+                                               "package/price/margin", "activities/0/role_key"}
+    assert set(codes(result, "error")) <= set(NOT_CONFIGURED_CODES) <= set(CONFIG_ISSUE_CODES)
+
+
+@pytest.mark.parametrize("mutate, code", [   # AC-17
+    (lambda r: r["package"]["price"].update(margin="1"), "margin_out_of_range"),
+    (lambda r: r["policies"].update(margin_floor="-0.1"), "margin_out_of_range"),
+    (lambda r: r["components"][1].update(price={"kind": "markup", "markup": "-0.1"}), "markup_negative"),
+    (lambda r: r["components"][0]["quantity"].update(multiplier="-1"), "negative_quantity"),
+    (lambda r: r["components"][0]["cost"].update(unit_cost="-12"), "negative_amount"),
+    (lambda r: r["components"][1].update(allocation_key="tooling"), "duplicate_allocation_key"),
+    (lambda r: (r["components"][0].update(depends_on=["licenses"]), r["components"][1].update(depends_on=["tooling"])), "dependency_cycle"),
+    (lambda r: (r["components"][0]["price"].update(in_component="licenses"),         # included in what depends on it
+                r["components"][1].update(depends_on=["tooling"], price=OWN_PRICE)), "dependency_cycle"),
+    (lambda r: r["components"][0].update(excludes=["licenses"]), "excluded_together"),
+    (lambda r: r["components"][0].update(depends_on=["licenses"], excludes=["licenses"]), "excludes_dependency"),
+    (lambda r: r["components"][0].update(billing="one_time"), "cadence_mismatch"),
+    (lambda r: r["terms"].update(service_window="24/7 service desk"), "coverage_not_staffed"),
+    (lambda r: r.update(package=None), "price_not_configured"),
+    (lambda r: r["terms"].update(customer_term_months=0), "term_invalid"),
+    (lambda r: r["policies"].update(max_discount_percent="120"), "discount_out_of_range"),
+    (lambda r: r["components"][1].update(price=tiers(("50", "20"), ("25", "30"))), "tiers_invalid"),
+    (lambda r: r["components"][1].update(price=tiers(("25", None), (None, "20"))), "tier_price_missing"),
+    # record RB-2
+    (lambda r: r["components"][1].update(supplier={"minimum_quantity": "-1"}), "negative_quantity"),
+    (lambda r: r["policies"].update(stale_cost_days=-1), "negative_quantity"),
+    # carry-over: a term is sized before any rule uses it
+    (lambda r: r["terms"].update(customer_term_months=10**9), "term_invalid"),
+    (lambda r: r["terms"].update(customer_term_months=-12), "term_invalid"),
+    (lambda r: r["components"][1].update(supplier={"term_months": 10**9, "billing": "annual_prepaid"}), "term_invalid"),
+])
+def test_ac17_invalid_configuration_is_an_error(mutate, code):
+    source = fx.raw(); mutate(source)
+    result = run(source)
+    assert code in codes(result, "error") and code in CONFIG_ISSUE_CODES and not result.ok
+
+
+def test_a_negative_supplier_term_is_term_invalid():
+    config = fx.config()
+    config.components[1].supplier = SupplierTerms.model_construct(term_months=-1, billing="monthly", minimum_quantity=None, reducible=True)
+    issue = next(i for i in validate_config(config, fx.costs()).issues if i.code == "term_invalid")
+    assert issue.path == "components/1/supplier/term_months"
+
+
+def test_an_absurd_term_never_reaches_the_commitment_probe(monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("the probe ran with an unvalidated term")
+    monkeypatch.setattr(validation, "commitment_exposure", refuse)
+    source = fx.raw(); source["terms"] = {"customer_term_months": 10**30}
+    source["components"][1]["supplier"] = {"term_months": 10**30, "billing": "annual_prepaid"}
+    result = run(source)
+    assert {(i.code, i.path) for i in result.issues} == {("term_invalid", "terms/customer_term_months"),
+                                                         ("term_invalid", "components/1/supplier/term_months")}
+
+
+def test_the_component_count_is_capped_before_the_graph_runs():
+    source = fx.raw()
+    source["components"] = [{**source["components"][0], "key": f"c{n}", "excludes": [f"c{(n + 1) % 600}"]} for n in range(600)]
+    result = run(source)
+    assert [(i.code, i.severity, i.path) for i in result.issues] == [("too_many_components", "error", "components")]
+    assert not result.ok and "too_many_components" in CONFIG_ISSUE_CODES
+    source["components"] = [{**c, "excludes": []} for c in source["components"][:validation.MAX_COMPONENTS]]
+    assert "too_many_components" not in {i.code for i in run(source).issues}
+
+
+def test_cycle_issue_names_the_cycle():
+    source = fx.raw()
+    source["components"][0]["depends_on"] = ["licenses"]; source["components"][1]["depends_on"] = ["tooling"]
+    issue = next(i for i in run(source).issues if i.code == "dependency_cycle")
+    assert "tooling -> licenses -> tooling" in issue.message and issue.path == "components/0/depends_on"
+
+
+def test_a_required_component_cannot_depend_on_an_optional_one():
+    source = fx.extended(); source["components"][0]["depends_on"] = ["voip"]
+    assert [(i.code, i.severity, i.path) for i in run(source).issues] == [("dependency_not_selected", "error", "components/0")]
+
+
+def test_mixed_currency_stale_and_missing_cost_follow_policy():
+    euro = fx.role("l1", "50").model_copy(update={"currency": "EUR"})
+    stale = fx.role("l1", "50").model_copy(update={"stale": True})
+    mixed = next(i for i in run(fx.raw(), fx.costs(euro)).issues if i.code == "mixed_currency")
+    assert (mixed.severity, mixed.path) == ("error", "activities/0/role_key")
+    assert "cost_stale" in codes(run(fx.raw(), fx.costs(stale)), "error")
+    warn = fx.raw(); warn["policies"]["missing_cost"] = "warn"
+    assert "cost_stale" in codes(run(warn, fx.costs(stale)), "warning")
+    assert "cost_missing" in codes(run(warn, EMPTY), "error")           # the role feeds a target-margin price
+    warn["package"]["price"] = {"kind": "fixed_amount", "amount": "7110"}
+    assert "cost_missing" in codes(run(warn, EMPTY), "warning")
+
+
+def test_a_catalog_cost_that_no_longer_resolves_is_reported_at_the_component():     # the catalog item was deleted
+    source = fx.raw(); source["components"][0]["cost"] = {"kind": "catalog", "catalog_item_id": str(uuid4())}
+    assert [(i.code, i.severity, i.path) for i in run(source).issues] == [("cost_missing", "error", "components/0/cost")]
+    null = CostEntry(allocation_key="tooling", unit_cost=None, currency="USD", source="catalog_item")
+    assert [(i.code, i.path) for i in run(source, fx.costs(fx.role("l1", "50"), null)).issues] == [("cost_missing", "components/0/cost")]
+
+
+def test_a_missing_cost_behind_a_pass_through_price_is_an_error_even_under_warn():
+    source = fx.raw(); source["policies"]["missing_cost"] = "warn"
+    source["components"][1].update(price={"kind": "pass_through"}, cost={"kind": "catalog", "catalog_item_id": str(uuid4())})
+    assert [(i.code, i.severity, i.path) for i in run(source).issues] == [("cost_missing", "error", "components/1/cost")]
+
+
+def test_ac08_uncovered_supplier_commitment_follows_policy():
+    source = fx.raw()
+    source["components"][1]["supplier"] = {"term_months": 12, "billing": "annual_billed_monthly", "reducible": False}
+    issue = next(i for i in run(source).issues if i.code == "uncovered_commitment")
+    assert (issue.severity, issue.path) == ("warning", "components/1/supplier")
+    source["policies"]["commitment_exposure"] = "block"
+    assert "uncovered_commitment" in codes(run(source), "error")
+    source["terms"] = {"customer_term_months": 12, "customer_can_reduce_quantities": False}
+    assert run(source).issues == []
+    source["components"][1]["supplier"] = {"billing": "annual_billed_monthly", "minimum_quantity": "10"}
+    assert run(source).issues == []                                       # a minimum the customer's term covers
+    source["terms"] = {}
+    assert "uncovered_commitment" in codes(run(source), "error")          # the same minimum, month to month
+    prepaid = fx.raw(); prepaid["components"][1]["supplier"] = {"billing": "annual_prepaid"}      # no term_months
+    assert "uncovered_commitment" in codes(run(prepaid), "warning")
+    prepaid["terms"] = {"customer_billing": "annual_prepaid"}
+    assert run(prepaid).issues == []
+
+
+def test_issue_texts_carry_no_figure_from_the_configuration():
+    source = fx.raw()
+    source["components"][0]["cost"]["unit_cost"] = "-4321"
+    source["package"]["price"]["margin"] = "7.77"
+    source["policies"]["margin_floor"] = "-0.987"
+    for issue in run(source).issues:
+        assert not any(figure in issue.message + issue.remediation for figure in ("4321", "7.77", "0.987"))
+
+
+def test_shared_helpers_for_the_calculator():
+    config = fx.config(fx.extended())
+    nodes, depends_on, excludes, required = graph_inputs(config)
+    assert nodes == [c.key for c in config.components] and required == {"tooling", "licenses", "extra_endpoints"}
+    assert depends_on["tooling"] == [] and excludes["voip"] == []
+    source = fx.raw()
+    source["components"][1].update(price={"kind": "included", "in_component": "tooling"})
+    source["components"][0].update(price=OWN_PRICE)
+    chained = fx.config(source)
+    assert graph_inputs(chained).depends_on["licenses"] == ["tooling"]
+    assert (charging_key(chained, "licenses"), charging_key(chained, "tooling"), charging_key(config, "tooling")) == ("tooling", "tooling", "package")
+    source["components"][0].update(price={"kind": "included", "in_component": "licenses"})
+    assert charging_key(fx.config(source), "tooling") in ("tooling", "licenses")      # a cycle terminates
+    supplier_source = fx.raw()
+    supplier_source["components"][1]["supplier"] = {"term_months": 12, "billing": "annual_billed_monthly", "reducible": False}
+    c = fx.config(supplier_source)
+    assert exposure_of(c.components[0], c.terms, unit_cost=D(1), quantity=D(5)) == 0
+    assert exposure_of(c.components[1], c.terms, unit_cost=D(2), quantity=D(5)) == D(2) * 5 * 12
