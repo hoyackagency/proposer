@@ -2,11 +2,17 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Response
+import json
 
-from app.api.deps import SessionDep
+from fastapi import APIRouter, HTTPException, Request, Response
+
+from app.api.deps import OfferTemplates, SessionDep
+from app.core.auth import Caller, sees_internal_pricing
+from app.schemas.offer_template import CostVersionCreate, CostVersionRead
 from app.schemas.quote import CatalogItemCreate, CatalogItemRead, CatalogItemUpdate, ItemKind
 from app.services import catalog as service
+from app.services.settings_store import actor_of
+from app.services.offer_templates import costs
 
 router = APIRouter(prefix="/catalog", tags=["catalog"])
 
@@ -51,3 +57,22 @@ def delete_item(item_id: UUID, session: SessionDep) -> Response:
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return Response(status_code=204)
+
+
+def _cost_version_read(version, internal: bool) -> dict:
+    data = version.model_dump(exclude={"organization_id", "supplier_json"})
+    data["supplier"] = json.loads(version.supplier_json) if internal else None
+    if not internal:
+        data["unit_cost"] = None
+    return data
+
+
+@router.get("/items/{item_id}/cost-versions", response_model=list[CostVersionRead], dependencies=[OfferTemplates])
+def list_cost_versions(item_id: UUID, session: SessionDep, request: Request, principal=Caller):
+    internal = sees_internal_pricing(principal, request)
+    return [_cost_version_read(v, internal) for v in costs.list_cost_versions(session, item_id)]
+
+
+@router.post("/items/{item_id}/cost-versions", response_model=CostVersionRead, status_code=201, dependencies=[OfferTemplates])
+def create_cost_version(item_id: UUID, body: CostVersionCreate, session: SessionDep, principal=Caller):
+    return _cost_version_read(costs.create_cost_version(session, item_id, body, actor=actor_of(principal).id), True)

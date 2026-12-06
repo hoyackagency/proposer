@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import Field, model_validator
 
 from app.offer_templates.contracts import ExactDecimal
+from app.offer_templates.shared.commitments import SupplierTerms
 from app.schemas.gov import StrictModel
 
 
@@ -76,3 +77,28 @@ class LaborRoleRead(StrictModel):
     active: bool
     created_at: datetime
     updated_at: datetime
+
+
+Cost4 = Annotated[ExactDecimal, Field(ge=0, max_digits=14, decimal_places=4)]
+
+
+class CostVersionCreate(StrictModel):
+    unit_cost: Cost4
+    currency: str = Field(default="USD", pattern=r"^[A-Z]{3}$")
+    effective_from: date
+    effective_to: date | None = None
+    supplier: SupplierTerms | None = None
+    note: str = ""
+
+
+class CostVersionRead(StrictModel):
+    id: UUID
+    catalog_item_id: UUID
+    unit_cost: Decimal | None
+    currency: str
+    effective_from: date
+    effective_to: date | None
+    supplier: dict | None
+    note: str
+    created_at: datetime
+    created_by: str | None
