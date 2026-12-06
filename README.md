@@ -359,6 +359,109 @@ Run `snapshot` with the code before the change and `compare` with the code after
 `estimate`s), ignoring only the "Prepared <date>" line. The export-only post-processing (chart image links and visual
 placement lines) is not compared.
 
+## Commercial templates
+
+A commercial template is a priced structure an offering can follow. The first is `managed_services`; `software_development`
+and `consulting` are named for later plans and are not registered. A templated offering is an existing offering (a
+`campaign` row of kind `offering`, addressed by `offering_key`) plus one `offering_commercial` row that holds its
+commercial configuration. Offerings without that row are legacy offerings and behave exactly as before. In this
+repository "offer" alone means the engine offer (`proposal.engine_offer_json`); code, routes and tools say
+**offering**, and the new concept is a **commercial template** (`commercial_template`, route segment
+`offering-templates`), never `template_key`, which is the draft document template.
+
+The reference documents are [the specification](docs/offer-template-system-spec.md) (the owner's text, saved as it was
+written) and [the design record](docs/offer-template-system-design-record.md). The record, section 9 first, wins over
+the specification, which it names by its original file name, `2026-12-05-proposer-offer-template-system-spec.md`,
+wherever the two differ.
+
+Everything is behind `OFFER_TEMPLATES_ENABLED` (default `false`): with it off every route and tool below answers
+404 `{"detail": "Offer templates are not enabled.", "code": "offer_templates_disabled"}`. A request without credentials
+still gets 401 first.
+
+**Routes** (all under `/api/v1`; the role is the least role that may call it):
+
+| Method and path | Role | Purpose |
+|---|---|---|
+| `GET /offering-templates`, `GET /offering-templates/{commercial_template}` | viewer | The library (name, version, sample keys, `enabled` for this organization) and one template with its `configuration_schema` |
+| `PUT /offering-templates/{commercial_template}/activation` | owner | `{enabled}` |
+| `GET /offering-templates/{commercial_template}/samples` | viewer | The sample offerings |
+| `POST /offerings/import-sample` | member | `{sample_key, offering_key, name?, import_key, catalog_mapping?, dry_run?}`: 201 with the new draft, 200 when `import_key` was already imported, 200 with a preview for `dry_run` |
+| `POST /offerings/{key}/clone` | member | `{offering_key, name}` |
+| `GET /offerings/{key}/commercial` | member | The working configuration, status, `revision` and `has_unpublished_changes` |
+| `PUT /offerings/{key}/commercial` | member | `{config, expected_revision}`; 409 `stale_revision` when the revision moved |
+| `POST /offerings/{key}/commercial/validate` | member | `{"issues": [...], "ok": bool}` (200) |
+| `GET /offerings/{key}/versions`, `GET /offerings/{key}/versions/{number}` | viewer | Published versions |
+| `POST /offerings/{key}/versions` | owner | Publish |
+| `POST /offerings/{key}/archive` | owner | Archive |
+| `GET /offerings/{key}/discovery-schema` | viewer | The quantities a quote needs; `?version=` (integer) and a repeated `?selected=` (optional component keys) |
+| `POST /offerings/{key}/quote-preview` | member | A quote from `QuoteRequest` fields plus `version`; never writes |
+| `POST /offerings/{key}/simulate` | member who sees internal pricing | The same fields plus `scenarios` (at most 20); 403 otherwise |
+| `GET`, `POST /catalog/items/{item_id}/cost-versions` | viewer (costs shown only to those who see internal pricing), owner | Cost versions |
+| `GET`, `POST`, `PATCH /labor-roles`, `/labor-roles/{role_id}` | viewer (costs shown only to those who see internal pricing), owner | Labor roles |
+
+**Roles.** A viewer reads the library, the discovery schema and published versions; in a version a viewer reads,
+`content.config` is null, and the version hash a caller receives covers only the content that caller sees. A member (and
+an organization-wide machine key, which is what the MCP server holds) imports, clones, edits a draft's configuration,
+validates and previews. A signed-in member sees the customer projection of a quote: lines, amounts and totals, and no
+cost, margin, workload cost or cost snapshot. An organization-wide machine key and an owner (and any caller when sign-in
+is off) see internal economics. Owner decision, 2026-12-06: members who can configure pricing may infer cost-version and
+labor-role costs, through draft previews and through the markups and margins of published configurations; the
+cost-version and labor-role routes still hide the raw figures from members. Publishing, archiving, activation and cost
+entry are owner calls to the API until Plan 2 ships screens; no MCP tool does any of them.
+
+**Activation.** An organization with no `offering_template_activation` row has the template disabled, and only an
+owner enables it. Import, clone, publish and preview all need the template enabled for the organization (409 otherwise).
+
+**Lifecycle.** An offering is `draft`, `published` or `archived`. Archive is terminal, and an archived offering cannot be
+cloned, edited, published or quoted. Publishing needs a configuration with no `error` issues, sets `is_active` and
+snapshots an immutable `offering_version` (canonical JSON with a content hash); publishing unchanged content returns the
+latest version, and two first activations at once resolve last writer wins. Editing a published offering changes only the
+working copy. `PATCH /offerings/{key}` and `PATCH /campaigns/{campaign_id}` answer 409 `offering_not_published` when they
+would set `is_active` true on a templated offering that is not published, whatever the setting. A campaign that has a
+commercial row or a published version cannot be deleted (409).
+
+**Costs.** `catalog_cost_version` rows are append-only costs of a catalog item with `effective_from` and optional
+`effective_to`; `labor_role` holds an hourly cost (or an annual loaded cost, paid hours and utilization from which it is
+derived). A quote resolves each cost reference as of `as_of`, which can never be after today (422 `as_of_in_future`): the
+cost version in force, else the catalog item's own `unit_cost` (flagged not replayable, because that column is mutable),
+else missing. A labor role costs under `role:<key>`, a prefix no component key or allocation key may start with, and the
+component key `package` is reserved for the package line. An inactive or missing labor role, and a catalog item that was
+deleted or cannot be read, resolve to a null cost and never raise. Replay is exact only for entries marked replayable:
+labor role costs have no versions, and a cost version entered later with an earlier `effective_from` changes an earlier
+replay (Plan 5 stores the cost snapshot with the quote). Cost resolution runs one query per cost reference; it needs
+batching before the backend is pointed at a remote pooled database.
+
+**Managed Services.** The template covers drivers (users, endpoints, servers, sites), priced components, labor
+activities, a package price and policies (margin floor, missing and stale costs, commitment exposure, maximum discount,
+rounding). A configuration holds at most 500 components, 2000 activities and 5000 dependency edges, and a term of at
+most 600 months. A quote is a pure function of the request, the configuration and the resolved costs, so the same three
+give the same `content_hash`. When a margin floor is set and a discount is asked for but the blended margin cannot be worked out (a cost is
+missing), the quote carries an `approval_required` issue `margin_unverifiable`. Two samples ship, `managed_it` and `managed_devops`; importing one
+creates an inactive draft with no prices and catalog items at price 0 under `SAMPLE-...` SKUs (a second import reports
+the existing items as a conflict to map).
+
+**Refusals and number rules.** A refusal is `{"detail", "code"}`, with the fields to fix written inside `detail`: the
+codes include `invalid_config`, `offering_invalid`, `catalog_conflict` and `stale_revision`, and `publish_conflict`,
+`stored_config_invalid`, `offering_key_taken` and `as_of_in_future`. `import_key` makes an import repeatable (a replay
+returns the existing draft even when the rest of the body differs); `expected_revision` guards an edit. Money on these
+routes is a JSON string. A number a caller sends must be finite, plainly written, below 1,000,000,000,000 in magnitude
+and of at most 6 decimal places (`ExactDecimal`), else 422 at the field.
+
+**What the setting does and does not protect.** `OFFER_TEMPLATES_ENABLED` is deployment-wide; the per-organization
+switches are template activation and publishing. A published templated offering is an ordinary active offering: it
+appears in `GET /offerings`, in Updraft's drift report (`updraft-admin capability offerings-check` would list it and
+exit 1; bidding is unaffected) and in the MCP options library, and a proposal bound to it is written by the legacy path.
+In the organization Updraft runs in, the six offering keys Updraft binds to stay legacy offerings (`managed_devops` is
+also a sample key, so a sample is imported there under another offering key), and no templated offering is published
+there until Updraft's drift check ignores keys outside its six. Drafts are inactive, so they are absent from
+`GET /offerings` and the create-proposal picker; `GET /campaigns` still lists every row.
+
+**Left out of Plan 1** (record section 3 and 9.9): the front end (Plan 2); the Software Development and Consulting
+templates (Plans 3 and 4); pinning a proposal to an offering version, a persisted quote, the approval record, the writer
+path and the non-quantity discovery topics (Plan 5); creating a blank templated offering (only import and clone exist);
+and, later, dropping the unused `campaign` column left by the retired subscription variant, hiding `unit_cost` in the
+existing catalog and quote reads, CSV catalog import and organization-wide unit tables.
+
 ## Models: Hermes only
 
 Proposer reaches a language model only through the single local Hermes gateway. It holds one gateway key and no
@@ -884,8 +987,7 @@ docker compose exec backend ls -l /run/hermes-manifest/review-profiles.json   # 
 
 Rebuild the image after a change to `hermes/profiles.yaml` too: the backend carries a copy of the declaration.
 
-Rollback: retag the saved images as `latest` and run `docker compose up -d --no-build --force-recreate backend frontend`.
-Startup only upgrades the schema, so tables and columns added by the newer build stay in place.
+Rollback: the backend runs `alembic upgrade head` at start, and an image that does not contain the revision recorded in the database does not start (Alembic: "Can't locate revision identified by ..."). A retag alone therefore works only when the newer build added no revision. Otherwise, with the newer backend still running: first turn off any setting that gates the new feature (`OFFER_TEMPLATES_ENABLED=false` removes commercial templates by itself). If the image must go back, run `docker compose exec backend alembic -c /app/alembic.ini downgrade <revision the old image ends at>`, or, when tables the newer build added hold rows worth keeping, `docker compose exec backend alembic -c /app/alembic.ini stamp <revision the old image ends at>`. Then retag the saved images as `latest` and run `docker compose up -d --no-build --force-recreate backend frontend`. After a `stamp`, the newer image needs `docker compose run --rm --no-deps backend alembic -c /app/alembic.ini stamp head` before it is started again. Write down the revision to go back to before every deploy: it is the `to=` value of the running backend's last `db.migrate from=... to=...` log line, never a number taken from the files of a checkout.
 
 Backend `http://localhost:8000`, frontend `http://localhost:5175`. Without Docker, run
 `pip install -e ".[dev]" && uvicorn app.main:app --reload` in `backend/` (SQLite unless `DATABASE_URL` is
@@ -1000,9 +1102,10 @@ window short. If the redeploy was not stopped, the failed image run is expected:
 ## Repository conventions
 
 `docs/`, `assets/` (except `assets/fonts/`), `inputs/`, `outputs/`, `temp/`, generated documents, client assets and
-`*.db` are gitignored. `docs/` holds the MSA templates and local specs. Only five docs are committed (force-added):
+`*.db` are gitignored. `docs/` holds the MSA templates and local specs. Only seven docs are committed (force-added):
 `gov-proposal-template-spec.md`, `gov-template-validation.md`, `hermes-adversarial-review-swarm-spec.md`,
-`hermes-adversarial-review-implementation.md` and `hermes-single-gateway-operations.md`. To commit a new
+`hermes-adversarial-review-implementation.md`, `hermes-single-gateway-operations.md`,
+`offer-template-system-spec.md` and `offer-template-system-design-record.md`. To commit a new
 doc there, use `git add -f`. [AGENT.md](AGENT.md) is the founding brief with a current implementation summary;
 [hermes/README.md](hermes/README.md) is the Hermes runbook and [mcp-server/README.md](mcp-server/README.md) the MCP
 tool reference.

@@ -746,7 +746,11 @@ backend/
     schemas/                Pydantic request and response models
     estimation/             the estimation engines: engine/ (sizing, PDR, uncertainty, milestones, activities, AI),
                             methods/, ai/, risk/, compute/, evidence/, policy/, constants/ (YAML), trace.py
+    offer_templates/        commercial templates, pure (no database, settings or clock): contracts, registry, shared/
+                            (rounding, margins, tiers, quantities, dependencies, commitments, adjustments),
+                            managed_services/ (config, validation, workload, quote, risk, discovery, samples/)
     services/
+      offer_templates/      database work for commercial templates: lifecycle, costs, labor_roles, samples, quoting
       hermes_client.py, llm_roles.py, llm_tasks.py, llm_ledger.py, llm_status.py, llm_in_flight.py
       model_bindings.py, model_rotation.py
       proposal_writer_service.py, gov_writer_service.py, planning_writer_service.py, write_jobs.py
@@ -881,6 +885,21 @@ GET /api/v1/proposals/{proposal_id}/documents/preview
 GET /api/v1/proposals/{proposal_id}/documents
 ```
 
+### Commercial templates
+
+A commercial template is a priced structure an offering follows (first: `managed_services`). A templated offering is an
+existing offering (a `campaign` row of kind `offering`) plus one `offering_commercial` row; offerings without it are
+legacy and unchanged. Naming: "offer" alone means the engine offer, so code says **offering**, the concept is a
+**commercial template** (`commercial_template`, route segment `offering-templates`, package `offer_templates`), and
+`template_key` stays the draft document template. Published content is an immutable `offering_version`; costs live in
+append-only `catalog_cost_version` rows and in `labor_role`.
+
+`app/offer_templates/` is pure: no database, settings or clock. `app/services/offer_templates/` does the database work
+and resolves costs into the snapshot the calculators take. Routes are in `app/api/routes/offering_templates.py`,
+`labor_roles.py` and additions to `offerings.py` and `catalog.py`; the fifteen MCP tools are in
+`mcp-server/proposer_mcp/tools/offer_templates.py`. All of it answers 404 unless `OFFER_TEMPLATES_ENABLED` is true.
+README.md, Commercial templates, is the reference; the design record is `docs/offer-template-system-design-record.md`.
+
 ---
 
 ## Background Job Pattern
@@ -938,6 +957,7 @@ Planning docs   planning_document, planning_document_version
 Documents       generateddocument, proposal_visual_slot, proposal_visual_candidate, proposal_visual_request,
                 proposal_visual_judgement, cover_judge_state
 Model calls     llm_call (the ledger of every model call)
+Commercial templates  offering_template_activation, offering_commercial, offering_version, catalog_cost_version, labor_role
 ```
 
 Not built: `users`, `research_reports`, `proposal_scopes`, `prompt_templates` and `style_examples`. There is no
