@@ -73,6 +73,10 @@ def test_a_request_without_a_bearer_is_a_401_in_the_detail_shape(sign_in_on):
 def test_health_and_fonts_need_no_caller(sign_in_on):
     client = TestClient(app)
     assert client.get("/health").status_code == 200
+    # The same answer under the API prefix, so the staging gateway reaches it at
+    # /api/proposer/v1/health (staging plan 6 smoke).
+    api_health = client.get("/api/v1/health")
+    assert api_health.status_code == 200 and api_health.json() == {"status": "ok"}
     assert client.get("/api/v1/assets/fonts/none.ttf").status_code != 401
 
 

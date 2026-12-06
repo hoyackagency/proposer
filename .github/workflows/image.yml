@@ -1,0 +1,90 @@
+# Staging plan 6: the image Railway runs as service `proposer-api` (an image service; Railway's own
+# builder cannot mount BuildKit secrets, which this image needs to read private
+# northstar-spine). Every push to main builds it, pushes
+# ghcr.io/hoyackagency/northstar-proposer-api:<commit sha> and :staging, then redeploys the Railway service
+# (it pulls :staging). The token is the repository secret NORTHSTAR_REPOS_READ_TOKEN,
+# passed only as the BuildKit secret, never as a build argument.
+name: image
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backend/Dockerfile
+          target: runtime
+          push: true
+          provenance: false
+          tags: |
+            ghcr.io/hoyackagency/northstar-proposer-api:${{ github.sha }}
+            ghcr.io/hoyackagency/northstar-proposer-api:staging
+          build-args: |
+            GIT_COMMIT=${{ github.sha }}
+          secrets: |
+            spine_token=${{ secrets.NORTHSTAR_REPOS_READ_TOKEN }}
+      - name: Redeploy on Railway
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          RAILWAY_PROJECT_ID: ${{ vars.RAILWAY_PROJECT_ID }}
+          RAILWAY_ENVIRONMENT: staging
+          RAILWAY_SERVICE: proposer-api
+        run: |
+          # Redeploy one Railway service (an image service tracking the `staging` tag) and
+          # wait for the result. Needs repository secret RAILWAY_TOKEN (Hoyack workspace token,
+          # from Infisical NS-Staging staging:/railway-token) and repository variable
+          # RAILWAY_PROJECT_ID. Without them the image is pushed and nothing is redeployed.
+          set -euo pipefail
+          if [ -z "${RAILWAY_TOKEN:-}" ] || [ -z "${RAILWAY_PROJECT_ID:-}" ]; then
+            echo "::warning::RAILWAY_TOKEN or RAILWAY_PROJECT_ID not set: image pushed, Railway not redeployed"
+            exit 0
+          fi
+          gql() {
+            curl -fsS https://backboard.railway.com/graphql/v2 \
+              -H "Authorization: Bearer ${RAILWAY_TOKEN}" -H 'Content-Type: application/json' \
+              -d "$(jq -nc --arg q "$1" --argjson v "$2" '{query: $q, variables: $v}')"
+          }
+          ids=$(gql 'query($p: String!) { project(id: $p) { services { edges { node { id name } } } environments { edges { node { id name } } } } }' \
+                    "$(jq -nc --arg p "$RAILWAY_PROJECT_ID" '{p: $p}')")
+          service=$(jq -r --arg s "$RAILWAY_SERVICE" '.data.project.services.edges[].node | select(.name == $s) | .id' <<<"$ids")
+          env_id=$(jq -r --arg e "${RAILWAY_ENVIRONMENT:-staging}" '.data.project.environments.edges[].node | select(.name == $e) | .id' <<<"$ids")
+          if [ -z "$service" ] || [ -z "$env_id" ]; then
+            echo "::error::Railway service $RAILWAY_SERVICE or its environment not found"; exit 1
+          fi
+          deployment=$(gql 'mutation($s: String!, $e: String!) { serviceInstanceDeployV2(serviceId: $s, environmentId: $e) }' \
+                           "$(jq -nc --arg s "$service" --arg e "$env_id" '{s: $s, e: $e}')" | jq -r '.data.serviceInstanceDeployV2')
+          echo "Railway deployment $deployment for $RAILWAY_SERVICE"
+          for _ in $(seq 1 90); do
+            status=$(gql 'query($d: String!) { deployment(id: $d) { status } }' "$(jq -nc --arg d "$deployment" '{d: $d}')" | jq -r '.data.deployment.status')
+            case "$status" in
+              SUCCESS) echo "Railway $RAILWAY_SERVICE: SUCCESS"; exit 0 ;;
+              FAILED|CRASHED|REMOVED|SKIPPED) echo "::error::Railway $RAILWAY_SERVICE: $status"; exit 1 ;;
+            esac
+            sleep 20
+          done
+          echo "::error::Railway $RAILWAY_SERVICE: still $status after 30 minutes"; exit 1
