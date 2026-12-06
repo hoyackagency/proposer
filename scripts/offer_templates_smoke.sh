@@ -1,11 +1,34 @@
 #!/usr/bin/env bash
-# scripts/offer_templates_smoke.sh off|on  -- T: an owner's signed-in bearer for a TEST organization, from the
-# environment and never written down. B: the API base. Never run it in the organization Updraft runs in.
+# Usage: ORG=<organization id> T=<bearer> [B=<API base>] [UPDRAFT_ORG=<organization id>] scripts/offer_templates_smoke.sh off|on
+# ORG: the id of a TEST organization, sent as X-Organization-Id on every call. T: an owner's signed-in bearer for that
+# organization, from the environment and never written down; curl reads it from a mode-600 header file, never argv.
+# B: the API base (default the local backend). UPDRAFT_ORG: the id of the organization Updraft runs in, if exported;
+# the script refuses to run there. Before anything else it reads GET /session and requires sign-in on, the role owner
+# and ORG as the organization. Never run it in the organization Updraft runs in.
 set -euo pipefail
-: "${T:?set T}"; B="${B:-http://localhost:8000/api/v1}"; KEY="zz_smoke_offer_templates"; OUT="$(mktemp)"
-api() { curl -s -o "$OUT" -w '%{http_code}' -H "Authorization: Bearer $T" -H 'Content-Type: application/json' "$@"; }
+case "${1:-}" in
+  off|on) MODE="$1" ;;
+  *) echo "usage: ORG=<organization id> T=<bearer> [B=<API base>] [UPDRAFT_ORG=<id>] $0 off|on" >&2; exit 2 ;;
+esac
+for tool in curl jq; do
+  command -v "$tool" >/dev/null || { echo "FAIL $tool is not installed" >&2; exit 2; }
+done
+: "${T:?set T}"; : "${ORG:?set ORG (the test organization id)}"
+if [ -n "${UPDRAFT_ORG:-}" ] && [ "$ORG" = "$UPDRAFT_ORG" ]; then
+  echo "FAIL ORG is the organization Updraft runs in; refusing" >&2; exit 2
+fi
+B="${B:-http://localhost:8000/api/v1}"; KEY="zz_smoke_offer_templates"
+OUT="$(mktemp)"; HDR="$(mktemp)"
+trap 'rm -f "$OUT" "$HDR"' EXIT
+chmod 600 "$HDR"; printf 'Authorization: Bearer %s\n' "$T" > "$HDR"
+api() { curl -s -o "$OUT" -w '%{http_code}' -H @"$HDR" -H "X-Organization-Id: $ORG" -H 'Content-Type: application/json' "$@"; }
 want() { [ "$2" = "$3" ] || { echo "FAIL $1: got $2, want $3"; cat "$OUT"; exit 1; }; }
-if [ "$1" = off ]; then
+want session "$(api "$B/session")" 200
+want auth "$(jq -r .auth "$OUT")" on
+want role "$(jq -r .role "$OUT")" owner
+want organization "$(jq -r .organization.id "$OUT")" "$ORG"
+echo "organization: $(jq -r .organization.slug "$OUT") ($ORG)"
+if [ "$MODE" = off ]; then
   want library "$(api "$B/offering-templates")" 404
   want code "$(jq -r .code "$OUT")" offer_templates_disabled
 else
@@ -32,4 +55,4 @@ else
 fi
 want offerings "$(api "$B/offerings")" 200
 jq -r '.[].profile.key' "$OUT" | sort   # the active keys; Step 4 compares them with the file saved in Step 3
-echo "SMOKE-$1-OK"
+echo "SMOKE-$MODE-OK"
