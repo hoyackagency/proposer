@@ -550,8 +550,8 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
             if item.unit_cost is None:  # unknown is not zero: whether the commitment is covered never depends on the cost
                 exposed = _guard(f"{item.path}/supplier", lambda c=item.component, q=item.quantity: exposure_of(c, terms, unit_cost=Decimal(1), quantity=q))
             else:
-                exposed = _guard(f"{item.path}/supplier", lambda c=item.component, u=item.unit_cost, q=item.quantity: exposure_of(c, terms, unit_cost=u, quantity=q))
-                exposure = _guard("totals", _add, exposure, exposed)
+                exposed = _guard(f"{item.path}/supplier", lambda c=item.component, u=item.unit_cost, q=item.quantity: round_money(exposure_of(c, terms, unit_cost=u, quantity=q)))
+                exposure = _guard("totals", _add, exposure, exposed)  # displayed money: each amount is rounded to cents
             if exposed > 0 and not any(i.code == "uncovered_commitment" and i.path == f"{item.path}/supplier" for i in issues):
                 issues.append(_issue(f"{item.path}/supplier", "uncovered_commitment",
                                      "The supplier commitment is longer or larger than the customer's terms cover.",

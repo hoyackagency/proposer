@@ -237,3 +237,11 @@ def test_margin_unverifiable_sits_beside_a_discount_over_the_maximum_and_never_b
     below = quote(known, discount_percent=D("20"))                       # costs known: the floor is checked, not unverifiable
     assert below.state == "needs_approval" and [(i.code, i.path) for i in below.issues] == [
         ("discount_exceeds_maximum", "policies/max_discount_percent"), ("margin_below_floor", "policies/margin_floor")]
+
+
+def test_commitment_exposure_is_rounded_to_cents():
+    locked = {"term_months": 12, "billing": "monthly", "reducible": False}          # 50 licenses x 12 months, nobody pays
+    for cost, shown in (({"kind": "pooled", "monthly_cost": "1000", "denominator": "3"}, "200000.00"),
+                        ({"kind": "fixed", "unit_cost": "22.375"}, "13425.00")):
+        source = fx.raw(); source["components"][1].update(cost=cost, supplier=locked)
+        assert str(quote(source).internal.commitment_exposure) == shown
