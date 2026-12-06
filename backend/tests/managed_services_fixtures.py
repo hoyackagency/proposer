@@ -82,3 +82,26 @@ def role(key: str, hourly: str) -> CostEntry:
 
 def costs(*entries: CostEntry) -> CostSnapshot:
     return CostSnapshot(as_of=AS_OF, entries={e.allocation_key: e for e in entries or (role("l1", "50"),)})
+
+
+NUMBER_FIELDS = {"unit_price": "100", "amount": "4000", "margin": "0.5", "markup": "0.25", "unit_cost": "10",
+                 "monthly_cost": "100", "denominator": "10", "hours": "10", "hours_per_unit": "2",
+                 "tickets_per_unit": "0.5", "minutes_per_ticket": "30", "occurrences": "4", "hours_each": "1",
+                 "fte": "0.1", "hours_per_fte": "160"}
+
+
+def numbers(node) -> list:
+    """Every value held under a NUMBER_FIELDS key, anywhere in the structure."""
+    if isinstance(node, dict):
+        return [v for k, v in node.items() if k in NUMBER_FIELDS and not isinstance(v, (dict, list))] + \
+               [n for v in node.values() for n in numbers(v)]
+    return [n for v in node for n in numbers(v)] if isinstance(node, list) else []
+
+
+def fill_numbers(config: dict) -> dict:
+    """A deep copy with each None under a NUMBER_FIELDS key replaced by that key's value."""
+    def fill(node):
+        if isinstance(node, dict):
+            return {k: NUMBER_FIELDS[k] if k in NUMBER_FIELDS and v is None else fill(v) for k, v in node.items()}
+        return [fill(v) for v in node] if isinstance(node, list) else node
+    return fill(config)

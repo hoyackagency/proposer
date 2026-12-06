@@ -1,0 +1,547 @@
+{
+  "sample_key": "managed_it",
+  "commercial_template": "managed_services",
+  "template_version": "1.0.0",
+  "name": "Managed IT Services",
+  "description": "Hybrid per-user, per-device and per-site managed IT: remote business-hours helpdesk, endpoint management and protection, routine network and server maintenance, backup checks and reporting, with optional licenses, printers, voice, on-site visits and onboarding.",
+  "offering": {
+    "name": "Managed IT Services",
+    "description": "Hybrid per-user, per-device and per-site managed IT: remote business-hours helpdesk, endpoint management and protection, routine network and server maintenance, backup checks and reporting, with optional licenses, printers, voice, on-site visits and onboarding.",
+    "deliverables": [
+      "Remote business-hours helpdesk",
+      "Endpoint monitoring and management",
+      "Endpoint antivirus",
+      "Patch management",
+      "Routine network maintenance",
+      "Routine server maintenance",
+      "Backup checks",
+      "Service reporting"
+    ],
+    "exclusions": [
+      "Major migrations",
+      "Hardware purchases",
+      "Unsupported legacy systems",
+      "Dedicated security operations center",
+      "Physical security",
+      "After-hours support that has not been approved"
+    ]
+  },
+  "catalog": [
+    {
+      "sample_item_key": "rmm_license",
+      "name": "Endpoint monitoring agent",
+      "kind": "recurring_service",
+      "unit": "device",
+      "billing": "monthly",
+      "sku": "SAMPLE-RMM_LICENSE"
+    },
+    {
+      "sample_item_key": "antivirus_license",
+      "name": "Endpoint antivirus license",
+      "kind": "recurring_service",
+      "unit": "device",
+      "billing": "monthly",
+      "sku": "SAMPLE-ANTIVIRUS_LICENSE"
+    },
+    {
+      "sample_item_key": "productivity_license",
+      "name": "Productivity suite license",
+      "kind": "recurring_service",
+      "unit": "license",
+      "billing": "monthly",
+      "sku": "SAMPLE-PRODUCTIVITY_LICENSE"
+    },
+    {
+      "sample_item_key": "voice_seat",
+      "name": "Hosted voice seat",
+      "kind": "recurring_service",
+      "unit": "seat",
+      "billing": "monthly",
+      "sku": "SAMPLE-VOICE_SEAT"
+    }
+  ],
+  "config": {
+    "drivers": [
+      {
+        "key": "users",
+        "label": "Supported users",
+        "unit": "user",
+        "classification": "user"
+      },
+      {
+        "key": "workstations",
+        "label": "Workstations and laptops",
+        "unit": "device",
+        "classification": "endpoint"
+      },
+      {
+        "key": "servers",
+        "label": "Servers",
+        "unit": "server",
+        "classification": "server"
+      },
+      {
+        "key": "network_devices",
+        "label": "Network devices",
+        "unit": "device",
+        "classification": "network"
+      },
+      {
+        "key": "sites",
+        "label": "Sites",
+        "unit": "site",
+        "classification": "site"
+      },
+      {
+        "key": "productivity_licenses",
+        "label": "Productivity licenses",
+        "unit": "license",
+        "classification": "license"
+      },
+      {
+        "key": "printers",
+        "label": "Printers",
+        "unit": "device",
+        "classification": "custom"
+      },
+      {
+        "key": "phone_seats",
+        "label": "Phone seats",
+        "unit": "seat",
+        "classification": "custom"
+      },
+      {
+        "key": "onsite_visits",
+        "label": "On-site visits per month",
+        "unit": "visit",
+        "classification": "custom"
+      }
+    ],
+    "components": [
+      {
+        "key": "helpdesk",
+        "name": "Remote business-hours helpdesk",
+        "category": "end_user_support",
+        "quantity": {
+          "kind": "driver",
+          "driver": "users"
+        },
+        "unit": "user",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "included",
+          "in_component": "package"
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "required"
+      },
+      {
+        "key": "rmm",
+        "name": "Endpoint monitoring and management",
+        "category": "management_protection",
+        "quantity": {
+          "kind": "driver",
+          "driver": "workstations"
+        },
+        "unit": "device",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "included",
+          "in_component": "package"
+        },
+        "cost": {
+          "kind": "catalog",
+          "catalog_item_id": "ea2f4a19-c31c-51ca-a2d3-d69084a5b42f"
+        },
+        "requirement": "required"
+      },
+      {
+        "key": "antivirus",
+        "name": "Endpoint antivirus",
+        "category": "management_protection",
+        "quantity": {
+          "kind": "driver",
+          "driver": "workstations"
+        },
+        "unit": "device",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "included",
+          "in_component": "package"
+        },
+        "cost": {
+          "kind": "catalog",
+          "catalog_item_id": "7c5ba2ae-6caa-57b3-843c-0d7dcf92a41b"
+        },
+        "requirement": "required"
+      },
+      {
+        "key": "patching",
+        "name": "Patch management",
+        "category": "management_protection",
+        "quantity": {
+          "kind": "driver",
+          "driver": "workstations"
+        },
+        "unit": "device",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "included",
+          "in_component": "package"
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "required"
+      },
+      {
+        "key": "network_maintenance",
+        "name": "Routine network maintenance",
+        "category": "networking",
+        "quantity": {
+          "kind": "driver",
+          "driver": "network_devices"
+        },
+        "unit": "device",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "included",
+          "in_component": "package"
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "required"
+      },
+      {
+        "key": "server_maintenance",
+        "name": "Routine server maintenance",
+        "category": "infrastructure",
+        "quantity": {
+          "kind": "driver",
+          "driver": "servers"
+        },
+        "unit": "server",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "included",
+          "in_component": "package"
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "required"
+      },
+      {
+        "key": "backup_checks",
+        "name": "Backup checks",
+        "category": "data_protection",
+        "quantity": {
+          "kind": "driver",
+          "driver": "servers"
+        },
+        "unit": "server",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "included",
+          "in_component": "package"
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "required"
+      },
+      {
+        "key": "reporting",
+        "name": "Service reporting",
+        "category": "it_operations",
+        "quantity": {
+          "kind": "fixed",
+          "quantity": "1"
+        },
+        "unit": "month",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "included",
+          "in_component": "package"
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "required"
+      },
+      {
+        "key": "extra_endpoints",
+        "name": "Additional endpoints",
+        "category": "endpoints",
+        "quantity": {
+          "kind": "excess",
+          "driver": "workstations",
+          "allowance_driver": "users",
+          "allowance_per_unit": "1"
+        },
+        "unit": "device",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "fixed_rate",
+          "unit_price": null
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "required"
+      },
+      {
+        "key": "productivity_licenses",
+        "name": "Productivity suite licenses",
+        "category": "productivity",
+        "quantity": {
+          "kind": "driver",
+          "driver": "productivity_licenses"
+        },
+        "unit": "license",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "markup",
+          "markup": null
+        },
+        "cost": {
+          "kind": "catalog",
+          "catalog_item_id": "8782ba7c-9af5-5919-bdde-1f9a0a0d6e3f"
+        },
+        "requirement": "optional"
+      },
+      {
+        "key": "printer_support",
+        "name": "Printer support",
+        "category": "office_equipment",
+        "quantity": {
+          "kind": "driver",
+          "driver": "printers"
+        },
+        "unit": "device",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "fixed_rate",
+          "unit_price": null
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "optional"
+      },
+      {
+        "key": "voip",
+        "name": "Hosted voice seats",
+        "category": "telecom",
+        "quantity": {
+          "kind": "driver",
+          "driver": "phone_seats"
+        },
+        "unit": "seat",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "target_margin",
+          "margin": null
+        },
+        "cost": {
+          "kind": "catalog",
+          "catalog_item_id": "dc842f5f-91d0-530b-b12d-fe6e6448886b"
+        },
+        "requirement": "optional"
+      },
+      {
+        "key": "onsite_support",
+        "name": "On-site support visits",
+        "category": "it_operations",
+        "quantity": {
+          "kind": "driver",
+          "driver": "onsite_visits"
+        },
+        "unit": "visit",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "fixed_rate",
+          "unit_price": null
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "optional"
+      },
+      {
+        "key": "onboarding",
+        "name": "Onboarding",
+        "category": "transition",
+        "quantity": {
+          "kind": "fixed",
+          "quantity": "1"
+        },
+        "unit": "fixed",
+        "billing": "one_time",
+        "price": {
+          "kind": "fixed_amount",
+          "amount": null
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "optional"
+      }
+    ],
+    "activities": [
+      {
+        "key": "helpdesk_tickets",
+        "name": "Helpdesk tickets",
+        "category": "reactive",
+        "cadence": "monthly",
+        "role_key": "service_desk",
+        "method": {
+          "kind": "ticket_rate",
+          "driver": "users",
+          "tickets_per_unit": null,
+          "minutes_per_ticket": null
+        },
+        "covered_by": "package"
+      },
+      {
+        "key": "patching_labor",
+        "name": "Patching",
+        "category": "proactive",
+        "cadence": "monthly",
+        "role_key": "service_desk",
+        "method": {
+          "kind": "per_unit",
+          "driver": "workstations",
+          "hours_per_unit": null
+        },
+        "covered_by": "package"
+      },
+      {
+        "key": "server_maintenance_labor",
+        "name": "Server maintenance",
+        "category": "proactive",
+        "cadence": "monthly",
+        "role_key": "systems_engineer",
+        "method": {
+          "kind": "per_unit",
+          "driver": "servers",
+          "hours_per_unit": null
+        },
+        "covered_by": "package"
+      },
+      {
+        "key": "network_maintenance_labor",
+        "name": "Network maintenance",
+        "category": "proactive",
+        "cadence": "monthly",
+        "role_key": "network_engineer",
+        "method": {
+          "kind": "per_unit",
+          "driver": "network_devices",
+          "hours_per_unit": null
+        },
+        "covered_by": "package"
+      },
+      {
+        "key": "backup_review",
+        "name": "Backup review",
+        "category": "proactive",
+        "cadence": "monthly",
+        "role_key": "systems_engineer",
+        "method": {
+          "kind": "scheduled",
+          "occurrences": null,
+          "hours_each": null
+        },
+        "covered_by": "package"
+      },
+      {
+        "key": "reporting_review",
+        "name": "Service review",
+        "category": "strategic",
+        "cadence": "monthly",
+        "role_key": "account_manager",
+        "method": {
+          "kind": "fixed_hours",
+          "hours": null
+        },
+        "covered_by": "package"
+      },
+      {
+        "key": "printer_labor",
+        "name": "Printer support",
+        "category": "reactive",
+        "cadence": "monthly",
+        "role_key": "service_desk",
+        "method": {
+          "kind": "per_unit",
+          "driver": "printers",
+          "hours_per_unit": null
+        },
+        "covered_by": "printer_support",
+        "requires_component": "printer_support"
+      },
+      {
+        "key": "onsite_visit_labor",
+        "name": "On-site visits",
+        "category": "onsite",
+        "cadence": "monthly",
+        "role_key": "field_technician",
+        "method": {
+          "kind": "per_unit",
+          "driver": "onsite_visits",
+          "hours_per_unit": null
+        },
+        "covered_by": "onsite_support",
+        "requires_component": "onsite_support"
+      },
+      {
+        "key": "onboarding_labor",
+        "name": "Onboarding",
+        "category": "onboarding",
+        "cadence": "one_time",
+        "role_key": "systems_engineer",
+        "method": {
+          "kind": "per_unit",
+          "driver": "users",
+          "hours_per_unit": null
+        },
+        "covered_by": "onboarding",
+        "requires_component": "onboarding"
+      }
+    ],
+    "package": {
+      "name": "Managed IT Services",
+      "price": {
+        "kind": "unit_rates",
+        "rates": [
+          {
+            "driver": "users",
+            "unit_price": null
+          },
+          {
+            "driver": "sites",
+            "unit_price": null
+          }
+        ]
+      },
+      "minimum_monthly_revenue": null
+    },
+    "commercial_template": "managed_services",
+    "currency": "USD",
+    "policies": {},
+    "terms": {
+      "exclusions": [
+        "Major migrations",
+        "Hardware purchases",
+        "Unsupported legacy systems",
+        "Dedicated security operations center",
+        "Physical security",
+        "After-hours support that has not been approved"
+      ]
+    }
+  }
+}

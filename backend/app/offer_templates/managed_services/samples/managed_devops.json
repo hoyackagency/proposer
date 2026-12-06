@@ -1,0 +1,497 @@
+{
+  "sample_key": "managed_devops",
+  "commercial_template": "managed_services",
+  "template_version": "1.0.0",
+  "name": "Managed DevOps",
+  "description": "Recurring platform operations: a base retainer for cloud administration, infrastructure-as-code maintenance, incident triage and reporting, with optional per-resource and usage charges.",
+  "offering": {
+    "name": "Managed DevOps",
+    "description": "Recurring platform operations: a base retainer for cloud administration, infrastructure-as-code maintenance, incident triage and reporting, with optional per-resource and usage charges.",
+    "deliverables": [
+      "Cloud administration",
+      "Infrastructure-as-code maintenance",
+      "Incident triage",
+      "Operations reporting"
+    ],
+    "exclusions": [
+      "Feature development",
+      "Major replatforming",
+      "24/7 coverage without confirmed capacity",
+      "Dedicated security operations"
+    ]
+  },
+  "catalog": [
+    {
+      "sample_item_key": "monitoring_license",
+      "name": "Monitoring platform license",
+      "kind": "usage",
+      "unit": "GB",
+      "billing": "usage",
+      "sku": "SAMPLE-MONITORING_LICENSE"
+    }
+  ],
+  "config": {
+    "drivers": [
+      {
+        "key": "cloud_accounts",
+        "label": "Cloud accounts or projects",
+        "unit": "account",
+        "classification": "resource"
+      },
+      {
+        "key": "environments",
+        "label": "Environments",
+        "unit": "environment",
+        "classification": "resource"
+      },
+      {
+        "key": "clusters",
+        "label": "Clusters",
+        "unit": "cluster",
+        "classification": "resource"
+      },
+      {
+        "key": "workloads",
+        "label": "Workloads and services",
+        "unit": "service",
+        "classification": "resource"
+      },
+      {
+        "key": "repositories",
+        "label": "Repositories",
+        "unit": "repository",
+        "classification": "resource"
+      },
+      {
+        "key": "pipelines",
+        "label": "CI/CD pipelines",
+        "unit": "pipeline",
+        "classification": "resource"
+      },
+      {
+        "key": "databases",
+        "label": "Databases",
+        "unit": "database",
+        "classification": "resource"
+      },
+      {
+        "key": "observability_gb",
+        "label": "Observability data per month",
+        "unit": "GB",
+        "classification": "usage"
+      },
+      {
+        "key": "incidents_per_month",
+        "label": "Incidents per month",
+        "unit": "incident",
+        "classification": "usage"
+      },
+      {
+        "key": "releases_per_month",
+        "label": "Releases per month",
+        "unit": "release",
+        "classification": "usage"
+      }
+    ],
+    "components": [
+      {
+        "key": "cloud_administration",
+        "name": "Cloud administration",
+        "category": "devops",
+        "quantity": {
+          "kind": "driver",
+          "driver": "cloud_accounts"
+        },
+        "unit": "account",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "included",
+          "in_component": "package"
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "required"
+      },
+      {
+        "key": "iac_maintenance",
+        "name": "Infrastructure-as-code maintenance",
+        "category": "devops",
+        "quantity": {
+          "kind": "driver",
+          "driver": "repositories"
+        },
+        "unit": "repository",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "included",
+          "in_component": "package"
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "required"
+      },
+      {
+        "key": "incident_triage",
+        "name": "Incident triage",
+        "category": "devops",
+        "quantity": {
+          "kind": "driver",
+          "driver": "incidents_per_month"
+        },
+        "unit": "incident",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "included",
+          "in_component": "package"
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "required"
+      },
+      {
+        "key": "reporting",
+        "name": "Operations reporting",
+        "category": "devops",
+        "quantity": {
+          "kind": "fixed",
+          "quantity": "1"
+        },
+        "unit": "month",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "included",
+          "in_component": "package"
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "required"
+      },
+      {
+        "key": "cloud_spend",
+        "name": "Cloud provider spend",
+        "category": "devops",
+        "quantity": {
+          "kind": "fixed",
+          "quantity": "1"
+        },
+        "unit": "month",
+        "billing": "usage",
+        "price": {
+          "kind": "customer_provided"
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "required"
+      },
+      {
+        "key": "environment_operations",
+        "name": "Environment operations",
+        "category": "devops",
+        "quantity": {
+          "kind": "driver",
+          "driver": "environments"
+        },
+        "unit": "environment",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "fixed_rate",
+          "unit_price": null
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "optional"
+      },
+      {
+        "key": "cluster_operations",
+        "name": "Cluster operations",
+        "category": "devops",
+        "quantity": {
+          "kind": "driver",
+          "driver": "clusters"
+        },
+        "unit": "cluster",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "fixed_rate",
+          "unit_price": null
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "optional"
+      },
+      {
+        "key": "pipeline_health",
+        "name": "Pipeline health",
+        "category": "devops",
+        "quantity": {
+          "kind": "driver",
+          "driver": "pipelines"
+        },
+        "unit": "pipeline",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "fixed_rate",
+          "unit_price": null
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "optional"
+      },
+      {
+        "key": "deployment_support",
+        "name": "Deployment support",
+        "category": "devops",
+        "quantity": {
+          "kind": "driver",
+          "driver": "releases_per_month"
+        },
+        "unit": "release",
+        "billing": "usage",
+        "price": {
+          "kind": "fixed_rate",
+          "unit_price": null
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "optional"
+      },
+      {
+        "key": "backup_restore_checks",
+        "name": "Backup and restore checks",
+        "category": "data_protection",
+        "quantity": {
+          "kind": "driver",
+          "driver": "databases"
+        },
+        "unit": "database",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "fixed_rate",
+          "unit_price": null
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "optional"
+      },
+      {
+        "key": "vulnerability_patching",
+        "name": "Vulnerability patching",
+        "category": "devops",
+        "quantity": {
+          "kind": "driver",
+          "driver": "workloads"
+        },
+        "unit": "service",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "fixed_rate",
+          "unit_price": null
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "optional"
+      },
+      {
+        "key": "observability",
+        "name": "Observability",
+        "category": "devops",
+        "quantity": {
+          "kind": "driver",
+          "driver": "observability_gb"
+        },
+        "unit": "GB",
+        "billing": "usage",
+        "price": {
+          "kind": "markup",
+          "markup": null
+        },
+        "cost": {
+          "kind": "catalog",
+          "catalog_item_id": "8378b8a9-a1d3-50cb-b9ff-30362f3bc946"
+        },
+        "requirement": "optional"
+      },
+      {
+        "key": "cost_optimization",
+        "name": "Cost optimization review",
+        "category": "devops",
+        "quantity": {
+          "kind": "fixed",
+          "quantity": "1"
+        },
+        "unit": "month",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "fixed_amount",
+          "amount": null
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "optional"
+      },
+      {
+        "key": "third_party_support",
+        "name": "Third-party support",
+        "category": "devops",
+        "quantity": {
+          "kind": "fixed",
+          "quantity": "1"
+        },
+        "unit": "month",
+        "billing": "recurring_monthly",
+        "price": {
+          "kind": "pass_through"
+        },
+        "cost": {
+          "kind": "fixed",
+          "unit_cost": null
+        },
+        "requirement": "optional"
+      },
+      {
+        "key": "onboarding",
+        "name": "Onboarding",
+        "category": "transition",
+        "quantity": {
+          "kind": "fixed",
+          "quantity": "1"
+        },
+        "unit": "fixed",
+        "billing": "one_time",
+        "price": {
+          "kind": "fixed_amount",
+          "amount": null
+        },
+        "cost": {
+          "kind": "none"
+        },
+        "requirement": "optional"
+      }
+    ],
+    "activities": [
+      {
+        "key": "platform_operations",
+        "name": "Platform operations",
+        "category": "proactive",
+        "cadence": "monthly",
+        "role_key": "platform_engineer",
+        "method": {
+          "kind": "allocated_fte",
+          "fte": null,
+          "hours_per_fte": null
+        },
+        "covered_by": "package"
+      },
+      {
+        "key": "incident_response",
+        "name": "Incident response",
+        "category": "reactive",
+        "cadence": "monthly",
+        "role_key": "site_reliability_engineer",
+        "method": {
+          "kind": "per_unit",
+          "driver": "incidents_per_month",
+          "hours_per_unit": null
+        },
+        "covered_by": "package"
+      },
+      {
+        "key": "on_call_standby",
+        "name": "On-call standby",
+        "category": "on_call",
+        "cadence": "monthly",
+        "role_key": "site_reliability_engineer",
+        "method": {
+          "kind": "fixed_hours",
+          "hours": null
+        },
+        "covered_by": "package"
+      },
+      {
+        "key": "service_review",
+        "name": "Service review",
+        "category": "strategic",
+        "cadence": "monthly",
+        "role_key": "platform_engineer",
+        "method": {
+          "kind": "scheduled",
+          "occurrences": null,
+          "hours_each": null
+        },
+        "covered_by": "package"
+      },
+      {
+        "key": "release_support",
+        "name": "Release support",
+        "category": "reactive",
+        "cadence": "monthly",
+        "role_key": "devops_engineer",
+        "method": {
+          "kind": "per_unit",
+          "driver": "releases_per_month",
+          "hours_per_unit": null
+        },
+        "covered_by": "deployment_support",
+        "requires_component": "deployment_support"
+      },
+      {
+        "key": "pipeline_review",
+        "name": "Pipeline review",
+        "category": "proactive",
+        "cadence": "monthly",
+        "role_key": "devops_engineer",
+        "method": {
+          "kind": "per_unit",
+          "driver": "pipelines",
+          "hours_per_unit": null
+        },
+        "covered_by": "pipeline_health",
+        "requires_component": "pipeline_health"
+      },
+      {
+        "key": "onboarding_labor",
+        "name": "Onboarding",
+        "category": "onboarding",
+        "cadence": "one_time",
+        "role_key": "platform_engineer",
+        "method": {
+          "kind": "fixed_hours",
+          "hours": null
+        },
+        "covered_by": "onboarding",
+        "requires_component": "onboarding"
+      }
+    ],
+    "package": {
+      "name": "Platform operations retainer",
+      "price": {
+        "kind": "fixed_amount",
+        "amount": null
+      },
+      "minimum_monthly_revenue": null
+    },
+    "commercial_template": "managed_services",
+    "currency": "USD",
+    "policies": {},
+    "terms": {
+      "exclusions": [
+        "Feature development",
+        "Major replatforming",
+        "24/7 coverage without confirmed capacity",
+        "Dedicated security operations"
+      ]
+    }
+  }
+}
