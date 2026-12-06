@@ -193,3 +193,38 @@ def test_shared_helpers_for_the_calculator():
     c = fx.config(supplier_source)
     assert exposure_of(c.components[0], c.terms, unit_cost=D(1), quantity=D(5)) == 0
     assert exposure_of(c.components[1], c.terms, unit_cost=D(2), quantity=D(5)) == D(2) * 5 * 12
+
+
+def _timed(source):
+    import time
+    start = time.perf_counter()
+    result = run(source)
+    return result, time.perf_counter() - start
+
+
+def test_a_huge_exclusion_list_is_refused_before_the_graph_runs():
+    for entries in (["licenses"] * 6000, ["licenses"] * 100_000):
+        source = fx.raw()
+        source["components"][0]["excludes"] = entries
+        result, seconds = _timed(source)
+        assert [(i.code, i.severity, i.path) for i in result.issues] == [("too_many_dependencies", "error", "components")]
+        assert not result.ok and "too_many_dependencies" in CONFIG_ISSUE_CODES and seconds < 2
+
+
+def test_a_long_depends_on_list_and_the_edge_total_are_refused():
+    source = fx.raw()
+    source["components"][1]["depends_on"] = ["tooling"] * (validation.MAX_COMPONENTS + 1)
+    assert [i.code for i in run(source).issues] == ["too_many_dependencies"]
+    source = fx.raw()
+    source["components"] = [{**source["components"][0], "key": f"c{n}", "depends_on": [], "excludes": [f"c{(n + 1) % 14}"] * 400} for n in range(14)]
+    assert sum(len(c["excludes"]) for c in source["components"]) > validation.MAX_DEPENDENCY_EDGES
+    assert [i.code for i in run(source).issues] == ["too_many_dependencies"]
+
+
+def test_repeated_entries_are_collapsed_before_the_graph_is_built():
+    source = fx.raw()
+    source["components"][1]["depends_on"] = ["tooling", "tooling", "tooling"]
+    source["components"][0]["excludes"] = ["licenses"] * 50
+    inputs = graph_inputs(fx.config(source))
+    assert inputs.depends_on["licenses"] == ["tooling"] and inputs.excludes["tooling"] == ["licenses"]
+    assert "too_many_dependencies" not in {i.code for i in run(source).issues}

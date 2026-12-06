@@ -82,3 +82,14 @@ def test_a_very_long_chain_is_validated_without_recursion() -> None:  # RA1-1
     issues = validate_graph(nodes, chain)
     assert brief(issues) == [("dependency_cycle", "error", "components/0/depends_on")]
     assert issues[0].message.startswith("Dependency cycle: c0 -> c1 -> c2") and issues[0].message.endswith("c4999 -> c0.")
+
+
+def test_each_closure_is_computed_once_for_many_exclusions():
+    import time
+    nodes = [f"c{n}" for n in range(3000)]
+    depends_on = {k: [nodes[n + 1]] for n, k in enumerate(nodes[:-1])}
+    excludes = {k: [nodes[(n + 7) % 3000]] for n, k in enumerate(nodes)}
+    start = time.perf_counter()
+    issues = validate_graph(nodes, depends_on, excludes)
+    assert time.perf_counter() - start < 1
+    assert len(issues) == 3000 and {i.code for i in issues} == {"excludes_dependency"}

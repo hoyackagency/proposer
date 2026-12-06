@@ -37,9 +37,10 @@ CONFIG_ISSUE_CODES = NOT_CONFIGURED_CODES + (
     "cost_stale", "mixed_currency", "dependency_cycle", "excludes_dependency", "excluded_together",
     "dependency_not_selected", "duplicate_allocation_key", "margin_out_of_range", "markup_negative",
     "negative_quantity", "negative_amount", "tiers_invalid", "discount_out_of_range", "term_invalid",
-    "cadence_mismatch", "uncovered_commitment", "coverage_not_staffed", "too_many_components")
+    "cadence_mismatch", "uncovered_commitment", "coverage_not_staffed", "too_many_components", "too_many_dependencies")
 
 MAX_COMPONENTS = 500  # the dependency closure is O(edges * components); a member-sized configuration cannot drive it
+MAX_DEPENDENCY_EDGES = 5000  # depends_on plus excludes entries over all components, and each list is capped at MAX_COMPONENTS
 MAX_TERM_MONTHS = 600  # fifty years; a term above it is refused as term_invalid before any rule sizes a list from it
 
 _ALWAYS_ON_CALL = re.compile(r"24\s*[/x]\s*7", re.IGNORECASE)
@@ -63,16 +64,26 @@ def graph_inputs(config: ManagedServicesConfig) -> GraphInputs:
     """The arguments `validate_graph` takes for a configuration; a price included in a component is a dependency on it."""
     depends_on: dict[str, list[str]] = {}
     for c in config.components:
-        edges = list(c.depends_on)
+        edges = list(dict.fromkeys(c.depends_on))  # a repeated entry costs nothing
         if isinstance(c.price, Included) and c.price.in_component != "package":
             edges.append(c.price.in_component)
-        depends_on[c.key] = edges
+        depends_on[c.key] = list(dict.fromkeys(edges))
     return GraphInputs(
         nodes=[c.key for c in config.components],
         depends_on=depends_on,
-        excludes={c.key: list(c.excludes) for c in config.components},
+        excludes={c.key: list(dict.fromkeys(c.excludes)) for c in config.components},
         required=frozenset(c.key for c in config.in_quote([])),
     )
+
+
+def too_many_dependencies(config: ManagedServicesConfig) -> bool:
+    """True when a dependency or exclusion list is longer than the component cap, or the lists together exceed the edge cap."""
+    total = 0
+    for c in config.components:
+        if len(c.depends_on) > MAX_COMPONENTS or len(c.excludes) > MAX_COMPONENTS:
+            return True
+        total += len(c.depends_on) + len(c.excludes)
+    return total > MAX_DEPENDENCY_EDGES
 
 
 def charging_key(config: ManagedServicesConfig, component_key: str) -> str:
@@ -308,6 +319,10 @@ def validate_config(config: ManagedServicesConfig, costs: CostSnapshot) -> Valid
         return ValidationResult(issues=[_issue(
             "components", "too_many_components", "The configuration has more components than the template supports.",
             "Remove components from the configuration.")])
+    if too_many_dependencies(config):
+        return ValidationResult(issues=[_issue(
+            "components", "too_many_dependencies", "The configuration has more depends_on or excludes entries than the template supports.",
+            "Remove depends_on or excludes entries from the components.")])
     out: list[Issue] = []
     for i, c in enumerate(config.components):
         _quantity_rules(out, i, c)

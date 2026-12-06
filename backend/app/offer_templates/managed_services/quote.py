@@ -52,6 +52,7 @@ from app.offer_templates.managed_services.validation import (
     charging_key,
     exposure_of,
     graph_inputs,
+    too_many_dependencies,
     validate_config,
 )
 from app.offer_templates.managed_services.workload import estimate_workload
@@ -160,7 +161,7 @@ def _selection_issues(request: QuoteRequest, config: ManagedServicesConfig, chos
     if any(key not in known for key in request.selected_optional):
         out.append(_issue("selected_optional", "unknown_component", "A selected component is not in the offering.",
                           "Select only components the offering defines."))
-    if len(config.components) <= MAX_COMPONENTS:
+    if len(config.components) <= MAX_COMPONENTS and not too_many_dependencies(config):
         nodes, depends_on, excludes, _ = graph_inputs(config)
         selected = {c.key for c in config.in_quote(chosen)}
         for issue in validate_graph(nodes, depends_on, excludes, selected=selected):
