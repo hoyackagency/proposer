@@ -174,6 +174,8 @@ def test_selection_errors_and_invalid_configuration_fail_closed(mutate, selected
 @pytest.mark.parametrize("over, code, path", [
     ({"term_months": 0}, "term_invalid", "term_months"),
     ({"term_months": -12}, "term_invalid", "term_months"),
+    ({"term_months": 601}, "term_invalid", "term_months"),             # above MAX_TERM_MONTHS: refused before any rule sizes a list
+    ({"term_months": 10**9}, "term_invalid", "term_months"),
     ({"as_of": date(2026, 11, 1)}, "as_of_mismatch", "as_of"),         # not the date the costs were resolved for
     ({"quantities": {**REST, "users": QuantityInput(value=D(-1), source="confirmed")}}, "negative_quantity", "quantities/users"),
     ({"quantities": {**REST, "users": QuantityInput(value=D(50), source="estimated", low=D(60), high=D(40))}},

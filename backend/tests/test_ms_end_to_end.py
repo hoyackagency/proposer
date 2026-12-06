@@ -18,8 +18,31 @@ ASK = {"quantities": {k: {"value": v, "source": "confirmed"} for k, v in QUANTIT
        "mode": "firm", "as_of": "2026-12-01", "version": 1}
 
 
+HOURLY, UNIT_COST = "83.25", "47.13"                                     # distinctive: no quantity or price shares them
+
+
 def offering(key, tail=""):
     return f"{API}/offerings/{key}{tail}"
+
+
+def leaves(node):
+    """Every scalar in a JSON body, as a Decimal where it is a number."""
+    if isinstance(node, dict):
+        return [v for value in node.values() for v in leaves(value)]
+    if isinstance(node, list):
+        return [v for value in node for v in leaves(value)]
+    try:
+        return [D(str(node)).normalize()] if not isinstance(node, bool) and node is not None else []
+    except ArithmeticError:
+        return [node]
+
+
+def internal_figures(full):
+    """The cost and margin figures of an internal quote body. Zero and one are left out: a line without a cost has margin
+    one, and quantities of zero and one are everywhere in a quote."""
+    hidden = [full["internal"], full["cost_snapshot"], [l.get(k) for l in full["lines"] for k in ("cost", "margin")],
+              [l.get(k) for l in full["workload"]["lines"] for k in ("hourly_cost", "cost")]]
+    return {v for v in leaves(hidden) if isinstance(v, D)} - {D(0), D(1)}
 
 
 def errors(body):
@@ -44,11 +67,11 @@ def filled(owner, member, key, draft) -> dict:
     """Create the roles and cost versions the draft needs, save it with every number filled, and return that config."""
     config = fx.fill_numbers(draft["config"])
     for role_key in sorted({a["role_key"] for a in config["activities"]}):
-        assert owner.post(f"{API}/labor-roles", json={"key": role_key, "name": role_key, "hourly_cost": "50"}).status_code == 201
+        assert owner.post(f"{API}/labor-roles", json={"key": role_key, "name": role_key, "hourly_cost": HOURLY}).status_code == 201
     for component in config["components"]:
         if component.get("cost", {}).get("kind") == "catalog":
             versions = f"{API}/catalog/items/{component['cost']['catalog_item_id']}/cost-versions"
-            assert owner.post(versions, json={"unit_cost": "3", "currency": "USD", "effective_from": "2026-01-01"}).status_code == 201
+            assert owner.post(versions, json={"unit_cost": UNIT_COST, "currency": "USD", "effective_from": "2026-01-01"}).status_code == 201
     saved = member.put(offering(key, "/commercial"), json={"config": config, "expected_revision": draft["revision"]})
     assert saved.status_code == 200
     return config
@@ -87,6 +110,8 @@ def test_ac01_import_fill_publish_preview_and_simulate(clients):
     assert seen_by_member.status_code == seen_by_owner.status_code == 200
     public, full = seen_by_member.json(), seen_by_owner.json()
     assert all_keys(public).isdisjoint(INTERNAL) and "internal" in full and "cost_snapshot" in full
+    figures = internal_figures(full)                                       # values, not only keys: no cost reaches a member
+    assert {D(HOURLY), D(UNIT_COST)} <= figures and figures.isdisjoint(leaves(public)), figures & set(leaves(public))
     assert D(str(public["totals"]["recurring_monthly"])) == D(str(full["totals"]["recurring_monthly"])) == D("6700")
     extra = next(l for l in public["lines"] if l["key"] == "extra_endpoints")
     assert D(str(extra["quantity"])) == 15 and D(str(extra["amount"])) == D("1500")

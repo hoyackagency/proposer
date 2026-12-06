@@ -3,9 +3,11 @@ from decimal import Decimal as D
 from pathlib import Path
 
 import pytest
+from pydantic import BaseModel
 
 from app.offer_templates.contracts import CostEntry, CostSnapshot, sample_item_placeholder
 from app.offer_templates.managed_services import template
+from app.offer_templates.managed_services.config import Policies, ServiceTerms
 from app.offer_templates.managed_services.template import ManagedServicesTemplate
 from app.offer_templates.managed_services.validation import NOT_CONFIGURED_CODES
 from app.schemas.quote import check_kind_billing
@@ -14,6 +16,19 @@ from tests.test_commercial_literals_gone import DELETED
 from tests.test_identity_literals import FORBIDDEN
 
 T = ManagedServicesTemplate()
+STRUCTURAL = {"quantity", "allowance_per_unit", "multiplier"}             # quantity-rule shape, not a tenant's price or cost
+
+
+def tenant_numbers(node, path="config") -> list:
+    """(path, value) of every number set in a parsed model outside STRUCTURAL: prices, costs, margins, minimums, terms."""
+    if isinstance(node, BaseModel):
+        return [n for name in type(node).model_fields for n in
+                ([] if name in STRUCTURAL else tenant_numbers(getattr(node, name), f"{path}/{name}"))]
+    if isinstance(node, (list, tuple)):
+        return [n for i, v in enumerate(node) for n in tenant_numbers(v, f"{path}/{i}")]
+    if isinstance(node, dict):
+        return [n for k, v in node.items() for n in tenant_numbers(v, f"{path}/{k}")]
+    return [(path, node)] if isinstance(node, (int, float, D)) and not isinstance(node, bool) else []
 SAMPLES = {s.sample_key: s for s in T.samples()}
 FILES = sorted((Path(template.__file__).parent / "samples").glob("*.json"))
 VENDORS = ("microsoft", "google", "amazon", "aws", "azure", "cisco", "datto", "kaseya", "connectwise", "datadog", "zoom")
@@ -34,7 +49,10 @@ def test_sample_parses_with_every_tenant_number_null_and_only_not_configured_err
     assert set(s.offering) == {"name", "description", "deliverables", "exclusions"}
     assert (s.offering["name"], s.offering["description"]) == (s.name, s.description)
     assert fx.numbers(s.config) and all(v is None for v in fx.numbers(s.config))
-    assert c.policies.margin_floor is None and c.terms.customer_term_months is None and c.terms.service_window == ""
+    assert tenant_numbers(c) == []                                        # every number in the parsed model, not a key list
+    assert c.policies == Policies() and c.package.minimum_monthly_revenue is None
+    assert c.terms.model_dump(exclude={"exclusions"}) == ServiceTerms().model_dump(exclude={"exclusions"})
+    assert all(x.supplier is None for x in c.components)
     errors = {i.code for i in T.validate_offer(c, EMPTY).issues if i.severity == "error"}
     assert "price_not_configured" in errors and errors <= set(NOT_CONFIGURED_CODES)
     for entry in s.catalog:
