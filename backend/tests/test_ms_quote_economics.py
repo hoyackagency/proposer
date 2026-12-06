@@ -1,7 +1,8 @@
 import json
+import re
 from decimal import Decimal as D
 
-from app.offer_templates.contracts import CostSnapshot, public_projection, result_hash
+from app.offer_templates.contracts import CostEntry, CostSnapshot, public_projection, result_hash
 from app.offer_templates.managed_services.quote import calculate_quote
 from tests import managed_services_fixtures as fx
 from tests.quote_fixtures import all_keys
@@ -155,3 +156,70 @@ def test_the_request_term_decides_the_commitment_issue_rb4():
         short = quote(twelve, term_months=6)                                  # a shorter request term does not cover it
         assert _exposure(short) == [("uncovered_commitment", severity, "components/1/supplier")]
         assert short.state == ("invalid" if policy == "block" else "calculated")
+
+
+_PATH = re.compile(r"[\w:]+(?:/[\w:]+)+|'[^']*'")                          # field paths and quoted keys may carry digits
+_COST_CODES = {"zero_cost_price", "cost_missing", "cost_stale", "margin_unverifiable", "margin_below_floor", "uncovered_commitment"}
+
+
+def _swept_quotes():
+    from app.offer_templates.managed_services.template import ManagedServicesTemplate
+    empty = CostSnapshot(as_of=fx.AS_OF, entries={})
+    zero = fx.raw(); zero["components"][1].update(price={"kind": "target_margin", "margin": "0.5"}, cost={"kind": "none"})
+    capped = fx.raw(); capped["policies"]["max_discount_percent"] = "5"
+    tiers = fx.raw(); tiers["components"][1].update(price={"kind": "fixed_rate", "tiers": [{"up_to": "25", "unit_price": "30"}]}, cost={"kind": "none"})
+    yield quote()
+    yield quote(fx.extended(), term_months=24, selected_optional=["voip", "onboarding"],
+                quantities=fx.qty(users=50, endpoints=65, licenses=50, sites=1, phone_seats=10))
+    yield quote(zero)
+    yield quote(discount_percent=D("20"))
+    yield quote(capped, discount_percent=D("10"))
+    yield quote(tiers)
+    yield quote(_unknown_margin(), empty, discount_percent=D("10"))
+    yield quote(_committed("warn"))
+    yield quote(_committed("block", terms={"customer_term_months": 12, "customer_can_reduce_quantities": False},
+                           supplier={"term_months": 12, "billing": "annual_billed_monthly", "minimum_quantity": "10"}, missing=True),
+                quantities=fx.qty(users=50, endpoints=65, licenses=5, sites=1))
+    template = ManagedServicesTemplate()
+    for sample in template.samples():
+        config = template.parse_config(fx.fill_numbers(sample.config))
+        roles = [fx.role(a.role_key, "83.25") for a in config.activities]
+        catalog = [CostEntry(allocation_key=c.cost_key, unit_cost=D("47.13"), currency="USD", source="cost_version")
+                   for c in config.components if c.cost.kind == "catalog"]
+        yield template.calculate_quote(fx.request(quantities={}), config, fx.costs(*roles, *catalog))
+
+
+def test_issue_messages_carry_no_cost_figure():
+    swept = list(_swept_quotes())
+    assert {i.code for r in swept for i in r.issues} >= {"zero_cost_price", "margin_below_floor", "margin_unverifiable",
+                                                          "discount_exceeds_maximum", "quantity_above_last_tier",
+                                                          "uncovered_commitment", "cost_missing", "quantity_unknown"}
+    for r in swept:
+        figures = {e.unit_cost.normalize() for e in r.cost_snapshot.entries.values() if e.unit_cost}
+        figures |= {line.cost.normalize() for line in r.lines if line.cost} | {line.hourly_cost.normalize() for line in r.workload.lines if line.hourly_cost}
+        figures |= {v.normalize() for v in (r.internal.recurring_monthly_cost, r.internal.one_time_cost, r.internal.commitment_exposure) if v}
+        for issue in r.issues:
+            for text in (issue.message, issue.remediation):
+                numbers = {D(n).normalize() for n in re.findall(r"\d+(?:\.\d+)?", _PATH.sub("", text))}
+                assert not numbers & figures, (issue.code, text)
+            if issue.code in _COST_CODES:                                  # not even a cost of nothing, in words or digits
+                assert not re.search(r"\bzero\b|\d", _PATH.sub("", issue.message), re.I), (issue.code, issue.message)
+
+
+def test_a_shared_rules_own_text_never_reaches_an_issue(monkeypatch):
+    from app.offer_templates.managed_services import quote as quote_module
+    from app.offer_templates.shared import RuleError
+
+    def leaky(*args, **kwargs):
+        raise RuleError("quantity_above_last_tier", "1100.00 is above 25")
+
+    def leaky_quantity(*args, **kwargs):
+        raise RuleError("negative_quantity", "Quantity -1100.00 cannot be negative.")
+
+    tiers = fx.raw(); tiers["components"][1].update(price={"kind": "fixed_rate", "tiers": [{"up_to": None, "unit_price": "30"}]}, cost={"kind": "none"})
+    monkeypatch.setattr(quote_module, "volume_price", leaky)
+    refused = quote(tiers)
+    monkeypatch.setattr(quote_module, "resolve_quantity", leaky_quantity)
+    negative = quote()
+    assert [(i.code, i.message) for i in refused.issues] == [("quantity_above_last_tier", "The quantity is above the last tier.")]
+    assert {(i.code, i.message) for i in negative.issues} == {("negative_quantity", "A quantity this line uses cannot be negative.")}

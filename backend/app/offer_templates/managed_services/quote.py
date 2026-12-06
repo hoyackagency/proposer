@@ -78,6 +78,29 @@ _SELECTION_REMEDIATION = {
 }
 
 
+# The calculator's own sentence for each code a shared rule can refuse with: an Issue never carries a rule's own text,
+# which may change, and never a figure.
+_RULE_MESSAGES = {
+    "number_out_of_range": OUT_OF_RANGE,
+    "negative_amount": "An amount this line uses cannot be negative.",
+    "negative_quantity": "A quantity this line uses cannot be negative.",
+    "quantity_range_invalid": "A quantity's value must lie between its low and high values.",
+    "margin_out_of_range": "The margin must be zero or more and below one.",
+    "markup_negative": "The markup cannot be negative.",
+    "discount_out_of_range": "The discount must be at least 0 and below 100 percent.",
+    "term_invalid": "The term is outside the supported range.",
+    "tiers_invalid": "The tiers must each end above the one before, and only the last can be open-ended.",
+    "tier_price_missing": "Every tier needs a unit price.",
+    "quantity_above_last_tier": "The quantity is above the last tier.",
+    "division_by_zero": "A number this line divides by cannot be zero.",
+}
+_RULE_MESSAGE = "A rule refused a number this line uses."
+
+
+def _rule_message(error: RuleError) -> str:
+    return _RULE_MESSAGES.get(error.code, _RULE_MESSAGE)
+
+
 class _Refused(Exception):
     """A step refused a number at `path`; it becomes an Issue and never escapes the calculator."""
 
@@ -91,7 +114,7 @@ def _guard(path: str, fn: Callable[..., Any], *args: Any) -> Any:
     try:
         return fn(*args)
     except RuleError as error:
-        raise _Refused(path, error.code, str(error)) from error
+        raise _Refused(path, error.code, _rule_message(error)) from error
     except (InvalidOperation, Overflow) as error:
         raise _Refused(path, "number_out_of_range", OUT_OF_RANGE) from error
 
@@ -281,7 +304,7 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
             issues.append(_issue(path, "quantity_unknown", f"The quantity of '{driver.label}' is not known.",
                                  f"Enter the quantity at {path}.", severity))
         except RuleError as error:
-            issues.append(_issue(path, error.code, str(error), f"Correct the quantity at {path}."))
+            issues.append(_issue(path, error.code, _rule_message(error), f"Correct the quantity at {path}."))
     if _fatal(issues):
         return _closed(config, costs, issues, quantities)
     unknown_keys = {d.key for d in unknown}
@@ -425,7 +448,7 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
                     if base is None:
                         raise _Refused(price_path, "cost_missing", "A cost the price is built from is missing.")
                     if base == 0 and not isinstance(policy_obj, PassThrough):
-                        issues.append(_issue(price_path, "zero_cost_price", "A margin or markup price is set on a cost of zero.",
+                        issues.append(_issue(price_path, "zero_cost_price", "A margin or markup price has no cost to build on.",
                                              "Set a price that does not depend on cost, or enter the cost.", "approval_required"))
                     if isinstance(policy_obj, TargetMargin):
                         price = _guard(price_path, price_from_margin, base, _need(f"{price_path}/margin", policy_obj.margin))
