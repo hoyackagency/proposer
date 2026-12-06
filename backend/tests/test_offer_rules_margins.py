@@ -80,3 +80,23 @@ def test_a_number_too_large_or_not_finite_is_a_rule_error_never_an_arithmetic_er
         with refuses("number_out_of_range"):
             call()
     assert round_money(D("1E+25")) == D("1E+25")
+
+
+def test_margin_functions_refuse_non_finite_and_huge_numbers() -> None:
+    nan, inf, huge = D("NaN"), D("Infinity"), D("1E+999999")
+    for call in (lambda: price_from_margin(nan, D("0.5")), lambda: price_from_margin(D(10), nan),
+                 lambda: price_from_margin(inf, D("0.5")), lambda: price_from_markup(nan, D(1)),
+                 lambda: price_from_markup(D(10), inf), lambda: price_from_markup(D(10), nan),
+                 lambda: price_from_markup(huge, huge), lambda: margin_of(nan, D(1)), lambda: margin_of(D(1), inf),
+                 lambda: blended_margin([(nan, D(1))]), lambda: blended_margin([(D("9E+999999"), D(1)), (D("9E+999999"), D(1))]),
+                 lambda: as_percent(nan)):
+        with refuses("number_out_of_range"):
+            call()
+
+
+def test_blended_margin_refuses_a_negative_line_even_when_the_totals_are_positive() -> None:
+    with refuses("negative_amount"):
+        blended_margin([(D("-100"), D("10")), (D("300"), D("10"))])
+    with refuses("negative_amount"):
+        blended_margin([(D("100"), D("-10")), (D("300"), D("10"))])
+    assert str(price_from_markup(D("1000"), D("1"))) == "2000"
