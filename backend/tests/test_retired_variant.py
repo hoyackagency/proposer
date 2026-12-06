@@ -148,3 +148,32 @@ def test_stored_retired_rows_still_read_and_edit(http, db_session):
     assert http.get("/api/v1/offerings/legacy_sub").json()["variant"] == RETIRED
     assert http.patch(f"/api/v1/campaigns/{row.id}", json={"is_active": False}).status_code == 200
     assert http.patch(f"/api/v1/campaigns/{row.id}", json={"variant": "hoyack_consultative"}).json()["variant"] == "hoyack_consultative"
+
+
+def test_a_retired_write_from_input_is_refused_before_the_planning_chain(file_engine, monkeypatch):
+    """The refusal comes before the offering's planning chain: no documents, engine run or model call is spent."""
+    import app.services.offering_planning_chain as chain_module
+
+    def chain_must_not_run(*args, **kwargs):
+        raise AssertionError("the planning chain ran for a retired-variant write")
+
+    monkeypatch.setattr(chain_module, "run_planning_chain", chain_must_not_run)
+    with Session(file_engine, expire_on_commit=False) as session:
+        proposal, campaign = attached(session)
+        planning = {"enabled": True, "document_profile": "software_development", "kinds": ["scope_of_work"],
+                    "methodology": "story_points", "max_block_hours": 100, "generate": "before_write"}
+        offering = Campaign(name="Greenfield", kind="offering", offering_key="greenfield",
+                            planning_json=json.dumps(planning))
+        session.add(offering)
+        session.commit()
+        proposal.offering_id = offering.id
+        session.add(proposal)
+        session.commit()
+        job = write_jobs.enqueue(session, proposal.id, "write_from_input", {"input_text": "Call notes."})
+    assert write_jobs.claim_next(file_engine, 1) == job.id
+    write_jobs.execute(file_engine, job.id)
+    with Session(file_engine) as session:
+        settled = session.get(WriteJob, job.id)
+        assert settled.status == "failed"
+        assert settled.error == registry.RETIRED_VARIANT_REFUSAL.format(name=campaign.name, key=RETIRED)
+        assert session.exec(select(AgentRun)).all() == [] and session.exec(select(LlmCall)).all() == []

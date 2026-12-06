@@ -115,24 +115,6 @@ def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayloa
         raise ValueError(f"unknown write kind {kind!r}")
     request = (payload if isinstance(payload, ProposalWriterInputRequest)
                else ProposalWriterInputRequest.model_validate(payload or {}))
-    from app.services.offering_planning_chain import ChainResult
-
-    definition = None
-    if request.definition_snapshot_id is not None:
-        # Source-backed Generate (guide §7): the writer reads the immutable snapshot; meeting_notes is not written.
-        definition = snapshot_definition(session, proposal_id, request.definition_snapshot_id)
-        chain = ChainResult(status="skipped", reason="definition_snapshot_supplied")
-    else:
-        upsert_input_record(session, proposal_id, request.input_text)
-        LOGGER.info("write_from_input.input_saved proposal_id=%s", proposal_id)
-        proposal = session.get(Proposal, proposal_id)
-        if proposal is not None and proposal.membership_id is not None:
-            chain = ChainResult(status="skipped", reason="private_membership")
-        elif background:
-            chain = _planning_chain(session, proposal_id)
-            definition = _post_chain_definition(session, proposal_id, chain)
-        else:
-            chain = ChainResult(status="skipped", reason="sync_request")
     from app.services.proposal_writer_service import RC3_REQUEST_FIELDS
 
     writer_request = ProposalWriterRequest(
@@ -151,11 +133,41 @@ def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayloa
         planning_billing=request.planning_billing,
         planning_scope_override=request.planning_scope_override,
     )
+
+    from app.services.offering_planning_chain import ChainResult
+
+    definition = None
+    if request.definition_snapshot_id is not None:
+        # Source-backed Generate (guide §7): the writer reads the immutable snapshot; meeting_notes is not written.
+        definition = snapshot_definition(session, proposal_id, request.definition_snapshot_id)
+        chain = ChainResult(status="skipped", reason="definition_snapshot_supplied")
+    else:
+        upsert_input_record(session, proposal_id, request.input_text)
+        LOGGER.info("write_from_input.input_saved proposal_id=%s", proposal_id)
+        proposal = session.get(Proposal, proposal_id)
+        if proposal is not None and proposal.membership_id is not None:
+            chain = ChainResult(status="skipped", reason="private_membership")
+        elif background:
+            _refuse_retired_variant(session, proposal, writer_request)
+            chain = _planning_chain(session, proposal_id)
+            definition = _post_chain_definition(session, proposal_id, chain)
+        else:
+            chain = ChainResult(status="skipped", reason="sync_request")
     return Prepared(_with_offering_structure(session, proposal_id, writer_request), definition, chain)
 
 
+def _refuse_retired_variant(session: Session, proposal: Proposal | None, writer_request: ProposalWriterRequest) -> None:
+    """Before the planning chain spends anything: a redraft of a proposal with a retired-variant campaign is refused
+    (the writer refuses it too). Planning requests stay allowed."""
+    if proposal is None or proposal_writer_service._is_planning_request(writer_request):
+        return
+    from app.services.variants import registry
+
+    registry.refuse_retired_variant(proposal_writer_service._proposal_campaigns(proposal))
+
+
 def _planning_chain(session: Session, proposal_id: UUID):
-    """The offering's unattended planning chain, after the notes are saved and before the writer request is built.
+    """The offering's unattended planning chain, after the notes are saved (and after the retired-variant refusal).
     It never raises; the writer's session is reloaded afterwards so the writer sees what the chain committed."""
     from app.core.config import get_settings
     from app.services.offering_planning_chain import run_planning_chain
