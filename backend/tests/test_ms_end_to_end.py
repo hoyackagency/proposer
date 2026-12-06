@@ -180,7 +180,7 @@ def test_an_oversized_draft_is_refused_without_resolving_a_cost(clients, monkeyp
 
     monkeypatch.setattr(lifecycle, "resolve_costs", counted)
     monkeypatch.setattr(quoting, "resolve_costs", counted)
-    owner, member = clients
+    _owner, member = clients
     draft = imported(member, "managed_it", "managed_it")
     probe = {"name": "p", "category": "custom", "quantity": {"kind": "fixed", "quantity": "1"},
              "price": {"kind": "fixed_rate", "unit_price": "1"}}

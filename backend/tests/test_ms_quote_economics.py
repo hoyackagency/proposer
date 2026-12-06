@@ -2,7 +2,12 @@ import json
 import re
 from decimal import Decimal as D
 
-from app.offer_templates.contracts import CostEntry, CostSnapshot, public_projection, result_hash
+from app.offer_templates.contracts import (
+    CostEntry,
+    CostSnapshot,
+    public_projection,
+    result_hash,
+)
 from app.offer_templates.managed_services.quote import calculate_quote
 from tests import managed_services_fixtures as fx
 from tests.quote_fixtures import all_keys
@@ -203,7 +208,7 @@ def test_issue_messages_carry_no_cost_figure():
                 numbers = {D(n).normalize() for n in re.findall(r"\d+(?:\.\d+)?", _PATH.sub("", text))}
                 assert not numbers & figures, (issue.code, text)
             if issue.code in _COST_CODES:                                  # not even a cost of nothing, in words or digits
-                assert not re.search(r"\bzero\b|\d", _PATH.sub("", issue.message), re.I), (issue.code, issue.message)
+                assert not re.search(r"\bzero\b|\d", _PATH.sub("", issue.message), re.IGNORECASE), (issue.code, issue.message)
 
 
 def test_a_shared_rules_own_text_never_reaches_an_issue(monkeypatch):

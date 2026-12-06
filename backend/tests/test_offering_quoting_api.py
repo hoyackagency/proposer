@@ -66,7 +66,7 @@ def test_simulation_is_for_callers_who_see_internal_pricing(world):             
         answer = client.post(O + "/simulate", json=body)
         assert answer.status_code == 200 and set(answer.json()) == {"quote", "risk"}
         assert [s["name"] for s in answer.json()["risk"]["scenarios"]] == ["stress"]
-    many = lambda n: {**ASK, "scenarios": [{"name": f"s{i}", "discount_percent": "1"} for i in range(n)]}  # noqa: E731
+    many = lambda n: {**ASK, "scenarios": [{"name": f"s{i}", "discount_percent": "1"} for i in range(n)]}
     assert world.owner.post(O + "/simulate", json=many(20)).status_code == 200
     refused = world.owner.post(O + "/simulate", json=many(21))           # each scenario can rerun the quote: the count is capped
     assert refused.status_code == 422 and ["body", "scenarios"] in _named(refused)
