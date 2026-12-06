@@ -47,6 +47,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     auth.check_configuration(db.engine)
     from app.services import msa_template_service
     file_store.check_configuration()
+    from app.services import runtime_token
+    runtime_token.check_configuration()
     pulled = file_store.pull_tree(msa_template_service.DOCS_DIR)  # templates are listed from disk
     if pulled:
         LOGGER.info("storage.pull msa_templates=%d", pulled)
