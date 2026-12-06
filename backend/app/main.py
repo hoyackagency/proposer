@@ -132,7 +132,9 @@ app.add_middleware(
 
 
 @app.get("/health")
+@app.get(f"{settings.api_v1_prefix}/health", include_in_schema=False)
 def health() -> dict:
+    """Open liveness. Also under the API prefix: the staging gateway only forwards /api/proposer/v1/* (plan 6)."""
     return {"status": "ok"}
 
 
