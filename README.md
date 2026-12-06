@@ -113,13 +113,6 @@ never expose the writer's internal error or accept a proposal id that belongs to
 - **Default (Hoyack consultative).** Overview and objectives, issues you face, solutions that define
   success, scope limitations (can be hidden per proposal), pricing and an executive summary with
   signature, followed by the MSA. Seeded campaign: *AI Automation*.
-- **Thunderstaff subscription.** Campaign variant `thunderstaff_subscription` with its own writer config
-  (`thunderstaff_writer`). It sells an operated system as a monthly subscription. Pricing is a Python port
-  of Thunderstaff's recurring-pricing and ROI code: per-connector tiers, a platform fee, the commitment
-  term, a setup fee and an amortized build cost. The ROI table is omitted when its inputs are incomplete.
-- **Founding Design Partner.** A seeded campaign on the Thunderstaff variant: flat per-connector rate, no
-  platform fee, one partner credit applied to build and monthly, and list price and credit shown as
-  separate lines.
 - **Planning and audit engagements.** Pass `engagement_kind` = `greenfield`, `brownfield` or `audit`
   (tier `poc`, `sprint` or `program`, optional; `planning_scope_override` replaces the sized scope) to write a
   fixed-price planning proposal. The model only sizes the scope; `services/pricing/planning.py` prices it from the
@@ -159,9 +152,8 @@ layout-generated prose. Inconsistent block prices are not charted. Cover art and
 ## Campaigns and offerings
 
 A campaign is a reusable blueprint: voice and tone, win themes, target client, default deliverables and
-exclusions, a default pricing table and method, and the variant (`hoyack_consultative` or
-`thunderstaff_subscription`). Attach one or more campaigns to every proposal. The first campaign that
-names a non-default variant picks the variant.
+exclusions, a default pricing table and method, and the variant (`hoyack_consultative`). Attach one or more campaigns to every proposal. The first campaign that
+names a non-default variant picks the variant. The variant `thunderstaff_subscription` was retired on 2026-12-05: it cannot be set, and a proposal still attached to a campaign that has it is refused at write time (422) until the campaign is detached.
 
 An **offering** is a line of business: a campaign of kind `offering` with a validated profile. The profile holds a
 `key`, `match_criteria` (what a caller such as Updraft reads to decide whether a job fits), `planning` (which
@@ -268,7 +260,6 @@ The workspace panel is `frontend/src/PlanningDocuments.tsx`. Design notes: `docs
   once, when the setting was created, and are not read again.
 - **Planning and audit:** `GET /api/v1/pricing/planning/catalog` and `POST /api/v1/pricing/planning/quote`
   price a scope without a proposal, at the catalog tier. The `PLANNING_*` settings tune the catalog.
-- **Thunderstaff:** subscription and ROI calculators (`services/pricing/thunderstaff.py`, `roi.py`).
 - **Estimation and sliding-rate engines.** An engine run estimates and prices a scope with no model call. The
   estimation engine (`backend/app/estimation/`: constants registry, Simple Function Point sizing, repeatability gate,
   delivery rate, uncertainty cone, milestones, AI activities, work packages, risk simulation, compute budgets,

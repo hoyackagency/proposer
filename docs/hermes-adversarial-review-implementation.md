@@ -3,6 +3,8 @@
 Date: 2026-10-11; four-role/four-model expansion and one-pass flow 2026-10-12. Built on the feature branch `feat/hermes-adversarial-review`
 (base `3737bdb`, the deployed Gov proposal feature), merged to `main` and deployed on 2026-10-12. Last updated 2026-11-11.
 
+**Note, 2026-12-05.** The Thunderstaff subscription variant is retired. What this document says about it describes removed behaviour; stored Thunderstaff drafts still load, export and revise.
+
 **Current behavior (owner decision of 2026-10-12, [spec §12](hermes-adversarial-review-swarm-spec.md#12-owner-decisions)):** every fresh draft gets one adversarial review; the writer then makes one master revision within what Hoyack offers, and that revision settles as the finalized draft. Nothing is re-reviewed. Sections marked *history* record the earlier multi-round implementation and its validation; they no longer describe how the application behaves.
 
 **Later changes (as of 2026-11-11).** The body below was written in October 2026 and has been corrected in place for these, each marked with its date where it matters:

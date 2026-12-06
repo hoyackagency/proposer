@@ -4,6 +4,8 @@
 
 **Status:** Implemented, merged to `main` and deployed (`3737bdb`, 2026-10-11); see [validation report](gov-template-validation.md). This document is the specification as approved. Later changes are listed below.
 
+**Note, 2026-12-05.** The Thunderstaff subscription variant is retired. What this document says about it describes removed behaviour; stored Thunderstaff drafts still load, export and revise.
+
 **Scope:** One generic government-style proposal template, usable for any client or bid.
 
 **Changes since this specification (as of 2026-11-11).** The template, its sections and its rules are unchanged. What changed around it:

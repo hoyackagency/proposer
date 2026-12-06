@@ -2,6 +2,9 @@
 
 **Date:** 2026-10-11; expanded 2026-10-12 (four roles × four models); one-pass flow 2026-10-12
 **Status:** Merged to `main` and deployed on 2026-10-12; the four-role/four-model panel runs on every fresh draft. Owner decision of 2026-10-12 (§12): every fresh draft gets **one** adversarial review, the writer makes **one** master revision within what Hoyack offers, and that revision settles as the finalized draft. Nothing is re-reviewed. See [implementation and validation](hermes-adversarial-review-implementation.md) and [single-gateway operations](hermes-single-gateway-operations.md). Later changes are listed under "Changes since this specification" below; `README.md` describes current operation.
+
+**Note, 2026-12-05.** The Thunderstaff subscription variant is retired. What this document says about it describes removed behaviour; stored Thunderstaff drafts still load, export and revise.
+
 **Purpose:** Give implementers a concrete contract for integrating independent client-side adversarial reviewers into Proposer.
 **Related documents:** [Hermes provider](hermes-llm-provider.md), [planning suite §11](planning-suite-spec.md#11-adversarial-review-stage-18-bounded) and [pricing engine](pricing-engine-spec.md). These three exist only as untracked files in the main checkout's `docs/`, so the links do not resolve on this branch. The planning-suite three-round loop does not apply to this flow (§7).
 
