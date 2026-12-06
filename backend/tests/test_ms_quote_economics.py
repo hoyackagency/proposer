@@ -223,3 +223,17 @@ def test_a_shared_rules_own_text_never_reaches_an_issue(monkeypatch):
     negative = quote()
     assert [(i.code, i.message) for i in refused.issues] == [("quantity_above_last_tier", "The quantity is above the last tier.")]
     assert {(i.code, i.message) for i in negative.issues} == {("negative_quantity", "A quantity this line uses cannot be negative.")}
+
+
+def test_margin_unverifiable_sits_beside_a_discount_over_the_maximum_and_never_beside_a_floor_breach():
+    empty = CostSnapshot(as_of=fx.AS_OF, entries={})
+    unknown = _unknown_margin(); unknown["policies"]["max_discount_percent"] = "5"
+    r = quote(unknown, empty, discount_percent=D("10"))
+    assert r.state == "needs_approval" and [(i.code, i.severity, i.path) for i in r.issues] == [
+        ("cost_missing", "warning", "activities/0/role_key"),
+        ("discount_exceeds_maximum", "approval_required", "policies/max_discount_percent"),
+        ("margin_unverifiable", "approval_required", "policies/margin_floor")]
+    known = fx.raw(); known["policies"]["max_discount_percent"] = "5"
+    below = quote(known, discount_percent=D("20"))                       # costs known: the floor is checked, not unverifiable
+    assert below.state == "needs_approval" and [(i.code, i.path) for i in below.issues] == [
+        ("discount_exceeds_maximum", "policies/max_discount_percent"), ("margin_below_floor", "policies/margin_floor")]

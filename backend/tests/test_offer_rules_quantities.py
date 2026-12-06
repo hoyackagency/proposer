@@ -85,11 +85,16 @@ def test_a_very_long_chain_is_validated_without_recursion() -> None:  # RA1-1
 
 
 def test_each_closure_is_computed_once_for_many_exclusions():
-    import time
-    nodes = [f"c{n}" for n in range(3000)]
-    depends_on = {k: [nodes[n + 1]] for n, k in enumerate(nodes[:-1])}
-    excludes = {k: [nodes[(n + 7) % 3000]] for n, k in enumerate(nodes)}
-    start = time.perf_counter()
-    issues = validate_graph(nodes, depends_on, excludes)
-    assert time.perf_counter() - start < 1
-    assert len(issues) == 3000 and {i.code for i in issues} == {"excludes_dependency"}
+    class Key(str):                                                       # counts the work: every set or dict step hashes
+        hashed = 0
+
+        def __hash__(self):
+            Key.hashed += 1
+            return str.__hash__(self)
+
+    chain = [Key(f"b{n}") for n in range(2000)]
+    others = [Key(f"x{n}") for n in range(2000)]
+    depends_on = {k: [chain[n + 1]] for n, k in enumerate(chain[:-1])}
+    excludes = {x: [chain[0]] for x in others}                            # 2,000 exclusions name one 2,000-long closure
+    assert validate_graph([*chain, *others], depends_on, excludes) == []
+    assert Key.hashed < 200_000                                           # about 80,000 once; about 12,000,000 per exclusion

@@ -252,3 +252,10 @@ def test_a_cost_roll_up_too_large_to_hold_is_an_issue_at_the_charging_line():
     q = fx.qty(users=50, endpoints=65, licenses=50, sites=1, big="999999999999")   # each cost is below the line limit
     r = calculate_quote(fx.request(quantities=q), fx.config(source), fx.costs())
     assert r.state == "invalid" and r.lines == [] and brief(r) == [("number_out_of_range", "error", "package")]
+
+
+def test_a_configuration_over_the_dependency_cap_closes_the_quote():
+    source = fx.raw(); source["components"][0]["excludes"] = ["licenses"] * 5001
+    r = calculate_quote(fx.request(), fx.config(source), fx.costs())
+    assert r.state == "invalid" and brief(r) == [("too_many_dependencies", "error", "components")] and r.lines == []
+    assert (r.totals.recurring_monthly, r.internal.recurring_monthly_cost) == (0, 0)
