@@ -5,7 +5,7 @@ import pytest
 from sqlmodel import select
 
 from app.models import CatalogCostVersion
-from app.offer_templates.contracts import QuoteRequest
+from app.offer_templates.contracts import QuoteRequest, result_hash
 from app.services.offer_templates import Refusal, quoting
 from tests.offer_template_api import ASK, BAD_JSON_NUMBERS, JSON, PRICED, clients, make_templated, offer_templates_on, table_counts  # noqa: F401
 from tests.offer_template_fixtures import stub_template  # noqa: F401
@@ -34,7 +34,7 @@ def test_preview_projects_by_caller_and_never_writes(world, db_session):        
     assert "cost_snapshot" not in public.json() and "internal" not in public.json()
     assert all("cost" not in line and "margin" not in line for line in public.json()["lines"])
     assert _cost(full.json()) == Decimal("10") and "internal" in machine.json()
-    assert public.json()["content_hash"] == full.json()["content_hash"] and Decimal(public.json()["lines"][0]["amount"]) == 300
+    assert public.json()["content_hash"] != full.json()["content_hash"] and public.json()["content_hash"] == result_hash(public.json()) and Decimal(public.json()["lines"][0]["amount"]) == 300
     assert table_counts(db_session) == before and world.owner.get(O + "/commercial").json()["revision"] == 1
 
 def test_a_version_replays_after_the_working_copy_changes(world):                       # AC-03

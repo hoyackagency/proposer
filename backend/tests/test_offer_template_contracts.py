@@ -63,7 +63,23 @@ def test_public_projection_drops_every_internal_field_at_any_depth() -> None:
     assert public["workload"]["hours_by_role"] == {"l1": "17.5"} and public["workload"]["hours_by_category"] == {"reactive": "17.5"}
     assert public["issues"] == [flag.model_dump(mode="json")]  # issues stay, so their text never carries a cost or margin
     assert not [secret for secret in SECRETS if secret in json.dumps(public)]
-    assert public["totals"]["recurring_monthly"] == "7110.00" and public["content_hash"] == result.content_hash
+    assert public["totals"]["recurring_monthly"] == "7110.00"
+    assert public["content_hash"] != result.content_hash  # internal fields exist, so the full hash is not the public one
+    assert public["content_hash"] == result_hash({k: v for k, v in public.items() if k != "content_hash"})
+
+
+def test_public_hash_does_not_depend_on_internal_cost() -> None:
+    base = stub_quote_result()
+    line = base.lines[0]
+    dearer = base.model_copy(update={
+        "lines": [line.model_copy(update={"cost": D("3999.99"), "margin": D("0.4400")})],
+        "workload": base.workload.model_copy(update={"lines": [
+            base.workload.lines[0].model_copy(update={"hourly_cost": D("60.00"), "cost": D("1050.00")})]}),
+        "internal": base.internal.model_copy(update={"recurring_monthly_cost": D("3999.99")})})
+    dearer = dearer.model_copy(update={"content_hash": result_hash(dearer.model_dump(mode="json"))})
+    assert dearer.content_hash != base.content_hash  # the full hash still covers the internal result
+    assert public_projection(dearer) == public_projection(base)  # the oracle is closed
+    assert public_projection(dearer)["content_hash"] == public_projection(base)["content_hash"]
 
 
 def test_result_hash_is_the_quote_version_canonical_form() -> None:

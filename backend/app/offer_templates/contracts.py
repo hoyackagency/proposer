@@ -237,8 +237,15 @@ def _strip(value, data_keyed=False):
 
 
 def public_projection(result: QuoteResult) -> dict:
-    """The customer-facing view: no cost, margin, workload cost, cost snapshot or internal economics. Issues stay."""
-    return _strip(result.model_dump(mode="json"))
+    """The customer-facing view: no cost, margin, workload cost, cost snapshot or internal economics. Issues stay.
+
+    Its content_hash covers the projected payload (result_hash of what the caller sees, without content_hash), never
+    the full internal result: a hash of the full result would let a caller who knows the prices and picks the
+    quantities guess an internal unit cost offline. The full QuoteResult.content_hash is unchanged.
+    """
+    public = _strip(result.model_dump(mode="json"))
+    public["content_hash"] = result_hash(public)
+    return public
 
 
 def result_hash(result_without_hash: dict) -> str:
