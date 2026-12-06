@@ -37,3 +37,12 @@ def test_round_cents_is_half_up_and_stays_decimal() -> None:
 def test_plain_drops_a_positive_exponent_only() -> None:
     assert str(_plain(D("1E+3"))) == "1000" and str(_plain(D("1.5E+2"))) == "150"
     assert str(_plain(D("1.50"))) == "1.50" and str(_plain(D("7"))) == "7" and str(_plain(D("0E+2"))) == "0"
+
+
+@pytest.mark.parametrize("tail", ["x", ".x", "e", ".5e", "e+"])
+def test_a_long_near_miss_is_refused_in_linear_time(tail) -> None:   # one request must not freeze the backend
+    import time
+    started = time.perf_counter()
+    with pytest.raises(ValueError):
+        to_decimal("9" * 100_000 + tail)
+    assert time.perf_counter() - started < 1.0    # quadratic backtracking took minutes at this length

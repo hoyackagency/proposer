@@ -23,7 +23,8 @@ def money(value: float | int | Decimal) -> float:
     return round_half_up(value, 2)
 
 
-_NUMBER = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+# One way to match each string: an optional "." between two digit runs that may be empty backtracks quadratically.
+_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _CENT = Decimal("0.01")
 _FLOAT_DIGITS = 15
 
