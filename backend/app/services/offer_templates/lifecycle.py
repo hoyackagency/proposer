@@ -47,12 +47,23 @@ def is_enabled(session: Session, commercial_template: str) -> bool:
 
 
 def set_activation(session: Session, commercial_template: str, enabled: bool) -> OfferingTemplateActivation:
+    """Two first activations at once both insert; the loser updates the winner's row (last writer wins)."""
     row = _activation(session, commercial_template)
     if row is None:
         row = OfferingTemplateActivation(commercial_template=commercial_template, enabled=enabled)
-    else:
-        row.enabled = enabled
-        row.updated_at = datetime.now(timezone.utc)
+        session.add(row)
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            row = _activation(session, commercial_template)
+            if row is None:  # the unique index refused something else; let it surface
+                raise
+        else:
+            session.refresh(row)
+            return row
+    row.enabled = enabled
+    row.updated_at = datetime.now(timezone.utc)
     session.add(row)
     session.commit()
     session.refresh(row)

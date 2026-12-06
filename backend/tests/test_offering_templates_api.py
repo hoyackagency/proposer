@@ -21,3 +21,21 @@ def test_library_activation_and_roles(signed_in, stub_template, offer_templates_
 
 def test_the_library_is_404_while_the_setting_is_off(http, stub_template):
     assert http.get(T).json()["code"] == "offer_templates_disabled"
+
+def test_two_first_activations_at_once_last_writer_wins(db_session, stub_template, monkeypatch):   # never a 500
+    from sqlmodel import Session, select
+
+    from app.models import OfferingTemplateActivation
+    from app.services.offer_templates import lifecycle
+    read, raced = lifecycle._activation, []
+    def the_rival_inserts_first(session, commercial_template):   # after this writer saw no row, before it inserts
+        row = read(session, commercial_template)
+        if not raced:
+            raced.append(True)
+            with Session(db_session.get_bind()) as other:
+                assert lifecycle.set_activation(other, commercial_template, False).enabled is False
+        return row
+    monkeypatch.setattr(lifecycle, "_activation", the_rival_inserts_first)
+    assert lifecycle.set_activation(db_session, "stub", True).enabled is True
+    rows = db_session.exec(select(OfferingTemplateActivation)).all()
+    assert raced and [(r.commercial_template, r.enabled) for r in rows] == [("stub", True)]

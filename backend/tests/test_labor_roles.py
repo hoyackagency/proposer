@@ -57,3 +57,19 @@ def test_a_bad_number_beside_a_missing_field_is_still_a_422(signed_in, db_sessio
     for body in ({"name": None}, {"active": None}):                          # NOT NULL columns: a 422, never a 500
         assert owner.patch(f"{R}/{made['id']}", json=body).status_code == 422, body
     assert owner.patch(f"{R}/{made['id']}", json={"bill_rate": None}).status_code == 200
+
+def test_a_concurrent_insert_of_the_same_key_is_a_409(db_session, monkeypatch):   # never a 500
+    from sqlmodel import Session
+
+    from app.schemas.offer_template import LaborRoleCreate
+    from app.services.offer_templates import Refusal, labor_roles
+    add = db_session.add
+    def the_rival_commits_first(row):                     # after this writer's key check, before its insert
+        with Session(db_session.get_bind()) as other:
+            labor_roles.create_role(other, LaborRoleCreate(key="l1", name="Rival"))
+        add(row)
+    monkeypatch.setattr(db_session, "add", the_rival_commits_first)
+    with pytest.raises(Refusal) as refused:
+        labor_roles.create_role(db_session, LaborRoleCreate(key="l1", name="Mine"))
+    assert (refused.value.status, refused.value.code) == (409, "labor_role_key_taken")
+    assert [r.name for r in db_session.exec(select(LaborRole)).all()] == ["Rival"]
