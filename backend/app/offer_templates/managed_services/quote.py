@@ -50,14 +50,15 @@ from app.offer_templates.managed_services.validation import (
     MAX_TERM_MONTHS,
     _issue,
     charging_key,
+    exposure_of,
     graph_inputs,
     validate_config,
 )
 from app.offer_templates.managed_services.workload import estimate_workload
 from app.offer_templates.shared import RuleError
-from app.offer_templates.shared.adjustments import apply_minimum_revenue
+from app.offer_templates.shared.adjustments import apply_discount, apply_minimum_revenue
 from app.offer_templates.shared.dependencies import validate_graph
-from app.offer_templates.shared.margins import price_from_margin, price_from_markup
+from app.offer_templates.shared.margins import blended_margin, margin_of, price_from_margin, price_from_markup
 from app.offer_templates.shared.quantities import UnknownQuantity, excess_quantity, resolve_quantity
 from app.offer_templates.shared.rounding import CALC_CONTEXT, OUT_OF_RANGE, RoundingPolicy, divide, round_money
 from app.offer_templates.shared.tiers import apply_minimum_units, graduated_price, volume_price
@@ -147,6 +148,7 @@ class _Item:
     unit_cost: Decimal | None = _ZERO
     cost: Decimal | None = _ZERO  # own cost only
     amount: Decimal = _ZERO
+    discounted: bool = False
 
     @property
     def path(self) -> str:
@@ -169,6 +171,9 @@ def _selection_issues(request: QuoteRequest, config: ManagedServicesConfig, chos
 
 def _request_issues(request: QuoteRequest, costs: CostSnapshot) -> list[Issue]:
     out: list[Issue] = []
+    if not 0 <= request.discount_percent < 100:  # 100 is refused, not priced at zero: the margin of no revenue is undefined
+        out.append(_issue("discount_percent", "discount_out_of_range", "The discount must be at least 0 and below 100 percent.",
+                          "Set discount_percent at or above 0 and below 100."))
     if request.term_months is not None and not 1 <= request.term_months <= MAX_TERM_MONTHS:
         out.append(_issue("term_months", "term_invalid", "The term is outside the supported range.",
                           "Set term_months to a whole number of months in the supported range."))
@@ -185,6 +190,50 @@ def _quantity_of(component: Component, values: dict[str, Decimal]) -> Decimal:
     if isinstance(rule, ExcessQuantity):
         return excess_quantity(values[rule.driver], values[rule.allowance_driver], rule.allowance_per_unit)
     return rule.quantity
+
+
+def _charging(item: _Item) -> bool:
+    return item.component is None or not isinstance(item.component.price, (Included, CustomerProvided))
+
+
+def _line_margin(item: _Item, cost_base: dict[str, Decimal | None]) -> Decimal | None:
+    base = cost_base[item.key]
+    if not _charging(item) or base is None:
+        return None
+    return _guard(item.path, margin_of, item.amount, base)
+
+
+def _margin_by_category(items: list[_Item], cost_base: dict[str, Decimal | None]) -> dict[str, Decimal | None]:
+    sums: dict[str, tuple[Decimal, Decimal | None]] = {}
+    for item in items:
+        if not _charging(item):
+            continue
+        category = "package" if item.component is None else item.component.category
+        revenue, cost = sums.get(category, (_ZERO, _ZERO))
+        base = cost_base[item.key]
+        sums[category] = (_guard(item.path, _add, revenue, item.amount),
+                          None if cost is None or base is None else _guard(item.path, _add, cost, base))
+    return {category: None if cost is None else _guard(f"categories/{category}", margin_of, revenue, cost)
+            for category, (revenue, cost) in sums.items()}
+
+
+def _blended(revenue: Decimal, cost: Decimal | None) -> Decimal | None:
+    return blended_margin([(revenue, cost)])
+
+
+def _break_even(workload: WorkloadResult, in_quote: set[str], revenue: Decimal, cost: Decimal | None) -> Decimal | None:
+    """Monthly labor hours at which the recurring revenue covers the cost (None when it cannot be told)."""
+    covered = [line for line in workload.lines if line.cadence == "monthly" and line.covered_by in in_quote]
+    if cost is None or any(line.cost is None for line in covered):
+        return None
+    labor = sum((line.cost for line in covered), _ZERO)  # type: ignore[misc]
+    hours = sum((line.hours for line in covered), _ZERO)
+    if labor == 0 or hours == 0:
+        return None
+    try:
+        return round_money(divide(_mul(revenue - (cost - labor), hours), labor))
+    except (RuleError, InvalidOperation, Overflow):
+        return None
 
 
 def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs: CostSnapshot) -> QuoteResult:
@@ -229,6 +278,14 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
             assumptions.append(f"{d.label} ({_shown(values[d.key])} {d.unit}) is {entry.source}, not confirmed.")
     if config.terms.customer_billing == "annual_prepaid":
         assumptions.append("Recurring charges are billed annually in advance; the monthly figure is an equivalent.")
+    discount = request.discount_percent
+    if discount != 0:
+        assumptions.append(f"Discount of {_shown(discount)}% applied to recurring and one-time lines.")
+        maximum = config.policies.max_discount_percent
+        if maximum is not None and discount > maximum:
+            issues.append(_issue("policies/max_discount_percent", "discount_exceeds_maximum",
+                                 "The discount is above this offering's maximum discount.",
+                                 "Lower the discount, or have it approved.", "approval_required"))
 
     # 3. Component quantity.
     in_quote = config.in_quote(chosen)
@@ -340,6 +397,7 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
             else:
                 policy_obj = config.package.price if component is None else component.price  # type: ignore[union-attr]
                 item.billable = item.quantity
+                item.discounted = discount != 0 and not isinstance(policy_obj, PassThrough) and not (component is not None and component.billing == "usage")
                 if isinstance(policy_obj, (TargetMargin, Markup, PassThrough)):
                     if base is None:
                         raise _Refused(price_path, "cost_missing", "A cost the price is built from is missing.")
@@ -370,6 +428,8 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
                         unit_price_of[item.key] = unit_price
                 else:  # pragma: no cover - every price policy is handled above
                     raise _Refused(price_path, "price_not_configured", "The price policy is not supported.")
+            if item.discounted:  # the package's minimum revenue applies after the discount
+                price = _guard(price_path, apply_discount, price, discount)
             if component is None:
                 price = _guard("package", apply_minimum_revenue, price, config.package.minimum_monthly_revenue)  # type: ignore[union-attr]
             item.amount = _guard(item.path, round_money, price, policy)
@@ -387,7 +447,7 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
                 unit_price, name, category, billing, unit = item.amount, config.package.name, "package", "recurring_monthly", "month"  # type: ignore[union-attr]
             else:
                 name, category, billing, unit = component.name, component.category, component.billing, component.unit
-                if item.key in unit_price_of:  # an untiered fixed rate, which carries no discount yet
+                if item.key in unit_price_of and not item.discounted:  # an untiered fixed rate at its list unit price
                     unit_price = unit_price_of[item.key]
                 elif item.billable == 0:
                     unit_price = _ZERO
@@ -397,14 +457,16 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
                 key=item.key, name=name, category=category, billing=billing, quantity=item.billable, unit=unit,
                 unit_price=unit_price, amount=item.amount, optional=component is not None and component.requirement == "optional",
                 selected=True, included_in=component.price.in_component if component is not None and isinstance(component.price, Included) else None,
-                cost=item.cost, margin=None))
+                cost=item.cost, margin=_line_margin(item, cost_base)))
         recurring = one_time = usage = recurring_cost = one_time_cost = _ZERO
+        recurring_cost_known = True
         for line in lines:
             if line.billing == "one_time":
                 one_time = _add(one_time, line.amount)
                 one_time_cost = _add(one_time_cost, line.cost or _ZERO)
             else:
                 recurring_cost = _add(recurring_cost, line.cost or _ZERO)
+                recurring_cost_known = recurring_cost_known and line.cost is not None
                 if line.billing == "usage":
                     usage = _add(usage, line.amount)
                 else:
@@ -417,6 +479,35 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
         return _closed(config, costs, issues, quantities)
     except (InvalidOperation, Overflow):
         issues.append(_issue("totals", "number_out_of_range", OUT_OF_RANGE, "Reduce the quantities."))
+        return _closed(config, costs, issues, quantities)
+
+    # 7b. Margins, floor, break-even and commitment exposure.
+    try:
+        by_category = _margin_by_category(items, cost_base)
+        revenue = _guard("totals", _add, recurring, usage)
+        blended = _guard("totals", _blended, revenue, recurring_cost if recurring_cost_known else None)
+        floor = config.policies.margin_floor
+        if blended is not None and floor is not None and blended < floor:
+            issues.append(_issue("policies/margin_floor", "margin_below_floor",
+                                 "The blended margin after discount is below this offering's margin floor.",
+                                 "Lower the discount, raise the price, or have it approved.", "approval_required"))
+        break_even = _break_even(workload, {line.key for line in lines}, revenue, recurring_cost if recurring_cost_known else None)
+        terms = config.terms.model_copy(update={"customer_term_months": term})
+        exposure = _ZERO
+        for item in items:
+            if item.component is None or item.component.supplier is None or item.unit_cost is None:
+                continue
+            exposed = _guard(f"{item.path}/supplier", lambda c=item.component, u=item.unit_cost, q=item.quantity: exposure_of(c, terms, unit_cost=u, quantity=q))
+            exposure = _guard("totals", _add, exposure, exposed)
+            if exposed > 0 and not any(i.code == "uncovered_commitment" and i.path == f"{item.path}/supplier" for i in issues):
+                issues.append(_issue(f"{item.path}/supplier", "uncovered_commitment",
+                                     "The supplier commitment is longer or larger than the customer's terms cover.",
+                                     "Lengthen the customer term, stop quantities being reducible, or shorten the supplier term.",
+                                     "error" if config.policies.commitment_exposure == "block" else "warning"))
+    except _Refused as refused:
+        issues.append(_issue(refused.path, refused.code, refused.message, "Reduce the quantities."))
+        return _closed(config, costs, issues, quantities)
+    if _fatal(issues):
         return _closed(config, costs, issues, quantities)
 
     # 8. State and hash.
@@ -432,6 +523,6 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
         cost_snapshot=CostSnapshot(as_of=costs.as_of, entries=entries), lines=lines,
         totals=QuoteTotals(recurring_monthly=recurring, one_time=one_time, usage_estimate_monthly=usage, term_months=term,
                            contract_value=contract, first_year_value=first_year),
-        internal=InternalEconomics(recurring_monthly_cost=recurring_cost, one_time_cost=one_time_cost, margin_by_category={},
-                                   blended_margin=None, break_even_monthly_labor_hours=None, commitment_exposure=_ZERO),
+        internal=InternalEconomics(recurring_monthly_cost=recurring_cost, one_time_cost=one_time_cost, margin_by_category=by_category,
+                                   blended_margin=blended, break_even_monthly_labor_hours=break_even, commitment_exposure=exposure),
         assumptions=assumptions, issues=issues, content_hash=""))
