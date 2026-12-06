@@ -531,7 +531,7 @@ def test_0016_offerings_up_down(postgres) -> None:
             "SELECT kind, offering_key, planning_json, review_gate_default FROM campaign")).one()
     assert tuple(row) == ("campaign", None, "{}", False)
     inspector = inspect(postgres)
-    for name, later in (("campaign", {"organization_id"}), ("proposal", {"quote_terms_json", "organization_id", "membership_id", "defaults_snapshot", "valid_until"})):  # later: added after 0016
+    for name, later in (("campaign", {"organization_id"}), ("proposal", {"quote_terms_json", "organization_id", "membership_id", "defaults_snapshot", "valid_until", "owner_membership_id"})):  # later: added after 0016
         assert {c["name"] for c in inspector.get_columns(name)} == {
             c.name for c in SQLModel.metadata.tables[name].columns} - later
     assert {actions for actions in [_delete_actions(postgres)[n] for n in SET_NULL_FKS_0016]} == {"n"}
@@ -621,7 +621,7 @@ def test_0020_api_credentials_up_down(postgres) -> None:
     _alembic(postgres, "upgrade", "0020")
     inspector = inspect(postgres)
     assert {c["name"] for c in inspector.get_columns("api_credential")} == {
-        c.name for c in SQLModel.metadata.tables["api_credential"].columns} - {"membership_id"}
+        c.name for c in SQLModel.metadata.tables["api_credential"].columns} - {"membership_id", "created_by_membership_id"}
     assert any(constraint["column_names"] == ["key_prefix"]
                for constraint in inspector.get_unique_constraints("api_credential"))
     insert = ("INSERT INTO api_credential (id, organization_id, name, key_prefix, secret_hash, role, created_at) "
@@ -646,7 +646,7 @@ def test_0021_organization_on_root_tables_up_down(postgres) -> None:
     inspector = inspect(postgres)
     for name in ("client", "proposal"):
         assert {c["name"] for c in inspector.get_columns(name)} == {
-            c.name for c in SQLModel.metadata.tables[name].columns} - {"membership_id", "defaults_snapshot", "valid_until"}
+            c.name for c in SQLModel.metadata.tables[name].columns} - {"membership_id", "defaults_snapshot", "valid_until", "owner_membership_id"}
         assert f"ix_{name}_organization_id" in {index["name"] for index in inspector.get_indexes(name)}
     assert _delete_actions(postgres)[RESTRICT_FK_0021] == "r"
     with postgres.connect() as connection:
@@ -914,3 +914,72 @@ def test_0031_generation_usage_kind_up_down(postgres) -> None:
 
     _alembic(postgres, "downgrade", "0030")
     assert "kind" not in {c["name"] for c in inspect(postgres).get_columns("generation_usage")}
+
+
+def test_run_migrations_off_refuses_a_database_behind_head(postgres, monkeypatch) -> None:
+    """PROPOSER_RUN_MIGRATIONS=0 (staging): a database behind head stops start-up and is left as it was."""
+    from app.core import db
+    from app.core.config import get_settings
+
+    _alembic(postgres, "upgrade", "0029")
+    monkeypatch.setattr(get_settings(), "proposer_run_migrations", False)
+    with pytest.raises(RuntimeError, match=r"at revision 0029 and this build needs"):
+        db.init_db(postgres)
+    assert _revision(postgres) == "0029"
+
+
+def test_run_migrations_off_at_head_starts_without_upgrading(postgres, monkeypatch) -> None:
+    from app.core import db
+    from app.core.config import get_settings
+
+    _alembic(postgres, "upgrade", "head")
+    monkeypatch.setattr(get_settings(), "proposer_run_migrations", False)
+
+    def refuse(_engine):
+        raise AssertionError("run_migrations must not be called with PROPOSER_RUN_MIGRATIONS=0")
+
+    monkeypatch.setattr(db, "run_migrations", refuse)
+    monkeypatch.setattr(db, "engine", postgres)  # the seeders open their sessions on the module engine
+    db.init_db(postgres)
+    assert _revision(postgres) == _head()
+
+
+def test_0032_proposal_owner_up_down(postgres) -> None:
+    """0032 without `core`: the owner column, its index and the CHECK appear; downgrade removes them."""
+    _alembic(postgres, "upgrade", "0031")
+    _alembic(postgres, "upgrade", "0032")
+    columns = {c["name"] for c in inspect(postgres).get_columns("proposal")}
+    assert "owner_membership_id" in columns
+    assert "created_by_membership_id" in {c["name"] for c in inspect(postgres).get_columns("api_credential")}
+    assert "ix_proposal_owner_membership_id" in {i["name"] for i in inspect(postgres).get_indexes("proposal")}
+    assert "ck_proposal_owner_required" in {c["name"] for c in inspect(postgres).get_check_constraints("proposal")}
+    _alembic(postgres, "downgrade", "0031")
+    assert "owner_membership_id" not in {c["name"] for c in inspect(postgres).get_columns("proposal")}
+    assert "created_by_membership_id" not in {c["name"] for c in inspect(postgres).get_columns("api_credential")}
+
+
+def _insert_minimal(connection, table: str, values: dict) -> None:
+    """Insert a row giving every NOT NULL column without a default a plain value of its type, plus `values`."""
+    required = connection.execute(text(
+        "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = current_schema() "
+        "AND table_name = :t AND is_nullable = 'NO' AND column_default IS NULL"), {"t": table}).all()
+    plain = {"text": "", "character varying": "", "boolean": False, "integer": 0, "bigint": 0, "double precision": 0,
+             "numeric": 0, "json": "[]", "jsonb": "[]", "timestamp with time zone": datetime.now(timezone.utc),
+             "timestamp without time zone": datetime.now(), "uuid": uuid4()}
+    row = {name: plain[kind] for name, kind in required if name not in values} | values
+    columns = ", ".join(row)
+    connection.execute(text(f"INSERT INTO {table} ({columns}) VALUES ({', '.join(':' + c for c in row)})"), row)
+
+
+def test_0032_refuses_org_proposals_without_core(postgres) -> None:
+    """A proposal with an organization and no `core` to find its owner stops the upgrade; nothing changes."""
+    _alembic(postgres, "upgrade", "0031")
+    client, org = uuid4(), uuid4()
+    with postgres.begin() as connection:
+        _insert_minimal(connection, "client", {"id": client, "company_name": "Acme", "organization_id": org})
+        _insert_minimal(connection, "proposal", {"id": uuid4(), "client_id": client, "title": "T",
+                                                 "organization_id": org})
+    with pytest.raises(RuntimeError, match="no core schema"):
+        _alembic(postgres, "upgrade", "0032")
+    assert _revision(postgres) == "0031"
+    assert "owner_membership_id" not in {c["name"] for c in inspect(postgres).get_columns("proposal")}

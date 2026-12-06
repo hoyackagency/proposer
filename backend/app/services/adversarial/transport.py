@@ -8,7 +8,7 @@ import urllib.request
 from pathlib import Path
 from app.core.config import get_settings, get_hermes_api_key
 from app.schemas.adversarial import ReviewResult
-from app.services import hermes_client, llm_ledger
+from app.services import hermes_client, llm_ledger, runtime_resolver
 from app.services.adversarial.packet import canonical, digest, numbered_packet
 from app.services.hermes_client import MANIFEST_MAX_AGE_SECONDS, redact
 from app.services.proposal_writer_service import _hermes_base_url
@@ -85,9 +85,31 @@ class HermesTransport:
     def __init__(self, config):
         self.config = config
         self.settings = get_settings()
+        # The caller's runtime binding (staging plan 4): reviews run in pool threads, which do not inherit it.
+        self.binding = runtime_resolver.current_binding()
+
+    def _route(self):
+        """(api base, bearer): HERMES_API_BASE and the gateway key, or in runtime-gateway mode the bound proposal
+        owner's runtime and a token for it."""
+        if not runtime_resolver.gateway_enabled():
+            return self.settings.hermes_api_base, get_hermes_api_key()
+        with runtime_resolver.bound(self.binding):
+            try:
+                return hermes_client.hermes_route()
+            except hermes_client.HermesError as exc:
+                raise TransportError(str(exc)) from None
+
+    def _base(self, profile):
+        return _hermes_base_url(self._route()[0], profile)
+
+    def _manifest(self):
+        if not runtime_resolver.gateway_enabled():
+            return Path(self.settings.hermes_review_manifest_file).read_text()
+        with runtime_resolver.bound(self.binding):
+            return hermes_client.read_manifest_text()
 
     def _request(self, url, body=None, headers=None):
-        key = get_hermes_api_key()
+        key = self._route()[1]
         if not key:
             raise TransportError("Hermes gateway credential is not configured.")
         request = urllib.request.Request(
@@ -152,7 +174,7 @@ class HermesTransport:
                 waited, repeats = waited + delay, repeats + 1
 
     def preflight(self, reviewer):
-        base = _hermes_base_url(self.settings.hermes_api_base, reviewer.profile)
+        base = self._base(reviewer.profile)
         models, _ = self._request(base + "/models")
         tools, _ = self._request(base + "/toolsets")
         if hermes_client.enabled_toolsets(tools):
@@ -167,14 +189,17 @@ class HermesTransport:
             )
         # This nonsecret attestation is generated on the Hermes host; never mount profile secrets.
         try:
-            manifest = json.loads(
-                Path(self.settings.hermes_review_manifest_file).read_text()
-            )
+            manifest = json.loads(self._manifest())
             info = manifest["profiles"][reviewer.profile]
             if time.time() - manifest["verified_at"] > MANIFEST_MAX_AGE_SECONDS:
                 raise ValueError("expired")
+            # litellm mode (decision 10): the runtime's LiteLLM route names the model, so the manifest's model is
+            # recorded, not compared with profiles.yaml; it must still be a non-empty string.
+            litellm = getattr(self.settings, "northstar_llm_mode", "ollama-cloud") == "litellm"
+            if not isinstance(info["model"], str) or not info["model"].strip():
+                raise ValueError("no model")
             if (
-                info["model"] != reviewer.expected_model
+                (not litellm and info["model"] != reviewer.expected_model)
                 or info["tools_enabled"]
                 or info["memory_enabled"]
                 or info["fallback_enabled"]
@@ -237,7 +262,7 @@ class HermesTransport:
             raise TransportError(
                 "Complete evidence packet exceeds the verified reviewer context; no content was truncated."
             )
-        base = _hermes_base_url(self.settings.hermes_api_base, reviewer.profile)
+        base = self._base(reviewer.profile)
         handle = llm_ledger.open_call(
             profile=reviewer.profile, requested_model=body["model"], request_chars=request_chars
         )

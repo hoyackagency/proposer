@@ -95,13 +95,94 @@ def message_text_length(content) -> int:
     return len(str(content))
 
 
+MANIFEST_CACHE_SECONDS = 300
+_manifests: dict[object, tuple[float, str]] = {}
+_manifest_lock = threading.Lock()
+
+
+def read_manifest_text() -> str:
+    """The review manifest. Static mode: the host file (FileNotFoundError when absent). Runtime-gateway mode (staging
+    plan 4): GET <runtime>/.northstar/review-manifest of the bound runtime, cached 300 s per runtime; a 404 is
+    FileNotFoundError, an unbound call or any other failure OSError (so readers count it unreadable, never raise)."""
+    from app.services import runtime_resolver
+
+    if not runtime_resolver.gateway_enabled():
+        return Path(get_settings().hermes_review_manifest_file).read_text()
+    try:
+        target = runtime_resolver.current_target(wait=False)  # an optional read never waits for a stopped runtime
+    except (runtime_resolver.RuntimeUnbound, runtime_resolver.RuntimeNotRunning) as exc:
+        raise OSError(str(exc)) from exc
+    with _manifest_lock:
+        cached = _manifests.get(target.runtime_id)
+    if cached is not None and time.monotonic() - cached[0] < MANIFEST_CACHE_SECONDS:
+        return cached[1]
+    try:
+        response = httpx.get(target.base + "/.northstar/review-manifest",
+                             headers={"Authorization": f"Bearer {target.bearer()}"}, timeout=10.0)
+    except httpx.HTTPError as exc:
+        raise OSError(f"The runtime's review manifest is unreachable ({type(exc).__name__}).") from exc
+    if response.status_code == 404:
+        raise FileNotFoundError("The runtime serves no review manifest.")
+    if response.status_code != 200:
+        raise OSError(f"The runtime's review manifest answered HTTP {response.status_code}.")
+    with _manifest_lock:
+        _manifests[target.runtime_id] = (time.monotonic(), response.text)
+    return response.text
+
+
+def forget_manifests() -> None:
+    with _manifest_lock:
+        _manifests.clear()
+
+
+def hermes_route() -> tuple[str | None, str]:
+    """(api base, bearer) for a Hermes call. Static mode: HERMES_API_BASE and the gateway key, as before. Runtime-
+    gateway mode: the bound proposal owner's (or member's) runtime and a short token for it."""
+    from app.services import runtime_resolver
+
+    try:
+        target = runtime_resolver.current_target()
+    except (runtime_resolver.RuntimeUnbound, runtime_resolver.RuntimeNotRunning) as exc:
+        raise HermesError(str(exc), outcome=OUTCOME_REFUSED) from None
+    if target is None:
+        key = _gateway_key()
+        return get_settings().hermes_api_base, key
+    return target.base, target.bearer()
+
+
+def _runtime_bearer() -> Callable[[], str] | None:
+    """In runtime-gateway mode, how to take a fresh token for the bound runtime; None in static mode."""
+    from app.services import runtime_resolver
+
+    if not runtime_resolver.gateway_enabled():
+        return None
+    return lambda: hermes_route()[1]
+
+
+_RUNTIME_PATH = re.compile(r"/r/([0-9a-fA-F-]{36})(?:/|$)")
+
+
+def _runtime_stopped(url: str, status: int, data: object) -> HermesError | None:
+    """The gateway's 503 runtime_not_running: forget the runtime as running and say so."""
+    if status != 503 or not isinstance(data, dict) or data.get("error") != "runtime_not_running":
+        return None
+    from app.services import runtime_resolver
+
+    match = _RUNTIME_PATH.search(url)
+    if match:
+        runtime_resolver.mark_not_running(uuid.UUID(match.group(1)))
+    state = data.get("state")
+    return HermesError(f"Your Hermes runtime stopped (state: {state if isinstance(state, str) else 'unknown'}). "
+                       "Try again in a few minutes.", outcome=OUTCOME_UNREACHABLE)
+
+
 def manifest_cap() -> tuple[int | None, str]:
     """(attested characters or None, manifest state). The host manifest's gateway value and how far it can be
     trusted: "fresh" (younger than MANIFEST_MAX_AGE_SECONDS with a positive integer value), "stale" (older),
     "absent" (no file), "unreadable" (not a JSON object with a verified_at) or "missing" (fresh, but no positive
     integer value: an older schema, a null attestation or a gateway section that is not an object)."""
     try:
-        manifest = json.loads(Path(get_settings().hermes_review_manifest_file).read_text())
+        manifest = json.loads(read_manifest_text())
         age = time.time() - float(manifest["verified_at"])
     except FileNotFoundError:
         return None, "absent"
@@ -120,7 +201,7 @@ def manifest_profile(profile: str) -> dict | None:
     """The fresh host manifest's record for a profile, or None (absent, unreadable, stale or no such profile).
     Same freshness rule as manifest_cap()."""
     try:
-        manifest = json.loads(Path(get_settings().hermes_review_manifest_file).read_text())
+        manifest = json.loads(read_manifest_text())
         if time.time() - float(manifest["verified_at"]) > MANIFEST_MAX_AGE_SECONDS:
             return None
         record = manifest["profiles"][profile]
@@ -183,13 +264,16 @@ def extract_json(raw: str) -> str:
     return raw[start : end + 1]
 
 
-def profile_url(profile: str) -> str:
+def profile_url(profile: str, base: str | None = None) -> str:
+    """The profile's chat URL under `base` (default: hermes_route()'s base)."""
     from app.services.proposal_writer_service import HERMES_PROFILE_RE, _hermes_base_url
 
     if not HERMES_PROFILE_RE.match(profile or ""):
         raise HermesError(f"Invalid Hermes profile name: {profile!r}")
+    if base is None:
+        base = hermes_route()[0]
     try:
-        return _hermes_base_url(get_settings().hermes_api_base, profile) + "/chat/completions"
+        return _hermes_base_url(base, profile) + "/chat/completions"
     except RuntimeError as exc:
         raise HermesError(str(exc)) from exc
 
@@ -261,8 +345,8 @@ def preflight(profile: str, *, timeout: float = 10.0, transport: httpx.BaseTrans
     if private_runtime.current.get() is not None:
         private_runtime.preflight()
         return "membership-ollama"
-    key = _gateway_key()
-    base = profile_url(profile)[: -len("/chat/completions")]
+    api_base, key = hermes_route()
+    base = profile_url(profile, api_base)[: -len("/chat/completions")]
     headers = {"Authorization": f"Bearer {key}"}
     with httpx.Client(timeout=timeout, transport=transport) as http:
         models = _get(http, base + "/models", headers, profile)
@@ -285,6 +369,9 @@ def _get(http: httpx.Client, url: str, headers: dict[str, str], profile: str) ->
         raise HermesError("Hermes did not answer before the timeout.") from exc
     except httpx.HTTPError as exc:
         raise HermesError(f"Hermes is unreachable ({type(exc).__name__}).") from exc
+    stopped = _runtime_stopped(url, response.status_code, _json_body(response))
+    if stopped is not None:
+        raise stopped
     if response.status_code == 404:
         raise HermesError(f"Hermes profile '{profile}' is not served by the gateway: provision it and restart the gateway.")
     if response.status_code == 401:
@@ -341,8 +428,8 @@ def chat_text(profile: str, messages: list[dict], *, timeout: float,
     owner = private_runtime.current.get()
     if owner is not None:
         return _private_completion(owner, profile, messages, timeout)
-    key = _gateway_key()
-    url = profile_url(profile)
+    api_base, key = hermes_route()
+    url = profile_url(profile, api_base)
     session_id = new_session_id()
     with httpx.Client(timeout=timeout, transport=transport) as http:
         return _complete(http, url, key, messages, profile, session_id=session_id,
@@ -384,8 +471,8 @@ def chat_json(profile: str, system: str, user: str | list[dict], model_cls: type
     when set, overrides the profile's effort on every post of the call.
     """
     owner = private_runtime.current.get()
-    key = _gateway_key() if owner is None else ""
-    url = profile_url(profile) if owner is None else ""
+    api_base, key = hermes_route() if owner is None else (None, "")
+    url = profile_url(profile, api_base) if owner is None else ""
     session_id = new_session_id()
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     with httpx.Client(timeout=timeout, transport=transport) as http:
@@ -474,7 +561,8 @@ def _retry_after_seconds(response: httpx.Response) -> int:
         return 1
 
 
-def _post_waiting_out_429(http: httpx.Client, url: str, body: dict, headers: dict[str, str]) -> httpx.Response:
+def _post_waiting_out_429(http: httpx.Client, url: str, body: dict, headers: dict[str, str],
+                          bearer: Callable[[], str] | None = None) -> httpx.Response:
     """http.post that waits out the gateway's concurrency limit: on a 429 it sleeps Retry-After seconds (doubling on
     each repeat) and posts the same body with the same headers again, so the run starts in the same gateway session.
 
@@ -490,6 +578,8 @@ def _post_waiting_out_429(http: httpx.Client, url: str, body: dict, headers: dic
             return response
         time.sleep(delay)
         waited, repeats = waited + delay, repeats + 1
+        if bearer is not None:  # a runtime token may have expired during the wait (staging 04): take a fresh one
+            headers = {**headers, "Authorization": f"Bearer {bearer()}"}
 
 
 def _json_body(response: httpx.Response) -> object:
@@ -563,7 +653,7 @@ def _post_and_record(http: httpx.Client, url: str, key: str, messages: list[dict
         if reasoning_effort:
             body["model_options"] = {"reasoning": {"enabled": True, "effort": reasoning_effort}}
         try:
-            response = _post_waiting_out_429(http, url, body, headers)
+            response = _post_waiting_out_429(http, url, body, headers, bearer=_runtime_bearer())
         except httpx.TimeoutException as exc:
             raise HermesError("Hermes did not answer before the timeout.", outcome=OUTCOME_TIMEOUT) from exc
         except httpx.HTTPError as exc:
@@ -574,6 +664,9 @@ def _post_and_record(http: httpx.Client, url: str, key: str, messages: list[dict
         if response.status_code == 429:
             raise HermesError(f"The gateway is at its concurrency limit for {profile}", outcome=OUTCOME_RATE_LIMITED)
         if response.status_code != 200:
+            stopped = _runtime_stopped(url, response.status_code, _json_body(response))
+            if stopped is not None:
+                raise stopped
             failure = gateway_failure(response.status_code, _json_body(response), response.headers)
             if failure is not None:
                 raise _gave_up(failure)

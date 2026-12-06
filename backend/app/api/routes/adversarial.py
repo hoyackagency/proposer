@@ -2,7 +2,7 @@
 
 import json
 from uuid import UUID
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 from sqlmodel import select
 from app.api.deps import SessionDep
@@ -58,9 +58,12 @@ def set_config(payload: PanelConfig, session: SessionDep):
 
 
 @router.post("/adversarial/preflight")
-def preflight(session: SessionDep):
+def preflight(session: SessionDep, request: Request):
+    from app.services import runtime_resolver
+
     cfg = store.config(session)
-    transport = HermesTransport(cfg)
+    with runtime_resolver.bind_caller(request):  # the caller's own runtime in gateway mode (staging 04)
+        transport = HermesTransport(cfg)
     results = []
     for reviewer in cfg.reviewers:
         try:

@@ -27,6 +27,8 @@ dependencies = [
   "httpx>=0.27.0",
   # The bucket behind the files on disk (app/services/file_store.py): any S3-compatible store, Supabase Storage among them.
   "boto3>=1.35",
+  # Runtime gateway tokens (app/services/runtime_token.py, staging plan 04); already in the lock through northstar-auth.
+  "pyjwt[crypto]==2.15.1",
   # Who is calling (app/core/auth.py): Supabase sign-in checked against the shared `core` schema. It is on no package
   # index: it comes from a tag of the private northstar-spine repo. uv fetches it from there ([tool.uv.sources]
   # below); the image build makes a wheel of it for pip (backend/Dockerfile, stage `spine`); README "Sign-in" has

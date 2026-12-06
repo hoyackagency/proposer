@@ -34,6 +34,8 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     create = commands.add_parser("create", help="make a key and print it once")
     create.add_argument("--membership", type=UUID, help="bind this key to an Updraft membership")
+    create.add_argument("--created-by", type=UUID,
+                        help="the membership that owns what the key creates (default: the organization's owner)")
     create.add_argument("--key-file", type=Path, help="write the key to a new mode-0600 file")
     create.add_argument("--organization", type=UUID, required=True, help="the core.organizations id the key acts for")
     create.add_argument("--name", required=True, help="what uses the key, for the list")
@@ -49,7 +51,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "create":
             expires_at = now + timedelta(days=args.days) if args.days else None
             try:
-                credential, key = api_credentials.create(session, args.organization, args.name, args.role, expires_at, membership_id=args.membership)
+                credential, key = api_credentials.create(session, args.organization, args.name, args.role, expires_at,
+                                                         membership_id=args.membership, created_by=args.created_by)
             except ValueError as error:
                 print(error, file=sys.stderr)
                 return 2

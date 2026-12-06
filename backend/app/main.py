@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import api_router
 from app.core import auth
-from app.services import file_store
+from app.services import file_store, runtime_resolver
 from app.core.config import get_settings
 from app.core.db import init_db
 from app.core.logging import configure as configure_logging
@@ -47,6 +47,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     auth.check_configuration(db.engine)
     from app.services import msa_template_service
     file_store.check_configuration()
+    from app.services import runtime_token
+    runtime_token.check_configuration()
     pulled = file_store.pull_tree(msa_template_service.DOCS_DIR)  # templates are listed from disk
     if pulled:
         LOGGER.info("storage.pull msa_templates=%d", pulled)
@@ -116,6 +118,9 @@ async def _validation_error(request: Request, exc: RequestValidationError):
     ]
     return await request_validation_exception_handler(request, RequestValidationError(errors))
 
+# Staging plan 4: a request under /proposals/<id>/ calls Hermes on that proposal owner's runtime (gateway mode only;
+# without RUNTIME_GATEWAY_URL the binding is never read).
+app.add_middleware(runtime_resolver.ProposalBindingMiddleware, prefix=settings.api_v1_prefix)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,

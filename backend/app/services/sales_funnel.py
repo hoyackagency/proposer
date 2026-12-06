@@ -16,7 +16,7 @@ from sqlmodel import Session, select
 
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument, Proposal, SalesFunnelHandoff, WriteJob
-from app.services import defaults_snapshot, generation_usage, write_jobs
+from app.services import defaults_snapshot, generation_usage, owners, write_jobs
 from app.services.commercial import apply_support_default
 from app.services.creation_defaults import apply_creation_defaults
 from app.services.adversarial.service import IN_PROGRESS, delivery_guard
@@ -63,6 +63,9 @@ class DiscoveryBrief(IntegrationModel):
     source_system: Literal["sales-funnel-hub"]
     source_id: UUID
     organization_id: UUID
+    # The core.people id of whoever made the Sales-Funnel-Hub link (briefVersion 2, staging plan 4); their membership
+    # owns the proposal. Absent from older briefs.
+    handed_off_by: UUID | None = None
     submission_revision: int = Field(ge=1)
     status: Literal["submitted"]
     prospect_name: str | None = None
@@ -180,6 +183,19 @@ def receive(session: Session, raw: bytes, idempotency_key: str, brief: Discovery
                        brief.organization_id, brief.source_id, exc.detail()["code"], exc.limit_kind)
         raise SalesFunnelRejected(402, str(exc)) from exc
 
+    # Before anything is made: a handed-off proposal is shared in the organization (membership_id stays NULL) and owned
+    # by the person who made the link while they are still a member, else by the organization's owner (alembic 0032).
+    owner = None
+    if brief.handed_off_by is not None:
+        owner = owners.membership_of_person(session, brief.organization_id, brief.handed_off_by)
+    if owner is None:
+        owner = owners.organization_owner(session, brief.organization_id)
+    if owner is None:
+        session.rollback()
+        LOGGER.warning("sales_funnel.handoff_refused organization=%s source_id=%s reason=no_owner",
+                       brief.organization_id, brief.source_id)
+        raise SalesFunnelRejected(422, "The organization has no owner membership to own this proposal")
+
     previous = session.exec(
         select(SalesFunnelHandoff)
         .where(
@@ -217,6 +233,7 @@ def receive(session: Session, raw: bytes, idempotency_key: str, brief: Discovery
         title=f"{name} — Sales Proposal",
         input_mode="sales-funnel-hub",
         organization_id=brief.organization_id,
+        owner_membership_id=owner,
         notes=f"Sales-Funnel-Hub intake {brief.source_id}, revision {brief.submission_revision}",
     )
     apply_creation_defaults(session, proposal, sent=set())
