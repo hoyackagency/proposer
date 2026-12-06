@@ -1,3 +1,11 @@
+from datetime import datetime
+from decimal import Decimal
+from typing import Annotated
+from uuid import UUID
+
+from pydantic import Field, model_validator
+
+from app.offer_templates.contracts import ExactDecimal
 from app.schemas.gov import StrictModel
 
 
@@ -17,3 +25,54 @@ class OfferingTemplateRead(StrictModel):
 
 class OfferingTemplateDetail(OfferingTemplateRead):
     configuration_schema: dict
+
+
+Money2 = Annotated[ExactDecimal, Field(ge=0, max_digits=14, decimal_places=2)]
+Hours2 = Annotated[ExactDecimal, Field(ge=0, max_digits=8, decimal_places=2)]
+Fraction4 = Annotated[ExactDecimal, Field(gt=0, le=1, max_digits=5, decimal_places=4)]
+
+
+class _LaborRoleFields(StrictModel):
+    name: str
+    hourly_cost: Money2 | None = None
+    annual_loaded_cost: Money2 | None = None
+    bill_rate: Money2 | None = None
+    annual_paid_hours: Hours2 | None = None
+    productive_utilization: Fraction4 | None = None
+    active: bool = True
+
+
+class LaborRoleCreate(_LaborRoleFields):
+    key: str = Field(pattern=r"^[a-z][a-z0-9_]{1,63}$")
+
+
+class LaborRoleUpdate(StrictModel):
+    name: str | None = None
+    hourly_cost: Money2 | None = None
+    annual_loaded_cost: Money2 | None = None
+    bill_rate: Money2 | None = None
+    annual_paid_hours: Hours2 | None = None
+    productive_utilization: Fraction4 | None = None
+    active: bool | None = None
+
+    @model_validator(mode="after")
+    def _not_null(self):
+        for name in ("name", "active"):
+            if name in self.model_fields_set and getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null")
+        return self
+
+
+class LaborRoleRead(StrictModel):
+    id: UUID
+    key: str
+    name: str
+    hourly_cost: Decimal | None
+    annual_loaded_cost: Decimal | None
+    bill_rate: Decimal | None
+    annual_paid_hours: Decimal | None
+    productive_utilization: Decimal | None
+    effective_hourly_cost: Decimal | None
+    active: bool
+    created_at: datetime
+    updated_at: datetime
