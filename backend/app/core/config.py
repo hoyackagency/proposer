@@ -4,10 +4,11 @@ import logging
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
+from typing import Literal
 from uuid import UUID
 
 from dotenv import dotenv_values
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -174,6 +175,53 @@ class Settings(BaseSettings):
     write_worker_enabled: bool = True
     pipeline_concurrency: int = Field(default=1, ge=1)  # env PIPELINE_CONCURRENCY
 
+    # Staging (docs/superpowers/plans/2026-12-05-staging-04-app-changes.md in northstar-spine). The defaults are the
+    # desktop's behaviour, unchanged: Ollama Cloud keys gate private generation, start-up migrates, one static
+    # HERMES_API_BASE, files on disk unless a bucket is configured.
+    # litellm: the deployment's models come from LiteLLM-backed per-user Hermes runtimes, so the private turn queue and
+    # its Ollama-key gate are off (app/services/private_runtime.py).
+    northstar_llm_mode: Literal["litellm", "ollama-cloud"] = "ollama-cloud"
+    # 0: the migrate service upgrades the database; start-up only checks it is at this build's head.
+    proposer_run_migrations: bool = True
+    # The runtime gateway (https://hermes.<host>): every Hermes call goes to the proposal owner's runtime under
+    # <gateway>/r/<runtime id>/ with a short Ed25519 token (app/services/runtime_resolver.py, runtime_token.py).
+    runtime_gateway_url: str | None = None
+    runtime_signing_key: str | None = None  # Ed25519 private key, PEM (or RUNTIME_SIGNING_KEY_FILE)
+    runtime_signing_kid: str | None = None
+    runtime_wait_seconds: float = Field(default=180, gt=0, le=1800)
+    # A missing bucket is a start-up error instead of disk-only storage.
+    storage_required: bool = False
+
+    @field_validator("runtime_gateway_url", "runtime_signing_key", "runtime_signing_kid", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, value):
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("runtime_gateway_url")
+    @classmethod
+    def _gateway_without_trailing_slash(cls, value):
+        return value.strip().rstrip("/") if isinstance(value, str) else value
+
+    @field_validator("northstar_llm_mode", mode="before")
+    @classmethod
+    def _blank_mode_is_default(cls, value):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return "ollama-cloud"
+        return value.strip() if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def _gateway_needs_litellm_and_a_key(self):
+        if self.runtime_gateway_url:
+            if self.northstar_llm_mode != "litellm":
+                raise ValueError("RUNTIME_GATEWAY_URL needs NORTHSTAR_LLM_MODE=litellm")
+            if not self.runtime_signing_key:
+                raise ValueError("RUNTIME_GATEWAY_URL needs RUNTIME_SIGNING_KEY or RUNTIME_SIGNING_KEY_FILE")
+            if not self.runtime_signing_kid:
+                raise ValueError("RUNTIME_GATEWAY_URL needs RUNTIME_SIGNING_KID")
+        return self
+
 
 @lru_cache
 def get_settings() -> Settings:
@@ -182,6 +230,7 @@ def get_settings() -> Settings:
         "database_url", "fireflies_api_key", "sales_funnel_hub_signing_secret",
         "comfyui_api_key", "conch_api_token", "conch_callback_secret",
         "supabase_jwt_secret", "storage_s3_access_key_id", "storage_s3_secret_access_key",
+        "runtime_signing_key",
     ):
         variable = field.upper() + "_FILE"
         if path := os.environ.get(variable):
