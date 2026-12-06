@@ -6,7 +6,10 @@ keeps it, even one equal to the model's column default. The column defaults stay
 
 from sqlmodel import Session
 
+from app.core import auth
 from app.models import Proposal
+from app.schemas.campaign import CampaignCreate
+from app.schemas.offering import OfferingCreate
 from app.services.settings_store import get_org_settings, organization_for
 
 CREATION_DEFAULT_FIELDS: tuple[str, ...] = (
@@ -37,3 +40,19 @@ def apply_creation_defaults(session: Session, proposal: Proposal, *, sent: set[s
     for name in CREATION_DEFAULT_FIELDS:
         if name not in sent and name not in RESOLVED_AT_WRITE:
             setattr(proposal, name, values[name])
+
+
+class MissingCampaignRate(ValueError):
+    """The workspace has no commercial rate to inherit for a new campaign or offering."""
+
+
+def campaign_billing_rate(session: Session, payload: CampaignCreate | OfferingCreate) -> float:
+    if "default_billing_rate" in payload.model_fields_set:
+        return payload.default_billing_rate
+    organization_id = organization_for(session, None)
+    if organization_id is None or auth.organization_kind(organization_id) not in ("client", "partner"):
+        return payload.default_billing_rate
+    rate = get_org_settings(session, organization_id).commercial.default_billing_rate
+    if rate is None:
+        raise MissingCampaignRate("Enter a billing rate or set the default billing rate in workspace settings.")
+    return rate

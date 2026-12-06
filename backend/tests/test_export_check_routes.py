@@ -5,9 +5,23 @@ import pytest
 from sqlmodel import select
 
 import app.services.document_service as docs_module
-from app.models import GeneratedDocument
+from app.models import AgentRun, GeneratedDocument
 
 from tests.test_msa_2026 import TEMPLATE, add_unfillable_field, api, bound  # noqa: F401
+
+
+@pytest.mark.parametrize("status", ["running", "failed", "completed"])
+def test_writer_run_without_a_valid_draft_cannot_be_delivered(api, status):
+    http, session, proposal = api
+    session.add(AgentRun(proposal_id=proposal.id, agent_name="proposal_writer", status=status, output_json="{}"))
+    session.commit()
+    path = f"/api/v1/proposals/{proposal.id}/documents"
+    for method, suffix in (("get", "/preview"), ("post", "/check?format=markdown"),
+                           ("post", "/markdown?force=true"), ("post", "/docx"), ("post", "/pdf")):
+        response = http.request(method, path + suffix)
+        assert response.status_code == 409
+        assert "No usable writer draft" in response.json()["detail"]
+    assert session.exec(select(GeneratedDocument)).all() == []
 
 
 @pytest.fixture

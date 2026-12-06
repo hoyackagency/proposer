@@ -282,3 +282,19 @@ def test_msa_fields_preview_without_lines_does_not_bind_the_schedule(bound, monk
     monkeypatch.setattr(engagement_binding, "bind", boom)
     body = http.get(f"/api/v1/proposals/{proposal.id}/msa-fields").json()
     assert body["values"]["sow_fees_rates_and_payment_terms"] == "p"
+
+
+def test_sow_uses_current_providers_proposal(bound):
+    from app.services.identity import ExportIdentity, identity_scope
+    from app.services.msa_fields import msa_values_and_gaps
+    from tests.identity_fixtures import other_identity
+    from tests.settings_fixtures import CLIENT_ORG
+
+    _, _, proposal, draft, _ = bound
+    assert "Hoyack's proposal" in msa_values_and_gaps(proposal, None, draft)[0]["sow_scope_product_and_specifications"]
+    proposal.organization_id = CLIENT_ORG
+    provider = other_identity()
+    with identity_scope(ExportIdentity(provider, CLIENT_ORG)):
+        values, _ = msa_values_and_gaps(proposal, None, draft)
+    scope = values["sow_scope_product_and_specifications"]
+    assert f"{provider.legal_name}'s proposal" in scope and "Hoyack" not in scope

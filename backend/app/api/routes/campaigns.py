@@ -9,12 +9,18 @@ from app.api.deps import SessionDep
 from app.models import Campaign, Proposal
 from app.schemas.campaign import CampaignCreate, CampaignRead, CampaignUpdate
 
+from app.services.creation_defaults import MissingCampaignRate, campaign_billing_rate
+
 router = APIRouter(prefix="/campaigns", tags=["campaigns"])
 
 
 @router.post("", response_model=CampaignRead)
 def create_campaign(payload: CampaignCreate, session: SessionDep) -> Campaign:
-    campaign = Campaign.model_validate(payload)
+    try:
+        rate = campaign_billing_rate(session, payload)
+    except MissingCampaignRate as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    campaign = Campaign.model_validate(payload, update={"default_billing_rate": rate})
     session.add(campaign)
     session.commit()
     session.refresh(campaign)

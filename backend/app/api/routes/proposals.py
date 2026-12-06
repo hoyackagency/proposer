@@ -187,6 +187,7 @@ def get_msa_fields(proposal_id: UUID, session: SessionDep) -> dict:
     from app.schemas.proposal_writer import ProposalDraft
     from app.services import document_service, engagement_binding
     from app.services.engine_pricing import bind_standard
+    from app.services.identity import identity_for, identity_scope
     from app.services.msa_fields import binds_schedules, drop_unknown_address, fill_msa, msa_values_and_gaps, used_keys
     from app.services.msa_template_service import read_msa_template
     from app.services.quote import has_quote
@@ -202,7 +203,9 @@ def get_msa_fields(proposal_id: UUID, session: SessionDep) -> dict:
     if isinstance(draft, ProposalDraft) and has_quote(proposal):
         # The quote block's deposit reads the bound schedule, as the export does; without lines nothing changes.
         draft = engagement_binding.bind(session, proposal, draft, charts=False)
-    values, gaps = msa_values_and_gaps(proposal, session.get(Client, proposal.client_id), draft if isinstance(draft, ProposalDraft) else None)
+    with identity_scope(identity_for(session, proposal=proposal)):
+        values, gaps = msa_values_and_gaps(proposal, session.get(Client, proposal.client_id),
+                                          draft if isinstance(draft, ProposalDraft) else None)
     used = used_keys(text)
     _, missing = fill_msa(drop_unknown_address(text, gaps), values)
     return {
