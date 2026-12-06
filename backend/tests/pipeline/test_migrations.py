@@ -196,6 +196,11 @@ def _documents(engine) -> dict[UUID, tuple[str, UUID | None]]:
         rows = connection.execute(text("SELECT id, storage_key, superseded_by FROM generateddocument")).all()
     return {id_: (key, superseded_by) for id_, key, superseded_by in rows}
 
+RESTRICT_FKS_OFFER_TEMPLATES = ("offering_commercial_offering_id_fkey", "offering_version_offering_id_fkey")
+CASCADE_FKS_OFFER_TEMPLATES = ("catalog_cost_version_catalog_item_id_fkey",)
+OFFER_TEMPLATE_TABLES = ("offering_template_activation", "offering_commercial", "offering_version",
+                         "catalog_cost_version", "labor_role")
+
 
 def test_head_matches_models(postgres) -> None:
     run_migrations(postgres)
@@ -247,12 +252,14 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
     assert _documents(postgres) == documents  # a second run changes nothing
 
     actions = _delete_actions(postgres)
-    assert len(actions) == 56
+    assert len(actions) == 59
     cascades = (CASCADE_FKS + CASCADE_FKS_0009 + CASCADE_FKS_0010 + CASCADE_FKS_0011 + CASCADE_FKS_0012 +
-                CASCADE_FKS_0013 + CASCADE_FKS_0014 + CASCADE_FKS_0015 + CASCADE_FKS_0017 + CASCADE_FKS_0019)
+                CASCADE_FKS_0013 + CASCADE_FKS_0014 + CASCADE_FKS_0015 + CASCADE_FKS_0017 + CASCADE_FKS_0019 +
+                CASCADE_FKS_OFFER_TEMPLATES)
     set_null = SET_NULL_FKS + SET_NULL_FKS_0011 + SET_NULL_FKS_0015 + SET_NULL_FKS_0016 + SET_NULL_FKS_0019
     assert actions == {**{name: "c" for name in cascades}, **{name: "n" for name in set_null}, RESTRICT_FK: "r",
-                       RESTRICT_FK_0021: "r", "fk_proposal_membership_client": "a"}
+                       RESTRICT_FK_0021: "r", "fk_proposal_membership_client": "a",
+                       **{name: "r" for name in RESTRICT_FKS_OFFER_TEMPLATES}}
     with postgres.begin() as connection:  # the live rows cascade: proposal_a's agentrun, panel and round go with it
         connection.execute(text("DELETE FROM proposal WHERE id = :id"), {"id": ids["proposal_a"]})
     with postgres.connect() as connection:
@@ -1011,3 +1018,23 @@ def test_0033_retire_thunderstaff_up_down(postgres) -> None:
     assert "thunderstaff_defaults_json" in {column["name"] for column in inspect(postgres).get_columns("campaign")}
     with postgres.connect() as c:
         assert [row[0] for row in c.execute(names)] == ["AI Automation"]
+
+
+def test_0033_offer_templates_foundation_up_down(postgres) -> None:
+    """0033 creates the five offer-template tables and nothing else; downgrade drops them."""
+    _alembic(postgres, "upgrade", "0032")
+    assert not set(OFFER_TEMPLATE_TABLES) & set(inspect(postgres).get_table_names())
+    _alembic(postgres, "upgrade", "0033")
+    inspector = inspect(postgres)
+    for name in OFFER_TEMPLATE_TABLES:
+        assert {c["name"] for c in inspector.get_columns(name)} == {c.name for c in SQLModel.metadata.tables[name].columns}
+    actions = _delete_actions(postgres)
+    assert {actions[n] for n in RESTRICT_FKS_OFFER_TEMPLATES} == {"r"} and {actions[n] for n in CASCADE_FKS_OFFER_TEMPLATES} == {"c"}
+    assert {"uq_labor_role_org_key", "uq_labor_role_local_key"} <= {i["name"] for i in inspector.get_indexes("labor_role")}
+    insert = "INSERT INTO labor_role (id, key, name, active, created_at, updated_at) VALUES (gen_random_uuid(), 'l1', 'L1', true, now(), now())"
+    with postgres.begin() as connection:
+        connection.execute(text(insert))
+    with pytest.raises(IntegrityError), postgres.begin() as connection:
+        connection.execute(text(insert))                      # the local twin: one key among rows with no organization
+    _alembic(postgres, "downgrade", "0032")
+    assert not set(OFFER_TEMPLATE_TABLES) & set(inspect(postgres).get_table_names())
