@@ -926,7 +926,7 @@ fixtures and needs no Postgres, except `tests/pipeline/test_migrations.py`, whic
 without the gitignored LMI mechanics files under `docs/`. `tests/test_auth_postgres.py` checks sign-in against a
 scratch database built from the spine's migrations; it needs `AUTH_TEST_POSTGRES_URL` (a superuser URL of any
 Postgres server) and a `northstar-spine` checkout beside this repo (or `SPINE_PATH`), and skips without them, as it
-does inside the Docker gate. The MCP suite has 373 tests, and the frontend has 14
+does inside the Docker gate. The MCP suite has 374 tests, and the frontend has 14
 Vitest files. `scripts/check.sh --host` deselects
 `tests/test_gov.py::test_pdf_toc_tracks_headings_not_matrix_cross_references` when `chromium` resolves to the snap
 build: snap Chromium's `/tmp` is private, so the PDF never appears where pytest expects it. With `/snap/bin` off

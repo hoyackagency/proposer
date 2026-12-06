@@ -129,6 +129,23 @@ and set_planning_document_selection. Agent review is recorded in the visible age
 Edits create new drafts and archive old sources; old definition snapshots remain immutable. A failed job can preserve
 earlier successful drafts; inspect its linked planning_documents agent run for per-kind failures and do not resubmit
 paid successes blindly.
+Commercial templates (templated offerings): an "offering" is the offer a proposal sells; there is no separate offer
+object and no offer tool. "Engine offer" is something else: the engine price row chosen with set_engine_offer. A
+commercial template (list_offering_templates; managed_services is the first) is the pricing engine behind a templated
+offering. It works only once an owner has enabled it for the organization; until then import, clone and price calls
+answer 409: report that and stop. Start an offering with import_sample_offering (always pass an import_key; the same
+key returns the same draft) or clone_offering: both make an inactive draft with no prices. Read it with
+get_offering_commercial, change it with update_offering_commercial (the whole config plus the expected_revision you
+read), then validate_offering. When a write is refused, the refusal text says what to fix: the config fields, the
+catalog items to map, or the current revision to read again. calculate_offering_price and simulate_offering_margin
+never save anything: a price from them is a preview and is not written to any proposal, and a proposal bound to a
+templated offering is still written and priced the existing way. Pass a quantity you do not know as unknown
+({"value": null, "source": "unknown"}) and never as zero: zero means the customer has none. A draft or archived
+templated offering still shows in list_campaigns as an inactive row: never attach it to a proposal, and bind only an
+offering that list_offerings returns. Publishing, archiving, template activation and cost entry (cost versions, labor
+roles) are owner actions made through the Proposer API and are not available through MCP; never tell anyone a draft
+offering is published. Costs, margins and simulation results are internal, never client figures. If these tools answer
+404 "Offer templates are not enabled.", the feature is off on this deployment: report that and stop.
 Use list_msa_templates to choose a contract, and manage reusable settings with the
 campaign and agent-config tools.
 """

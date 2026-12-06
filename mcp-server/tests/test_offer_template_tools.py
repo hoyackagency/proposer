@@ -157,3 +157,24 @@ def test_route_templates_match_the_backend_parity_copy():
         path = re.sub(r"/versions/2$", "/versions/{number}", path)
         templates.add((method, path))
     assert templates == MCP_ROUTES_COPY
+
+
+def test_instructions_cover_commercial_templates():
+    from proposer_mcp.server import INSTRUCTIONS
+
+    flat = " ".join(INSTRUCTIONS.split())
+    for sentence in (
+        'an "offering" is the offer a proposal sells',
+        '"Engine offer" is something else: the engine price row chosen with set_engine_offer.',
+        "It works only once an owner has enabled it for the organization",
+        "the refusal text says what to fix: the config fields, the catalog items to map, or the current revision to "
+        "read again.",
+        "calculate_offering_price and simulate_offering_margin never save anything",
+        'Pass a quantity you do not know as unknown ({"value": null, "source": "unknown"}) and never as zero',
+        "still shows in list_campaigns as an inactive row: never attach it to a proposal",
+        "Publishing, archiving, template activation and cost entry (cost versions, labor roles) are owner actions "
+        "made through the Proposer API and are not available through MCP",
+        'If these tools answer 404 "Offer templates are not enabled."',
+    ):
+        assert sentence in flat, sentence
+    assert flat.endswith("campaign and agent-config tools.")
