@@ -51,6 +51,19 @@ def test_a_scenario_on_a_quote_with_an_unknown_labor_cost_is_an_issue_not_an_exc
                                  Scenario(name="20 off", discount_percent=D("20"))]).scenarios
     assert [i.code for i in double.issues] == ["invalid_scenario"] and double.blended_margin is None
     assert (cut.recurring_monthly_revenue, cut.recurring_monthly_cost, cut.blended_margin) == (D("5688"), D("1880"), None)
+    assert [(i.code, i.severity, i.path) for i in cut.issues] == [("margin_unverifiable", "approval_required", "policies/margin_floor")]
+
+
+def test_a_discount_scenario_carries_the_rerun_quotes_approval_issues():
+    source = fx.raw(); source["policies"]["max_discount_percent"] = "5"
+    request, config, costs = fx.request(), fx.config(source), fx.costs()
+    over, below = evaluate_risk(calculate_quote(request, config, costs), request, config, costs,
+                                [Scenario(name="10 off", discount_percent=D("10")),
+                                 Scenario(name="20 off", discount_percent=D("20"))]).scenarios
+    assert [(i.code, i.severity, i.path) for i in over.issues] == [
+        ("discount_exceeds_maximum", "approval_required", "policies/max_discount_percent")]
+    assert [(i.code, i.path) for i in below.issues] == [                  # the floor is the scenario's own issue, once
+        ("discount_exceeds_maximum", "policies/max_discount_percent"), ("margin_below_floor", "scenarios/1")]
 
 
 def test_a_scenario_with_an_unknown_quantity_carries_the_quotes_issues_not_a_silent_zero():

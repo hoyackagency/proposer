@@ -57,6 +57,8 @@ def _scenario(index: int, scenario: Scenario, quote: QuoteResult, request: Quote
         return ScenarioResult(name=scenario.name, recurring_monthly_revenue=_ZERO, recurring_monthly_cost=_ZERO,
                               blended_margin=None, issues=list(used.issues))
     issues: list[Issue] = []
+    if used is not quote:  # the rerun's approvals (a discount above the maximum, a floor it cannot check) stay visible
+        issues += [i for i in used.issues if i.severity == "approval_required" and i.code != "margin_below_floor"]
     labor, hours = _labor(used)
     hours_in, multiplier = scenario.monthly_labor_hours, scenario.labor_hours_multiplier
     problem = ""
