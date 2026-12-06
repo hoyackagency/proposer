@@ -7,7 +7,7 @@ on:
 jobs:
   gate:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       COMPOSE_PROJECT_NAME: proposer-gate
       # A token that can read hoyackagency/northstar-spine, for the image's northstar-auth wheel (backend/Dockerfile,
