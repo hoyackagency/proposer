@@ -183,3 +183,32 @@ def test_offer_template_tables_are_stamped_and_scoped(scoped):
     theirs = scoped(globex); theirs.add(LaborRole(key="x", name="X", organization_id=acme))
     with pytest.raises(HTTPException) as refused: theirs.flush()
     assert refused.value.status_code == 404
+
+
+def test_assign_organization_moves_the_offer_template_tables_with_their_parents(scoped, capsys):
+    acme, globex = uuid4(), uuid4()
+    def five_tables(session, key):
+        campaign = Campaign(name=key, kind="offering", offering_key=key)
+        item = CatalogItem(name=key, kind="recurring_service", billing="monthly", unit_price=Decimal("0"))
+        session.add_all([campaign, item]); session.commit()
+        session.add_all([OfferingTemplateActivation(commercial_template="stub"),
+                         OfferingCommercial(offering_id=campaign.id, commercial_template="stub", template_version="1"),
+                         OfferingVersion(offering_id=campaign.id, number=1, commercial_template="stub", template_version="1",
+                                         content_json="{}", content_hash="h"),
+                         CatalogCostVersion(catalog_item_id=item.id, unit_cost=Decimal("1"), effective_from=date(2026, 1, 1)),
+                         LaborRole(key="l1", name=key)])
+        session.commit()
+    with Session(db.engine) as everything:
+        five_tables(everything, "legacy")                               # from before sign-in: no organization
+    five_tables(scoped(globex), "theirs")
+    new = (OfferingTemplateActivation, OfferingCommercial, OfferingVersion, CatalogCostVersion, LaborRole)
+    assert assign_organization.main([str(acme), "--campaigns", "--catalog", "--dry-run"]) == 0
+    assert all(scoped(acme).exec(select(model)).all() == [] for model in new)
+    assert assign_organization.main([str(acme), "--campaigns", "--catalog"]) == 0
+    printed = capsys.readouterr().out
+    for table in ("offering_commercial", "offering_version", "offering_template_activation", "catalog_cost_version", "labor_role"):
+        assert f"{table}: 1 given {acme}" in printed, table
+    for model in new:
+        assert len(scoped(acme).exec(select(model)).all()) == 1 and len(scoped(globex).exec(select(model)).all()) == 1, model
+    with Session(db.engine) as everything:
+        assert all(everything.exec(select(model).where(model.organization_id.is_(None))).all() == [] for model in new)
