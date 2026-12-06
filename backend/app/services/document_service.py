@@ -29,6 +29,7 @@ from app.schemas.proposal_writer import ProposalDraft
 from app.services import client_assets, file_store
 from app.services import charts as chart_service
 from app.services import design_tokens, docx_theme, engagement_binding
+from app.schemas.defaults_snapshot import MsaFieldDefaults
 from app.services.design_tokens import HOYACK, PLAIN, Theme
 from app.services import engagement, greeting
 from app.services.engagement import GLANCE_HEADING, OUT_OF_SCOPE_POINTER, glance_markdown
@@ -210,6 +211,10 @@ def _toc_items(proposal: Proposal | None, draft: ProposalDraft | None = None, *,
     return items
 
 
+class DraftUnavailable(ValueError):
+    """An attempted generation has not produced a usable draft for delivery."""
+
+
 def _gov_export_context(session: Session, proposal_id: UUID):
     from app.schemas.gov import GovProposalDraft
     proposal = session.get(Proposal, proposal_id)
@@ -222,6 +227,8 @@ def _gov_export_context(session: Session, proposal_id: UUID):
         return proposal, bind_gov(session, proposal, draft, charts=True, mask=mask)
     if draft is None and proposal.proposal_template == "gov":
         raise ValueError("Generate a valid Gov draft before preview or export")
+    if draft is None and _latest_writer_run(session, proposal_id) is not None:
+        raise DraftUnavailable("No usable writer draft is available. Check the writer run before previewing or exporting.")
     return None
 
 
@@ -2137,13 +2144,14 @@ def _pricing_text(proposal: Proposal | None, draft: ProposalDraft) -> str:
     return "\n\n".join(parts + ([validity] if validity else []))
 
 
-def _fill_msa_template(text: str, proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None) -> str:
+def _fill_msa_template(text: str, proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None, *,
+                       defaults: MsaFieldDefaults | None = None) -> str:
     """Fill {{placeholder}} templates (MSA-2026); templates without placeholders (MSA-2024) pass through unchanged."""
     if "{{" not in text:
         return text
     from app.services.msa_fields import drop_unknown_address, fill_msa, msa_values_and_gaps
 
-    values, gaps = msa_values_and_gaps(proposal, client, draft if isinstance(draft, ProposalDraft) else None)
+    values, gaps = msa_values_and_gaps(proposal, client, draft if isinstance(draft, ProposalDraft) else None, defaults=defaults)
     return fill_msa(drop_unknown_address(text, gaps), values)[0]
 
 

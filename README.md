@@ -579,7 +579,7 @@ table sized to the hole, never art. An export never waits for the kit and uses a
 (`ready`, `running`, `stale`, `failed` or `absent`).
 
 **Cover art.** Generated art appears on the cover only. `POST /proposals/{id}/visuals/generate` has the
-`art-director` profile write a cover scene and Comfy Cloud render the candidates (`COMFY_CLOUD_API_KEY`); it is
+`art-director` profile write a cover scene and ComfyUI render the candidates ([local and Cloud setup](docs/qwen-image-convert.md)); it is
 never started automatically and applies to standard proposals. For proposals created since the cover-judge deploy,
 the `cover-judge` vision profile then picks the best candidate, or rejects them all and writes a revised scene. It
 never replaces a pick made by the owner or an agent. `POST .../visuals/cover/retry` renders again from the revised
@@ -833,7 +833,9 @@ Other backend settings (`backend/app/core/config.py`, set as env vars; `backend/
 | `PLANNING_HOURS_PER_STORY_POINT` | `4`: the owner's hours per story point for story-point proposals; generation states it in the Jira plan prompt and overwrites the model's `hours_per_story_point` on every task (empty or `0` keeps the model's rate) |
 | `PLANNING_EFFICIENCY_FACTOR`, `PLANNING_SPRINT_HOURS`, `PLANNING_POC_FLOOR_HOURS`, `PLANNING_MAX_HOURS` | `5.0`, `100`, `16`, `1000` |
 | `PLANNING_HISTORICAL_FEE_BAND_LOW`, `PLANNING_HISTORICAL_FEE_BAND_HIGH`, `PLANNING_CATALOG_VERSION` | `1000`, `100000`, `2026-10-09.1` |
-| `COMFY_CLOUD_API_KEY`, `COMFY_CLOUD_BASE_URL` | unset, `https://cloud.comfy.org` |
+| `COMFYUI_SERVER` | Compose defaults to `spartacus:8288`. An empty value uses the legacy Cloud settings. |
+| `COMFYUI_API_KEY`, `COMFYUI_MODEL`, `COMFYUI_TEXT_ENCODER`, `COMFYUI_VAE` | See [local and Cloud setup](docs/qwen-image-convert.md). |
+| `COMFY_CLOUD_API_KEY`, `COMFY_CLOUD_BASE_URL` | Legacy Cloud key and base URL. Defaults to an unset key and `https://cloud.comfy.org`. |
 | `VISUALS_JOB_TIMEOUT_MINUTES`, `VISUALS_ART_DIRECTION_TIMEOUT_SECONDS` | `30`, `240` |
 | `FIREFLIES_API_KEY` | unset |
 | `CONCH_*` | see "Conch recordings"; off by default |

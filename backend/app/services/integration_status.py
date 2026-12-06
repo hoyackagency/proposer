@@ -18,14 +18,12 @@ from typing import Any, Literal
 import httpx
 
 from app.core.config import get_settings
-from app.core.live_secrets import COMFY_CLOUD, FIREFLIES, LiveSecret
+from app.core.live_secrets import FIREFLIES, comfy_cloud_secret
 
 PROCESS_STARTED_AT: datetime = datetime.now(timezone.utc)
 
 TestResult = Literal["working", "refused", "unreachable", "not_set"]
 IntegrationId = Literal["fireflies", "comfy-cloud"]
-
-INTEGRATIONS: tuple[tuple[IntegrationId, LiveSecret], ...] = (("fireflies", FIREFLIES), ("comfy-cloud", COMFY_CLOUD))
 
 _FINGERPRINT_CONTEXT = b"northstar-key-fingerprint/v1\x00"
 _TEST_TIMEOUT_SECONDS = 10.0
@@ -38,9 +36,10 @@ def key_fingerprint(status_key: str, key_id: str, value: str) -> str:
 
 
 def report(status_key: str) -> dict[str, Any]:
-    """The body of GET /integrations/status: one entry per integration, in INTEGRATIONS order."""
+    """The body of GET /integrations/status, with Fireflies first and Comfy Cloud second."""
     integrations = []
-    for key_id, secret in INTEGRATIONS:
+    integrations_and_keys = (("fireflies", FIREFLIES), ("comfy-cloud", comfy_cloud_secret()))
+    for key_id, secret in integrations_and_keys:
         snapshot = secret.snapshot()
         integrations.append({
             "id": key_id,
@@ -63,7 +62,8 @@ def run_test(integration: str) -> TestResult | None:
     if integration == "fireflies":
         return test_fireflies(FIREFLIES.value())
     if integration == "comfy-cloud":
-        return test_comfy_cloud(COMFY_CLOUD.value())
+        key = comfy_cloud_secret().value() if get_settings().comfyui_cloud else None
+        return test_comfy_cloud(key)
     return None
 
 
@@ -95,7 +95,7 @@ def test_comfy_cloud(key: str | None, *, transport: httpx.BaseTransport | None =
     """Asks Comfy Cloud for the key's user, with the same X-API-Key header the visuals client sends."""
     if not key:
         return "not_set"
-    url = get_settings().comfy_cloud_base_url.rstrip("/") + "/api/user"
+    url = get_settings().comfyui_url + "/api/user"
     try:
         with httpx.Client(timeout=_TEST_TIMEOUT_SECONDS, transport=transport) as client:
             response = client.get(url, headers={"X-API-Key": key})

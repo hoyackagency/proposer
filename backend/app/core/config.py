@@ -3,6 +3,7 @@ from functools import lru_cache
 import logging
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from dotenv import dotenv_values
@@ -10,6 +11,7 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+COMFYUI_LOCAL_MODEL = "qwen_image_2.1_bf16.safetensors"
 
 
 class Settings(BaseSettings):
@@ -107,12 +109,31 @@ class Settings(BaseSettings):
             return None
         return value
 
-    # WS5 visuals: Comfy Cloud renders the images; the key comes from COMFY_CLOUD_API_KEY in the project .env.
+    # An unset server keeps the legacy Comfy Cloud configuration.
+    comfyui_server: str = ""
+    comfyui_api_key: str | None = None
+    comfyui_model: str = ""
+    comfyui_text_encoder: str = "qwen3vl_8b_w4a8.safetensors"
+    comfyui_vae: str = "qwen_image_2.1_vae_bf16.safetensors"
     comfy_cloud_api_key: str | None = None
     comfy_cloud_base_url: str = "https://cloud.comfy.org"
     visuals_worker_enabled: bool = True
     visuals_job_timeout_minutes: int = 30
     visuals_art_direction_timeout_seconds: float = 240.0
+
+    @property
+    def comfyui_url(self) -> str:
+        server = self.comfyui_server.strip()
+        if not server:
+            return self.comfy_cloud_base_url.rstrip("/")
+        return (server if "://" in server else f"http://{server}").rstrip("/").removesuffix("/api")
+
+    @property
+    def comfyui_cloud(self) -> bool:
+        if not self.comfyui_server.strip() or self.comfyui_api_key:
+            return True
+        host = urlsplit(self.comfyui_url).hostname
+        return host in {"cloud.comfy.org", urlsplit(self.comfy_cloud_base_url).hostname}
 
     # Conch transcription service (docs: conch/docs/integrations/proposer-implementation-guide.md). Off by default; a
     # disabled or unreachable Conch leaves every other Proposer workflow untouched.
@@ -159,13 +180,17 @@ def get_settings() -> Settings:
     mounted = {}
     for field in (
         "database_url", "fireflies_api_key", "sales_funnel_hub_signing_secret",
-        "comfy_cloud_api_key", "conch_api_token", "conch_callback_secret",
+        "comfyui_api_key", "conch_api_token", "conch_callback_secret",
         "supabase_jwt_secret", "storage_s3_access_key_id", "storage_s3_secret_access_key",
     ):
         variable = field.upper() + "_FILE"
         if path := os.environ.get(variable):
             mounted[field] = _read_secret(path, variable)
-    return Settings(**mounted)
+    settings = Settings(**mounted)
+    if settings.comfyui_cloud and not settings.comfyui_api_key:
+        if path := os.environ.get("COMFY_CLOUD_API_KEY_FILE"):
+            settings.comfy_cloud_api_key = _read_secret(path, "COMFY_CLOUD_API_KEY_FILE")
+    return settings
 
 
 def _read_secret(path: str, variable: str) -> str:

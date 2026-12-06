@@ -124,3 +124,51 @@ def test_templates_list_marks_the_organizations_default(owner_client, docs):
     listed = owner_client.get("/api/v1/msa-templates").json()
     assert [item["filename"] for item in listed if item["is_default"]] == ["MSA-Custom.md"]
     assert listed[0]["filename"] == "MSA-Custom.md"
+
+
+def test_external_provider_definition_on_new_and_existing_snapshots(db_session):
+    from app.services.identity import ExportIdentity, identity_scope
+    from app.services.settings_store import write_group
+    from tests.identity_fixtures import other_identity
+    from tests.settings_fixtures import OLIVE, make_proposal
+
+    provider = other_identity()
+    write_group(db_session, CLIENT_ORG, "identity", provider, expected_version=None, actor=OLIVE)
+    new = current_defaults(db_session, CLIENT_ORG)
+    assert provider.legal_name in new.msa_fields.hoyack_content_definition
+    assert provider.legal_name in new.msa_fields.client_content_definition
+
+    proposal = make_proposal(db_session, CLIENT_ORG)
+    old = new.model_dump(mode="json")
+    old["msa_fields"]["hoyack_content_definition"] = TODAYS_VALUES["hoyack_content_definition"]
+    old["msa_fields"]["client_content_definition"] = "A custom definition referencing Hoyack."
+    proposal.defaults_snapshot = old
+    with identity_scope(ExportIdentity(provider, CLIENT_ORG)):
+        resolved, _ = msa_values_and_gaps(proposal, None, None)
+    assert provider.legal_name in resolved["hoyack_content_definition"]
+    assert resolved["client_content_definition"] == "A custom definition referencing Hoyack."
+    assert proposal.defaults_snapshot["msa_fields"]["hoyack_content_definition"] == TODAYS_VALUES["hoyack_content_definition"]
+
+
+def test_unconfigured_provider_uses_neutral_contract_definitions(db_session):
+    fields = current_defaults(db_session, CLIENT_ORG).msa_fields
+    assert "the provider owns" in fields.hoyack_content_definition
+    assert "to the provider" in fields.client_content_definition
+
+
+def test_template_preview_uses_current_workspace_contract(db_session, signed_in, monkeypatch, tmp_path):
+    from app.services.settings_store import write_group
+    from tests.identity_fixtures import other_identity
+    from tests.settings_fixtures import OLIVE, person
+
+    monkeypatch.setattr(get_settings(), "generated_documents_dir", tmp_path)
+    provider = other_identity()
+    write_group(db_session, CLIENT_ORG, "identity", provider, expected_version=None, actor=OLIVE)
+    client = signed_in(person("owner", CLIENT_ORG))
+    text = "{{hoyack_content_definition}}\n\n{{client_content_definition}}\n\n{{hoyack_project_manager}}"
+    assert client.post("/api/v1/msa-templates", json={"filename": "Custom.md", "content": text}).is_success
+    response = client.get("/api/v1/msa-templates/Custom.md/preview")
+    assert response.is_success
+    content = response.json()["content"]
+    assert content.count(provider.legal_name) == 2
+    assert "Hoyack" not in content and "Brandon Cross" not in content

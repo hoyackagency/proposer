@@ -9,6 +9,8 @@ from app.schemas.quote import CatalogItemRead, OfferingItemDetail, OfferingItemW
 from app.services import catalog as catalog_service
 from app.services import offerings as service
 
+from app.services.creation_defaults import MissingCampaignRate
+
 router = APIRouter(prefix="/offerings", tags=["offerings"])
 
 _CAMPAIGN_FIELDS = (
@@ -40,6 +42,8 @@ def get_offering(key: str, session: SessionDep) -> OfferingRead:
 def create_offering(payload: OfferingCreate, session: SessionDep) -> OfferingRead:
     try:
         return _read(service.create_offering(session, payload))
+    except MissingCampaignRate as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except service.DuplicateOfferingKey as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

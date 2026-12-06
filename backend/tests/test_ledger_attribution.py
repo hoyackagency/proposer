@@ -315,6 +315,10 @@ def ledgered_auditor(usage, seen=None):
 @pytest.fixture
 def panel_env(env, monkeypatch):
     """test_adversarial's panel world without its autouse offline _call_json (these tests pass the seams)."""
+    # Concurrent reviewers need independent transactions for their ledger rows.
+    # The panel fixture provides a file-backed WAL engine; the global unit fixture
+    # otherwise shares one in-memory SQLite connection across all worker threads.
+    monkeypatch.setattr(db, "engine", env[0])
     FakeTransport.calls, FakeTransport.behavior, FakeTransport.active = [], "clean", set()
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key, _organization=None: {})
     return env

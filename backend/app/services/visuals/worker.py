@@ -34,7 +34,7 @@ from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from sqlmodel import Session, func, select
 
 from app.core.config import get_settings
-from app.core.live_secrets import COMFY_CLOUD
+from app.core.live_secrets import comfy_cloud_secret
 from app.models import Client, Proposal
 from app.models.visual import (ProposalVisualCandidate as Candidate, ProposalVisualJudgement as Judgement,
                                ProposalVisualRequest as Request, ProposalVisualSlot as Slot)
@@ -51,7 +51,7 @@ POLL_SECONDS = 10
 MAX_IN_FLIGHT = 12
 MAX_SUBMIT_ATTEMPTS = 3
 MAX_REQUEST_ATTEMPTS = 2
-NO_KEY = "COMFY_CLOUD_API_KEY is not configured"
+NO_KEY = "Comfy Cloud needs COMFYUI_API_KEY or COMFY_CLOUD_API_KEY"
 UNEXPECTED = "The visuals request failed unexpectedly"
 CREDITS_MESSAGE = service.CREDITS_MESSAGE  # the literal lives in service.py: a service -> worker import would be circular
 JUDGE_TIMEOUT_SECONDS = 240.0  # one short vision call, well under the gateway's 600 s stale wall
@@ -68,10 +68,11 @@ def _now() -> datetime:
 
 
 def _comfy() -> ComfyClient | None:
-    key = COMFY_CLOUD.value()
-    if not key:
-        return None
-    return ComfyClient(get_settings().comfy_cloud_base_url, key)
+    settings = get_settings()
+    if settings.comfyui_cloud:
+        key = comfy_cloud_secret().value()
+        return ComfyClient(settings.comfyui_url, key) if key else None
+    return ComfyClient(settings.comfyui_url, text_encoder=settings.comfyui_text_encoder, vae=settings.comfyui_vae)
 
 
 @dataclass
@@ -419,7 +420,7 @@ def _poll_one(engine, deps: Deps, comfy, candidate_id, proposal_id, slot_key, pr
         _update(engine, candidate_id, **(timed_out if expired else {"next_poll_at": later}))
         return
     if outcome == "failed":
-        _update(engine, candidate_id, status="failed", error=f"Comfy Cloud reported {raw or 'a failure'}", completed_at=now)
+        _update(engine, candidate_id, status="failed", error=f"Comfy reported {raw or 'a failure'}", completed_at=now)
         return
     with Session(engine) as session:
         owner = session.get(Proposal, proposal_id)

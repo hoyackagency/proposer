@@ -139,3 +139,21 @@ def test_an_unknown_group_is_a_key_error_and_writes_nothing(db_session):
     with pytest.raises(KeyError):
         settings_store.write_group(db_session, ACME, "branding", identity(), expected_version=None, actor=OLIVE)
     assert db_session.exec(select(OrgSettingsRow)).all() == [] and events(db_session) == []
+
+
+def test_customer_campaign_and_offering_rates_are_explicit_or_inherited(db_session):
+    from app.schemas.campaign import CampaignCreate
+    from app.schemas.offering import OfferingCreate
+    from app.services.creation_defaults import MissingCampaignRate, campaign_billing_rate
+
+    tenancy.scope(db_session, CLIENT_ORG)
+    payloads = [CampaignCreate(name="Pilot"), OfferingCreate(name="Pilot", profile={"key": "pilot"})]
+    for payload in payloads:
+        with pytest.raises(MissingCampaignRate):
+            campaign_billing_rate(db_session, payload)
+        assert campaign_billing_rate(db_session, payload.model_copy(update={"default_billing_rate": 90})) == 90
+    commercial = settings_store.get_org_settings(db_session, CLIENT_ORG).commercial
+    settings_store.write_group(db_session, CLIENT_ORG, "commercial",
+                               commercial.model_copy(update={"default_billing_rate": 145}),
+                               expected_version=None, actor=OLIVE)
+    assert [campaign_billing_rate(db_session, payload) for payload in payloads] == [145, 145]

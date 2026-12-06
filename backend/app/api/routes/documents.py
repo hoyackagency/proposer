@@ -14,7 +14,7 @@ from app.api.deps import SessionDep
 from app.models import GeneratedDocument, Proposal
 from app.schemas.document import GeneratedDocumentRead
 from app.services import file_store
-from app.services.document_service import generate_docx, generate_markdown, generate_pdf, render_preview_html
+from app.services.document_service import DraftUnavailable, generate_docx, generate_markdown, generate_pdf, render_preview_html
 
 from app.services import document_storage
 from app.services.adversarial.service import delivery_guard
@@ -51,6 +51,8 @@ def _export(proposal_id: UUID, session, kind: str, force: bool):
     except FileExistsError as exc:
         LOGGER.error("documents.export format=%s proposal=%s %s", kind, proposal_id, exc)
         raise HTTPException(status_code=500, detail="artifact name collision") from exc
+    except DraftUnavailable as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -86,6 +88,8 @@ def check_document(proposal_id: UUID, session: SessionDep, format: Literal["mark
     directory = Path(tempfile.mkdtemp(prefix="export-check-"))
     try:
         record = GENERATORS[format](session, proposal_id, output_dir=directory, persist=False)
+    except DraftUnavailable as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -100,6 +104,8 @@ def preview_document(proposal_id: UUID, session: SessionDep) -> HTMLResponse:
         raise HTTPException(status_code=404, detail="Proposal not found")
     try:
         return HTMLResponse(render_preview_html(session, proposal_id))
+    except DraftUnavailable as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

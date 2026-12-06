@@ -1218,12 +1218,9 @@ def latest_proposal_draft(session: Session, proposal_id: UUID) -> ProposalDraft 
     except ValidationError as exc:
         if json.loads(run.output_json).get("template_key") == "gov":
             raise ValueError("Saved Gov draft is invalid; regenerate or restore a valid version") from exc
-        # Returning None here renders an empty document with no error anywhere
-        # in the UI, so make the cause visible in the logs at least.
         LOGGER.warning(
-            "stored draft for proposal %s (run %s, model %s) does not validate as ProposalDraft; "
-            "document generation will produce an empty proposal: %s",
-            proposal_id, run.id, run.model_used, exc,
+            "stored draft for proposal %s (run %s, model %s) does not validate as ProposalDraft: %d errors",
+            proposal_id, run.id, run.model_used, exc.error_count(),
         )
         return None
 
@@ -3419,4 +3416,12 @@ def _extract_json(raw: str) -> str:
     end = raw.rfind("}")
     if start == -1 or end == -1 or end <= start:
         raise WriterOutputError("The proposal writer did not return JSON.")
-    return raw[start : end + 1]
+    text = raw[start : end + 1]
+    # Some writers emit a literal paragraph break or tab inside a JSON string.
+    # Escape those characters without accepting binary controls, broken JSON or missing fields.
+    if any(c in text for c in "\r\n\t") and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", text):
+        try:
+            return json.dumps(json.loads(text, strict=False))
+        except json.JSONDecodeError:
+            pass
+    return text
