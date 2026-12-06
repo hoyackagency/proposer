@@ -167,6 +167,10 @@ class Settings(BaseSettings):
     storage_s3_region: str = "us-east-1"    # the Supabase project's region; MinIO takes any
     storage_s3_access_key_id: str | None = None
     storage_s3_secret_access_key: str | None = None
+    # Or Supabase Storage over its REST API with the project's secret key (staging: no S3 key pair exists). Bucket,
+    # project URL (https://<ref>.supabase.co) and secret key, and none of the STORAGE_S3_* settings.
+    storage_supabase_url: str | None = None
+    storage_supabase_secret_key: str | None = None
 
     adversarial_worker_enabled: bool = True
 
@@ -233,7 +237,7 @@ def get_settings() -> Settings:
         "database_url", "fireflies_api_key", "sales_funnel_hub_signing_secret",
         "comfyui_api_key", "conch_api_token", "conch_callback_secret",
         "supabase_jwt_secret", "storage_s3_access_key_id", "storage_s3_secret_access_key",
-        "runtime_signing_key",
+        "storage_supabase_secret_key", "runtime_signing_key",
     ):
         variable = field.upper() + "_FILE"
         if path := os.environ.get(variable):

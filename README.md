@@ -793,8 +793,9 @@ Proposer works on local files: exports under `GENERATED_DOCUMENTS_DIR`, client l
 `CLIENT_ASSETS_DIR`, MSA templates in the MSA directory. The desktop uses the private `proposer` bucket. The backend receives the S3 pair
 from Infisical at `northstar-internal`, `prod:/apps/proposer`. A deployment with no
 bucket keeps these files on disk. With `STORAGE_BUCKET`, `STORAGE_S3_ENDPOINT`, `STORAGE_S3_ACCESS_KEY_ID` and
-`STORAGE_S3_SECRET_ACCESS_KEY` set (and `STORAGE_S3_REGION`), the disk is a working copy and an S3-compatible bucket
-holds the files (`backend/app/services/file_store.py`): a file is put in the bucket when it is written, fetched from
+`STORAGE_S3_SECRET_ACCESS_KEY` set (and `STORAGE_S3_REGION`), or with `STORAGE_BUCKET`, `STORAGE_SUPABASE_URL` and
+`STORAGE_SUPABASE_SECRET_KEY` (Supabase Storage over its REST API with the project's secret key, as the staging
+deployment runs it), the disk is a working copy and the bucket holds the files (`backend/app/services/file_store.py`): a file is put in the bucket when it is written, fetched from
 it when the disk lacks it, and removed from it when it is deleted. A container that starts with an empty disk
 serves what an earlier one wrote. An export is in the bucket before its row is saved; if the bucket refuses, the
 export fails and leaves nothing (HTTP 502). MSA templates are fetched once at startup, because they are listed from

@@ -1,8 +1,9 @@
 """The bucket behind the files on disk (NRST-33).
 
 Proposer works on local files: an export is rendered into a directory, a cover is written beside its siblings, a
-logo is embedded by path. That stays. With a bucket configured (STORAGE_BUCKET and the STORAGE_S3_* settings; any
-S3-compatible store, Supabase Storage among them) the disk becomes a working copy and the bucket holds the files:
+logo is embedded by path. That stays. With a bucket configured (STORAGE_BUCKET and the STORAGE_S3_* settings for any
+S3-compatible store, or STORAGE_SUPABASE_URL and STORAGE_SUPABASE_SECRET_KEY for Supabase Storage over its REST API,
+app/services/supabase_storage.py) the disk becomes a working copy and the bucket holds the files:
 
 * ``publish(path)`` after a file is written puts it in the bucket;
 * ``materialize(path)`` before a file is read fetches it when the disk does not have it, so a container that starts
@@ -40,6 +41,13 @@ from app.core.config import get_settings
 
 LOGGER = logging.getLogger(__name__)
 _SETTINGS = ("storage_bucket", "storage_s3_endpoint", "storage_s3_access_key_id", "storage_s3_secret_access_key")
+# The Supabase Storage REST backend (staging plan 4): the bucket plus the project URL and its secret key.
+_SUPABASE_SETTINGS = ("storage_bucket", "storage_supabase_url", "storage_supabase_secret_key")
+
+
+def _supabase() -> bool:
+    settings = get_settings()
+    return bool(settings.storage_supabase_url or settings.storage_supabase_secret_key)
 _client_lock = threading.Lock()
 _client = None
 
@@ -70,26 +78,37 @@ def enabled() -> bool:
 def check_configuration() -> None:
     """Refuse to start half-configured or with a bucket that cannot be reached. The lifespan calls it."""
     settings = get_settings()
-    given = [name for name in _SETTINGS if getattr(settings, name)]
+    supabase = _supabase()
+    names = _SUPABASE_SETTINGS if supabase else _SETTINGS
+    given = [name for name in names if getattr(settings, name)]
     if not given:
         if settings.storage_required:
-            raise RuntimeError("STORAGE_REQUIRED is set but no bucket is configured (STORAGE_BUCKET and STORAGE_S3_*)")
+            raise RuntimeError("STORAGE_REQUIRED is set but no bucket is configured "
+                               "(STORAGE_BUCKET with STORAGE_SUPABASE_* or STORAGE_S3_*)")
         LOGGER.info("storage.off files are kept on this machine's disk only")
         return
-    if len(given) != len(_SETTINGS):
-        missing = ", ".join(name.upper() for name in _SETTINGS if name not in given)
+    if supabase and any(getattr(settings, name) for name in _SETTINGS if name != "storage_bucket"):
+        raise RuntimeError("File storage names both STORAGE_SUPABASE_* and STORAGE_S3_*: choose one")
+    if len(given) != len(names):
+        missing = ", ".join(name.upper() for name in names if name not in given)
         raise RuntimeError(f"File storage is half-configured: {missing} not set")
     try:
         client().head_bucket(Bucket=settings.storage_bucket)
     except Exception as error:
         raise RuntimeError(f"The storage bucket {settings.storage_bucket!r} cannot be reached: {error}") from error
-    LOGGER.info("storage.on bucket=%s endpoint=%s", settings.storage_bucket, settings.storage_s3_endpoint)
+    LOGGER.info("storage.on bucket=%s backend=%s", settings.storage_bucket,
+                "supabase" if supabase else settings.storage_s3_endpoint)
 
 
 def client():
     """The S3 client, made on first use (boto3 clients are safe to share between threads)."""
     global _client
     with _client_lock:
+        if _client is None and _supabase():
+            from app.services.supabase_storage import SupabaseStorage
+
+            settings = get_settings()
+            _client = SupabaseStorage(settings.storage_supabase_url, settings.storage_supabase_secret_key)
         if _client is None:
             import boto3
             from botocore.config import Config

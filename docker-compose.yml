@@ -49,6 +49,8 @@ services:
       STORAGE_S3_REGION: ${STORAGE_S3_REGION:-us-east-1}
       STORAGE_S3_ACCESS_KEY_ID: ${STORAGE_S3_ACCESS_KEY_ID:-}
       STORAGE_S3_SECRET_ACCESS_KEY: ${STORAGE_S3_SECRET_ACCESS_KEY:-}
+      STORAGE_SUPABASE_URL: ${STORAGE_SUPABASE_URL:-}
+      STORAGE_SUPABASE_SECRET_KEY: ${STORAGE_SUPABASE_SECRET_KEY:-}
       # Cover generation. The legacy Cloud key can also be delivered by the desktop override.
       COMFYUI_SERVER: ${COMFYUI_SERVER-spartacus:8288}
       COMFYUI_API_KEY: ${COMFYUI_API_KEY:-}
