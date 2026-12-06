@@ -156,7 +156,16 @@ def require_caller(request: Request) -> Principal | None:
         if membership is None or ROLE_RANK.get(membership.role, 0) < ROLE_RANK[needed]:
             raise InsufficientRole()
         membership_id, membership_role = membership.id, membership.role
+    owner_membership_id = membership_id
+    if principal.via == "api_key" and principal.person is None:
+        from app.services.api_credentials import creator_of
+
+        parts = request.headers.get("Authorization", "").split(None, 1)
+        if len(parts) == 2:
+            with Session(db.engine) as session:
+                owner_membership_id = creator_of(session, parts[1].strip())
     request.state.membership_id = membership_id
+    request.state.owner_membership_id = owner_membership_id
     request.state.membership_role = membership_role
     request.state.membership_key = private_only
     _refuse_another_organizations(request, principal)

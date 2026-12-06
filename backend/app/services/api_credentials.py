@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlmodel import Session, select
 
 from app.core import db
+from app.services import owners
 from app.models.api_credential import API_CREDENTIAL_ROLES, ApiCredential
 
 KEY_PREFIX = "prop_"
@@ -39,7 +40,8 @@ def resolve_membership(session: Session, organization_id: UUID, *,
 
 
 def create(session: Session, organization_id: UUID, name: str, role: str = "member",
-           expires_at: datetime | None = None, *, membership_id: UUID | None = None) -> tuple[ApiCredential, str]:
+           expires_at: datetime | None = None, *, membership_id: UUID | None = None,
+           created_by: UUID | None = None) -> tuple[ApiCredential, str]:
     """A new key for the organization, and the key itself, which is not kept. The caller commits."""
     name = name.strip()
     if not name:
@@ -48,9 +50,13 @@ def create(session: Session, organization_id: UUID, name: str, role: str = "memb
         raise ValueError(f"A key's role is one of {', '.join(API_CREDENTIAL_ROLES)}, not {role!r}")
     if membership_id is not None and not resolve_membership(session, organization_id, membership_id=membership_id):
         raise ValueError("Membership is unavailable in the selected organization")
+    if created_by is not None and not resolve_membership(session, organization_id, membership_id=created_by):
+        raise ValueError("The creating membership is unavailable in the selected organization")
     key = KEY_PREFIX + secrets.token_urlsafe(_RANDOM_BYTES)
     credential = ApiCredential(organization_id=organization_id, name=name, key_prefix=key[:LOOKUP_LENGTH],
-                               secret_hash=_digest(key), role=role, expires_at=expires_at, membership_id=membership_id)
+                               secret_hash=_digest(key), role=role, expires_at=expires_at, membership_id=membership_id,
+                               created_by_membership_id=created_by or membership_id
+                               or owners.organization_owner(session, organization_id))
     session.add(credential)
     session.flush()
     return credential, key
@@ -76,6 +82,14 @@ def _valid_key(session: Session, key: str, now: datetime) -> ApiCredential | Non
     if credential.expires_at is not None and credential.expires_at <= now:
         return None
     return credential
+
+
+def creator_of(session: Session, key: str) -> UUID | None:
+    """Who owns what an organization key creates: the membership that created the key, else the organization's owner."""
+    credential = _valid_key(session, key, _now())
+    if credential is None:
+        return None
+    return credential.created_by_membership_id or owners.organization_owner(session, credential.organization_id)
 
 
 def bound_membership(session: Session, key: str, org: UUID, person: UUID):

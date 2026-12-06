@@ -20,10 +20,17 @@ from app.models.quote import CatalogItem
 
 def assign(session: Session, organization_id: UUID) -> dict[str, int]:
     """Set organization_id where it is null; how many rows of each table were given it. The caller commits."""
+    from app.services import owners
+
+    # A proposal of an organization has an owner (alembic 0032): the organization's owner. None stops before any change.
+    owner = owners.require_owner(session, organization_id)
     counts = {}
     for model in (Client, Proposal):
+        values = {"organization_id": organization_id}
+        if model is Proposal:
+            values["owner_membership_id"] = owner
         result = session.execute(update(model).where(model.organization_id.is_(None))  # type: ignore[union-attr]
-                                 .values(organization_id=organization_id))
+                                 .values(**values))
         counts[model.__tablename__] = result.rowcount
     return counts
 

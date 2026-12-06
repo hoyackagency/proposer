@@ -16,12 +16,16 @@ class NoOwner(RuntimeError):
 
 
 def organization_owner(session: Session, organization_id: UUID) -> UUID | None:
-    """The organization's owner membership (its earliest active human owner), or None."""
+    """The organization's owner membership (its earliest active human owner), or None. None without `core` (SQLite)."""
+    if session.get_bind().dialect.name != "postgresql":
+        return None
     return session.execute(text("SELECT core.organization_owner(:org)"), {"org": organization_id}).scalar()
 
 
 def membership_of_person(session: Session, organization_id: UUID, person_id: UUID) -> UUID | None:
-    """The person's active membership of the organization, or None."""
+    """The person's active membership of the organization, or None. None without `core` (SQLite)."""
+    if session.get_bind().dialect.name != "postgresql":
+        return None
     from app.services.api_credentials import resolve_membership
 
     row = resolve_membership(session, organization_id, person_id=person_id)

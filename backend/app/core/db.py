@@ -365,6 +365,7 @@ def get_session(request: Request) -> Generator[Session, None, None]:
             tenancy.scope(
                 session, principal.organization_id, getattr(request.state, "membership_id", None),
                 private_only=getattr(request.state, "membership_key", False),
+                owner_membership_id=getattr(request.state, "owner_membership_id", None),
             )
         yield session
 

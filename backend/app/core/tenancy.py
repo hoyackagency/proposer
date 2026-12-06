@@ -45,7 +45,7 @@ def visibility(model, organization_id: UUID, membership_id: UUID | None, private
 
 
 def scope(session: OrmSession, organization_id: UUID, membership_id: UUID | None = None,
-          *, private_only: bool = False) -> None:
+          *, private_only: bool = False, owner_membership_id: UUID | None = None) -> None:
     """Hold a request session to one organization and its caller's private records."""
     proposal_filter = visibility(Proposal, organization_id, membership_id, private_only)
     proposals = select(Proposal.id).where(proposal_filter)
@@ -54,6 +54,8 @@ def scope(session: OrmSession, organization_id: UUID, membership_id: UUID | None
     session.info[_ORGANIZATION] = organization_id
     session.info["membership_id"] = membership_id
     session.info["private_only"] = private_only
+    # Who owns a proposal created here when the caller is not a member (an organization key's creator): staging 04.
+    session.info["owner_membership_id"] = owner_membership_id
     session.info[_CRITERIA] = [
         with_loader_criteria(model, model.organization_id == organization_id, include_aliases=True)
         for model in (AgentConfig, Campaign, CatalogItem)
@@ -98,6 +100,8 @@ def _stamp_and_check(session: OrmSession, _context, _instances) -> None:
             row.organization_id = organization_id
         if private_only and isinstance(row, (Client, Proposal)):
             row.membership_id = membership_id
+        if isinstance(row, Proposal) and row.owner_membership_id is None:
+            row.owner_membership_id = _owner_for_new_proposal(session, organization_id, row)
     for row in list(session.new) + list(session.dirty):
         if isinstance(row, roots) and row.organization_id != organization_id:
             raise HTTPException(status_code=404, detail=f"{type(row).__name__} not found")
@@ -111,6 +115,20 @@ def _stamp_and_check(session: OrmSession, _context, _instances) -> None:
                 client = session.get(Client, row.client_id)
                 if client is None or client.membership_id != row.membership_id:  # another organization's, or none at all
                     raise HTTPException(status_code=404, detail="Client not found")
+
+
+def _owner_for_new_proposal(session: OrmSession, organization_id: UUID, proposal: Proposal) -> UUID:
+    """The membership that owns a proposal created in this session (alembic 0032): its member's for a private one, the
+    caller's (or an organization key's creator), else the organization's owner. None of them: 409."""
+    from app.services import owners
+
+    owner = (proposal.membership_id or session.info.get("owner_membership_id") or session.info.get("membership_id"))
+    if owner is None:
+        with session.no_autoflush:
+            owner = owners.organization_owner(session, organization_id)
+    if owner is None:
+        raise HTTPException(status_code=409, detail="This organization has no owner membership to own the proposal.")
+    return owner
 
 
 def owner_of(session: OrmSession, model: type, row_id: UUID) -> tuple[bool, UUID | None]:
