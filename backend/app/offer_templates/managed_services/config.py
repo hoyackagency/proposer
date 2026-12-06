@@ -1,0 +1,293 @@
+"""Managed Services configuration models (design record 5.4, 9.4 and 9.11).
+
+Structure only: numeric ranges are reported as issues by the validator, not refused here.
+"""
+
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import Field, field_validator, model_validator
+
+from app.offer_templates.contracts import ExactDecimal
+from app.offer_templates.shared.commitments import SupplierTerms
+from app.offer_templates.shared.tiers import Tier
+from app.schemas.gov import StrictModel
+
+
+class Driver(StrictModel):
+    key: str
+    label: str
+    unit: str
+    classification: Literal["user", "endpoint", "server", "network", "site", "license", "resource", "usage", "custom"]
+    required: bool = True
+
+
+# quantity rules
+class DriverQuantity(StrictModel):
+    kind: Literal["driver"] = "driver"
+    driver: str
+    multiplier: ExactDecimal = 1
+
+
+class ExcessQuantity(StrictModel):
+    kind: Literal["excess"] = "excess"
+    driver: str
+    allowance_driver: str
+    allowance_per_unit: ExactDecimal
+
+
+class FixedQuantity(StrictModel):
+    kind: Literal["fixed"] = "fixed"
+    quantity: ExactDecimal
+
+
+# price policies
+class FixedRate(StrictModel):
+    kind: Literal["fixed_rate"] = "fixed_rate"
+    unit_price: ExactDecimal | None = None
+    tiers: list[Tier] = []
+    tier_mode: Literal["volume", "graduated"] = "volume"
+    minimum_units: ExactDecimal | None = None
+
+
+class FixedAmount(StrictModel):
+    kind: Literal["fixed_amount"] = "fixed_amount"
+    amount: ExactDecimal | None = None
+
+
+class TargetMargin(StrictModel):
+    kind: Literal["target_margin"] = "target_margin"
+    margin: ExactDecimal | None = None
+
+
+class Markup(StrictModel):
+    kind: Literal["markup"] = "markup"
+    markup: ExactDecimal | None = None
+
+
+class PassThrough(StrictModel):
+    kind: Literal["pass_through"] = "pass_through"
+
+
+class Included(StrictModel):
+    kind: Literal["included"] = "included"
+    in_component: str  # "package" or a component key
+
+
+class CustomerProvided(StrictModel):
+    kind: Literal["customer_provided"] = "customer_provided"
+
+
+# cost sources
+class CatalogCost(StrictModel):
+    kind: Literal["catalog"] = "catalog"
+    catalog_item_id: UUID
+
+
+class FixedCost(StrictModel):
+    kind: Literal["fixed"] = "fixed"
+    unit_cost: ExactDecimal | None = None
+
+
+class PooledCost(StrictModel):
+    kind: Literal["pooled"] = "pooled"
+    monthly_cost: ExactDecimal | None = None
+    denominator: ExactDecimal | None = None
+
+
+class NoCost(StrictModel):
+    kind: Literal["none"] = "none"
+
+
+QuantityRule = Annotated[DriverQuantity | ExcessQuantity | FixedQuantity, Field(discriminator="kind")]
+PricePolicy = Annotated[
+    FixedRate | FixedAmount | TargetMargin | Markup | PassThrough | Included | CustomerProvided, Field(discriminator="kind")
+]
+CostSource = Annotated[CatalogCost | FixedCost | PooledCost | NoCost, Field(discriminator="kind")]
+
+
+class Component(StrictModel):
+    key: str
+    name: str
+    category: Literal[
+        "end_user_support", "endpoints", "infrastructure", "networking", "office_equipment", "productivity",
+        "management_protection", "data_protection", "telecom", "it_operations", "transition", "devops", "custom",
+    ]
+    quantity: QuantityRule
+    unit: str = "each"
+    billing: Literal["recurring_monthly", "one_time", "usage"] = "recurring_monthly"
+    price: PricePolicy
+    cost: CostSource = Field(default_factory=NoCost)
+    allocation_key: str | None = None
+    requirement: Literal["required", "optional"] = "required"
+    depends_on: list[str] = []
+    excludes: list[str] = []
+    supplier: SupplierTerms | None = None
+
+    @property
+    def cost_key(self) -> str:
+        return self.allocation_key or self.key
+
+
+# labor methods
+class FixedHours(StrictModel):
+    kind: Literal["fixed_hours"] = "fixed_hours"
+    hours: ExactDecimal | None = None
+
+
+class PerUnit(StrictModel):
+    kind: Literal["per_unit"] = "per_unit"
+    driver: str
+    hours_per_unit: ExactDecimal | None = None
+
+
+class TicketRate(StrictModel):
+    kind: Literal["ticket_rate"] = "ticket_rate"
+    driver: str
+    tickets_per_unit: ExactDecimal | None = None
+    minutes_per_ticket: ExactDecimal | None = None
+
+
+class Scheduled(StrictModel):
+    kind: Literal["scheduled"] = "scheduled"
+    occurrences: ExactDecimal | None = None
+    hours_each: ExactDecimal | None = None
+
+
+class AllocatedFte(StrictModel):
+    kind: Literal["allocated_fte"] = "allocated_fte"
+    fte: ExactDecimal | None = None
+    hours_per_fte: ExactDecimal | None = None
+
+
+LaborMethod = Annotated[FixedHours | PerUnit | TicketRate | Scheduled | AllocatedFte, Field(discriminator="kind")]
+
+
+class LaborActivity(StrictModel):
+    key: str
+    name: str
+    category: Literal["reactive", "proactive", "strategic", "onsite", "on_call", "onboarding"]
+    cadence: Literal["monthly", "one_time"] = "monthly"
+    role_key: str
+    method: LaborMethod
+    covered_by: str = "package"  # "package" or a component key
+    requires_component: str | None = None  # counted only when that component is in the quote
+
+
+class UnitRate(StrictModel):
+    driver: str
+    unit_price: ExactDecimal | None = None
+
+
+class UnitRates(StrictModel):
+    kind: Literal["unit_rates"] = "unit_rates"
+    rates: list[UnitRate] = []
+
+
+class PackagePricing(StrictModel):
+    name: str = "Managed services"
+    price: Annotated[TargetMargin | Markup | FixedAmount | UnitRates, Field(discriminator="kind")]
+    minimum_monthly_revenue: ExactDecimal | None = None
+
+
+class Policies(StrictModel):
+    margin_floor: ExactDecimal | None = None
+    missing_cost: Literal["warn", "block"] = "block"
+    stale_cost_days: int | None = None
+    commitment_exposure: Literal["warn", "block"] = "warn"
+    max_discount_percent: ExactDecimal | None = None
+    rounding: Literal["cents", "whole"] = "cents"
+
+
+class ServiceTerms(StrictModel):
+    customer_term_months: int | None = None
+    customer_billing: Literal["monthly", "annual_prepaid"] = "monthly"
+    customer_can_reduce_quantities: bool = True
+    service_window: str = ""
+    response_objective: str = ""
+    restoration_objective: str = ""
+    exclusions: list[str] = []
+
+
+def _quantity_drivers(rule: QuantityRule) -> list[str]:
+    if isinstance(rule, ExcessQuantity):
+        return [rule.driver, rule.allowance_driver]
+    return [rule.driver] if isinstance(rule, DriverQuantity) else []
+
+
+def _method_drivers(method: LaborMethod) -> list[str]:
+    return [method.driver] if isinstance(method, (PerUnit, TicketRate)) else []
+
+
+class ManagedServicesConfig(StrictModel):
+    commercial_template: Literal["managed_services"] = "managed_services"
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] = "USD"
+    drivers: list[Driver] = []
+    components: list[Component] = []
+    activities: list[LaborActivity] = []
+    package: PackagePricing | None = None
+    policies: Policies = Field(default_factory=Policies)
+    terms: ServiceTerms = Field(default_factory=ServiceTerms)
+
+    @field_validator("currency", mode="before")
+    @classmethod
+    def _upper_currency(cls, v):
+        return v.upper() if isinstance(v, str) else v
+
+    @model_validator(mode="after")
+    def _check_references(self):
+        for label, items in (("driver", self.drivers), ("component", self.components), ("activity", self.activities)):
+            seen: set[str] = set()
+            for item in items:
+                if item.key in seen:
+                    raise ValueError(f"duplicate {label} key: {item.key}")
+                seen.add(item.key)
+        drivers = {d.key for d in self.drivers}
+        components = {c.key for c in self.components}
+
+        def driver(key: str) -> None:
+            if key not in drivers:
+                raise ValueError(f"unknown driver: {key}")
+
+        def component(key: str, allow_package: bool = False) -> None:
+            if key not in components and not (allow_package and key == "package"):
+                raise ValueError(f"unknown component: {key}")
+
+        for c in self.components:
+            for key in _quantity_drivers(c.quantity):
+                driver(key)
+        for a in self.activities:
+            for key in _method_drivers(a.method):
+                driver(key)
+        if self.package is not None and isinstance(self.package.price, UnitRates):
+            for rate in self.package.price.rates:
+                driver(rate.driver)
+        for c in self.components:
+            if isinstance(c.price, Included):
+                component(c.price.in_component, allow_package=True)
+            for key in (*c.depends_on, *c.excludes):
+                component(key)
+        for a in self.activities:
+            component(a.covered_by, allow_package=True)
+            if a.requires_component is not None:
+                component(a.requires_component)
+        for c in self.components:
+            if c.key in (*c.depends_on, *c.excludes) or (isinstance(c.price, Included) and c.price.in_component == c.key):
+                raise ValueError(f"component {c.key} refers to itself")
+        return self
+
+    def in_quote(self, selected_optional: list[str]) -> list[Component]:
+        return [c for c in self.components if c.requirement == "required" or c.key in selected_optional]
+
+    def drivers_used(self, selected_optional: list[str]) -> list[Driver]:
+        quoted = self.in_quote(selected_optional)
+        keys = {c.key for c in quoted}
+        used: set[str] = set()
+        for c in quoted:
+            used.update(_quantity_drivers(c.quantity))
+        for a in self.activities:
+            if (a.requires_component is None or a.requires_component in keys) and (a.covered_by == "package" or a.covered_by in keys):
+                used.update(_method_drivers(a.method))
+        if self.package is not None and isinstance(self.package.price, UnitRates):
+            used.update(r.driver for r in self.package.price.rates)
+        return [d for d in self.drivers if d.key in used]
