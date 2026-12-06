@@ -122,3 +122,29 @@ def test_a_stored_thunderstaff_draft_still_loads_and_is_recognised():
     assert type(draft) is ProposalDraft and draft.pricing == STORED["pricing"]
     assert revision.template_of(STORED) == "thunderstaff"
     assert "thunderstaff_subscription" in engine_pricing.NON_ENGINE_GOV_VARIANTS
+
+
+def test_campaign_and_offering_writes_refuse_the_retired_variant(http):
+    assert http.post("/api/v1/campaigns", json={"name": "Sub", "variant": RETIRED}).status_code == 422
+    plain = http.post("/api/v1/campaigns", json={"name": "Plain"}).json()
+    refused = http.patch(f"/api/v1/campaigns/{plain['id']}", json={"variant": RETIRED})
+    assert refused.status_code == 422 and "is retired" in refused.text
+    offering = {"name": "Sub", "profile": {"key": "sub_offering"}}
+    created = http.post("/api/v1/offerings", json={**offering, "variant": RETIRED})
+    assert created.status_code == 422
+    assert created.json()["detail"] == registry.RETIRED_VARIANT_WRITE_REFUSAL.format(key=RETIRED)
+    assert http.post("/api/v1/offerings", json=offering).status_code == 201
+    assert http.patch("/api/v1/offerings/sub_offering", json={"variant": RETIRED}).status_code == 422
+
+
+def test_stored_retired_rows_still_read_and_edit(http, db_session):
+    row = Campaign(name="ThunderStaff Subscription", variant=RETIRED, thunderstaff_defaults_json='{"setup_fee": 750}')
+    legacy = Campaign(name="Legacy", variant=RETIRED, kind="offering", offering_key="legacy_sub")
+    db_session.add_all([row, legacy])
+    db_session.commit()
+    listed = {c["name"]: c for c in http.get("/api/v1/campaigns").json()}
+    assert listed["ThunderStaff Subscription"]["variant"] == RETIRED
+    assert listed["ThunderStaff Subscription"]["thunderstaff_defaults_json"] == '{"setup_fee": 750}'  # inert, still served
+    assert http.get("/api/v1/offerings/legacy_sub").json()["variant"] == RETIRED
+    assert http.patch(f"/api/v1/campaigns/{row.id}", json={"is_active": False}).status_code == 200
+    assert http.patch(f"/api/v1/campaigns/{row.id}", json={"variant": "hoyack_consultative"}).json()["variant"] == "hoyack_consultative"
