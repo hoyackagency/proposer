@@ -291,12 +291,24 @@ def _cadence_rules(out: list[Issue], config: ManagedServicesConfig) -> None:
                               f"Cover the activity with a line billed the same way, or change activities/{i}/cadence."))
 
 
-def _commitment_rules(out: list[Issue], config: ManagedServicesConfig) -> None:
-    terms = config.terms
+def commitment_probe(config: ManagedServicesConfig, terms: ServiceTerms | None = None,
+                     keys: set[str] | None = None) -> list[Issue]:
+    """`uncovered_commitment` for each component (in `keys`, when given) whose supplier commitment is not covered under
+    `terms` (the configuration's by default), probed at a unit cost of one: the answer never depends on a cost."""
+    out: list[Issue] = []
+    _commitment_rules(out, config, terms, keys)
+    return out
+
+
+def _commitment_rules(out: list[Issue], config: ManagedServicesConfig, terms: ServiceTerms | None = None,
+                      keys: set[str] | None = None) -> None:
+    terms = terms or config.terms
     if _term_bad(terms.customer_term_months):
         return  # the term is reported as term_invalid; no rule sizes anything from it
     severity = "error" if config.policies.commitment_exposure == "block" else "warning"
     for i, c in enumerate(config.components):
+        if keys is not None and c.key not in keys:
+            continue
         supplier = c.supplier
         if supplier is None or (supplier.term_months is not None and not 0 <= supplier.term_months <= MAX_TERM_MONTHS):
             continue

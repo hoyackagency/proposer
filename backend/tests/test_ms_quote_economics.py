@@ -107,3 +107,51 @@ def test_a_floor_that_cannot_be_checked_needs_approval_when_a_discount_is_given(
     assert "margin_unverifiable" in json.dumps(public_projection(r)) and not any(ch.isdigit() for ch in flag[0].message + (flag[0].remediation or ""))
     for other in (quote(_unknown_margin(), empty), quote(_unknown_margin(None), empty, discount_percent=D("10"))):
         assert other.state == "calculated" and "margin_unverifiable" not in {i.code for i in other.issues}
+
+
+def _committed(policy, *, terms=None, supplier=None, missing=False):
+    """Licenses with a supplier commitment; `missing` gives them a catalog cost that has no entry (missing_cost warn)."""
+    source = fx.raw(); source["policies"].update(commitment_exposure=policy, missing_cost="warn")
+    source["package"]["price"] = {"kind": "fixed_amount", "amount": "7110"}
+    source["terms"] = terms or {}
+    source["components"][1]["supplier"] = supplier or {"term_months": 12, "billing": "monthly", "reducible": False}
+    if missing:
+        source["components"][1]["cost"] = {"kind": "catalog", "catalog_item_id": "00000000-0000-4000-8000-000000000001"}
+    return source
+
+
+def _exposure(r):
+    return [(i.code, i.severity, i.path) for i in r.issues if i.code == "uncovered_commitment"]
+
+
+def test_an_uncovered_commitment_on_a_missing_cost_is_still_an_issue_at_the_policy_severity():
+    terms = {"customer_term_months": 36, "customer_can_reduce_quantities": False}
+    supplier = {"term_months": 36, "billing": "monthly", "reducible": False}
+    block = quote(_committed("block", terms=terms, supplier=supplier, missing=True), term_months=1)
+    assert block.state == "invalid" and block.lines == []
+    assert _exposure(block) == [("uncovered_commitment", "error", "components/1/supplier")]
+    warn = quote(_committed("warn", terms=terms, supplier=supplier, missing=True), term_months=1)
+    assert warn.state == "calculated" and _exposure(warn) == [("uncovered_commitment", "warning", "components/1/supplier")]
+    covered = quote(_committed("block", terms=terms, supplier=supplier, missing=True), term_months=36)
+    assert covered.state == "calculated" and _exposure(covered) == []
+    # the probe at the supplier's minimum is covered, but the quoted 5 licenses fall short of it: unknown cost, still exposed
+    short = {"term_months": 12, "billing": "annual_billed_monthly", "minimum_quantity": "10"}
+    low = fx.qty(users=50, endpoints=65, licenses=5, sites=1)
+    for policy, severity, state in (("block", "error", "invalid"), ("warn", "warning", "calculated")):
+        r = quote(_committed(policy, terms={"customer_term_months": 12, "customer_can_reduce_quantities": False},
+                             supplier=short, missing=True), quantities=low)
+        assert r.state == state and _exposure(r) == [("uncovered_commitment", severity, "components/1/supplier")], policy
+
+
+def test_the_request_term_decides_the_commitment_issue_rb4():
+    month_to_month = {"customer_can_reduce_quantities": False}                 # the configuration's own term covers nothing
+    for policy, severity in (("block", "error"), ("warn", "warning")):
+        source = _committed(policy, terms=month_to_month)
+        assert _exposure(quote(source)) == [("uncovered_commitment", severity, "components/1/supplier")]
+        covered = quote(source, term_months=12)                               # the request's term covers the supplier's 12
+        assert covered.state == "calculated" and _exposure(covered) == [] and covered.internal.commitment_exposure == 0
+        twelve = _committed(policy, terms={**month_to_month, "customer_term_months": 12})
+        assert quote(twelve).state == "calculated" and _exposure(quote(twelve)) == []
+        short = quote(twelve, term_months=6)                                  # a shorter request term does not cover it
+        assert _exposure(short) == [("uncovered_commitment", severity, "components/1/supplier")]
+        assert short.state == ("invalid" if policy == "block" else "calculated")

@@ -49,7 +49,9 @@ from app.offer_templates.managed_services.validation import (
     MAX_COMPONENTS,
     MAX_TERM_MONTHS,
     _issue,
+    _order,
     charging_key,
+    commitment_probe,
     exposure_of,
     graph_inputs,
     too_many_dependencies,
@@ -237,12 +239,27 @@ def _break_even(workload: WorkloadResult, in_quote: set[str], revenue: Decimal, 
         return None
 
 
+def _with_request_term(issues: list[Issue], request: QuoteRequest, config: ManagedServicesConfig, chosen: list[str]) -> list[Issue]:
+    """RB-4: a request's term decides the commitment issues of the components in the quote. Validation probes the
+    configuration's terms; its uncovered_commitment issues on quoted components are replaced by the same probe under the
+    request's term, so a term that covers the commitment clears the issue and one that does not raises it."""
+    if (request.term_months is None or not 1 <= request.term_months <= MAX_TERM_MONTHS
+            or any(i.code.startswith("too_many_") for i in issues)):
+        return issues
+    keys = {c.key for c in config.in_quote(chosen)}
+    quoted = {f"components/{i}/supplier" for i, c in enumerate(config.components) if c.key in keys}
+    kept = [i for i in issues if not (i.code == "uncovered_commitment" and i.path in quoted)]
+    terms = config.terms.model_copy(update={"customer_term_months": request.term_months})
+    return sorted(kept + commitment_probe(config, terms, keys), key=_order)
+
+
 def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs: CostSnapshot) -> QuoteResult:
     issues: list[Issue] = list(validate_config(config, costs).issues)
 
     # 1. Validate the configuration, the request and the selection.
     known = {c.key for c in config.components}
     chosen = [key for key in dict.fromkeys(request.selected_optional) if key in known]
+    issues = _with_request_term(issues, request, config, chosen)
     issues += _request_issues(request, costs)
     issues += [i for i in _selection_issues(request, config, chosen, known) if (i.path, i.code) not in {(j.path, j.code) for j in issues}]
     oversized = len(config.components) > MAX_COMPONENTS
@@ -500,10 +517,13 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
         terms = config.terms.model_copy(update={"customer_term_months": term})
         exposure = _ZERO
         for item in items:
-            if item.component is None or item.component.supplier is None or item.unit_cost is None:
+            if item.component is None or item.component.supplier is None:
                 continue
-            exposed = _guard(f"{item.path}/supplier", lambda c=item.component, u=item.unit_cost, q=item.quantity: exposure_of(c, terms, unit_cost=u, quantity=q))
-            exposure = _guard("totals", _add, exposure, exposed)
+            if item.unit_cost is None:  # unknown is not zero: whether the commitment is covered never depends on the cost
+                exposed = _guard(f"{item.path}/supplier", lambda c=item.component, q=item.quantity: exposure_of(c, terms, unit_cost=Decimal(1), quantity=q))
+            else:
+                exposed = _guard(f"{item.path}/supplier", lambda c=item.component, u=item.unit_cost, q=item.quantity: exposure_of(c, terms, unit_cost=u, quantity=q))
+                exposure = _guard("totals", _add, exposure, exposed)
             if exposed > 0 and not any(i.code == "uncovered_commitment" and i.path == f"{item.path}/supplier" for i in issues):
                 issues.append(_issue(f"{item.path}/supplier", "uncovered_commitment",
                                      "The supplier commitment is longer or larger than the customer's terms cover.",
