@@ -971,6 +971,31 @@ alembic -c backend/alembic.ini revision --autogenerate -m "..."      # then read
 
 The old one-off SQLite-to-Postgres copy script is retired; git history keeps it. Never commit `backend/proposer.db`.
 
+**Staging: a merge that adds a revision.** Every push to main builds the `proposer-api` image
+(`.github/workflows/image.yml`), pushes `:staging` and redeploys that Railway service at once. Staging runs it with
+`PROPOSER_RUN_MIGRATIONS=0`: the app never upgrades the database, and it refuses to start unless the database is at the
+build's head (`check_schema_current` in `backend/app/core/db.py`). Only spine's one-shot `migrate` service upgrades
+it, with the revisions of the Proposer commit pinned as `PROPOSER_REF` in spine `deploy/railway/services.yaml`, and
+`ns-deploy railway deploy` refuses a pin that is not on Proposer main. So the pin cannot be bumped before such a merge,
+and the merge's own redeploy fails its healthcheck (the old container keeps serving) and fails the image run. Merge a
+pull request that adds a revision in this order:
+
+1. Stop the automatic redeploy. Write down the repository variable `RAILWAY_PROJECT_ID`
+   (`gh variable get RAILWAY_PROJECT_ID -R hoyackagency/proposer`), then delete it
+   (`gh variable delete RAILWAY_PROJECT_ID -R hoyackagency/proposer`). The image run then pushes the image and only
+   warns ("Railway not redeployed").
+2. Merge. Merge any other ready pull request that adds a revision now too, so that one window covers them all.
+3. In spine, set `migrate`'s `PROPOSER_REF` to the new Proposer main commit (all 40 hex characters), merge that, and
+   wait for spine's `migrate-image` run to push `northstar-migrate:staging`.
+4. From that spine main: `ns-deploy railway apply --apply`, then
+   `ns-deploy railway deploy --service migrate --service proposer-api`. `migrate` runs first and must end
+   `MIGRATE OK`; `proposer-api` then pulls `:staging`, and its start logs `db.schema_current revision=<new head>`.
+5. Restore the variable: `gh variable set RAILWAY_PROJECT_ID -R hoyackagency/proposer --body <value>`.
+
+Between `migrate` and the new `proposer-api` the old container serves on the newer schema. The check runs only at
+start, so it keeps serving, but a restart of it in that window is refused; step 4 runs both in one command to keep the
+window short. If the redeploy was not stopped, the failed image run is expected: go on from step 3.
+
 ## Repository conventions
 
 `docs/`, `assets/` (except `assets/fonts/`), `inputs/`, `outputs/`, `temp/`, generated documents, client assets and
