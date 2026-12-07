@@ -1020,11 +1020,11 @@ def test_0033_retire_thunderstaff_up_down(postgres) -> None:
         assert [row[0] for row in c.execute(names)] == ["AI Automation"]
 
 
-def test_0033_offer_templates_foundation_up_down(postgres) -> None:
-    """0033 creates the five offer-template tables and nothing else; downgrade drops them."""
-    _alembic(postgres, "upgrade", "0032")
-    assert not set(OFFER_TEMPLATE_TABLES) & set(inspect(postgres).get_table_names())
+def test_0034_offer_templates_foundation_up_down(postgres) -> None:
+    """0034 creates the five offer-template tables and nothing else; downgrade drops them."""
     _alembic(postgres, "upgrade", "0033")
+    assert not set(OFFER_TEMPLATE_TABLES) & set(inspect(postgres).get_table_names())
+    _alembic(postgres, "upgrade", "0034")
     inspector = inspect(postgres)
     for name in OFFER_TEMPLATE_TABLES:
         assert {c["name"] for c in inspector.get_columns(name)} == {c.name for c in SQLModel.metadata.tables[name].columns}
@@ -1036,5 +1036,5 @@ def test_0033_offer_templates_foundation_up_down(postgres) -> None:
         connection.execute(text(insert))
     with pytest.raises(IntegrityError), postgres.begin() as connection:
         connection.execute(text(insert))                      # the local twin: one key among rows with no organization
-    _alembic(postgres, "downgrade", "0032")
+    _alembic(postgres, "downgrade", "0033")
     assert not set(OFFER_TEMPLATE_TABLES) & set(inspect(postgres).get_table_names())
