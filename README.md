@@ -1050,6 +1050,18 @@ value before the deploy, and the new head, its `to=` value after it.
    container runs the newer image, which knows that revision), then
    `docker compose up -d --no-build --force-recreate backend mcp frontend`.
 
+**This release on staging.** The commands above are for the desktop compose project. On staging, two pull requests
+of this release each add a revision: the Thunderstaff retirement (`chore/retire-thunderstaff`, `0033`) and the
+commercial-template foundation (`feat/offer-templates-foundation`, `0034`); the Managed Services and MCP pull requests
+add none. Follow "Staging: a merge that adds a revision" under [Migrations](#migrations) with one window for both: stop
+the redeploy, merge the retirement and then the foundation, pin `PROPOSER_REF` once to the foundation's merge commit,
+and deploy, so that `migrate` ends `MIGRATE OK` at `0034` and `proposer-api` logs `db.schema_current revision=0034`.
+Read the revision staging is at before you start from `proposer-api`'s last `db.schema_current` line, not from a
+checkout. Merge the other two after the variable is restored; their redeploys need no new pin. Staging's
+`proposer-api` does not set `OFFER_TEMPLATES_ENABLED` (spine `deploy/railway/services.yaml`), so the routes answer 404
+after the deploy until that variable is added there and the service redeployed. The rollback steps above use the
+compose project and do not apply to staging as written.
+
 Backend `http://localhost:8000`, frontend `http://localhost:5175`. Without Docker, run
 `pip install -e ".[dev]" && uvicorn app.main:app --reload` in `backend/` (SQLite unless `DATABASE_URL` is
 set) and `npm install && npm run dev` in `frontend/`.
