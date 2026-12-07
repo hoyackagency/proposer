@@ -731,7 +731,7 @@ The backend as built (2026-11-11; list the directories for the full set):
 
 ```text
 backend/
-  alembic/versions/         0001 to 0033: the Postgres schema, upgraded in process at startup
+  alembic/versions/         0001 to 0034: the Postgres schema, upgraded in process at startup
   scripts/                  operations and validation scripts (live_smoke.py, render_samples.py, seed_offerings.py, ...)
   tests/                    unit tests, plus pipeline/ (end to end, fake gateway), smoke/ (Playwright), layout/, golden/
   app/

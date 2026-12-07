@@ -1024,10 +1024,11 @@ value before the deploy, and the new head, its `to=` value after it.
    revision recorded in the database does not start (Alembic: "Can't locate revision identified by ..."). A retag
    alone therefore works only when the newer build added no revision. Otherwise, with the newer backend still
    running, list the revisions to undo, `docker compose exec backend alembic -c /app/alembic.ini history -r
-   <target>:head`, and read each one's downgrade. For this release, `0033`'s downgrade drops the five
+   <target>:head`, and read each one's downgrade. For this release, `0034`'s downgrade drops the five
    commercial-template tables (`offering_template_activation`, `offering_commercial`, `offering_version`,
-   `catalog_cost_version`, `labor_role`) with their rows, and `0032_retire_thunderstaff`, a data revision, restores
-   nothing; an older revision in the range runs its own downgrade too. Before downgrading, list the templated
+   `catalog_cost_version`, `labor_role`) with their rows, `0033_retire_thunderstaff`, a data revision, restores
+   nothing, and `0032_proposal_owner` drops the proposal owner and API key creator columns; an older revision in the
+   range runs its own downgrade too. Before downgrading, list the templated
    offerings with a read-only query, `SELECT c.offering_key, c.is_active, oc.status FROM campaign c JOIN
    offering_commercial oc ON oc.offering_id = c.id`. The downgrade leaves their `campaign` rows (drafts included) and the sample catalog items (`source`
    `sample`, `SAMPLE-...` SKUs, price 0) in place as legacy rows without the activation guard: under the old image
@@ -1036,11 +1037,11 @@ value before the deploy, and the new head, its `to=` value after it.
    `docker compose exec backend alembic -c /app/alembic.ini downgrade <target>`, retag the saved
    `before-<change>-<yyyymmdd>` images of backend, frontend and mcp as `latest`, and run
    `docker compose up -d --no-build --force-recreate backend mcp frontend`.
-3. **Prefer `downgrade`; use `stamp` only to keep the five tables' rows, and never below `0032`.** A `stamp` moves
+3. **Prefer `downgrade`; use `stamp` only to keep the five tables' rows, and never below `0033`.** A `stamp` moves
    the recorded revision without running anything, and a later stamp forward skips every upgrade in between. It
-   suits only a target whose skipped revisions add tables that the stamp left in place: here a target of `0032` (an
-   image that already contains it) when the five tables hold rows worth keeping. Below `0032`, use `downgrade`: the
-   old image re-seeds the retired Thunderstaff rows, and a stamp forward would skip `0032`'s cleanup. The stamp path is
+   suits only a target whose skipped revisions add tables that the stamp left in place: here a target of `0033` (an
+   image that already contains it) when the five tables hold rows worth keeping. Below `0033`, use `downgrade`: the
+   old image re-seeds the retired Thunderstaff rows, and a stamp forward would skip `0033`'s cleanup. The stamp path is
    `docker compose exec backend alembic -c /app/alembic.ini stamp <target>` from the newer image, then the same
    retag and `up` as above. To start the newer image again after a stamp, never use `docker compose up --build`: it
    starts the image at once, whose `upgrade head` re-creates the tables that are still there, and the backend does
@@ -1122,8 +1123,8 @@ is a Playwright UI smoke test of that draft against an isolated test server (`GO
 
 ## Migrations
 
-Alembic owns the Postgres schema (revisions `0001` to `0033` in `backend/alembic/versions/`; `0032` is the
-data-only Thunderstaff retirement, whose downgrade restores nothing, and `0033` adds the five commercial-template
+Alembic owns the Postgres schema (revisions `0001` to `0034` in `backend/alembic/versions/`; `0033` is the
+data-only Thunderstaff retirement, whose downgrade restores nothing, and `0034` adds the five commercial-template
 tables, which its downgrade drops); `docs/schema.md`
 (local, not committed) describes the tables, delete semantics and the workflow. From the repository root, with
 `DATABASE_URL` naming a Postgres:
