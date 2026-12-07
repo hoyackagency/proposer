@@ -228,7 +228,11 @@ def test_frozen_constant_survives_copy_and_pickle(tmp_path: Path) -> None:
             clone.extra["n"] = 1
 
 
-FLOAT_GUARD_ROOTS = (BACKEND / "app" / "estimation", BACKEND / "app" / "services" / "pricing" / "sliding_rate.py")
+FLOAT_GUARD_ROOTS = (
+    BACKEND / "app" / "estimation",
+    BACKEND / "app" / "services" / "pricing" / "sliding_rate.py",
+    BACKEND / "app" / "offer_templates",
+)
 
 
 def _float_guard_files(roots: tuple[Path, ...]) -> list[Path]:
@@ -244,13 +248,23 @@ def test_float_guard_refuses_a_missing_root(tmp_path: Path) -> None:
         _float_guard_files((BACKEND / "app" / "estimation", tmp_path / "sliding_rate.py"))
 
 
+def _float_offenders(source: str) -> list[int]:
+    """Lines with a float literal or a call to float(); the / operator stays (Decimal divides exactly enough)."""
+    return [node.lineno for node in ast.walk(ast.parse(source))
+            if (isinstance(node, ast.Constant) and isinstance(node.value, float))
+            or (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "float")]
+
+
+def test_the_float_guard_sees_literals_and_conversions() -> None:
+    for bad in ("x = 0.5", "x = 1e3", "x = float(amount)", "x = float('0.1')"):
+        assert _float_offenders(bad) == [1], bad
+    for fine in ("x = a / b", "x = Decimal('0.5')", "ok = isinstance(v, float)", "x = 1"):
+        assert _float_offenders(fine) == [], fine
+
+
 def test_no_float_literals_in_engine_code() -> None:
-    """Decimal-only arithmetic: a float literal in engine code is a bug."""
+    """Decimal-only arithmetic: a float literal or a float() conversion in engine code is a bug."""
     files = _float_guard_files(FLOAT_GUARD_ROOTS)
-    assert FLOAT_GUARD_ROOTS[1] in files and BACKEND / "app" / "estimation" / "registry.py" in files
-    offenders = []
-    for path in files:
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Constant) and isinstance(node.value, float):
-                offenders.append(f"{path.name}:{node.lineno}")
+    assert FLOAT_GUARD_ROOTS[1] in files and BACKEND / "app" / "estimation" / "registry.py" in files and BACKEND / "app" / "offer_templates" / "contracts.py" in files
+    offenders = [f"{path.name}:{line}" for path in files for line in _float_offenders(path.read_text(encoding="utf-8"))]
     assert offenders == []

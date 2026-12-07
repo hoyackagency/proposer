@@ -12,6 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.deps import install_refusal_handler
 from app.api.routes import api_router
 from app.core import auth
 from app.services import file_store, runtime_resolver
@@ -96,6 +97,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title=settings.project_name, lifespan=lifespan)
 auth.install_error_handler(app)
+install_refusal_handler(app)
 
 
 @app.exception_handler(file_store.StorageError)
@@ -105,6 +107,17 @@ def _storage_unavailable(_request, error: file_store.StorageError) -> JSONRespon
     return JSONResponse({"detail": "File storage is unavailable; try again shortly"}, status_code=502)
 
 
+def _json_safe(value):
+    """JSON cannot carry Infinity or NaN at any depth of an echoed input."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
+
 @app.exception_handler(RequestValidationError)
 async def _validation_error(request: Request, exc: RequestValidationError):
     """FastAPI echoes each failing input in the 422 body; JSON cannot carry Infinity or NaN, so that echo would be a 500.
@@ -112,10 +125,7 @@ async def _validation_error(request: Request, exc: RequestValidationError):
     A request that sends such a number (a rejected price of Infinity, say) gets the 422 it earned, with the input shown
     as a string.
     """
-    errors = [
-        {**error, "input": str(error["input"])} if isinstance(error.get("input"), float) and not math.isfinite(error["input"]) else error
-        for error in exc.errors()
-    ]
+    errors = [{**error, "input": _json_safe(error["input"])} if "input" in error else error for error in exc.errors()]
     return await request_validation_exception_handler(request, RequestValidationError(errors))
 
 # Staging plan 4: a request under /proposals/<id>/ calls Hermes on that proposal owner's runtime (gateway mode only;

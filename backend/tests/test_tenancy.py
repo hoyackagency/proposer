@@ -1,6 +1,8 @@
 """One organization per session (NRST-17, app/core/tenancy.py), on the suite's SQLite: what a scoped session sees,
 what it stamps, and what it refuses. tests/test_auth_postgres.py asks the same over HTTP with real sign-ins."""
 
+from datetime import date
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -9,7 +11,9 @@ from sqlalchemy import delete, func, update
 from sqlmodel import Session, select
 
 from app.core import db, tenancy
-from app.models import Campaign, Client, Proposal, QARecord
+from app.models import (Campaign, CatalogCostVersion, Client, LaborRole, OfferingCommercial, OfferingTemplateActivation,
+                        OfferingVersion, Proposal, QARecord)
+from app.models.quote import CatalogItem
 from scripts import assign_organization
 
 
@@ -157,3 +161,54 @@ def test_company_profiles_follow_organization_even_in_unscoped_workers(scoped):
         assert get_profile(worker, ours).prepared_by == "Our team"
         assert get_profile(worker, theirs).prepared_by == "Their team"
         assert get_profile(worker, uuid4()).past_performance == []
+
+
+def test_offer_template_tables_are_stamped_and_scoped(scoped):
+    acme, globex = uuid4(), uuid4()
+    ours = scoped(acme)
+    campaign = Campaign(name="O", kind="offering", offering_key="o")
+    item = CatalogItem(name="I", kind="recurring_service", billing="monthly", unit_price=Decimal("0"))
+    ours.add_all([campaign, item]); ours.commit()
+    rows = [OfferingTemplateActivation(commercial_template="stub"),
+            OfferingCommercial(offering_id=campaign.id, commercial_template="stub", template_version="1"),
+            OfferingVersion(offering_id=campaign.id, number=1, commercial_template="stub", template_version="1",
+                            content_json="{}", content_hash="h"),
+            CatalogCostVersion(catalog_item_id=item.id, unit_cost=Decimal("1"), effective_from=date(2026, 1, 1)),
+            LaborRole(key="l1", name="L1")]
+    ours.add_all(rows); ours.commit()
+    for row in rows:
+        assert row.organization_id == acme
+        assert scoped(globex).exec(select(type(row))).all() == [] and scoped(globex).get(type(row), row.id) is None
+        assert len(scoped(acme).exec(select(type(row))).all()) == 1
+    theirs = scoped(globex); theirs.add(LaborRole(key="x", name="X", organization_id=acme))
+    with pytest.raises(HTTPException) as refused: theirs.flush()
+    assert refused.value.status_code == 404
+
+
+def test_assign_organization_moves_the_offer_template_tables_with_their_parents(scoped, capsys):
+    acme, globex = uuid4(), uuid4()
+    def five_tables(session, key):
+        campaign = Campaign(name=key, kind="offering", offering_key=key)
+        item = CatalogItem(name=key, kind="recurring_service", billing="monthly", unit_price=Decimal("0"))
+        session.add_all([campaign, item]); session.commit()
+        session.add_all([OfferingTemplateActivation(commercial_template="stub"),
+                         OfferingCommercial(offering_id=campaign.id, commercial_template="stub", template_version="1"),
+                         OfferingVersion(offering_id=campaign.id, number=1, commercial_template="stub", template_version="1",
+                                         content_json="{}", content_hash="h"),
+                         CatalogCostVersion(catalog_item_id=item.id, unit_cost=Decimal("1"), effective_from=date(2026, 1, 1)),
+                         LaborRole(key="l1", name=key)])
+        session.commit()
+    with Session(db.engine) as everything:
+        five_tables(everything, "legacy")                               # from before sign-in: no organization
+    five_tables(scoped(globex), "theirs")
+    new = (OfferingTemplateActivation, OfferingCommercial, OfferingVersion, CatalogCostVersion, LaborRole)
+    assert assign_organization.main([str(acme), "--campaigns", "--catalog", "--dry-run"]) == 0
+    assert all(scoped(acme).exec(select(model)).all() == [] for model in new)
+    assert assign_organization.main([str(acme), "--campaigns", "--catalog"]) == 0
+    printed = capsys.readouterr().out
+    for table in ("offering_commercial", "offering_version", "offering_template_activation", "catalog_cost_version", "labor_role"):
+        assert f"{table}: 1 given {acme}" in printed, table
+    for model in new:
+        assert len(scoped(acme).exec(select(model)).all()) == 1 and len(scoped(globex).exec(select(model)).all()) == 1, model
+    with Session(db.engine) as everything:
+        assert all(everything.exec(select(model).where(model.organization_id.is_(None))).all() == [] for model in new)

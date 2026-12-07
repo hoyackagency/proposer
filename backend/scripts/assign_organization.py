@@ -5,6 +5,9 @@ DATABASE_URL, once, after a database from before sign-in is brought to revision 
 
 A signed-in caller sees only their organization's rows, so rows left without one are seen by nobody. Rows that
 already have an organization are not touched. Clients go first: a proposal's organization has to be its client's.
+--campaigns also moves the offerings' commercial templates, published versions and template activations, and
+--catalog the catalog's cost versions and the labor roles, each after its parent table: a campaign delete checks
+for a commercial row in the caller's organization, and one left behind would fail its foreign key instead.
 """
 
 import argparse
@@ -14,8 +17,12 @@ from sqlalchemy import update
 from sqlmodel import Session
 
 from app.core import db
-from app.models import AgentConfig, Campaign, Client, Proposal
+from app.models import (AgentConfig, Campaign, CatalogCostVersion, Client, LaborRole, OfferingCommercial,
+                        OfferingTemplateActivation, OfferingVersion, Proposal)
 from app.models.quote import CatalogItem
+
+CAMPAIGN_TABLES = (Campaign, OfferingCommercial, OfferingVersion, OfferingTemplateActivation)  # parents first
+CATALOG_TABLES = (CatalogItem, CatalogCostVersion, LaborRole)
 
 
 def assign(session: Session, organization_id: UUID) -> dict[str, int]:
@@ -40,18 +47,22 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m scripts.assign_organization", description=__doc__.splitlines()[0])
     parser.add_argument("organization", type=UUID, help="the core.organizations id the rows are given")
     parser.add_argument("--dry-run", action="store_true", help="count the rows and change nothing")
-    parser.add_argument("--campaigns", action="store_true", help="also assign legacy campaigns and offerings")
+    parser.add_argument("--campaigns", action="store_true",
+                        help="also assign legacy campaigns and offerings, with their commercial templates, versions and "
+                             "template activations")
     parser.add_argument("--agent-configs", action="store_true", help="also assign legacy agent configuration")
-    parser.add_argument("--catalog", action="store_true", help="also assign the legacy catalog")
+    parser.add_argument("--catalog", action="store_true",
+                        help="also assign the legacy catalog, with its cost versions and the labor roles")
     args = parser.parse_args(argv)
     with Session(db.engine) as session:
         counts = assign(session, args.organization)
         if args.campaigns:
-            result = session.execute(
-                update(Campaign).where(Campaign.organization_id.is_(None))
-                .values(organization_id=args.organization)
-            )
-            counts["campaign"] = result.rowcount
+            for model in CAMPAIGN_TABLES:
+                result = session.execute(
+                    update(model).where(model.organization_id.is_(None))  # type: ignore[union-attr]
+                    .values(organization_id=args.organization)
+                )
+                counts[model.__tablename__] = result.rowcount
         if args.agent_configs:
             result = session.execute(
                 update(AgentConfig).where(AgentConfig.organization_id.is_(None))
@@ -59,11 +70,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             counts["agentconfig"] = result.rowcount
         if args.catalog:
-            result = session.execute(
-                update(CatalogItem).where(CatalogItem.organization_id.is_(None))
-                .values(organization_id=args.organization)
-            )
-            counts["catalog_item"] = result.rowcount
+            for model in CATALOG_TABLES:
+                result = session.execute(
+                    update(model).where(model.organization_id.is_(None))  # type: ignore[union-attr]
+                    .values(organization_id=args.organization)
+                )
+                counts[model.__tablename__] = result.rowcount
         if args.dry_run:
             session.rollback()
         else:

@@ -1,13 +1,23 @@
+import json
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Response
+from typing import Any
 
-from app.api.deps import SessionDep
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
+
+from app.api.deps import OfferTemplates, SessionDep
+from app.core.auth import Caller, Member, is_member, sees_internal_pricing
 from app.models import Campaign
+from app.offer_templates.contracts import ValidationResult
+from app.schemas.offer_template import (INTEGER_MAX, CloneRequest, CommercialWrite, OfferingCommercialRead, OfferingVersionRead,
+                                         OfferingVersionSummary, QuotePreviewRequest, SampleImportRequest, SampleImportResult,
+                                         SimulateRequest)
+from app.services.offer_templates import Refusal, lifecycle, quoting, samples
 from app.schemas.offering import OfferingCreate, OfferingRead, OfferingUpdate
 from app.schemas.quote import CatalogItemRead, OfferingItemDetail, OfferingItemWrite
 from app.services import catalog as catalog_service
 from app.services import offerings as service
+from app.services.settings_store import actor_of
 from app.services.variants import registry
 
 from app.services.creation_defaults import MissingCampaignRate
@@ -56,6 +66,8 @@ def update_offering(key: str, payload: OfferingUpdate, session: SessionDep) -> O
     if registry.is_retired(payload.variant):
         raise HTTPException(status_code=422, detail=registry.RETIRED_VARIANT_WRITE_REFUSAL.format(key=payload.variant.strip()))
     try:
+        if payload.is_active is True:
+            lifecycle.refuse_activation(session, service.get_offering(session, key))
         return _read(service.update_offering(session, key, payload))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -93,3 +105,103 @@ def delete_offering_item(key: str, item_id: UUID, session: SessionDep) -> Respon
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return Response(status_code=204)
+
+
+@router.get("/{key}/commercial", response_model=OfferingCommercialRead, dependencies=[OfferTemplates, Member])
+def get_offering_commercial(key: str, session: SessionDep):
+    campaign, commercial = lifecycle.get_commercial(session, key)
+    return lifecycle.commercial_read(session, campaign, commercial)
+
+
+@router.put("/{key}/commercial", response_model=OfferingCommercialRead, dependencies=[OfferTemplates])
+def put_offering_commercial(key: str, body: CommercialWrite, session: SessionDep):
+    try:
+        commercial = lifecycle.put_config(session, key, body.config, body.expected_revision)
+    except lifecycle.StaleRevision as stale:
+        campaign, current = lifecycle.get_commercial(session, key)
+        raise Refusal(409, f"The configuration changed and is now at revision {stale.current.revision}; "
+                           "read it again and reapply your change.", "stale_revision",
+                      current=lifecycle.commercial_read(session, campaign, current)) from None
+    campaign, _ = lifecycle.get_commercial(session, key)
+    return lifecycle.commercial_read(session, campaign, commercial)
+
+
+@router.post("/{key}/commercial/validate", response_model=ValidationResult, dependencies=[OfferTemplates])
+def validate_offering_commercial(key: str, session: SessionDep):
+    return lifecycle.validate(session, key)
+
+
+def _visible(version, member: bool) -> tuple[dict, str]:
+    """The content a caller may see and its hash. A viewer's content has no config (record 9.6), and a hash a caller
+    receives covers only what that caller sees (as SEC1), so a viewer cannot test guessed configs against it offline."""
+    content = json.loads(version.content_json)
+    if member:
+        return content, version.content_hash
+    content["config"] = None
+    return content, lifecycle.canonical(content)[1]
+
+
+def _version_read(version, member: bool) -> OfferingVersionRead:
+    content, content_hash = _visible(version, member)
+    return OfferingVersionRead(
+        number=version.number, commercial_template=version.commercial_template, template_version=version.template_version,
+        content_hash=content_hash, published_at=version.published_at, published_by=version.published_by, content=content)
+
+
+@router.get("/{key}/versions", response_model=list[OfferingVersionSummary], dependencies=[OfferTemplates])
+def list_offering_versions(key: str, session: SessionDep, request: Request, principal=Caller):
+    member = is_member(principal, request)
+    return [OfferingVersionSummary.model_validate(version, from_attributes=True).model_copy(
+                update={"content_hash": _visible(version, member)[1]}) for version in lifecycle.list_versions(session, key)]
+
+
+@router.get("/{key}/versions/{number}", response_model=OfferingVersionRead, dependencies=[OfferTemplates])
+def get_offering_version(key: str, session: SessionDep, request: Request, number: int = Path(ge=1, le=INTEGER_MAX),
+                         principal=Caller):
+    return _version_read(lifecycle.get_version(session, key, number), is_member(principal, request))
+
+
+@router.post("/{key}/versions", response_model=OfferingVersionRead, status_code=201, dependencies=[OfferTemplates])
+def publish_offering_version(key: str, session: SessionDep, request: Request, response: Response, principal=Caller):
+    version, created = lifecycle.publish(session, key, actor=actor_of(principal).id)
+    response.status_code = 201 if created else 200
+    return _version_read(version, is_member(principal, request))
+
+
+@router.post("/{key}/archive", response_model=OfferingCommercialRead, dependencies=[OfferTemplates])
+def archive_offering(key: str, session: SessionDep):
+    commercial = lifecycle.archive(session, key)
+    campaign, _ = lifecycle.get_commercial(session, key)
+    return lifecycle.commercial_read(session, campaign, commercial)
+
+
+@router.post("/import-sample", response_model=SampleImportResult, status_code=201, dependencies=[OfferTemplates])
+def import_sample_offering(body: SampleImportRequest, session: SessionDep, response: Response):
+    result = samples.import_sample(session, body)
+    response.status_code = 201 if result.created else 200
+    return result
+
+
+@router.post("/{key}/clone", response_model=OfferingCommercialRead, status_code=201, dependencies=[OfferTemplates])
+def clone_offering(key: str, body: CloneRequest, session: SessionDep):
+    commercial = lifecycle.clone(session, key, offering_key=body.offering_key, name=body.name)
+    campaign, _ = lifecycle.get_commercial(session, body.offering_key)
+    return lifecycle.commercial_read(session, campaign, commercial)
+
+
+@router.post("/{key}/quote-preview", response_model=dict[str, Any], dependencies=[OfferTemplates])
+def preview_offering_quote(key: str, body: QuotePreviewRequest, session: SessionDep, request: Request, principal=Caller):
+    return quoting.preview(session, key, body, version=body.version, internal=sees_internal_pricing(principal, request))
+
+
+@router.post("/{key}/simulate", response_model=dict[str, Any], dependencies=[OfferTemplates])
+def simulate_offering(key: str, body: SimulateRequest, session: SessionDep, request: Request, principal=Caller):
+    if not sees_internal_pricing(principal, request):
+        raise Refusal(403, "Simulation needs access to internal pricing.", "internal_pricing_required")
+    return quoting.simulate(session, key, body, body.scenarios, version=body.version)
+
+
+@router.get("/{key}/discovery-schema", response_model=dict[str, Any], dependencies=[OfferTemplates])
+def get_offering_discovery_schema(key: str, session: SessionDep, version: int | None = Query(default=None, ge=1, le=INTEGER_MAX),
+                                  selected: list[str] = Query(default=[])):
+    return quoting.discovery(session, key, version=version, selected=selected)

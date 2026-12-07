@@ -72,3 +72,9 @@ api_router.include_router(sales_funnel.router)
 # so no check of the `proposer` app, because key status is fleet-wide. Answers 404 when no status key is configured.
 from app.api.routes import integration_status
 api_router.include_router(integration_status.router)
+
+from app.api.routes import offering_templates
+api_router.include_router(offering_templates.router, dependencies=[Caller])
+
+from app.api.routes import labor_roles
+api_router.include_router(labor_roles.router, dependencies=[Caller])
