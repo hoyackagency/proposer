@@ -1,5 +1,6 @@
 """Effective-dated catalog costs and cost resolution for the quote calculators."""
 import json
+from collections.abc import Iterator
 from datetime import date
 from uuid import UUID
 
@@ -40,18 +41,53 @@ def create_cost_version(session: Session, item_id: UUID, data: CostVersionCreate
     return version
 
 
-def _catalog_entry(session: Session, ref: CostRef, as_of: date, stale_days: int | None) -> CostEntry:
-    base = {"allocation_key": ref.allocation_key, "source": "catalog_item", "replayable": False}
+IN_CHUNK = 1000  # ids per IN list: resolution is O(distinct refs / IN_CHUNK) queries, at most 3 below the chunk size
+
+
+def _chunks(values: list) -> Iterator[list]:
+    for start in range(0, len(values), IN_CHUNK):
+        yield values[start:start + IN_CHUNK]
+
+
+def _item_id(ref: CostRef) -> UUID | None:
     try:
-        item = session.get(CatalogItem, UUID(ref.ref)) if ref.ref else None
+        return UUID(ref.ref) if ref.ref else None
     except ValueError:
-        item = None
+        return None
+
+
+def _items(session: Session, ids: list[UUID]) -> dict[UUID, CatalogItem]:
+    found: dict[UUID, CatalogItem] = {}
+    for chunk in _chunks(ids):
+        found.update((item.id, item) for item in session.exec(select(CatalogItem).where(col(CatalogItem.id).in_(chunk))))
+    return found
+
+
+def _effective_versions(session: Session, item_ids: list[UUID], as_of: date) -> dict[UUID, CatalogCostVersion]:
+    """Each item's version in effect on `as_of`: the newest effective_from, then the newest created_at."""
+    effective: dict[UUID, CatalogCostVersion] = {}
+    for chunk in _chunks(item_ids):  # an item's versions all fall in its own chunk, so the ordering holds per item
+        for version in session.exec(select(CatalogCostVersion).where(
+            col(CatalogCostVersion.catalog_item_id).in_(chunk), CatalogCostVersion.effective_from <= as_of,
+            (CatalogCostVersion.effective_to.is_(None)) | (CatalogCostVersion.effective_to >= as_of),  # type: ignore[union-attr]
+        ).order_by(col(CatalogCostVersion.effective_from).desc(), col(CatalogCostVersion.created_at).desc())):
+            effective.setdefault(version.catalog_item_id, version)
+    return effective
+
+
+def _roles(session: Session, keys: list[str]) -> dict[str, LaborRole]:
+    found: dict[str, LaborRole] = {}
+    for chunk in _chunks(keys):
+        for role in session.exec(select(LaborRole).where(col(LaborRole.key).in_(chunk))):
+            found.setdefault(role.key, role)  # the first row per key, as the per-key .first() took
+    return found
+
+
+def _catalog_entry(ref: CostRef, item: CatalogItem | None, version: CatalogCostVersion | None, as_of: date,
+                   stale_days: int | None) -> CostEntry:
+    base = {"allocation_key": ref.allocation_key, "source": "catalog_item", "replayable": False}
     if item is None:
         return CostEntry(**base, unit_cost=None, currency="USD", ref_id=ref.ref)
-    version = session.exec(select(CatalogCostVersion).where(
-        CatalogCostVersion.catalog_item_id == item.id, CatalogCostVersion.effective_from <= as_of,
-        (CatalogCostVersion.effective_to.is_(None)) | (CatalogCostVersion.effective_to >= as_of),  # type: ignore[union-attr]
-    ).order_by(col(CatalogCostVersion.effective_from).desc(), col(CatalogCostVersion.created_at).desc())).first()
     if version is None:
         return CostEntry(**base, unit_cost=item.unit_cost, currency="USD", ref_id=str(item.id))
     stale = stale_days is not None and (as_of - version.effective_from).days > stale_days
@@ -59,8 +95,7 @@ def _catalog_entry(session: Session, ref: CostRef, as_of: date, stale_days: int 
                      source="cost_version", ref_id=str(version.id), effective_from=version.effective_from, stale=stale, replayable=True)
 
 
-def _role_entry(session: Session, ref: CostRef) -> CostEntry:
-    role = session.exec(select(LaborRole).where(LaborRole.key == ref.ref)).first() if ref.ref else None
+def _role_entry(ref: CostRef, role: LaborRole | None) -> CostEntry:
     if role is None or not role.active:
         return CostEntry(allocation_key=ref.allocation_key, unit_cost=None, currency="USD", source="labor_role",
                          ref_id=str(role.id) if role else ref.ref, replayable=False)
@@ -69,10 +104,20 @@ def _role_entry(session: Session, ref: CostRef) -> CostEntry:
 
 
 def resolve_costs(session: Session, refs: list[CostRef], as_of: date, stale_days: int | None) -> CostSnapshot:
+    """One CostEntry per allocation key (a later ref overwrites an earlier one), read in a bounded number of queries:
+    the items by id, their versions in effect, the roles by key. Every query is a select, so a scoped session's
+    organization criteria (app/core/tenancy.py) hold for all three."""
+    item_ids = list(dict.fromkeys(item_id for ref in refs if ref.kind == "catalog_item"
+                                  if (item_id := _item_id(ref)) is not None))
+    role_keys = list(dict.fromkeys(ref.ref for ref in refs if ref.kind == "labor_role" and ref.ref))
+    items = _items(session, item_ids)
+    versions = _effective_versions(session, list(items), as_of)
+    roles = _roles(session, role_keys)
     entries: dict[str, CostEntry] = {}
     for ref in refs:
         if ref.kind == "catalog_item":
-            entries[ref.allocation_key] = _catalog_entry(session, ref, as_of, stale_days)
+            item = items.get(item_id) if (item_id := _item_id(ref)) is not None else None
+            entries[ref.allocation_key] = _catalog_entry(ref, item, versions.get(item.id) if item else None, as_of, stale_days)
         elif ref.kind == "labor_role":
-            entries[ref.allocation_key] = _role_entry(session, ref)
+            entries[ref.allocation_key] = _role_entry(ref, roles.get(ref.ref) if ref.ref else None)
     return CostSnapshot(as_of=as_of, entries=entries)

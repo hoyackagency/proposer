@@ -63,7 +63,7 @@ Updraft includes its own optional MCP adapter for reads and calls Proposer REST 
 | `frontend/` | React 18 + TypeScript + Chakra UI + TanStack Query + React Router, served by the Vite dev server on port 5175, which proxies `/api` to the backend. Pages: dashboard, proposals and the proposal workspace, clients, campaigns, contracts, agents, settings, company profile. |
 | `db` | Postgres 16 in Docker, named volume `postgres_data`. This is the live data; the `proposer.db` SQLite files in the repo are local leftovers. |
 | Workers | Daemon threads started in the FastAPI lifespan (`backend/app/main.py`) over database queues: the write worker, the adversarial review worker, the layout worker, the visuals worker and, when Conch is on, the Conch inbox worker. There is no Redis or Celery. |
-| `mcp-server/` | MCP server with 123 tools, a thin adapter over the REST API. The desktop deployment uses Streamable HTTP at `http://localhost:8810/mcp`; stdio is also supported. |
+| `mcp-server/` | MCP server with 138 tools, a thin adapter over the REST API. The desktop deployment uses Streamable HTTP at `http://localhost:8810/mcp`; stdio is also supported. |
 | Hermes gateway | On the host (`127.0.0.1:8642`). It is the only path to a language model. It serves Proposer's 26 profiles, declared in `hermes/profiles.yaml`: eight specialists (`proposal-writer` among them), `art-director`, `cover-judge` and the 16 reviewers. |
 
 Alembic owns the Postgres schema (`backend/alembic/`). On startup `init_db()` (`backend/app/core/db.py`) upgrades
@@ -359,6 +359,122 @@ Run `snapshot` with the code before the change and `compare` with the code after
 `estimate`s), ignoring only the "Prepared <date>" line. The export-only post-processing (chart image links and visual
 placement lines) is not compared.
 
+## Commercial templates
+
+A commercial template is a priced structure an offering can follow. The first is `managed_services`; `software_development`
+and `consulting` are named for later plans and are not registered. A templated offering is an existing offering (a
+`campaign` row of kind `offering`, addressed by `offering_key`) plus one `offering_commercial` row that holds its
+commercial configuration. Offerings without that row are legacy offerings and behave exactly as before. In this
+repository "offer" alone means the engine offer (`proposal.engine_offer_json`); code, routes and tools say
+**offering**, and the new concept is a **commercial template** (`commercial_template`, route segment
+`offering-templates`), never `template_key`, which is the draft document template.
+
+The reference documents are [the specification](docs/offer-template-system-spec.md) (the owner's text, saved as it was
+written) and [the design record](docs/offer-template-system-design-record.md). The record, section 9 first, wins over
+the specification, which it names by its original file name, `2026-12-05-proposer-offer-template-system-spec.md`,
+wherever the two differ.
+
+Everything is behind `OFFER_TEMPLATES_ENABLED` (default `false`): with it off every route and tool below answers
+404 `{"detail": "Offer templates are not enabled.", "code": "offer_templates_disabled"}`. A request without credentials
+still gets 401 first.
+
+**Routes** (all under `/api/v1`; the role is the least role that may call it):
+
+| Method and path | Role | Purpose |
+|---|---|---|
+| `GET /offering-templates`, `GET /offering-templates/{commercial_template}` | viewer | The library (name, version, sample keys, `enabled` for this organization) and one template with its `configuration_schema` |
+| `PUT /offering-templates/{commercial_template}/activation` | owner | `{enabled}` |
+| `GET /offering-templates/{commercial_template}/samples` | viewer | The sample offerings |
+| `POST /offerings/import-sample` | member | `{sample_key, offering_key, name?, import_key, catalog_mapping?, dry_run?}`: 201 with the new draft, 200 when `import_key` was already imported, 200 with a preview for `dry_run` |
+| `POST /offerings/{key}/clone` | member | `{offering_key, name}` |
+| `GET /offerings/{key}/commercial` | member | The working configuration, status, `revision` and `has_unpublished_changes` |
+| `PUT /offerings/{key}/commercial` | member | `{config, expected_revision}`; 409 `stale_revision` when the revision moved |
+| `POST /offerings/{key}/commercial/validate` | member | `{"issues": [...], "ok": bool}` (200) |
+| `GET /offerings/{key}/versions`, `GET /offerings/{key}/versions/{number}` | viewer | Published versions |
+| `POST /offerings/{key}/versions` | owner | Publish |
+| `POST /offerings/{key}/archive` | owner | Archive |
+| `GET /offerings/{key}/discovery-schema` | viewer | The quantities a quote needs; `?version=` (integer) and a repeated `?selected=` (optional component keys) |
+| `POST /offerings/{key}/quote-preview` | member | A quote from `QuoteRequest` fields plus `version`; never writes |
+| `POST /offerings/{key}/simulate` | member role and sees internal pricing: an owner, a member-role organization-wide machine key, or anyone with sign-in off | The same fields plus `scenarios` (at most 20); 403 `internal_pricing_required` otherwise |
+| `GET`, `POST /catalog/items/{item_id}/cost-versions` | viewer (costs shown only to those who see internal pricing), owner | Cost versions |
+| `GET`, `POST`, `PATCH /labor-roles`, `/labor-roles/{role_id}` | viewer (costs shown only to those who see internal pricing), owner | Labor roles |
+
+**Roles.** A viewer reads the library, the discovery schema and published versions; in a version a viewer reads,
+`content.config` is null, and the version `content_hash` a viewer receives is the hash of that content, not of the
+stored version. A member, and an organization-wide machine key with the member role, imports, clones, edits a draft's
+configuration, validates and previews; a key bound to a membership (Updraft's kind) may make none of these writes (403).
+Internal economics follow `sees_internal_pricing`: an owner, any organization-wide machine key (a viewer-role one
+included, which reads unit costs through the labor-role and cost-version GETs), a key bound to an owner's membership,
+and any caller when sign-in is off see them. A signed-in member sees the customer projection of a quote: lines, amounts
+and totals, and no cost, margin, workload cost or cost snapshot. The MCP server acts as the caller's Proposer key when
+one is presented, so that key's role and pricing access apply (a membership-bound or viewer-role key gets 403 on the six
+write tools); with the MCP token it acts as its own key, `PROPOSER_API_KEY`. Owner decision, 2026-12-06: members who can
+configure pricing may infer cost-version and labor-role costs, through draft previews and through the markups and
+margins of published configurations; the cost-version and labor-role routes still hide the raw figures from members.
+Publishing, archiving, activation and cost entry are owner calls to the API until Plan 2 ships screens; no MCP tool does
+any of them.
+
+**Activation.** An organization with no `offering_template_activation` row has the template disabled, and only an
+owner enables it; two first activations at once resolve last writer wins. Import, clone, publish and preview all need
+the template enabled for the organization (409 otherwise).
+
+**Lifecycle.** An offering is `draft`, `published` or `archived`. Archive is terminal, and an archived offering cannot
+be cloned, edited, published or quoted. Publishing needs a configuration with no `error` issues, sets `is_active` and
+snapshots an immutable `offering_version` (canonical JSON with a content hash); publishing unchanged content returns the
+latest version (a concurrent publish is settled by the unique version number). Editing a published offering changes only
+the working copy. `PATCH /offerings/{key}` and `PATCH /campaigns/{campaign_id}` answer 409 `offering_not_published` when
+they would set `is_active` true on a templated offering that is not published, whatever the setting. A campaign that has
+a commercial row or a published version cannot be deleted (409).
+
+**Costs.** `catalog_cost_version` rows are append-only costs of a catalog item with `effective_from` and optional
+`effective_to`; `labor_role` holds an hourly cost (or an annual loaded cost, paid hours and utilization from which it is
+derived). A quote resolves each cost reference as of `as_of`, which can never be after today (422 `as_of_in_future`):
+the cost version in force, else the catalog item's own `unit_cost` (flagged not replayable, because that column is
+mutable), else missing. A labor role costs under `role:<key>`, a prefix no component key or allocation key may start
+with, and the component key `package` is reserved for the package line. An inactive or missing labor role, and a catalog
+item that was deleted or cannot be read, resolve to a null cost and never raise. Replay is exact only for entries marked
+replayable: labor role costs have no versions, and a cost version entered later with an earlier `effective_from` changes
+an earlier replay (Plan 5 stores the cost snapshot with the quote). Cost resolution runs up to two queries per cost
+reference (a catalog item and its cost version; a labor role takes one); it needs batching before the backend is pointed
+at a remote pooled database.
+
+**Managed Services.** The template covers drivers (users, endpoints, servers, sites), priced components, labor
+activities, a package price and policies (margin floor, missing and stale costs, commitment exposure, maximum discount,
+rounding). A configuration holds at most 500 components, 2000 activities and 5000 dependency edges, and a term of at
+most 600 months. A quote is a pure function of the request, the configuration and the resolved costs, so the same three
+give the same `content_hash`. That is the hash of the full result, which only a caller who sees internal pricing
+receives. Any other caller that may preview (a signed-in member) receives the customer projection, and its
+`content_hash` is the hash of that projection, of what the caller receives, so it differs from the internal hash of the
+same quote; the same holds for a viewer's version `content_hash` (see Roles). This deviates from the design record (5.3
+and 9.4 call the quote `content_hash` the hash of the result): a hash of the full result would let a caller who knows
+the prices and picks the quantities test a guessed unit cost offline. When a margin floor is set and a discount is asked
+for but the blended margin cannot be worked out (a cost is missing), the quote carries an `approval_required` issue
+`margin_unverifiable`. Two samples ship, `managed_it` and `managed_devops`; importing one creates an inactive draft with
+no prices and catalog items at price 0 under `SAMPLE-...` SKUs (a second import reports the existing items as a conflict
+to map).
+
+**Refusals and number rules.** A refusal is `{"detail", "code"}`, with the fields to fix written inside `detail`: the
+codes include `invalid_config`, `offering_invalid`, `catalog_conflict` and `stale_revision`, and `publish_conflict`,
+`stored_config_invalid`, `offering_key_taken` and `as_of_in_future`. `import_key` makes an import repeatable (a replay
+returns the existing draft even when the rest of the body differs); `expected_revision` guards an edit. Money on these
+routes is a JSON string. A number a caller sends must be finite, plainly written, below 1,000,000,000,000 in magnitude
+and of at most 6 decimal places (`ExactDecimal`), else 422 at the field.
+
+**What the setting does and does not protect.** `OFFER_TEMPLATES_ENABLED` is deployment-wide; the per-organization
+switches are template activation and publishing. A published templated offering is an ordinary active offering: it
+appears in `GET /offerings`, in Updraft's drift report (`updraft-admin capability offerings-check` would list it and
+exit 1; bidding is unaffected) and in the MCP options library, and a proposal bound to it is written by the legacy path.
+In the organization Updraft runs in, the six offering keys Updraft binds to stay legacy offerings (`managed_devops` is
+also a sample key, so a sample is imported there under another offering key), and no templated offering is published
+there until Updraft's drift check ignores keys outside its six. Drafts are inactive, so they are absent from
+`GET /offerings` and the create-proposal picker; `GET /campaigns` still lists every row.
+
+**Left out of Plan 1** (record section 3 and 9.9): the front end (Plan 2); the Software Development and Consulting
+templates (Plans 3 and 4); pinning a proposal to an offering version, a persisted quote, the approval record, the writer
+path and the non-quantity discovery topics (Plan 5); creating a blank templated offering (only import and clone exist);
+and, later, dropping the unused `campaign` column left by the retired subscription variant, hiding `unit_cost` in the
+existing catalog and quote reads, CSV catalog import and organization-wide unit tables.
+
 ## Models: Hermes only
 
 Proposer reaches a language model only through the single local Hermes gateway. It holds one gateway key and no
@@ -599,7 +715,7 @@ deleted while it has proposals (409).
 
 ## MCP server
 
-`mcp-server/` provides 123 tools, over stdio and over Streamable HTTP. They cover clients, campaigns, offerings, agent configs and proposals;
+`mcp-server/` provides 138 tools, over stdio and over Streamable HTTP. They cover clients, campaigns, offerings, agent configs and proposals;
 the interview, Fireflies, recordings and sources; authoring (`write_proposal_from_input`, `write_proposal`,
 `get_write_job`, `get_latest_draft`, `update_draft`, `update_gov_draft`, `regenerate_section`, cross-examination and
 pain chain); the review (`get_review_status`, `get_review_report`, `answer_review_cluster`, `apply_review_answers`);
@@ -834,7 +950,7 @@ Other backend settings (`backend/app/core/config.py`, set as env vars; `backend/
 |---|---|
 | `DATABASE_URL` | `sqlite:///./proposer.db`; compose sets the compose Postgres, or `PROPOSER_DATABASE_URL` from `.env` ([Sign-in](#sign-in)) |
 | `SUPABASE_URL`, `SUPABASE_JWT_SECRET`, `AUTH_REQUIRED` | unset, unset, `false`: [Sign-in](#sign-in) |
-| `OFFER_TEMPLATES_ENABLED` | `false`: commercial templates, sample offerings and their routes answer 404 until set |
+| `OFFER_TEMPLATES_ENABLED` | `false`: commercial templates, sample offerings and their routes answer 404 until set. It must also be listed in every compose override passed with `-f`: an override replaces the backend's environment list (`environment: !override`), so a value only in `.env` never reaches the container; read at start, so recreate the backend after a change |
 | `STORAGE_BUCKET`, `STORAGE_S3_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY` | unset (`us-east-1` for the region): [File storage](#file-storage) |
 | `HERMES_API_KEY_FILE`, `HERMES_MODEL_ALIAS`, `HERMES_TIMEOUT_SECONDS` | `/run/secrets/hermes.env`, `hermes-agent`, `1800` |
 | `HERMES_WRITER_PROFILES` | `proposal-writer`: extra profiles a write may name, comma-separated; the role profiles are always allowed |
@@ -875,17 +991,76 @@ review or answer pass is running. Tag the current images for rollback first (exi
 cd /home/hoyack/work/proposer
 test -f .env && test -f ~/.hermes/secrets/proposer-ceo-api.env && test -f ~/.hermes/proposer-manifest/review-profiles.json && test -d hermes/state/requests
 curl -s -H "Authorization: Bearer $PROPOSER_API_KEY" http://localhost:8000/api/v1/llm/in-flight   # nothing a restart would cut (the key only with sign-in on)
+docker logs proposer-backend-1 2>&1 | grep db.migrate | tail -1   # the rollback target: its to= value
 docker tag proposer-backend:latest proposer-backend:before-<change>-<yyyymmdd>
 docker tag proposer-frontend:latest proposer-frontend:before-<change>-<yyyymmdd>
-docker compose up -d --build backend frontend
+docker tag proposer-mcp:latest proposer-mcp:before-<change>-<yyyymmdd>
+docker compose up -d --build backend mcp frontend
 curl -s http://localhost:8000/health
 docker compose exec backend ls -l /run/hermes-manifest/review-profiles.json   # must be a regular file
+docker logs proposer-backend-1 2>&1 | grep db.migrate | tail -1   # its to= value is the new head
+docker tag proposer-backend:latest proposer-backend:<change>-<yyyymmdd>   # the new build, kept for a redeploy
+docker tag proposer-frontend:latest proposer-frontend:<change>-<yyyymmdd>
+docker tag proposer-mcp:latest proposer-mcp:<change>-<yyyymmdd>
 ```
+
+Run every `docker compose` command of a deploy or rollback with the `-f` list the running project uses
+(`docker inspect proposer-backend-1 --format '{{ index .Config.Labels "com.docker.compose.project.config_files" }}'`).
 
 Rebuild the image after a change to `hermes/profiles.yaml` too: the backend carries a copy of the declaration.
 
-Rollback: retag the saved images as `latest` and run `docker compose up -d --no-build --force-recreate backend frontend`.
-Startup only upgrades the schema, so tables and columns added by the newer build stay in place.
+**Rollback.** Write down two revisions at every deploy, both read from the running backend's last
+`db.migrate from=... to=...` log line and never taken from the files of a checkout: the rollback target, its `to=`
+value before the deploy, and the new head, its `to=` value after it.
+
+1. **Turn the feature off first.** This step is reversible and keeps the new image. Set the gating setting off
+   (`OFFER_TEMPLATES_ENABLED=false` in the deploy directory's `.env`, which reaches the backend only through the
+   environment list of every compose file passed with `-f`; see the settings table) and recreate the backend:
+   `docker compose up -d --no-build --force-recreate backend`. Settings are read at start, so editing `.env` alone
+   changes nothing. Then the commercial-template routes, and so the fifteen MCP tools (the MCP server
+   reads no setting; it relays the backend's 404), answer 404. The code stays in the image, and an offering already
+   published stays an active offering (see "What the setting does and does not protect" under Commercial templates).
+2. **Image rollback.** The backend runs `alembic upgrade head` at start, and an image that does not contain the
+   revision recorded in the database does not start (Alembic: "Can't locate revision identified by ..."). A retag
+   alone therefore works only when the newer build added no revision. Otherwise, with the newer backend still
+   running, list the revisions to undo, `docker compose exec backend alembic -c /app/alembic.ini history -r
+   <target>:head`, and read each one's downgrade. For this release, `0034`'s downgrade drops the five
+   commercial-template tables (`offering_template_activation`, `offering_commercial`, `offering_version`,
+   `catalog_cost_version`, `labor_role`) with their rows, `0033_retire_thunderstaff`, a data revision, restores
+   nothing, and `0032_proposal_owner` drops the proposal owner and API key creator columns; an older revision in the
+   range runs its own downgrade too. Before downgrading, list the templated
+   offerings with a read-only query, `SELECT c.offering_key, c.is_active, oc.status FROM campaign c JOIN
+   offering_commercial oc ON oc.offering_id = c.id`. The downgrade leaves their `campaign` rows (drafts included) and the sample catalog items (`source`
+   `sample`, `SAMPLE-...` SKUs, price 0) in place as legacy rows without the activation guard: under the old image
+   `PATCH /offerings/{key}` can activate one, and it then shows in `GET /offerings` and in Updraft's drift report.
+   Keep the list and leave every listed key inactive while the old image runs. Then, from the newer image,
+   `docker compose exec backend alembic -c /app/alembic.ini downgrade <target>`, retag the saved
+   `before-<change>-<yyyymmdd>` images of backend, frontend and mcp as `latest`, and run
+   `docker compose up -d --no-build --force-recreate backend mcp frontend`.
+3. **Prefer `downgrade`; use `stamp` only to keep the five tables' rows, and never below `0033`.** A `stamp` moves
+   the recorded revision without running anything, and a later stamp forward skips every upgrade in between. It
+   suits only a target whose skipped revisions add tables that the stamp left in place: here a target of `0033` (an
+   image that already contains it) when the five tables hold rows worth keeping. Below `0033`, use `downgrade`: the
+   old image re-seeds the retired Thunderstaff rows, and a stamp forward would skip `0033`'s cleanup. The stamp path is
+   `docker compose exec backend alembic -c /app/alembic.ini stamp <target>` from the newer image, then the same
+   retag and `up` as above. To start the newer image again after a stamp, never use `docker compose up --build`: it
+   starts the image at once, whose `upgrade head` re-creates the tables that are still there, and the backend does
+   not start. First make the newer build `latest` without starting it (retag its saved `<change>-<yyyymmdd>`
+   images), then run `docker compose run --rm --no-deps backend alembic -c /app/alembic.ini stamp <new head>` (that
+   container runs the newer image, which knows that revision), then
+   `docker compose up -d --no-build --force-recreate backend mcp frontend`.
+
+**This release on staging.** The commands above are for the desktop compose project. On staging, two pull requests
+of this release each add a revision: the Thunderstaff retirement (`chore/retire-thunderstaff`, `0033`) and the
+commercial-template foundation (`feat/offer-templates-foundation`, `0034`); the Managed Services and MCP pull requests
+add none. Follow "Staging: a merge that adds a revision" under [Migrations](#migrations) with one window for both: stop
+the redeploy, merge the retirement and then the foundation, pin `PROPOSER_REF` once to the foundation's merge commit,
+and deploy, so that `migrate` ends `MIGRATE OK` at `0034` and `proposer-api` logs `db.schema_current revision=0034`.
+Read the revision staging is at before you start from `proposer-api`'s last `db.schema_current` line, not from a
+checkout. Merge the other two after the variable is restored; their redeploys need no new pin. Staging's
+`proposer-api` does not set `OFFER_TEMPLATES_ENABLED` (spine `deploy/railway/services.yaml`), so the routes answer 404
+after the deploy until that variable is added there and the service redeployed. The rollback steps above use the
+compose project and do not apply to staging as written.
 
 Backend `http://localhost:8000`, frontend `http://localhost:5175`. Without Docker, run
 `pip install -e ".[dev]" && uvicorn app.main:app --reload` in `backend/` (SQLite unless `DATABASE_URL` is
@@ -926,7 +1101,7 @@ fixtures and needs no Postgres, except `tests/pipeline/test_migrations.py`, whic
 without the gitignored LMI mechanics files under `docs/`. `tests/test_auth_postgres.py` checks sign-in against a
 scratch database built from the spine's migrations; it needs `AUTH_TEST_POSTGRES_URL` (a superuser URL of any
 Postgres server) and a `northstar-spine` checkout beside this repo (or `SPINE_PATH`), and skips without them, as it
-does inside the Docker gate. The MCP suite has 227 tests, and the frontend has 14
+does inside the Docker gate. The MCP suite has 448 tests, and the frontend has 14
 Vitest files. `scripts/check.sh --host` deselects
 `tests/test_gov.py::test_pdf_toc_tracks_headings_not_matrix_cross_references` when `chromium` resolves to the snap
 build: snap Chromium's `/tmp` is private, so the PDF never appears where pytest expects it. With `/snap/bin` off
@@ -960,7 +1135,9 @@ is a Playwright UI smoke test of that draft against an isolated test server (`GO
 
 ## Migrations
 
-Alembic owns the Postgres schema (revisions `0001` to `0019` in `backend/alembic/versions/`); `docs/schema.md`
+Alembic owns the Postgres schema (revisions `0001` to `0034` in `backend/alembic/versions/`; `0033` is the
+data-only Thunderstaff retirement, whose downgrade restores nothing, and `0034` adds the five commercial-template
+tables, which its downgrade drops); `docs/schema.md`
 (local, not committed) describes the tables, delete semantics and the workflow. From the repository root, with
 `DATABASE_URL` naming a Postgres:
 
@@ -1000,9 +1177,10 @@ window short. If the redeploy was not stopped, the failed image run is expected:
 ## Repository conventions
 
 `docs/`, `assets/` (except `assets/fonts/`), `inputs/`, `outputs/`, `temp/`, generated documents, client assets and
-`*.db` are gitignored. `docs/` holds the MSA templates and local specs. Only five docs are committed (force-added):
+`*.db` are gitignored. `docs/` holds the MSA templates and local specs. Only eight docs are committed (force-added):
 `gov-proposal-template-spec.md`, `gov-template-validation.md`, `hermes-adversarial-review-swarm-spec.md`,
-`hermes-adversarial-review-implementation.md` and `hermes-single-gateway-operations.md`. To commit a new
+`hermes-adversarial-review-implementation.md`, `hermes-single-gateway-operations.md`, `qwen-image-convert.md`,
+`offer-template-system-spec.md` and `offer-template-system-design-record.md`. To commit a new
 doc there, use `git add -f`. [AGENT.md](AGENT.md) is the founding brief with a current implementation summary;
 [hermes/README.md](hermes/README.md) is the Hermes runbook and [mcp-server/README.md](mcp-server/README.md) the MCP
 tool reference.
