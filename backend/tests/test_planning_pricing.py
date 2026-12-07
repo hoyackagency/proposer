@@ -29,10 +29,12 @@ from app.services.pricing.planning import (
 
 
 def test_money_lives_in_one_place() -> None:
-    from app.services.pricing import thunderstaff
+    from app.services.pricing import planning
 
-    assert thunderstaff.money is money
+    assert planning.money is money
     assert money(78.125) == 78.13
+    assert money(0.005) == 0.01
+    assert money(2.675) == 2.68
     assert round_half_up(10.725, 2) == 10.73
     assert round_half_up(0.8333333, 3) == 0.833
 

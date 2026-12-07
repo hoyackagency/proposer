@@ -8,6 +8,7 @@ from app.schemas.offering import OfferingCreate, OfferingRead, OfferingUpdate
 from app.schemas.quote import CatalogItemRead, OfferingItemDetail, OfferingItemWrite
 from app.services import catalog as catalog_service
 from app.services import offerings as service
+from app.services.variants import registry
 
 from app.services.creation_defaults import MissingCampaignRate
 
@@ -40,6 +41,8 @@ def get_offering(key: str, session: SessionDep) -> OfferingRead:
 
 @router.post("", response_model=OfferingRead, status_code=201)
 def create_offering(payload: OfferingCreate, session: SessionDep) -> OfferingRead:
+    if registry.is_retired(payload.variant):
+        raise HTTPException(status_code=422, detail=registry.RETIRED_VARIANT_WRITE_REFUSAL.format(key=payload.variant.strip()))
     try:
         return _read(service.create_offering(session, payload))
     except MissingCampaignRate as exc:
@@ -50,6 +53,8 @@ def create_offering(payload: OfferingCreate, session: SessionDep) -> OfferingRea
 
 @router.patch("/{key}", response_model=OfferingRead)
 def update_offering(key: str, payload: OfferingUpdate, session: SessionDep) -> OfferingRead:
+    if registry.is_retired(payload.variant):
+        raise HTTPException(status_code=422, detail=registry.RETIRED_VARIANT_WRITE_REFUSAL.format(key=payload.variant.strip()))
     try:
         return _read(service.update_offering(session, key, payload))
     except LookupError as exc:

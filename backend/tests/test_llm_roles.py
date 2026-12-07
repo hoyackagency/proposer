@@ -11,7 +11,6 @@ import pytest
 from sqlmodel import Session
 
 from app.core import db
-from app.models import Campaign
 from app.schemas.proposal_writer import ProposalSectionRegenerateRequest, ProposalWriterRequest
 from app.services import engine_pricing, hermes_client, llm_ledger, llm_roles
 from app.services import proposal_writer_service as pws
@@ -98,7 +97,7 @@ def _write(session, request=None):
     return proposal, run
 
 
-def test_every_caller_routes_to_its_role_profile(gateway, no_agent_config, monkeypatch, db_session):
+def test_every_caller_routes_to_its_role_profile(gateway, no_agent_config, db_session):
     from tests.test_hermes_provider import NARRATIVE_JSON, SCOPE_JSON
 
     gateway["respond"] = standard_reply
@@ -121,17 +120,6 @@ def test_every_caller_routes_to_its_role_profile(gateway, no_agent_config, monke
         assert _rows(before) == [("planning.sizing", ROLES["sizer"]), ("planning.narrative", ROLES["estimator"]),
                                  ("planning.narrative", ROLES["writer"])]
 
-    output = {"connectors": [{"label": "Mailbox", "category": "email", "complexity": "low"}],
-              "overview_objectives": "Automate intake.", "issues_you_face": "Manual entry.",
-              "solutions_that_define_success": "One record per job.", "scope_limitations": [],
-              "executive_summary": "Pat, thank you."}
-    gateway["respond"] = lambda system, user: json.dumps(output)
-    with monkeypatch.context() as m, Session(db.engine, expire_on_commit=False) as session:
-        m.setattr(pws, "_proposal_campaigns", lambda _p: [Campaign(name="Subscription", variant="thunderstaff_subscription")])
-        before = {r.id for r in ledger()}
-        _write(session)
-        assert _rows(before) == [("thunderstaff.stage_one", ROLES["writer"])]
-
     gateway["respond"] = gov_reply
     with Session(db.engine, expire_on_commit=False) as session:
         before = {r.id for r in ledger()}
@@ -144,14 +132,6 @@ def test_every_caller_routes_to_its_role_profile(gateway, no_agent_config, monke
             session, proposal.id, ProposalSectionRegenerateRequest(section_key="executive_summary"))
         assert _rows(before) == [("gov.narrative", ROLES["gov"])]
         assert regenerated.model_used == f"hermes/{ROLES['gov']}"
-
-    with monkeypatch.context() as m, Session(db.engine, expire_on_commit=False) as session:
-        m.setattr(pws, "_proposal_campaigns", lambda _p: [Campaign(name="Subscription", variant="thunderstaff_subscription")])
-        before = {r.id for r in ledger()}
-        proposal = gov_proposal(session)
-        run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest())
-        assert run.status in {"completed", "needs_review"}, run.error_message
-        assert _rows(before) == [("gov.connectors", ROLES["gov"]), ("gov.outline", ROLES["gov"])] + [("gov.narrative", ROLES["gov"])] * 8
 
     gateway["respond"] = lambda system, user: json.dumps({"items": [{"id": "M1", "scope": "Builds intake."}]})
     view = engine_pricing.OfferView(run_id="r", row={}, milestones=[{"id": "M1", "titles": ["Intake"]}], hours={},

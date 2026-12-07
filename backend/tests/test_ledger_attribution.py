@@ -14,7 +14,7 @@ from sqlmodel import Session, select
 
 from app.core import db
 from app.core.config import get_settings
-from app.models import AgentRun, Campaign, Client, Proposal, QARecord
+from app.models import AgentRun, Client, Proposal, QARecord
 from app.models.adversarial import ReviewAttempt, ReviewCorrection, ReviewPanel
 from app.models.llm_call import LlmCall
 from app.models.visual import ProposalVisualRequest
@@ -168,22 +168,6 @@ def test_planning_rows_and_tokens(gateway):
     assert run.tokens_used == 6
 
 
-def test_thunderstaff_rows_and_tokens(gateway, monkeypatch):
-    output = {"connectors": [{"label": "Mailbox", "category": "email", "complexity": "low"}],
-              "overview_objectives": "Automate intake.", "issues_you_face": "Manual entry.",
-              "solutions_that_define_success": "One record per job.", "scope_limitations": [],
-              "executive_summary": "Pat, thank you."}
-    gateway["respond"] = lambda system, user: json.dumps(output)
-    monkeypatch.setattr(pws, "_proposal_campaigns", lambda _p: [Campaign(name="Subscription", variant="thunderstaff_subscription")])
-    with Session(db.engine, expire_on_commit=False) as session:
-        proposal = seed(session)
-        run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(force_llm=True))
-    rows = ledger()
-    assert len(rows) == 1
-    assert_rows(rows, "thunderstaff.stage_one", proposal_id=proposal.id, agent_run_id=run.id)
-    assert run.tokens_used == 2
-
-
 def gov_reply(system, user):
     from tests.test_gov import acme_narrative, acme_outline
 
@@ -191,8 +175,6 @@ def gov_reply(system, user):
         return json.dumps({"billing_rate": 150, "recommended_weekly_hours": 20, "total_hours": 40, "total_budget": 6000,
                            "milestones": [{"milestone": "M1", "scope": "All", "hours": 40, "estimate": 6000,
                                            "tasks": [{"task": "Build", "hours": 40}]}]})
-    if "Select only connectors" in user:
-        return json.dumps({"connectors": [{"label": "Mailbox", "category": "email", "complexity": "low"}]})
     if "Write the shared plan" in user:
         return acme_outline().model_dump_json()
     section = re.search(r"\nSection: (\S+)\n", user)  # one call per section, named on the prompt's marker line
@@ -220,20 +202,6 @@ def test_gov_cost_and_narrative_rows(gateway):
     # The section calls run on worker threads; their rows still carry the run, so the run counts their tokens.
     assert_rows(rows[2:], "gov.narrative", proposal_id=proposal.id, agent_run_id=run.id)
     assert run.tokens_used == 20 == sum(r.total_tokens for r in rows)
-
-
-def test_gov_connectors_rows(gateway, monkeypatch):
-    gateway["respond"] = gov_reply
-    monkeypatch.setattr(pws, "_proposal_campaigns", lambda _p: [Campaign(name="Subscription", variant="thunderstaff_subscription")])
-    with Session(db.engine, expire_on_commit=False) as session:
-        proposal = gov_proposal(session)
-        try:
-            run_id = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest()).id
-        except Exception:  # a Gov failure raises after saving the run; the rows are what is checked here
-            run_id = session.exec(select(AgentRun).where(AgentRun.proposal_id == proposal.id)).one().id
-    rows = ledger(caller="gov.connectors")
-    assert len(rows) == 1
-    assert_rows(rows, "gov.connectors", proposal_id=proposal.id, agent_run_id=run_id)
 
 
 def test_gov_section_regeneration_rows(gateway):

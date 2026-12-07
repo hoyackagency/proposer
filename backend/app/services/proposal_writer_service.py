@@ -1,4 +1,3 @@
-import functools
 import hashlib
 import json
 import logging
@@ -411,10 +410,10 @@ def _fixed_price_path(request: ProposalWriterRequest, proposal: Proposal | None)
 
 
 def _is_standard_writer_path(proposal: Proposal, request: ProposalWriterRequest) -> bool:
-    """The Hoyack consultative path: not Gov, not a planning engagement, not the Thunderstaff variant."""
+    """The Hoyack consultative path: not Gov, not a planning engagement, not a retired variant."""
     if proposal.proposal_template == "gov" or _is_planning_request(request):
         return False
-    return variant_registry.variant_for_campaigns(_proposal_campaigns(proposal)).key != THUNDERSTAFF_VARIANT_KEY
+    return variant_registry.retired_variant_campaign(_proposal_campaigns(proposal)) is None
 
 
 def _resolve_payment_terms(request: ProposalWriterRequest, proposal: Proposal) -> PaymentTerms | None:
@@ -438,8 +437,6 @@ def _apply_experience(draft: ProposalDraft, proposal: Proposal) -> ProposalDraft
 
 def _writer_exhibits_instruction(request: ProposalWriterRequest | None) -> str:
     return EXHIBITS_WRITER_RULE if request is not None and request.include_exhibits else ""
-THUNDERSTAFF_VARIANT_KEY = "thunderstaff_subscription"
-
 PACE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:h|hrs?|hours)\s*(?:/|per|a)\s*week", re.I)
 PRICING_PACE_RULE = (
     "Set recommended_weekly_hours to the opening delivery pace from context; never raise it to meet a date. The app "
@@ -601,7 +598,7 @@ def _planning_identity_from_output(run: AgentRun) -> dict:
 
 
 # Keys a planning draft carries beside the ProposalDraft fields. Only these survive
-# an edit or a section regeneration; a Thunderstaff draft's extras are dropped on
+# an edit or a section regeneration; a retired-variant draft's extras are dropped on
 # edit exactly as they were before planning existed.
 PLANNING_DRAFT_EXTRA_KEYS = ("planning_table", "planning_scope")
 
@@ -702,6 +699,8 @@ def run_proposal_writer(
         raise ValueError("Proposal not found")
     if proposal.membership_id is not None:
         request = request.model_copy(update={"force_llm": True, "research_mode": "off", "allow_research_plan": False})
+    if not _is_planning_request(request):
+        variant_registry.refuse_retired_variant(_proposal_campaigns(proposal))
     client = session.get(Client, proposal.client_id)
     if definition is None:
         qa_records = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
@@ -727,7 +726,7 @@ def run_proposal_writer(
     billing_rate = None
     if _is_standard_writer_path(proposal, request) or _is_planning_request(request):
         # Resolved before the run exists: with no rate anywhere the write is refused (BillingRateMissing) and no run,
-        # fallback draft or job output is saved. The Gov writer resolves its own when it prices; Thunderstaff needs none.
+        # fallback draft or job output is saved. The Gov writer resolves its own when it prices.
         billing_rate = _effective_billing_rate(get_org_settings(session, proposal).commercial, client, request, proposal)
     snapshot_id = definition.snapshot_id if definition is not None else None
     run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request,
@@ -769,7 +768,7 @@ def run_proposal_writer(
 
 
 def _record_definition_snapshot_safely(session: Session, run: AgentRun, snapshot_id: UUID) -> None:
-    """The Gov, Planning and Thunderstaff writers record their own input; the snapshot id must survive there too (a
+    """The Gov and Planning writers record their own input; the snapshot id must survive there too (a
     failed run included), so every later reader of this run's input sees the same snapshot. Never masks the writer's
     own outcome."""
     try:
@@ -796,7 +795,7 @@ def _link_definition_snapshot(session: Session, snapshot_id: UUID, run: AgentRun
 def with_definition_snapshot(run: AgentRun, payload: dict) -> dict:
     """The payload a writer records as run.input_json, keeping the definition_snapshot_id the run was created with.
 
-    Gov, Planning and Thunderstaff rebuild their input at completion; the completion commit is where the review outbox
+    Gov and Planning rebuild their input at completion; the completion commit is where the review outbox
     reads it, so the snapshot id must already be there (_record_definition_snapshot_safely stays as a backstop)."""
     snapshot_id = _loads_dict(run.input_json).get("definition_snapshot_id")
     return {**payload, "definition_snapshot_id": snapshot_id} if snapshot_id else payload
@@ -842,25 +841,6 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
             request=request,
             run=run,
         )
-    variant = variant_registry.variant_for_campaigns(campaigns)
-    if variant.key == THUNDERSTAFF_VARIANT_KEY:
-        from app.services import thunderstaff_writer_service
-
-        return thunderstaff_writer_service.run_thunderstaff_writer(
-            session=session,
-            proposal=proposal,
-            client=client,
-            qa_records=list(qa_records),
-            campaigns=campaigns,
-            request=request,
-            run=run,
-            context=_proposal_context(proposal, client, list(qa_records), pricing, request, session=session),
-            payment_terms=_payment_terms_for_request(request, get_org_settings(session, proposal).commercial),
-            resolve_llm=functools.partial(_resolve_llm_config, session=session),
-            configure_env=_prepare_hermes,
-            extract_json=_extract_json,
-        )
-
     _log_generation_event(
         "proposal_writer.start",
         run=run,
@@ -1310,6 +1290,8 @@ def regenerate_proposal_section(
         note = f"\n\nSection regeneration instruction for {section_key}: {request.instruction}"
         writer_request.adversarial_constraints = (writer_request.adversarial_constraints or "") + note
     planning = _is_planning_request(writer_request)
+    if not planning:
+        variant_registry.refuse_retired_variant(_proposal_campaigns(session.get(Proposal, proposal_id)))
     if section_key == "pricing" and not planning:
         from app.services.engine_pricing import refuse_pricing_edit
 
@@ -2462,7 +2444,7 @@ def _proposal_context(
         campaigns, rate_approved=bool(request.billing_rate_override or proposal.billing_rate_override))
     pricing_method = _selected_pricing_method(request, proposal)
     # A planning request is one path: the Hoyack rules carry it even when the
-    # proposal's campaign names another variant (Thunderstaff).
+    # proposal's campaign names another variant (a retired variant).
     variant = variant_registry.get_variant(None) if _is_planning_request(request) else variant_registry.variant_for_campaigns(campaigns)
     agent_settings = _active_agent_settings(session, variant.agent_key, proposal.organization_id)
     commercial = get_org_settings(session, proposal).commercial
@@ -2472,7 +2454,7 @@ def _proposal_context(
         prompt_settings["default_weekly_hours"] = plain_number(commercial.weekly_pace_hours)
     from app.services import company_profile, experience as experience_service
 
-    standard_path = not _is_planning_request(request) and variant.key != THUNDERSTAFF_VARIANT_KEY
+    standard_path = not _is_planning_request(request) and variant_registry.retired_variant_campaign(campaigns) is None
     writing_rules = PRIVATE_VOICE_RULE if private else variant.render_writing_rules(
         resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "", commercial,
                               discovery=discovery_text(proposal, qa_records)).text if standard_path else _payment_terms_for_request(request, commercial),
@@ -3271,7 +3253,7 @@ def _effective_billing_rate(commercial: CommercialSettings, client: Client | Non
 def _context_billing_rate(session: Session, client: Client | None, request: ProposalWriterRequest,
                           proposal: Proposal | None) -> float | None:
     """The rate the writer context states, or None when none applies: the context only describes the rate. A write
-    that prices is refused before it gets here (run_proposal_writer); a Thunderstaff or Gov draft prices without one."""
+    that prices is refused before it gets here (run_proposal_writer); a Gov draft prices without one."""
     try:
         return _effective_billing_rate(get_org_settings(session, proposal).commercial, client, request, proposal)
     except BillingRateMissing:

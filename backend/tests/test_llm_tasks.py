@@ -4,7 +4,6 @@ run_sequence is driven against the real local FakeGateway (an OpenAI-compatible 
 request bodies asserted here are the ones that leave the backend.
 """
 
-import functools
 import json
 import sys
 
@@ -326,24 +325,6 @@ def test_planning_narrative_memo_then_write(writer_env, db_session) -> None:
     assert memo_user.startswith("Review the proposal context adversarially.") and "CONTEXT BLOCK" in memo_user
     write_user = _messages(writer_env.requests[1])[1]["content"]
     assert write_user.endswith("This is the context you're working with:\nPLANNING MEMO")
-
-
-def test_thunderstaff_one_call(writer_env, db_session) -> None:
-    from app.services import thunderstaff_writer_service as thunder
-
-    output = {
-        "connectors": [{"label": "Slack", "category": "messaging", "complexity": "low"}],
-        "overview_objectives": "o", "issues_you_face": "i", "solutions_that_define_success": "s",
-        "scope_limitations": ["x"], "executive_summary": "e",
-    }
-    writer_env.set(lambda path, body: (200, completion(json.dumps(output))))
-    resolve_llm = functools.partial(pws._resolve_llm_config, session=db_session)
-    result = thunder._stage_one("CONTEXT BLOCK", ProposalWriterRequest(), resolve_llm, pws._prepare_hermes, pws._extract_json)
-    assert result.overview_objectives == "o"
-    (request,) = writer_env.requests
-    system, user = _messages(request)
-    assert system["content"].startswith("You are ThunderStaff Subscription Proposal Writer. ")
-    assert user["content"].startswith("CONTEXT BLOCK\n\nConnector taxonomy (use these exact ids):")
 
 
 def test_a_message_over_the_cap_is_refused_before_anything_is_sent(writer_env, monkeypatch, db_session) -> None:

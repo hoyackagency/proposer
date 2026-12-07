@@ -37,7 +37,7 @@ def insert_markers(pricing: str, kinds: tuple[str, ...]) -> str:
 
 def bind(session, proposal, draft, *, charts: bool, mask=None):
     """The draft with its engagement schedule (and, with charts=True, the schedule charts); Gov, Planning and
-    Thunderstaff drafts, and drafts whose schedule is degenerate, come back as the same object."""
+    retired-variant drafts, and drafts whose schedule is degenerate, come back as the same object."""
     from app.schemas.proposal_writer import ProposalDraft
     from app.services import charts as chart_service
     from app.services import engagement

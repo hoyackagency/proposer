@@ -18,6 +18,7 @@ from app.schemas.gov import (
 from app.schemas.proposal_writer import ProposalWriterRequest, ProposalSectionRegenerateRequest, PricingCostModel
 from app.services import gov_writer_service as gov, proposal_writer_service as pws, document_service as docs
 from app.services import document_storage
+from app.services.variants.registry import RetiredVariantError
 from app.services.document_profiles import GOV_SECTIONS, GOV_BY_ID, parse_draft
 
 RFP = Path(__file__).parent / "fixtures" / "acme-rfp.md"
@@ -515,7 +516,7 @@ def test_supplied_clin_labels_preserve_amounts(session):
     assert row["Item"] == "CLIN 0001" and row["Amount"] == "$18,000.00" and row["Quantity / unit"] == "120 hours"
 
 
-def test_planning_and_thunderstaff_keep_calculator_totals(session, monkeypatch):
+def test_planning_keeps_calculator_totals_and_a_retired_campaign_is_refused(session):
     from app.schemas.planning import PlanningScopeInputs
     from app.services.pricing.planning import price_planning_scope
     proposal = seed(session)
@@ -526,12 +527,8 @@ def test_planning_and_thunderstaff_keep_calculator_totals(session, monkeypatch):
     expected = price_planning_scope(scope, 150)
     assert snapshot["planning_table"]["fixed_fee"] == expected.fixed_fee and variant == "planning_fixed"
     assert "deposit" not in price.content.lower()
-    monkeypatch.setattr(gov, "_call_json", lambda prompt, model, request, role, **_: model.model_validate({"connectors": [{"label": "Mailbox", "category": "email", "complexity": "low"}]}))
-    campaign = Campaign(name="Synthetic subscription", variant="thunderstaff_subscription")
-    price, snapshot, _, variant = gov._price(session, proposal, client, [], [campaign], None, ProposalWriterRequest(), {})
-    expected_total = snapshot["subscription_pricing"]["contract_total"]
-    assert f"${expected_total:,.2f}" in price.content and variant == "thunderstaff_subscription"
-    assert "hour" not in json.dumps(price.model_dump()).lower()
+    with pytest.raises(RetiredVariantError):
+        gov._price(session, proposal, client, [], [Campaign(name="Synthetic subscription", variant="thunderstaff_subscription")], None, ProposalWriterRequest(), {})
 
 
 def test_msa_requires_opt_in_and_is_snapshotted(session, monkeypatch, tmp_path):
@@ -826,3 +823,18 @@ def test_gov_cover_prints_the_company_profile_author(session):
     word = Document(document_storage.resolve(docs.generate_docx(session, proposal.id, force=True).storage_key))
     for output in [markdown, docs.render_preview_html(session, proposal.id), "\n".join(p.text for p in word.paragraphs)]:
         assert "Prepared by: Hoyack Bid Desk" in output and "Prepared by: Alex Example" not in output
+
+
+def test_a_retired_campaign_allows_gov_narrative_regeneration_and_refuses_the_price_section(session, monkeypatch):
+    proposal = seed(session)
+    generate(session, proposal)
+    retired = Campaign(name="Synthetic subscription", variant="thunderstaff_subscription")
+    monkeypatch.setattr(pws, "_proposal_campaigns", lambda _: [retired])
+    monkeypatch.setattr(gov, "_generate_narrative", lambda *a, **k: GovNarrative(
+        sections=[GovSection(id="technical_approach", content="Revised technical response.")]))
+    run = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="technical_approach"))
+    assert parse_draft(json.loads(run.output_json)).template_key == "gov"
+    assert len(session.exec(select(AgentRun)).all()) == 2
+    with pytest.raises(RetiredVariantError, match="Synthetic subscription"):
+        pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="price_cost"))
+    assert len(session.exec(select(AgentRun)).all()) == 2

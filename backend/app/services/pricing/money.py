@@ -1,9 +1,9 @@
 """Currency and hour rounding shared by every deterministic pricing engine.
 
 ``money`` must NOT be Python's ``round()``, which is banker's rounding
-(half-to-even). Thunderstaff's ``roundCurrency`` is half-up, and the two
-disagree on exact half-cents: round(78.125, 2) is 78.12 while the site shows
-78.13 -- the amortized monthly on the canonical 24-month deal. Planning hours
+(half-to-even). Currency rounds half-up, and the two
+disagree on exact half-cents: round(78.125, 2) is 78.12 while half-up gives
+78.13. Planning hours
 use the same helper so a 10.725-hour review allowance rounds to 10.73, not
 10.72.
 """

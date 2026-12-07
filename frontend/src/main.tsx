@@ -1894,7 +1894,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   });
   const msaTemplates = useQuery({ queryKey: ["msa-templates"], queryFn: api.msaTemplates });
   const campaigns = useQuery({ queryKey: ["campaigns"], queryFn: api.campaigns });
-  // Layout kits apply to standard proposals only: the backend refuses Gov, Planning and Thunderstaff (engine_pricing.standard_template),
+  // Layout kits apply to standard proposals only: the backend refuses Gov, Planning and retired-variant proposals (engine_pricing.standard_template),
   // the same test the engine-offer status answers as `applies` for a non-Gov proposal.
   const offerStatus = useQuery({
     queryKey: ["engine-offer", proposalId],

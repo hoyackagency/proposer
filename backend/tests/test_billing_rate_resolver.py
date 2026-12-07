@@ -243,23 +243,3 @@ def test_no_fallback_draft_is_saved_when_no_rate_resolves(db_session, monkeypatc
         pws.run_proposal_writer(db_session, proposal.id, ProposalWriterRequest(force_llm=False))
     assert db_session.exec(select(AgentRun).where(AgentRun.model_used == "deterministic-fallback")).all() == []
     assert db_session.exec(select(AgentRun).where(AgentRun.proposal_id == proposal.id)).all() == []
-
-
-def test_the_thunderstaff_variant_is_not_refused(db_session, monkeypatch):
-    with_commercial(db_session, default_billing_rate=None)
-    proposal = _rateless_proposal(db_session)
-    monkeypatch.setattr(pws, "_is_standard_writer_path", lambda *a: False)
-    seen = {}
-
-    def thunder(**kwargs):
-        seen["context"] = kwargs["context"]
-        return kwargs["run"]
-
-    from app.services import thunderstaff_writer_service
-
-    monkeypatch.setattr(pws.variant_registry, "variant_for_campaigns",
-                        lambda campaigns: type("V", (), {"key": pws.THUNDERSTAFF_VARIANT_KEY, "agent_key": "proposal_writer",
-                                                         "render_writing_rules": lambda *a, **k: ""})())
-    monkeypatch.setattr(thunderstaff_writer_service, "run_thunderstaff_writer", thunder)
-    pws.run_proposal_writer(db_session, proposal.id, ProposalWriterRequest())
-    assert "Client blended billing rate: not set" in seen["context"]

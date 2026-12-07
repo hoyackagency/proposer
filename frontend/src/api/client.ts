@@ -976,7 +976,7 @@ export type EngineOfferStatus = {
   findings?: EngineFinding[];
   exception?: Record<string, unknown> | string | null;
   stale_reason: string | null;
-  // False when this proposal's variant ignores offers (Planning, Thunderstaff, Gov planning/thunderstaff).
+  // False when this proposal's variant ignores offers (Planning, retired-variant, Gov planning).
   applies: boolean;
   draft_run_mismatch: boolean;
   milestones: { id: string; titles: string[]; label?: string; note?: string }[];

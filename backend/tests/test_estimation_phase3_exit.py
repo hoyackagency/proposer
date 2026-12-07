@@ -60,7 +60,6 @@ from app.services.estimation_evidence.comparisons import ComparisonInput, create
 from app.services.estimation_evidence.findings import evidence_findings
 from app.services.estimation_evidence.replay import replay_run, verify_run
 from app.services.pricing.planning import price_planning_scope
-from app.services.pricing.thunderstaff import compute_pricing
 from app.services.proposal_definition import definition_digest
 from tests.engine_run_fixtures import offer_view
 from tests.fixtures.estimation.pilots import (
@@ -831,7 +830,7 @@ def test_static_pre_phase3_run_replays_from_raw_archived_artifacts_only(env, mon
     assert replayed.recorded_sha256 == replayed.replayed_sha256 == record["outputs_sha256"]
 
 
-def test_legacy_standard_gov_planning_advisory_and_subscription_pricing_lanes():
+def test_legacy_standard_gov_planning_and_advisory_pricing_lanes():
     standard = offer_view()
     assert standard.row["row_id"] == PRE_PHASE3_STANDARD["row_id"]
     assert standard.row["billed_hours"] == PRE_PHASE3_STANDARD["billed_hours"] == "1528.905"
@@ -861,6 +860,3 @@ def test_legacy_standard_gov_planning_advisory_and_subscription_pricing_lanes():
     assert charts[0]["bars"][0]["hours"] == 100 and charts[1]["points"][-1]["value"] == 15000
     assert all(point["value"] == point["hours"] * 150 for point in charts[1]["points"])
 
-    subscription = compute_pricing(connector_count=15, complexity="medium", term_months=24, build_cost=1875, setup_fee=750)
-    assert subscription.monthly_shown == 1953.73 and subscription.contract_total == 47639.52
-    assert subscription.setup_fee == 750

@@ -121,7 +121,6 @@ def init_db(engine: Engine | None = None) -> None:
     _ensure_default_campaigns()
     _ensure_default_agent_configs()
     _ensure_visual_agent_config()
-    _ensure_thunderstaff_seeds()
     # After the agent configs: the settings seed reads the active proposal_writer config's pace and short-bid cutoff.
     _ensure_settings()
 
@@ -241,116 +240,6 @@ def _ensure_visual_agent_config() -> None:
             description="Hermes art-director profile and Comfy Cloud image settings for proposal visuals (WS5).",
             settings_json=json.dumps(DEFAULT_SETTINGS, indent=2),
         ))
-        session.commit()
-
-
-def _ensure_thunderstaff_seeds() -> None:
-    """Seed the Thunderstaff writer agent and campaign.
-
-    The agent uses its own agent_key so it can never be picked up as the active
-    config for a Hoyack proposal, which resolves by key alone.
-    """
-    with Session(engine) as session:
-        agent = session.exec(
-            select(AgentConfig).where(AgentConfig.agent_key == "thunderstaff_writer")
-        ).first()
-        if agent is None:
-            session.add(
-                AgentConfig(
-                    name="ThunderStaff Subscription Writer",
-                    agent_key="thunderstaff_writer",
-                    description="Selects connectors and writes narrative; pricing is computed deterministically.",
-                    settings_json=json.dumps(
-                        {
-                            "hermes_profile": "proposal-writer",
-                            "executive_summary_tone": "direct, operator-minded, benefit-led, clear call to action",
-                            "pricing_guidance": "Never write figures. Pricing is rendered from the computed model.",
-                        },
-                        indent=2,
-                    ),
-                )
-            )
-        campaign = session.exec(
-            select(Campaign).where(Campaign.name == "ThunderStaff Subscription")
-        ).first()
-        if campaign is None:
-            session.add(
-                Campaign(
-                    name="ThunderStaff Subscription",
-                    description="Operated automation platform sold as a managed monthly subscription.",
-                    philosophy=(
-                        "Sell an operated system, not a block of hours. Price from connector count and "
-                        "commitment term, and keep every figure computed rather than argued."
-                    ),
-                    variant="thunderstaff_subscription",
-                    thunderstaff_defaults_json=json.dumps(
-                        {
-                            "setup_fee": 750,
-                            "build_cost": 1875,
-                            "default_complexity": "medium",
-                            "default_term_months": 24,
-                        }
-                    ),
-                    voice_and_tone=(
-                        "Direct and operator-minded. Describe what the system does on the client's behalf "
-                        "and what it replaces. No hype, no hours."
-                    ),
-                    win_themes_json=json.dumps(
-                        [
-                            "An operated system, not a project that ends",
-                            "Flat monthly cost with no variable billing",
-                            "Connectors monitored and repaired as part of the fee",
-                            "Commit longer, pay less per month",
-                        ]
-                    ),
-                    default_pricing_method="subscription",
-                )
-            )
-        founding = session.exec(
-            select(Campaign).where(Campaign.name == "Founding Design Partner")
-        ).first()
-        if founding is None:
-            session.add(
-                Campaign(
-                    name="Founding Design Partner",
-                    description=(
-                        "Discounted founding-partner subscription traded for referral commitment. "
-                        "Flat per-connector rate, no platform fee, one discount applied to both "
-                        "the build and the monthly."
-                    ),
-                    philosophy=(
-                        "Trade price for proof and referrals. Show list price and the credit as "
-                        "separate lines so the discount reads as partnership, not as an arbitrary "
-                        "number. Keep the term short enough that the referral commitment stays real."
-                    ),
-                    variant="thunderstaff_subscription",
-                    thunderstaff_defaults_json=json.dumps(
-                        {
-                            "setup_fee": 5000,
-                            "build_cost": 0,
-                            "platform_fee": 0,
-                            "connector_rate": 100,
-                            "partner_discount_pct": 0.5,
-                            "default_complexity": "medium",
-                            "default_term_months": 12,
-                            "include_roi_note": False,
-                        }
-                    ),
-                    voice_and_tone=(
-                        "Direct and partnership-minded. The client is getting a real discount for "
-                        "real obligations; say both plainly."
-                    ),
-                    win_themes_json=json.dumps(
-                        [
-                            "Founding partner pricing in exchange for referrals",
-                            "List price and credit shown transparently",
-                            "Short term so both sides can reassess",
-                            "Operated service, not a project that ends",
-                        ]
-                    ),
-                    default_pricing_method="subscription",
-                )
-            )
         session.commit()
 
 

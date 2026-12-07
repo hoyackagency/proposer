@@ -415,9 +415,8 @@ This agent should not change proposal meaning. It should only format and package
 
 ## Pricing Logic
 
-These are the per-proposal calculators (`/proposals/{id}/pricing/...`) and they are unchanged. Three pricing paths
-were added later and are described in README.md under "Pricing": the fixed-price planning catalog, the Thunderstaff
-subscription calculator, and the estimation engines with the sliding capacity rate.
+These are the per-proposal calculators (`/proposals/{id}/pricing/...`) and they are unchanged. Two pricing paths
+were added later and are described in README.md under "Pricing": the fixed-price planning catalog, and the estimation engines with the sliding capacity rate.
 
 ### Standard Hourly Rate
 
@@ -755,8 +754,8 @@ backend/
       offerings.py, offering_binding.py, offering_planning_chain.py, offering_letter.py
       proposal_sources.py, proposal_definition.py, conch_*.py, fireflies_service.py, import_*.py
       adversarial/          the review: dispatch, packet, transport, worker, revision, answers, clusters, report
-      variants/             hoyack and thunderstaff writer variants
-      pricing/              planning.py, thunderstaff.py, roi.py, sliding_rate.py, plan/ (YAML)
+      variants/             the hoyack writer variant and the retired-variant guard
+      pricing/              planning.py, sliding_rate.py, plan/ (YAML)
       engine_runs/, estimation_evidence/    engine runs, baselines, checks, comparisons, replay, audit
       planning_documents/   catalog, generation, rendering (Markdown, OpenAPI, ERD, Jira CSV)
       charts/, layout/, export_check/, visuals/
@@ -1168,7 +1167,7 @@ on the deployment's access boundary.
 ## Future Features
 
 Status, 2026-11-11. Built since this list was written: full PDF export, industry-specific templates (the Gov
-profile, the Thunderstaff subscription variant, planning and audit engagements, offerings), MSA template selection,
+profile, planning and audit engagements, offerings; the Thunderstaff subscription variant was built and then retired on 2026-12-05), MSA template selection,
 and version history through agent runs (there is no side-by-side comparison view). The rest are still open.
 
 Potential future features:

@@ -113,13 +113,6 @@ never expose the writer's internal error or accept a proposal id that belongs to
 - **Default (Hoyack consultative).** Overview and objectives, issues you face, solutions that define
   success, scope limitations (can be hidden per proposal), pricing and an executive summary with
   signature, followed by the MSA. Seeded campaign: *AI Automation*.
-- **Thunderstaff subscription.** Campaign variant `thunderstaff_subscription` with its own writer config
-  (`thunderstaff_writer`). It sells an operated system as a monthly subscription. Pricing is a Python port
-  of Thunderstaff's recurring-pricing and ROI code: per-connector tiers, a platform fee, the commitment
-  term, a setup fee and an amortized build cost. The ROI table is omitted when its inputs are incomplete.
-- **Founding Design Partner.** A seeded campaign on the Thunderstaff variant: flat per-connector rate, no
-  platform fee, one partner credit applied to build and monthly, and list price and credit shown as
-  separate lines.
 - **Planning and audit engagements.** Pass `engagement_kind` = `greenfield`, `brownfield` or `audit`
   (tier `poc`, `sprint` or `program`, optional; `planning_scope_override` replaces the sized scope) to write a
   fixed-price planning proposal. The model only sizes the scope; `services/pricing/planning.py` prices it from the
@@ -159,9 +152,7 @@ layout-generated prose. Inconsistent block prices are not charted. Cover art and
 ## Campaigns and offerings
 
 A campaign is a reusable blueprint: voice and tone, win themes, target client, default deliverables and
-exclusions, a default pricing table and method, and the variant (`hoyack_consultative` or
-`thunderstaff_subscription`). Attach one or more campaigns to every proposal. The first campaign that
-names a non-default variant picks the variant.
+exclusions, a default pricing table and method, and the variant (`hoyack_consultative`). Attach one or more campaigns to every proposal. The variant `thunderstaff_subscription` was retired on 2026-12-05: it cannot be set, and a proposal still attached to a campaign that has it is refused until the campaign is detached. A synchronous write answers 422; a background write ends as a failed job with the same text. Planning requests and Gov narrative-section regeneration stay allowed.
 
 An **offering** is a line of business: a campaign of kind `offering` with a validated profile. The profile holds a
 `key`, `match_criteria` (what a caller such as Updraft reads to decide whether a job fits), `planning` (which
@@ -268,7 +259,6 @@ The workspace panel is `frontend/src/PlanningDocuments.tsx`. Design notes: `docs
   once, when the setting was created, and are not read again.
 - **Planning and audit:** `GET /api/v1/pricing/planning/catalog` and `POST /api/v1/pricing/planning/quote`
   price a scope without a proposal, at the catalog tier. The `PLANNING_*` settings tune the catalog.
-- **Thunderstaff:** subscription and ROI calculators (`services/pricing/thunderstaff.py`, `roi.py`).
 - **Estimation and sliding-rate engines.** An engine run estimates and prices a scope with no model call. The
   estimation engine (`backend/app/estimation/`: constants registry, Simple Function Point sizing, repeatability gate,
   delivery rate, uncertainty cone, milestones, AI activities, work packages, risk simulation, compute budgets,
@@ -980,6 +970,31 @@ alembic -c backend/alembic.ini revision --autogenerate -m "..."      # then read
 ```
 
 The old one-off SQLite-to-Postgres copy script is retired; git history keeps it. Never commit `backend/proposer.db`.
+
+**Staging: a merge that adds a revision.** Every push to main builds the `proposer-api` image
+(`.github/workflows/image.yml`), pushes `:staging` and redeploys that Railway service at once. Staging runs it with
+`PROPOSER_RUN_MIGRATIONS=0`: the app never upgrades the database, and it refuses to start unless the database is at the
+build's head (`check_schema_current` in `backend/app/core/db.py`). Only spine's one-shot `migrate` service upgrades
+it, with the revisions of the Proposer commit pinned as `PROPOSER_REF` in spine `deploy/railway/services.yaml`, and
+`ns-deploy railway deploy` refuses a pin that is not on Proposer main. So the pin cannot be bumped before such a merge,
+and the merge's own redeploy fails its healthcheck (the old container keeps serving) and fails the image run. Merge a
+pull request that adds a revision in this order:
+
+1. Stop the automatic redeploy. Write down the repository variable `RAILWAY_PROJECT_ID`
+   (`gh variable get RAILWAY_PROJECT_ID -R hoyackagency/proposer`), then delete it
+   (`gh variable delete RAILWAY_PROJECT_ID -R hoyackagency/proposer`). The image run then pushes the image and only
+   warns ("Railway not redeployed").
+2. Merge. Merge any other ready pull request that adds a revision now too, so that one window covers them all.
+3. In spine, set `migrate`'s `PROPOSER_REF` to the new Proposer main commit (all 40 hex characters), merge that, and
+   wait for spine's `migrate-image` run to push `northstar-migrate:staging`.
+4. From that spine main: `ns-deploy railway apply --apply`, then
+   `ns-deploy railway deploy --service migrate --service proposer-api`. `migrate` runs first and must end
+   `MIGRATE OK`; `proposer-api` then pulls `:staging`, and its start logs `db.schema_current revision=<new head>`.
+5. Restore the variable: `gh variable set RAILWAY_PROJECT_ID -R hoyackagency/proposer --body <value>`.
+
+Between `migrate` and the new `proposer-api` the old container serves on the newer schema. The check runs only at
+start, so it keeps serving, but a restart of it in that window is refused; step 4 runs both in one command to keep the
+window short. If the redeploy was not stopped, the failed image run is expected: go on from step 3.
 
 ## Repository conventions
 

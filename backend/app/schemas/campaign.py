@@ -22,8 +22,20 @@ def _refuse_offering_fields(values: Any) -> Any:
     return values
 
 
+def _refuse_retired_variant(values: Any) -> Any:
+    """A retired variant can no longer be set; stored rows that carry one still read and edit elsewhere."""
+    if not isinstance(values, dict):
+        return values
+    from app.services.variants import registry  # the registry imports app.models
+
+    if registry.is_retired(values.get("variant")):
+        raise ValueError(registry.RETIRED_VARIANT_WRITE_REFUSAL.format(key=values["variant"].strip()))
+    return values
+
+
 class CampaignCreate(BaseModel):
     _no_offering_fields = model_validator(mode="before")(_refuse_offering_fields)
+    _no_retired_variant = model_validator(mode="before")(_refuse_retired_variant)
 
     name: str
     description: str | None = None
@@ -46,6 +58,7 @@ class CampaignCreate(BaseModel):
 
 class CampaignUpdate(BaseModel):
     _no_offering_fields = model_validator(mode="before")(_refuse_offering_fields)
+    _no_retired_variant = model_validator(mode="before")(_refuse_retired_variant)
 
     name: str | None = None
     description: str | None = None
