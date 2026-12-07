@@ -1,7 +1,7 @@
 """retire_thunderstaff: delete the unreferenced retired-variant campaigns and their agent config
 
-Revision ID: 0032
-Revises: 0031
+Revision ID: 0033
+Revises: 0032
 Create Date: 2026-12-05
 
 Data only: no schema change. A campaign whose variant is the retired thunderstaff_subscription is deleted unless a
@@ -16,8 +16,8 @@ Nothing in this revision imports app code. The constants and table handles are f
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0032"
-down_revision = "0031"
+revision = "0033"
+down_revision = "0032"
 branch_labels = None
 depends_on = None
 

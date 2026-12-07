@@ -985,9 +985,9 @@ def test_0032_refuses_org_proposals_without_core(postgres) -> None:
     assert "owner_membership_id" not in {c["name"] for c in inspect(postgres).get_columns("proposal")}
 
 
-def test_0032_retire_thunderstaff_up_down(postgres) -> None:
-    """0032 deletes the unreferenced retired campaign and its agent config; the column stays; downgrade restores nothing."""
-    _alembic(postgres, "upgrade", "0031")
+def test_0033_retire_thunderstaff_up_down(postgres) -> None:
+    """0033 deletes the unreferenced retired campaign and its agent config; the column stays; downgrade restores nothing."""
+    _alembic(postgres, "upgrade", "0032")
     campaign_row = text(
         "INSERT INTO campaign (id, name, variant, is_active, default_pricing_method, default_billing_rate, "
         "tools_json, workflow_schema_json, pricing_schema_json, win_themes_json, default_deliverables_json, "
@@ -1001,13 +1001,13 @@ def test_0032_retire_thunderstaff_up_down(postgres) -> None:
         c.execute(text("INSERT INTO agentconfig (id, name, agent_key, organization_id, settings_json, is_active, "
                        "created_at, updated_at) VALUES (gen_random_uuid(), 'TS', 'thunderstaff_writer', NULL, '{}', true, "
                        "now(), now())"))
-    _alembic(postgres, "upgrade", "0032")
-    assert _revision(postgres) == "0032"
+    _alembic(postgres, "upgrade", "0033")
+    assert _revision(postgres) == "0033"
     with postgres.connect() as c:
         assert [row[0] for row in c.execute(names)] == ["AI Automation"]
         assert c.execute(text("SELECT count(*) FROM agentconfig WHERE agent_key = 'thunderstaff_writer'")).scalar() == 0
-    _alembic(postgres, "downgrade", "0031")
-    assert _revision(postgres) == "0031"
+    _alembic(postgres, "downgrade", "0032")
+    assert _revision(postgres) == "0032"
     assert "thunderstaff_defaults_json" in {column["name"] for column in inspect(postgres).get_columns("campaign")}
     with postgres.connect() as c:
         assert [row[0] for row in c.execute(names)] == ["AI Automation"]
