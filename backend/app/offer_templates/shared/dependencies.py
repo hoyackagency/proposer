@@ -61,8 +61,12 @@ def validate_graph(
                 state[stack.pop()] = 2
                 frames.pop()
 
+    closures: dict[str, set[str]] = {}  # each node's closure is computed once, however many exclusions name it
+
     def closure(key: str) -> set[str]:
-        found: set[str] = set()
+        if key in closures:
+            return closures[key]
+        found = closures[key] = set()
         todo = list(graph[key])
         while todo:
             target = todo.pop()

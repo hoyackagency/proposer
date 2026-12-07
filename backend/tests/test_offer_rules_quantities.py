@@ -82,3 +82,19 @@ def test_a_very_long_chain_is_validated_without_recursion() -> None:  # RA1-1
     issues = validate_graph(nodes, chain)
     assert brief(issues) == [("dependency_cycle", "error", "components/0/depends_on")]
     assert issues[0].message.startswith("Dependency cycle: c0 -> c1 -> c2") and issues[0].message.endswith("c4999 -> c0.")
+
+
+def test_each_closure_is_computed_once_for_many_exclusions():
+    class Key(str):                                                       # counts the work: every set or dict step hashes
+        hashed = 0
+
+        def __hash__(self):
+            Key.hashed += 1
+            return str.__hash__(self)
+
+    chain = [Key(f"b{n}") for n in range(2000)]
+    others = [Key(f"x{n}") for n in range(2000)]
+    depends_on = {k: [chain[n + 1]] for n, k in enumerate(chain[:-1])}
+    excludes = {x: [chain[0]] for x in others}                            # 2,000 exclusions name one 2,000-long closure
+    assert validate_graph([*chain, *others], depends_on, excludes) == []
+    assert Key.hashed < 200_000                                           # about 80,000 once; about 12,000,000 per exclusion

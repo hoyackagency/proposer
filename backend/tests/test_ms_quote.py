@@ -1,0 +1,263 @@
+from datetime import date
+from decimal import Decimal as D
+from uuid import uuid4
+
+import pytest
+
+from app.offer_templates.contracts import QuantityInput
+from app.offer_templates.managed_services.quote import QUOTE_ISSUE_CODES, calculate_quote
+from tests import managed_services_fixtures as fx
+
+FULL = dict(quantities=fx.qty(users=50, endpoints=65, licenses=50, sites=1, phone_seats=10), selected_optional=["voip", "onboarding"])
+REST = fx.qty(endpoints=65, licenses=50, sites=1)          # every count but users
+
+
+def line(result, key):
+    return next(l for l in result.lines if l.key == key)
+
+
+def brief(result):
+    return [(i.code, i.severity, i.path) for i in result.issues]
+
+
+def test_ac06_price_is_7110_on_a_cost_of_3555():
+    r = calculate_quote(fx.request(), fx.config(), fx.costs())
+    assert (r.state, r.issues, r.currency, r.commercial_template, r.template_version) == ("calculated", [], "USD", "managed_services", "1.0.0")
+    assert [(l.key, l.category, l.billing, l.quantity, l.amount, l.cost, l.included_in) for l in r.lines] == [
+        ("package", "package", "recurring_monthly", D("1"), D("7110.00"), D("1675.00"), None),
+        ("tooling", "management_protection", "recurring_monthly", D("65"), D("0"), D("780.00"), "package"),
+        ("licenses", "productivity", "recurring_monthly", D("50"), D("0"), D("1100.00"), "package")]
+    assert r.totals.recurring_monthly == D("7110") and r.internal.recurring_monthly_cost == D("3555")
+    assert r.workload.monthly_hours == D("33.5")
+
+
+def test_ac07_included_tool_cost_is_counted_once_and_not_charged():
+    r = calculate_quote(fx.request(), fx.config(), fx.costs())
+    tool = line(r, "tooling")
+    assert (tool.amount, tool.unit_price, tool.included_in, tool.cost) == (D("0"), D("0"), "package", D("780"))
+    assert sum(l.cost for l in r.lines) == r.internal.recurring_monthly_cost == D("3555")
+    assert sorted(r.cost_snapshot.entries) == ["licenses", "role:l1", "tooling"]
+    assert (r.cost_snapshot.entries["tooling"].source, r.cost_snapshot.entries["tooling"].unit_cost) == ("config", D("12"))
+
+
+def test_a_component_included_in_another_adds_its_cost_to_that_line_and_is_shown_at_zero():
+    source = fx.raw()
+    source["components"][0]["price"] = {"kind": "included", "in_component": "licenses"}
+    source["components"][1]["price"] = {"kind": "target_margin", "margin": "0.5"}
+    r = calculate_quote(fx.request(), fx.config(source), fx.costs())
+    tool, seat = line(r, "tooling"), line(r, "licenses")
+    assert (tool.amount, tool.included_in, tool.cost) == (D("0"), "licenses", D("780"))
+    assert (seat.amount, seat.cost, seat.included_in) == (D("3760.00"), D("1100"), None)       # (1100 + 780) / 0.5
+    assert line(r, "package").amount == D("3350.00")                                           # labor only
+    assert r.totals.recurring_monthly == D("7110") and r.internal.recurring_monthly_cost == D("3555")
+
+
+def test_ac04_one_device_allowance_gives_15_extra_and_licenses_stay_independent():
+    c = fx.config(fx.extended())
+    r = calculate_quote(fx.request(), c, fx.costs())
+    extra = line(r, "extra_endpoints")
+    assert (extra.quantity, extra.unit_price, extra.amount) == (D("15"), D("20"), D("300.00"))
+    assert line(r, "licenses").quantity == D("50") and line(r, "tooling").quantity == D("65")
+    fewer = calculate_quote(fx.request(quantities=fx.qty(users=50, endpoints=40, licenses=50, sites=1)), c, fx.costs())
+    assert line(fewer, "extra_endpoints").quantity == 0 and line(fewer, "extra_endpoints").amount == 0
+
+
+def test_ac22_totals_equal_displayed_lines_and_optional_counts_only_when_selected():
+    c = fx.config(fx.extended())
+    base = calculate_quote(fx.request(), c, fx.costs())
+    assert [l.key for l in base.lines] == ["package", "tooling", "licenses", "extra_endpoints"]
+    assert (base.totals.recurring_monthly, base.totals.one_time, base.totals.contract_value) == (D("7410"), D("0"), None)
+    r = calculate_quote(fx.request(term_months=24, **FULL), c, fx.costs())
+    assert (line(r, "voip").amount, line(r, "voip").cost, line(r, "voip").optional) == (D("250"), D("350"), True)
+    assert (line(r, "onboarding").billing, line(r, "onboarding").amount, line(r, "onboarding").cost) == ("one_time", D("1500"), D("300"))
+    assert r.totals.recurring_monthly == sum(l.amount for l in r.lines if l.billing == "recurring_monthly") == D("7660")
+    assert r.totals.one_time == sum(l.amount for l in r.lines if l.billing == "one_time") == D("1500")
+    assert (r.totals.term_months, r.totals.contract_value, r.totals.first_year_value) == (24, D("185340"), D("93420"))
+    assert (r.internal.recurring_monthly_cost, r.internal.one_time_cost) == (D("3905"), D("300"))
+
+
+def test_ac22_assumptions_label_unconfirmed_counts_and_annual_billing():
+    source = fx.raw(); source["terms"] = {"customer_billing": "annual_prepaid", "customer_term_months": 12}
+    q = {**REST, "users": QuantityInput(value=D(50), source="estimated")}
+    r = calculate_quote(fx.request(quantities=q), fx.config(source), fx.costs())
+    assert r.assumptions == ["Supported users (50 user) is estimated, not confirmed.",
+                             "Recurring charges are billed annually in advance; the monthly figure is an equivalent."]
+    assert (r.totals.term_months, r.totals.contract_value) == (12, D("85320"))
+
+
+def test_ac09_unknown_is_not_zero():
+    c = fx.config(fx.extended())
+    assert calculate_quote(fx.request(), c, fx.costs()).state == "calculated"     # telecom not selected: no phone count needed
+    firm = calculate_quote(fx.request(selected_optional=["voip"]), c, fx.costs())
+    assert firm.state == "needs_input" and "voip" not in [l.key for l in firm.lines]
+    assert brief(firm) == [("quantity_unknown", "error", "quantities/phone_seats")]
+    soft = calculate_quote(fx.request(selected_optional=["voip"], mode="indicative"), c, fx.costs())
+    assert soft.state == "needs_input" and soft.issues[0].severity == "warning"
+    assert soft.assumptions[:2] == ["Indicative estimate, not a firm quote.",
+                                    "Phone seats is unknown; lines that depend on it are not priced."]
+    known = fx.qty(users=50, endpoints=65, licenses=50, sites=1, phone_seats=0)
+    zero = calculate_quote(fx.request(quantities=known, selected_optional=["voip"]), c, fx.costs())
+    assert zero.state == "calculated" and line(zero, "voip").amount == 0
+
+
+def test_a_confirmed_zero_for_a_required_driver_is_zero_and_minimums_still_apply():
+    source = fx.raw()
+    source["components"][1].update(price={"kind": "fixed_rate", "unit_price": "20", "minimum_units": "60"}, cost={"kind": "none"})
+    source["package"] = {"price": {"kind": "unit_rates", "rates": [{"driver": "users", "unit_price": "100"}]},
+                         "minimum_monthly_revenue": "2500"}
+    r = calculate_quote(fx.request(quantities=fx.qty(users=0, endpoints=0, licenses=0, sites=0)), fx.config(source), fx.costs())
+    assert (r.state, r.issues) == ("calculated", [])
+    assert (line(r, "package").amount, line(r, "licenses").quantity, line(r, "licenses").amount) == (D("2500"), D("60"), D("1200"))
+    assert (line(r, "tooling").quantity, line(r, "tooling").cost) == (D("0"), D("0"))
+    assert r.totals.recurring_monthly == D("3700") and min(r.totals.recurring_monthly, r.totals.one_time, r.totals.first_year_value) >= 0
+
+
+SAME = {"kind": "fixed", "unit_cost": "20"}
+TIERS = [{"up_to": "25", "unit_price": "30"}, {"up_to": None, "unit_price": "20"}]
+
+
+@pytest.mark.parametrize("price, cost, amount, line_cost", [                     # 50 licenses, priced on their own
+    ({"kind": "target_margin", "margin": "0.5"}, SAME, "2000", "1000"),          # AC-05 on a line
+    ({"kind": "markup", "markup": "0.5"}, SAME, "1500", "1000"),
+    ({"kind": "pass_through"}, SAME, "1000", "1000"),
+    ({"kind": "fixed_rate", "unit_price": "30"}, {"kind": "pooled", "monthly_cost": "1200", "denominator": "400"}, "1500", "150"),
+    ({"kind": "fixed_rate", "unit_price": "20", "minimum_units": "60"}, {"kind": "none"}, "1200", "0"),
+    ({"kind": "fixed_rate", "unit_price": None, "tiers": TIERS}, {"kind": "none"}, "1000", "0"),
+    ({"kind": "fixed_rate", "unit_price": None, "tier_mode": "graduated", "tiers": TIERS}, {"kind": "none"}, "1250", "0"),
+    ({"kind": "customer_provided"}, SAME, "0", "0"),
+])
+def test_price_policies_on_a_separately_priced_component(price, cost, amount, line_cost):
+    source = fx.raw(); source["components"][1].update(price=price, cost=cost)
+    priced = line(calculate_quote(fx.request(), fx.config(source), fx.costs()), "licenses")
+    assert (priced.amount, priced.cost, priced.included_in) == (D(amount), D(line_cost), None)
+
+
+@pytest.mark.parametrize("package, amount", [
+    ({"price": {"kind": "markup", "markup": "1"}}, "7110"),
+    ({"price": {"kind": "fixed_amount", "amount": "6000"}}, "6000"),
+    ({"price": {"kind": "unit_rates", "rates": [{"driver": "users", "unit_price": "100"}, {"driver": "sites", "unit_price": "500"}]}}, "5500"),
+    ({"price": {"kind": "fixed_amount", "amount": "6000"}, "minimum_monthly_revenue": "8000"}, "8000"),
+])
+def test_package_price_policies(package, amount):
+    source = fx.raw(); source["package"] = package
+    assert line(calculate_quote(fx.request(), fx.config(source), fx.costs()), "package").amount == D(amount)
+
+
+def test_rounding_policy_whole_rounds_each_displayed_line_half_up():
+    source = fx.raw(); source["package"]["price"]["margin"] = "0.3"                # 3555 / 0.7 = 5078.5714...
+    cents = calculate_quote(fx.request(), fx.config(source), fx.costs())
+    source["policies"]["rounding"] = "whole"
+    whole = calculate_quote(fx.request(), fx.config(source), fx.costs())
+    assert (str(line(cents, "package").amount), str(line(whole, "package").amount)) == ("5078.57", "5079")
+    assert whole.totals.recurring_monthly == D("5079") and line(whole, "package").cost == D("1675.00")
+
+
+def test_a_margin_price_on_a_zero_cost_base_needs_approval():
+    source = fx.raw(); source["components"][1].update(price={"kind": "target_margin", "margin": "0.5"}, cost={"kind": "none"})
+    r = calculate_quote(fx.request(), fx.config(source), fx.costs())
+    assert (r.state, line(r, "licenses").amount) == ("needs_approval", D("0"))
+    assert brief(r) == [("zero_cost_price", "approval_required", "components/1/price")]
+
+
+@pytest.mark.parametrize("mutate, selected, code, path", [
+    (lambda r: None, ["nope"], "unknown_component", "selected_optional"),
+    (lambda r: r["components"][3].update(depends_on=["onboarding"]), ["voip"], "dependency_not_selected", "components/3"),
+    (lambda r: r["components"][3].update(excludes=["onboarding"]), ["voip", "onboarding"], "excluded_together", "components/3"),
+    (lambda r: r["package"]["price"].update(margin=None), [], "price_not_configured", "package/price/margin"),
+])
+def test_selection_errors_and_invalid_configuration_fail_closed(mutate, selected, code, path):
+    source = fx.extended(); mutate(source)
+    r = calculate_quote(fx.request(**{**FULL, "selected_optional": selected}), fx.config(source), fx.costs())
+    assert r.state == "invalid" and brief(r) == [(code, "error", path)] and r.lines == [] and r.totals.recurring_monthly == 0
+
+
+@pytest.mark.parametrize("over, code, path", [
+    ({"term_months": 0}, "term_invalid", "term_months"),
+    ({"term_months": -12}, "term_invalid", "term_months"),
+    ({"term_months": 601}, "term_invalid", "term_months"),             # above MAX_TERM_MONTHS: refused before any rule sizes a list
+    ({"term_months": 10**9}, "term_invalid", "term_months"),
+    ({"as_of": date(2026, 11, 1)}, "as_of_mismatch", "as_of"),         # not the date the costs were resolved for
+    ({"quantities": {**REST, "users": QuantityInput(value=D(-1), source="confirmed")}}, "negative_quantity", "quantities/users"),
+    ({"quantities": {**REST, "users": QuantityInput(value=D(50), source="estimated", low=D(60), high=D(40))}},
+     "quantity_range_invalid", "quantities/users"),
+])
+def test_a_boundary_request_value_is_an_issue_never_an_exception(over, code, path):
+    r = calculate_quote(fx.request(**over), fx.config(), fx.costs())
+    assert r.state == "invalid" and brief(r) == [(code, "error", path)] and code in QUOTE_ISSUE_CODES
+    assert r.lines == [] and (r.totals.recurring_monthly, r.totals.one_time, r.totals.first_year_value) == (0, 0, 0)
+
+
+def test_a_rule_refusal_and_a_missing_catalog_cost_are_issues_at_the_component():
+    capped = fx.raw()                                                    # 50 licenses, the last tier ends at 25
+    capped["components"][1].update(price={"kind": "fixed_rate", "unit_price": None, "tiers": TIERS[:1]}, cost={"kind": "none"})
+    r = calculate_quote(fx.request(), fx.config(capped), fx.costs())
+    assert r.state == "invalid" and brief(r) == [("quantity_above_last_tier", "error", "components/1")] and r.lines == []
+    gone = fx.raw(); gone["components"][0]["cost"] = {"kind": "catalog", "catalog_item_id": str(uuid4())}   # item deleted
+    r = calculate_quote(fx.request(), fx.config(gone), fx.costs())
+    assert r.state == "invalid" and brief(r) == [("cost_missing", "error", "components/0/cost")] and r.lines == []
+
+
+def test_a_package_whose_labor_depends_on_an_unknown_count_is_not_priced():
+    r = calculate_quote(fx.request(quantities=REST), fx.config(), fx.costs())          # users unknown
+    assert r.state == "needs_input" and brief(r) == [("quantity_unknown", "error", "quantities/users")]
+    assert "package" not in [l.key for l in r.lines] and r.totals.recurring_monthly == 0 and "users" not in r.quantities
+    loose = fx.raw(); loose["drivers"][0]["required"] = False
+    r = calculate_quote(fx.request(quantities=REST), fx.config(loose), fx.costs())
+    assert r.state == "needs_input" and "package" not in [l.key for l in r.lines]
+
+
+def test_a_number_too_large_to_round_is_an_issue_never_an_exception():
+    source = fx.raw(); source["activities"][0]["method"].update(tickets_per_unit="999999", minutes_per_ticket="999999")
+    q = fx.qty(users="999999999999", endpoints=65, licenses=50, sites=1)
+    r = calculate_quote(fx.request(quantities=q), fx.config(source), fx.costs(fx.role("l1", "999999999999.99")))
+    assert r.state == "invalid" and brief(r) == [("number_out_of_range", "error", "activities/0")] and r.lines == []
+
+
+def test_selection_issues_are_deduplicated_in_linear_time(monkeypatch):
+    from app.offer_templates.contracts import Issue, ValidationResult
+    from app.offer_templates.managed_services import quote as quote_module
+
+    class Counted(str):
+        hashed = 0
+
+        def __hash__(self):
+            Counted.hashed += 1
+            return str.__hash__(self)
+
+    prior = [Issue.model_construct(path=Counted(f"activities/{n}/role_key"), code="cost_missing", severity="warning",
+                                   message="m", remediation="") for n in range(1000)]
+    monkeypatch.setattr(quote_module, "validate_config", lambda config, costs: ValidationResult.model_construct(issues=prior))
+    source = fx.raw()
+    keys = [f"o{n}" for n in range(40)]
+    source["components"] += [{"key": k, "name": k, "category": "custom", "requirement": "optional",
+                              "quantity": {"kind": "fixed", "quantity": "1"}, "price": {"kind": "fixed_rate", "unit_price": "1"},
+                              "excludes": keys[n + 1:]} for n, k in enumerate(keys)]
+    r = calculate_quote(fx.request(selected_optional=keys), fx.config(source), fx.costs())
+    assert [i.code for i in r.issues].count("excluded_together") == 40 * 39 // 2 and r.state == "invalid"
+    assert Counted.hashed < 10_000                                        # rebuilding the seen set per issue is 780 x 1000
+
+
+def test_a_workload_total_too_large_to_hold_is_an_issue_never_an_exception():
+    from tests.test_ms_workload import _huge_tickets
+    q = fx.qty(users="999999999999", endpoints=65, licenses=50, sites=1)
+    r = calculate_quote(fx.request(quantities=q), fx.config(_huge_tickets(80)), fx.costs())
+    assert r.state == "invalid" and r.lines == [] and {i.code for i in r.issues} == {"number_out_of_range"}
+    assert {i.path for i in r.issues} == {f"activities/{n}" for n in range(80)}
+
+
+def test_a_cost_roll_up_too_large_to_hold_is_an_issue_at_the_charging_line():
+    source = fx.raw()
+    source["drivers"].append({"key": "big", "label": "Big", "unit": "unit", "classification": "custom"})
+    source["components"] += [{"key": f"x{n}", "name": "x", "category": "custom", "price": dict(fx.PKG),
+                              "quantity": {"kind": "driver", "driver": "big", "multiplier": "90"},
+                              "cost": {"kind": "fixed", "unit_cost": "999999999999"}} for n in range(300)]
+    q = fx.qty(users=50, endpoints=65, licenses=50, sites=1, big="999999999999")   # each cost is below the line limit
+    r = calculate_quote(fx.request(quantities=q), fx.config(source), fx.costs())
+    assert r.state == "invalid" and r.lines == [] and brief(r) == [("number_out_of_range", "error", "package")]
+
+
+def test_a_configuration_over_the_dependency_cap_closes_the_quote():
+    source = fx.raw(); source["components"][0]["excludes"] = ["licenses"] * 5001
+    r = calculate_quote(fx.request(), fx.config(source), fx.costs())
+    assert r.state == "invalid" and brief(r) == [("too_many_dependencies", "error", "components")] and r.lines == []
+    assert (r.totals.recurring_monthly, r.internal.recurring_monthly_cost) == (0, 0)

@@ -1,0 +1,95 @@
+from decimal import Decimal as D
+
+import pytest
+from pydantic import ValidationError
+
+from app.offer_templates.managed_services.config import ManagedServicesConfig
+from tests import managed_services_fixtures as fx
+
+
+def test_ac06_fixture_parses_with_defaults():
+    c = fx.config()
+    assert [d.key for d in c.drivers] == ["users", "endpoints", "licenses", "sites"] and c.drivers[0].required is True
+    assert c.components[0].cost.unit_cost == D("12") and c.components[0].price.in_component == "package"
+    assert c.components[0].cost_key == "tooling" and c.components[0].billing == "recurring_monthly"
+    assert c.activities[0].method.minutes_per_ticket == D("35") and c.activities[0].covered_by == "package"
+    assert c.package.price.margin == D("0.5") and c.policies.missing_cost == "block" and c.policies.rounding == "cents"
+    assert ManagedServicesConfig().components == [] and ManagedServicesConfig().package is None
+    assert fx.config({**fx.raw(), "currency": "usd"}).currency == "USD"            # record 9.4
+
+
+def test_in_quote_and_drivers_used():
+    c = fx.config(fx.extended())
+    assert [x.key for x in c.in_quote([])] == ["tooling", "licenses", "extra_endpoints"]
+    assert [x.key for x in c.in_quote(["onboarding", "voip"])] == ["tooling", "licenses", "extra_endpoints", "voip", "onboarding"]
+    assert [d.key for d in c.drivers_used([])] == ["users", "endpoints", "licenses", "sites"]
+    assert [d.key for d in c.drivers_used(["voip"])] == ["users", "endpoints", "licenses", "sites", "phone_seats"]
+
+
+@pytest.mark.parametrize("mutate, message", [
+    (lambda r: r["drivers"].append(r["drivers"][0]), "duplicate driver key: users"),
+    (lambda r: r["components"].append(r["components"][0]), "duplicate component key: tooling"),
+    (lambda r: r["components"][0]["quantity"].update(driver="seats"), "unknown driver: seats"),
+    (lambda r: r["components"][0]["price"].update(in_component="bundle"), "unknown component: bundle"),
+    (lambda r: r["activities"][0].update(covered_by="bundle"), "unknown component: bundle"),
+    (lambda r: r["components"][0].update(depends_on=["tooling"]), "component tooling refers to itself"),
+    (lambda r: r["components"][0].update(price={"kind": "per_seat"}), "does not match any of the expected tags"),
+    (lambda r: r.update(currency="dollars"), "currency"),
+    (lambda r: r.update(currency=123), "currency"),
+    (lambda r: r["components"][0].update(vendor="x"), "Extra inputs are not permitted"),
+    (lambda r: r["components"][1].update(key="package"), r"components\.1\.key\n.*reserved for the package line"),
+    (lambda r: r["components"][1].update(key="role:l1"), r"components\.1\.key\n.*cannot start with 'role:'"),
+    (lambda r: r["components"][1].update(allocation_key="role:l1"), r"components\.1\.allocation_key\n.*cannot start with 'role:'"),
+])
+def test_structure_errors_are_pydantic_errors(mutate, message):
+    source = fx.raw(); mutate(source)
+    with pytest.raises(ValidationError, match=message):
+        ManagedServicesConfig.model_validate(source)
+
+
+TIERED = lambda v: {"kind": "fixed_rate", "unit_price": None, "tiers": [{"up_to": None, "unit_price": v}]}  # noqa: E731
+PLACES = [   # the field, and how to put a value there
+    ("unit_cost", lambda r, v: r["components"][0]["cost"].update(unit_cost=v)),
+    ("margin", lambda r, v: r["package"]["price"].update(margin=v)),
+    ("minutes_per_ticket", lambda r, v: r["activities"][0]["method"].update(minutes_per_ticket=v)),
+    ("margin_floor", lambda r, v: r["policies"].update(margin_floor=v)),
+    ("unit_price", lambda r, v: r["components"][1].update(price=TIERED(v))),                  # a Part A1 model
+    ("minimum_quantity", lambda r, v: r["components"][1].update(supplier={"minimum_quantity": v})),
+]
+BAD_NUMBERS = [float("nan"), float("inf"), "NaN", "Infinity", "1e400", 0.1 + 0.2, " 12 ", "1_000", True, "1234567890123", "0.0000001"]
+
+
+@pytest.mark.parametrize("bad", BAD_NUMBERS, ids=repr)       # JSON 1e400 reaches Python as float("inf")
+def test_a_number_that_is_not_finite_or_not_exact_is_refused_naming_the_field(bad):
+    for field, put in PLACES:
+        source = fx.raw(); put(source, bad)
+        with pytest.raises(ValidationError) as caught:
+            ManagedServicesConfig.model_validate(source)
+        error = caught.value.errors()[0]
+        assert field in f"{error['loc']} {error['msg']}", (field, bad)
+
+
+def test_exact_numbers_are_kept_exactly():
+    source = fx.raw()
+    source["components"][0]["cost"]["unit_cost"] = 12.5          # a float with a short exact form
+    source["package"]["price"]["margin"] = "0.50"
+    source["policies"]["margin_floor"] = 0
+    c = ManagedServicesConfig.model_validate(source)
+    assert (c.components[0].cost.unit_cost, str(c.package.price.margin), c.policies.margin_floor) == (D("12.5"), "0.50", D(0))
+
+
+def test_a_defaulted_multiplier_serializes_like_an_explicit_one_and_a_dump_is_a_fixed_point():
+    import json
+    import warnings
+
+    from app.offer_templates.managed_services.template import ManagedServicesTemplate
+    from app.services.offer_templates.lifecycle import canonical
+    defaulted = ManagedServicesConfig.model_validate(fx.raw()).components[0].quantity
+    explicit = fx.raw(); explicit["components"][0]["quantity"]["multiplier"] = "1"
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                                    # no serializer warning either
+        assert defaulted.model_dump(mode="json") == fx.config(explicit).components[0].quantity.model_dump(mode="json")
+        sources = [fx.raw(), fx.extended(), *(json.loads(json.dumps(s.config)) for s in ManagedServicesTemplate().samples())]
+        for source in sources:
+            once = canonical(ManagedServicesConfig.model_validate(source).model_dump(mode="json"))[0]
+            assert canonical(ManagedServicesConfig.model_validate(json.loads(once)).model_dump(mode="json"))[0] == once
