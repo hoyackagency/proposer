@@ -223,12 +223,20 @@ class OfferingBlueprintUpdate(StrictModel):
 
 
 class SampleImportRequest(StrictModel):
-    sample_key: str
+    """What to import as an inactive draft: a shipped sample (``sample_key``) or a saved blueprint (``blueprint_id``)."""
+    sample_key: str | None = None
+    blueprint_id: UUID | None = None
     offering_key: str = Field(pattern=OFFERING_KEY_PATTERN)
     name: str | None = None
     import_key: str = Field(pattern=r"^[!-~]{1,255}$")
     catalog_mapping: dict[str, UUID] = {}
     dry_run: bool = False
+
+    @model_validator(mode="after")
+    def _one_source(self):
+        if (self.sample_key is None) == (self.blueprint_id is None):
+            raise ValueError("Give exactly one of sample_key or blueprint_id.")
+        return self
 
 
 class ImportCatalogEntry(StrictModel):

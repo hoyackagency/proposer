@@ -16,7 +16,7 @@ from sqlmodel import Session, col, or_, select
 from app.core import auth, tenancy
 from app.models.offer_template import OfferingBlueprint
 from app.models.quote import CatalogItem
-from app.offer_templates.contracts import sample_item_placeholder
+from app.offer_templates.contracts import OfferTemplate, SampleOffering, sample_item_placeholder
 from app.schemas.offer_template import (BlueprintCatalogEntry, BlueprintContent, BlueprintSummary, OfferingBlueprintDetail,
                                         OfferingBlueprintRead, OfferingBlueprintUpdate)
 from app.services.offer_templates import Refusal, lifecycle
@@ -158,6 +158,19 @@ def update(session: Session, blueprint_id: UUID, data: OfferingBlueprintUpdate, 
     session.commit()
     session.refresh(row)
     return row
+
+
+def as_sample(session: Session, blueprint_id: UUID) -> tuple[OfferTemplate, SampleOffering]:
+    """A blueprint the session can read, as the pair the sample import runs on. Its catalog entries keep
+    ``source_item_id`` for the import plan, which maps an entry to that item when the importing session can read it."""
+    row = get_blueprint(session, blueprint_id)
+    if row.status != "active":
+        raise Refusal(409, "This template is archived; restore it before importing from it.", "blueprint_archived")
+    template = lifecycle._template_for(row.commercial_template, row.template_version)
+    stored = json.loads(row.content_json)
+    return template, SampleOffering(
+        sample_key=sample_key(row.id), commercial_template=row.commercial_template, template_version=row.template_version,
+        name=row.name, description=row.description, offering=stored["offering"], catalog=stored["catalog"], config=stored["config"])
 
 
 def content_of(row: OfferingBlueprint) -> BlueprintContent:
