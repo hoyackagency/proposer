@@ -18,7 +18,7 @@ def test_registered_on_first_lookup():
     assert BUILTIN_MODULES == ("app.offer_templates.managed_services.template",)
     t = get_template("managed_services")
     assert isinstance(t, OfferTemplate) and get_template("managed_services", "1.0.0") is t
-    assert (t.key, t.version, t.name) == ("managed_services", "1.0.0", "Managed Services (MSP)")
+    assert (t.key, t.version, t.name) == ("managed_services", "1.0.0", "Managed and recurring services")
     assert t.estimation_model == "Quantity drivers, component costs and labor workload by role"
     assert "managed_services" in [x.key for x in list_templates()]
     with pytest.raises(UnknownTemplate):                                   # AC-21: a version that is not shipped

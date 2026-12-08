@@ -28,8 +28,8 @@ from app.offer_templates.registry import register
 class ManagedServicesTemplate:
     key = "managed_services"
     version = TEMPLATE_VERSION
-    name = "Managed Services (MSP)"
-    description = "Recurring managed services priced from quantity drivers, component costs and labor workload."
+    name = "Managed and recurring services"
+    description = "Recurring services of any industry, priced from quantity drivers, component costs and labor workload."
     estimation_model = "Quantity drivers, component costs and labor workload by role"
 
     def configuration_schema(self) -> dict:

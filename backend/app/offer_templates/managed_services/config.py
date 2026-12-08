@@ -15,11 +15,21 @@ from app.offer_templates.shared.tiers import Tier
 from app.schemas.gov import StrictModel
 
 
+CATEGORY_PATTERN = r"^[a-z][a-z0-9_]{0,39}$"
+# A tenant's own vocabulary (Plan 2, B1): any slug. The lists below are only suggestions, shown as schema examples.
+CategorySlug = Annotated[str, Field(pattern=CATEGORY_PATTERN)]
+DRIVER_CLASSIFICATIONS = ["user", "endpoint", "server", "network", "site", "license", "resource", "usage", "custom"]
+COMPONENT_CATEGORIES = ["end_user_support", "endpoints", "infrastructure", "networking", "office_equipment", "productivity",
+                        "management_protection", "data_protection", "telecom", "it_operations", "transition", "devops", "custom"]
+ACTIVITY_CATEGORIES = ["reactive", "proactive", "strategic", "onsite", "on_call", "onboarding"]
+ON_CALL = "on_call"  # the one category with a meaning: the 24/7 check in validation.py
+
+
 class Driver(StrictModel):
     key: str
     label: str
     unit: str
-    classification: Literal["user", "endpoint", "server", "network", "site", "license", "resource", "usage", "custom"]
+    classification: Annotated[CategorySlug, Field(examples=DRIVER_CLASSIFICATIONS)]
     required: bool = True
 
 
@@ -113,10 +123,7 @@ CostSource = Annotated[CatalogCost | FixedCost | PooledCost | NoCost, Field(disc
 class Component(StrictModel):
     key: str
     name: str
-    category: Literal[
-        "end_user_support", "endpoints", "infrastructure", "networking", "office_equipment", "productivity",
-        "management_protection", "data_protection", "telecom", "it_operations", "transition", "devops", "custom",
-    ]
+    category: Annotated[CategorySlug, Field(examples=COMPONENT_CATEGORIES)]
     quantity: QuantityRule
     unit: str = "each"
     billing: Literal["recurring_monthly", "one_time", "usage"] = "recurring_monthly"
@@ -135,6 +142,13 @@ class Component(StrictModel):
             raise ValueError(f"'{PACKAGE_KEY}' is reserved for the package line")
         if v.startswith(ROLE_PREFIX):  # a component key is its cost key unless allocation_key is set
             raise ValueError(f"a component key cannot start with '{ROLE_PREFIX}', which names labor-role costs")
+        return v
+
+    @field_validator("category")
+    @classmethod
+    def _unreserved_category(cls, v: str) -> str:
+        if v == PACKAGE_KEY:  # margins are reported by category, and the package line reports under this one
+            raise ValueError(f"'{PACKAGE_KEY}' is reserved for the package line")
         return v
 
     @field_validator("allocation_key")
@@ -186,7 +200,7 @@ LaborMethod = Annotated[FixedHours | PerUnit | TicketRate | Scheduled | Allocate
 class LaborActivity(StrictModel):
     key: str
     name: str
-    category: Literal["reactive", "proactive", "strategic", "onsite", "on_call", "onboarding"]
+    category: Annotated[CategorySlug, Field(examples=ACTIVITY_CATEGORIES)]
     cadence: Literal["monthly", "one_time"] = "monthly"
     role_key: str
     method: LaborMethod
