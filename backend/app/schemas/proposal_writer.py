@@ -387,6 +387,10 @@ class ProposalSectionRegenerateRequest(BaseModel):
     instruction: str | None = Field(default=None, description="Optional guidance for the regeneration.")
 
 
+# A leading list marker on a line: "- ", "* ", "• ", "3. " or "3) ".
+_BULLET = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+")
+
+
 class ProposalDraft(BaseModel):
     overview_objectives: str
     issues_you_face: str
@@ -415,6 +419,16 @@ class ProposalDraft(BaseModel):
     short_upwork_summary: SkipJsonSchema[bool] = Field(
         default=False, exclude_if=lambda value: value is False
     )
+
+    @field_validator("scope_limitations", "adversarial_estimate_notes", "research_plan", mode="before")
+    @classmethod
+    def listify_text(cls, value: object) -> object:
+        # Smaller models answer a list field with one paragraph or a bulleted string (staging UAT 2026-12-08).
+        if isinstance(value, str):
+            return [line for line in (_BULLET.sub("", raw).strip() for raw in value.splitlines()) if line]
+        if isinstance(value, list):
+            return [item if isinstance(item, str) else str(item) for item in value]
+        return value
 
     @field_validator("relevant_experience_ids", mode="before")
     @classmethod
