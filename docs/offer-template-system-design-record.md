@@ -499,3 +499,55 @@ Independent verification of each plan part, with reference implementations writt
 - **The stub sample's catalog entry** uses sku `SAMPLE-WIDGET`, the shipped form.
 - **Test environment.** On 2026-12-05 the host conda environment `proposer` lacks `northstar-auth` and `boto3`, so no backend test can be collected until they are installed (or a worktree-local environment is used). The MCP server's virtual environment must be built with Python 3.12 or newer; the host `python3` is 3.11.
 - **Live state read on 2026-12-05.** The live backend's image and database end at revision 0028; revision 0029 on `main` is not deployed. The live compose project runs from `/home/hoyack/work/northstar/proposer` with the override file from `wt/release-proposer`, which is detached and does not move when `main` does. The first deploy of `main` therefore applies 0029, Part 0's revision and the foundation revision together, and a rollback target is always the revision read from the running system at deploy time, never a number assumed in the plan.
+
+## 10. Plan 2 backend (2026-12-08)
+
+Offering blueprints, the attach route and tenant categories, as implemented on `feat/offering-blueprints`. Where this section differs from the Plan 2 text (`docs/superpowers/plans/2026-12-08-offer-templates-plan-2-blueprints-and-front-end.md` in the workspace), this section is what the code does.
+
+### 10.1 Decision and names (binding)
+
+- **Calculators stay trusted shipped code; an industry template is data.** A *blueprint* is a saved starting point captured from a templated offering with every tenant number blanked. No free-form formulas.
+- Table and model `offering_blueprint` / `OfferingBlueprint`; route segment `offering-blueprints`; field `blueprint_id`. UI copy says "template" for blueprints and samples and "pricing model" for a commercial template. Code never says bare `template` or `offer`.
+- Revision `0035_offering_blueprint` (down revision 0034): the one table, indexes on `(organization_id, status)` and on `shared`. `organization_id` and `source_offering_key` have no foreign key (a blueprint outlives its offering).
+
+### 10.2 Categories (B1)
+
+`Driver.classification`, `Component.category` and `LaborActivity.category` are slugs `^[a-z][a-z0-9_]{0,39}$`; the former literals are schema `examples`. `Component.category` refuses `package`. Only `on_call` has meaning. `TEMPLATE_VERSION` stays `1.0.0`; the template name is "Managed and recurring services".
+
+### 10.3 Attach (B2)
+
+`POST /offerings/{key}/commercial` `{commercial_template}`: owner only (not in `MEMBER_OFFERING_WRITES`), 201 `OfferingCommercialRead`, a `draft` at revision 1 with `parse_config({})`. Refusals: 404 `offering_not_found`, 404 `unknown_commercial_template`, 409 `commercial_template_disabled`, 409 `offering_already_templated`, 409 `offering_active`.
+
+### 10.4 `blank_config` (B3)
+
+`OfferTemplate.blank_config(config) -> dict` unsets every tenant number (prices, margins, markups, amounts, costs, labor hours and rates, package numbers, minimum revenue, policy floors and limits, `stale_cost_days`, `minimum_units`), empties `tiers` and removes `supplier`; structure stays, and the result parses. **Deviation:** `customer_term_months` survives blanking.
+
+### 10.5 Routes and roles (B5)
+
+| Method and path | Role | Behaviour |
+|---|---|---|
+| `GET /offering-blueprints` | viewer | Own and shared active rows; `include_archived` (own only), `commercial_template`. Row: id, name, description, industry, commercial_template, template_version, shared, `mine`, status, `summary` (drivers, components, activities, catalog), created_at, updated_at. No content. |
+| `GET /offering-blueprints/{blueprint_id}` | viewer | The row plus `content` (`offering`, `catalog`, `config`). |
+| `POST /offering-blueprints` | owner | `{offering_key, name, description?, industry?, version?}`; captures the working copy or published `version`; 201. |
+| `PATCH /offering-blueprints/{blueprint_id}` | owner of the owning organization | `name`, `description`, `industry`, `shared`, `status` (`active` or `archived`). |
+
+- `POST` and `PATCH` carry the `Owner` dependency, and `offering-blueprints` is in the owner-prefix tuple of `require_caller`: a member or viewer gets 403 `insufficient_role`, a machine key 403 `machine_key_read_only`.
+- `shared = true` needs an owner whose organization's kind is `internal`, else 403 `internal_workspace_required`; with sign-in off it is allowed.
+- **Deviations:** an archived blueprint can be restored (`status = "active"`); an unknown, private, unshared-elsewhere or archived-elsewhere blueprint is 404 `blueprint_not_found`. There is no delete.
+- Limits: name 1 to 200, description up to 2000, industry up to 80 characters. An offering whose stored configuration no longer parses is 409 `stored_config_invalid`; a blank configuration that does not parse is 409 `blueprint_invalid`.
+
+### 10.6 Tenancy rule (B4)
+
+The blueprint is a root for stamping and for the write check, and is not in `OFFER_TEMPLATE_MODELS`. Read criterion: `organization_id == org OR (shared AND status == 'active')`. Write criterion (ORM bulk update and delete, and the flush check): `organization_id == org` only. `scripts/assign_organization.py --campaigns` gives a blueprint saved without an organization the organization, as it does the other commercial-template rows.
+
+### 10.7 What a blueprint stores
+
+The `SampleOffering` shape: `offering` (name, description, deliverables, exclusions), `config` (the blanked configuration, each catalog reference replaced by `sample_item_placeholder("blueprint:<id>", sample_item_key)`), `catalog` (`sample_item_key`, name, kind, unit, billing, sku, and `source_item_id`). `source_item_id` is stored and returned by no read (`BlueprintCatalogEntry` has no such field). No price, cost, `unit_cost` or supplier term is stored. A referenced item that is gone becomes a `none` cost.
+
+### 10.8 Import (B6)
+
+`SampleImportRequest` takes exactly one of `sample_key` or `blueprint_id` (422). A blueprint resolves to the same `(template, SampleOffering)` pair and runs the sample import: template enabled for the importer, `import_key` replay, `dry_run`. `OfferingCommercial.sample_key` stores `blueprint:<id>`. Refusals: 409 `blueprint_archived`, 409 `commercial_template_unavailable` (stored `template_version` not the registered one), 404 `blueprint_not_found`. **Deviation:** a caller's `catalog_mapping` wins; without one, an entry whose `source_item_id` the importing session can read is `mapped` to it; otherwise the sku rule (`create` or `conflict`).
+
+### 10.9 MCP (B7)
+
+Seventeen tools (140 registered in all): the fifteen of section 7 plus `list_offering_blueprints` and `get_offering_blueprint`; `import_sample_offering` takes exactly one of `sample_key` or `blueprint_id`. No tool saves, renames, shares or archives a blueprint. `backend/scripts/ceo_allow_offer_template_tools.py` allows all seventeen and adds only the missing two to a profile that has the fifteen.

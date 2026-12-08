@@ -385,9 +385,12 @@ still gets 401 first.
 | `GET /offering-templates`, `GET /offering-templates/{commercial_template}` | viewer | The library (name, version, sample keys, `enabled` for this organization) and one template with its `configuration_schema` |
 | `PUT /offering-templates/{commercial_template}/activation` | owner | `{enabled}` |
 | `GET /offering-templates/{commercial_template}/samples` | viewer | The sample offerings |
-| `POST /offerings/import-sample` | member | `{sample_key, offering_key, name?, import_key, catalog_mapping?, dry_run?}`: 201 with the new draft, 200 when `import_key` was already imported, 200 with a preview for `dry_run` |
+| `GET /offering-blueprints`, `GET /offering-blueprints/{blueprint_id}` | viewer | Saved blueprints: the list (no content; `?include_archived=`, `?commercial_template=`) and one with its `content` (see Blueprints) |
+| `POST /offering-blueprints`, `PATCH /offering-blueprints/{blueprint_id}` | owner | Save a blueprint from an offering; rename, describe, share, archive or restore one |
+| `POST /offerings/import-sample` | member | `{sample_key or blueprint_id, offering_key, name?, import_key, catalog_mapping?, dry_run?}`: 201 with the new draft, 200 when `import_key` was already imported, 200 with a preview for `dry_run` |
 | `POST /offerings/{key}/clone` | member | `{offering_key, name}` |
 | `GET /offerings/{key}/commercial` | member | The working configuration, status, `revision` and `has_unpublished_changes` |
+| `POST /offerings/{key}/commercial` | owner | `{commercial_template}`: attach a pricing model to an existing, inactive offering (201) |
 | `PUT /offerings/{key}/commercial` | member | `{config, expected_revision}`; 409 `stale_revision` when the revision moved |
 | `POST /offerings/{key}/commercial/validate` | member | `{"issues": [...], "ok": bool}` (200) |
 | `GET /offerings/{key}/versions`, `GET /offerings/{key}/versions/{number}` | viewer | Published versions |
@@ -453,9 +456,65 @@ for but the blended margin cannot be worked out (a cost is missing), the quote c
 no prices and catalog items at price 0 under `SAMPLE-...` SKUs (a second import reports the existing items as a conflict
 to map).
 
+**Blueprints.** An offering blueprint (`offering_blueprint`, route segment `offering-blueprints`, field
+`blueprint_id`; the app calls it a template) is a saved starting point for a templated offering: an organization
+captures one from any of its templated offerings, from the working copy or from a published version, and it holds the
+offering text (name, description, deliverables, exclusions), the catalog entries the configuration refers to and the
+configuration with every tenant number unset (`blank_config` on the commercial template). Calculators stay shipped
+code; an industry template is this data.
+
+- *Who may do what.* A viewer lists and reads: the organization's own blueprints and every organization's shared,
+  active ones (`mine` tells them apart; `include_archived=true` adds the organization's own archived ones). An owner
+  saves one (`POST /offering-blueprints` with `{offering_key, name, description?, industry?, version?}`, 201) and
+  renames, describes, shares, unshares, archives and restores the organization's own
+  (`PATCH /offering-blueprints/{blueprint_id}` with any of `name`, `description`, `industry`, `shared`, `status`).
+  Both writes carry the owner dependency: a member or viewer gets 403 `insufficient_role` and a machine key 403
+  `machine_key_read_only`. There is no delete: archiving is `status = "archived"`, and `"active"` restores it.
+- *Sharing.* Only an owner of an **internal** workspace (`core.organizations.kind`) may set `shared` true, which
+  shows the blueprint to every organization; anyone else gets 403 `internal_workspace_required`. With sign-in off it is
+  allowed. A shared blueprint is read-only elsewhere: a `PATCH` from another organization answers 404, as it does for a
+  private one.
+- *Tenancy.* The read rule is the blueprint's own, `organization_id = caller's OR (shared AND status = 'active')`,
+  and a write is held to the caller's own rows. Another organization's private, unshared or archived blueprint is
+  404 `blueprint_not_found`, as an unknown id is.
+- *What is never stored.* No price, margin, markup, cost, unit cost, labor hour or rate, package number, policy floor
+  or supplier term: the capture nulls them, empties `tiers` and removes `supplier`. Structure stays (keys, names,
+  categories, quantity rules, billing, dependencies, activities, terms text, currency, and `customer_term_months`).
+  Each catalog entry stores the id of the item it was captured from (`source_item_id`) so that the organization that
+  saved it can reuse that item; no read returns it. A referenced catalog item that no longer exists becomes a `none`
+  cost.
+- *Import.* `POST /offerings/import-sample` takes exactly one of `sample_key` or `blueprint_id` (422 otherwise) and a
+  blueprint import behaves like a sample import: an inactive, unpriced draft, the same `import_key` replay,
+  `dry_run` and `catalog_mapping`, and the commercial template must be enabled for the importing organization. The
+  draft records `sample_key = "blueprint:<id>"`. A catalog entry is settled in this order: the caller's
+  `catalog_mapping`; else the item it was captured from, when the importing organization can read it (the organization
+  that saved it); else the sample rule (a new item at price 0 with no cost, or 409 `catalog_conflict` when the SKU
+  exists). So a shared blueprint imported elsewhere creates zero-priced items and carries nothing of its source over.
+  An archived blueprint is 409 `blueprint_archived`; one whose `template_version` is no longer the registered one is
+  409 `commercial_template_unavailable`.
+- *MCP.* `list_offering_blueprints`, `get_offering_blueprint` and `blueprint_id` on `import_sample_offering`. No
+  tool saves, renames, shares or archives a blueprint.
+
+**Attaching a pricing model to an existing offering.** `POST /offerings/{key}/commercial` with
+`{commercial_template}` gives a legacy offering its `offering_commercial` row: a `draft` at revision 1 holding the
+template's default configuration (201). It is owner only (it is not one of the member offering writes) and works only
+on an **inactive** offering, so a live offering, Updraft's six keys included, is never pulled from the pickers and
+publishing stays the only way a templated offering becomes active. Refusals: 404 `offering_not_found`, 404
+`unknown_commercial_template`, 409 `commercial_template_disabled`, 409 `offering_already_templated`, and 409
+`offering_active` ("Deactivate the offering first, or clone it").
+
+**Categories are the tenant's own.** In a Managed Services configuration a driver's `classification` and a
+component's or labor activity's `category` are slugs (`^[a-z][a-z0-9_]{0,39}$`), no longer a fixed IT list; the old
+values remain as `examples` in the configuration schema, for an editor to suggest. A lawn-care offering can say
+`property`, `grounds` and `seasonal`. A component may not use `package` (the package line reports under it), and an
+invalid slug is 422 `invalid_config` at the field. Only `on_call` carries meaning (the 24/7 check in validation).
+`TEMPLATE_VERSION` stays `1.0.0`: every stored configuration parses and hashes as before. The template's name is now
+"Managed and recurring services"; its key is unchanged.
+
 **Refusals and number rules.** A refusal is `{"detail", "code"}`, with the fields to fix written inside `detail`: the
 codes include `invalid_config`, `offering_invalid`, `catalog_conflict` and `stale_revision`, and `publish_conflict`,
-`stored_config_invalid`, `offering_key_taken` and `as_of_in_future`. `import_key` makes an import repeatable (a replay
+`stored_config_invalid`, `offering_key_taken` and `as_of_in_future`, and those named under Blueprints and the attach
+route. `import_key` makes an import repeatable (a replay
 returns the existing draft even when the rest of the body differs); `expected_revision` guards an edit. Money on these
 routes is a JSON string. A number a caller sends must be finite, plainly written, below 1,000,000,000,000 in magnitude
 and of at most 6 decimal places (`ExactDecimal`), else 422 at the field.
@@ -469,9 +528,11 @@ also a sample key, so a sample is imported there under another offering key), an
 there until Updraft's drift check ignores keys outside its six. Drafts are inactive, so they are absent from
 `GET /offerings` and the create-proposal picker; `GET /campaigns` still lists every row.
 
-**Left out of Plan 1** (record section 3 and 9.9): the front end (Plan 2); the Software Development and Consulting
+**Left out so far** (record section 3, 9.9 and 10): the front end (Plan 2, part F; the blueprint, attach and category
+backend of Plan 2 is in); the Software Development and Consulting
 templates (Plans 3 and 4); pinning a proposal to an offering version, a persisted quote, the approval record, the writer
-path and the non-quantity discovery topics (Plan 5); creating a blank templated offering (only import and clone exist);
+path and the non-quantity discovery topics (Plan 5); creating a blank templated offering from nothing (import, clone
+and attach exist);
 and, later, dropping the unused `campaign` column left by the retired subscription variant, hiding `unit_cost` in the
 existing catalog and quote reads, CSV catalog import and organization-wide unit tables.
 
@@ -1024,7 +1085,7 @@ value before the deploy, and the new head, its `to=` value after it.
    revision recorded in the database does not start (Alembic: "Can't locate revision identified by ..."). A retag
    alone therefore works only when the newer build added no revision. Otherwise, with the newer backend still
    running, list the revisions to undo, `docker compose exec backend alembic -c /app/alembic.ini history -r
-   <target>:head`, and read each one's downgrade. For this release, `0034`'s downgrade drops the five
+   <target>:head`, and read each one's downgrade. For this release, `0035`'s downgrade drops `offering_blueprint` with its rows, `0034`'s downgrade drops the five
    commercial-template tables (`offering_template_activation`, `offering_commercial`, `offering_version`,
    `catalog_cost_version`, `labor_role`) with their rows, `0033_retire_thunderstaff`, a data revision, restores
    nothing, and `0032_proposal_owner` drops the proposal owner and API key creator columns; an older revision in the
@@ -1056,6 +1117,9 @@ commercial-template foundation (`feat/offer-templates-foundation`, `0034`); the 
 add none. Follow "Staging: a merge that adds a revision" under [Migrations](#migrations) with one window for both: stop
 the redeploy, merge the retirement and then the foundation, pin `PROPOSER_REF` once to the foundation's merge commit,
 and deploy, so that `migrate` ends `MIGRATE OK` at `0034` and `proposer-api` logs `db.schema_current revision=0034`.
+The blueprint pull request (`feat/offering-blueprints`) adds `0035`, one new table (`offering_blueprint`) whose
+downgrade drops it with its rows: merge it by the same steps, ending `MIGRATE OK` at `0035` and
+`db.schema_current revision=0035`.
 Read the revision staging is at before you start from `proposer-api`'s last `db.schema_current` line, not from a
 checkout. Merge the other two after the variable is restored; their redeploys need no new pin. Staging's
 `proposer-api` does not set `OFFER_TEMPLATES_ENABLED` (spine `deploy/railway/services.yaml`), so the routes answer 404
@@ -1135,9 +1199,9 @@ is a Playwright UI smoke test of that draft against an isolated test server (`GO
 
 ## Migrations
 
-Alembic owns the Postgres schema (revisions `0001` to `0034` in `backend/alembic/versions/`; `0033` is the
-data-only Thunderstaff retirement, whose downgrade restores nothing, and `0034` adds the five commercial-template
-tables, which its downgrade drops); `docs/schema.md`
+Alembic owns the Postgres schema (revisions `0001` to `0035` in `backend/alembic/versions/`; `0033` is the
+data-only Thunderstaff retirement, whose downgrade restores nothing, `0034` adds the five commercial-template
+tables, which its downgrade drops, and `0035` adds `offering_blueprint`, which its downgrade drops); `docs/schema.md`
 (local, not committed) describes the tables, delete semantics and the workflow. From the repository root, with
 `DATABASE_URL` naming a Postgres:
 
@@ -1213,7 +1277,8 @@ deployment, apply the migration, then run
 `python -m scripts.assign_organization <organization UUID> --campaigns --dry-run`
 from the backend with its database configuration. Review the counts, then rerun
 without `--dry-run` to assign legacy rows to their owner before reopening traffic.
-This command also assigns any previously unassigned clients and proposals.
+This command also assigns any previously unassigned clients and proposals, and with `--campaigns` the
+commercial-template rows of those offerings and any blueprint saved without an organization.
 
 Revision 0023 scopes company profiles and agent configurations to the owning
 organization. Organization owners write these settings. New organization
