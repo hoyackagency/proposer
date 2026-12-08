@@ -516,7 +516,7 @@ Offering blueprints, the attach route and tenant categories, as implemented on `
 
 ### 10.3 Attach (B2)
 
-`POST /offerings/{key}/commercial` `{commercial_template}`: owner only (not in `MEMBER_OFFERING_WRITES`), 201 `OfferingCommercialRead`, a `draft` at revision 1 with `parse_config({})`. Refusals: 404 `offering_not_found`, 404 `unknown_commercial_template`, 409 `commercial_template_disabled`, 409 `offering_already_templated`, 409 `offering_active`.
+`POST /offerings/{key}/commercial` `{commercial_template}`: owner only (not in `MEMBER_OFFERING_WRITES`), 201 `OfferingCommercialRead`, a `draft` at revision 1 with `parse_config({})`. Refusals: 404 `offering_not_found`, 404 `unknown_commercial_template`, 409 `commercial_template_disabled`, 409 `offering_already_templated`, 409 `offering_active`. The attach and an activation (`PATCH /offerings/{key}` or `PATCH /campaigns/{id}` with `is_active` true) each take the campaign's row lock (`SELECT ... FOR UPDATE`) before their checks and hold it to their commit, and the attach reads `is_active` again under it, so two at the same moment cannot leave an active offering with a draft commercial row. SQLite has no row locks; the unit suite proves the second read and the order, not the waiting.
 
 ### 10.4 `blank_config` (B3)
 

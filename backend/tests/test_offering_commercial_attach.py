@@ -1,7 +1,13 @@
 """POST /offerings/{key}/commercial: attach a pricing model to an existing offering (Plan 2, B2; FT-04)."""
-from sqlmodel import select
+import pytest
+from sqlalchemy import event, update
+from sqlalchemy.dialects import postgresql
+from sqlmodel import Session, select
 
-from app.models import Campaign, OfferingCommercial
+from app.core import db, tenancy
+from app.models import Campaign, OfferingCommercial, OfferingTemplateActivation
+from app.services import offerings
+from app.services.offer_templates import Refusal, lifecycle
 from tests.offer_template_api import PRICED, clients, make_templated, offer_templates_on  # noqa: F401
 from tests.offer_template_fixtures import StubConfig, stub_template  # noqa: F401
 from tests.settings_fixtures import ACME, GLOBEX, http, signed_in  # noqa: F401
@@ -96,3 +102,52 @@ def test_sign_in_off_attaches_with_the_setting_on(http, db_session, stub_templat
     assert http.put(ACTIVATION, json={"enabled": True}).status_code == 200
     made = http.post(url("plain"), json=BODY)
     assert made.status_code == 201 and made.json()["status"] == "draft" and rows(db_session) == 1
+
+
+def test_an_offering_activated_while_the_attach_was_running_is_refused(signed_in, db_session, stub_template, offer_templates_on,
+                                                                       monkeypatch):
+    """The PATCH that activates the offering commits after attach loaded it and before attach looks at `is_active`. attach
+    reads the row again under the campaign's row lock, so it sees the activation, refuses and stores nothing. SQLite has
+    no row locks: this proves the second read, not the waiting, which only Postgres does."""
+    plain(db_session, "racy")
+    owner = clients(signed_in).owner
+    assert owner.put(ACTIVATION, json={"enabled": True}).status_code == 200
+    load, loads = offerings.get_offering, []
+
+    def load_then_lose_the_race(session, key):
+        loaded = load(session, key)
+        loads.append(loaded.is_active)
+        with Session(db.engine) as other:                                       # the activation, committed by another request
+            other.exec(update(Campaign).where(Campaign.id == loaded.id).values(is_active=True)); other.commit()
+        return loaded
+
+    monkeypatch.setattr(offerings, "get_offering", load_then_lose_the_race)
+    refused = owner.post(url("racy"), json=BODY)
+    assert loads == [False]                                                     # it was inactive when attach loaded it
+    assert (refused.status_code, refused.json().get("code")) == (409, "offering_active") and rows(db_session) == 0
+
+
+def test_attach_and_activation_lock_the_campaign_before_they_check_it(db_session, stub_template):
+    """Both paths ask for the campaign's row lock (FOR UPDATE on Postgres) before they read the commercial row, so one
+    waits for the other's commit. The lock is an ORM select: a session held to another organization locks nothing."""
+    campaign_id = plain(db_session, "plain").id
+    db_session.add(OfferingTemplateActivation(organization_id=ACME, commercial_template="stub", enabled=True)); db_session.commit()
+    with Session(db.engine) as ours, Session(db.engine) as theirs:
+        tenancy.scope(ours, ACME); tenancy.scope(theirs, GLOBEX)
+        seen = []
+
+        @event.listens_for(ours, "do_orm_execute")
+        def record(state):
+            if state.is_select and not state.is_column_load and not state.is_relationship_load:
+                seen.append((state.bind_mapper.class_.__name__,
+                             "FOR UPDATE" in str(state.statement.compile(dialect=postgresql.dialect()))))
+
+        _campaign, commercial = lifecycle.attach(ours, "plain", "stub")
+        assert commercial.status == "draft"
+        assert seen.index(("Campaign", True)) < seen.index(("OfferingCommercial", False))
+        seen.clear()
+        with pytest.raises(Refusal) as refused:
+            lifecycle.refuse_activation(ours, ours.get(Campaign, campaign_id))
+        assert refused.value.code == "offering_not_published"
+        assert seen.index(("Campaign", True)) < seen.index(("OfferingCommercial", False))
+        assert lifecycle.lock_campaign(theirs, campaign_id) is None and lifecycle.lock_campaign(ours, campaign_id).id == campaign_id
