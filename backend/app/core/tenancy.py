@@ -115,6 +115,10 @@ def _stamp_and_check(session: OrmSession, _context, _instances) -> None:
             row.membership_id = membership_id
         if isinstance(row, Proposal) and row.owner_membership_id is None:
             row.owner_membership_id = _owner_for_new_proposal(session, organization_id, row)
+    # A row another organization may read (a shared blueprint) loads here, so deleting it is refused as writing it is.
+    for row in session.deleted:
+        if isinstance(row, roots) and row.organization_id != organization_id:
+            raise HTTPException(status_code=404, detail=f"{type(row).__name__} not found")
     for row in list(session.new) + list(session.dirty):
         if isinstance(row, roots) and row.organization_id != organization_id:
             raise HTTPException(status_code=404, detail=f"{type(row).__name__} not found")

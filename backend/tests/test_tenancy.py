@@ -227,6 +227,35 @@ def test_a_blueprint_is_private_until_shared_and_never_writable_elsewhere(scoped
     assert seen(globex) == [] and len(seen(acme)) == 2                      # a private row with no organization is nobody's
 
 
+def test_a_shared_blueprint_cannot_be_deleted_by_the_organization_that_only_reads_it(scoped):
+    """A shared, active blueprint loads in another organization's session, so `session.delete` on the loaded row has to
+    be refused at the flush like any other write of it: 404, and the row stays. The owner's own deletes still go through."""
+    acme, globex = uuid4(), uuid4()
+    ours = scoped(acme)
+    shared, campaign, client = _blueprint(name="Shared", shared=True), Campaign(name="O", kind="offering", offering_key="o"), \
+        Client(company_name="Ours Co")
+    ours.add_all([shared, campaign, client]); ours.commit()
+    shared_id, campaign_id, client_id = shared.id, campaign.id, client.id
+    theirs = scoped(globex)
+    row = theirs.get(OfferingBlueprint, shared_id)
+    assert row is not None and row.organization_id == acme                  # readable there
+    theirs.delete(row)
+    with pytest.raises(HTTPException) as refused: theirs.commit()
+    assert (refused.value.status_code, refused.value.detail) == (404, "OfferingBlueprint not found")
+    theirs.rollback()
+    with Session(db.engine) as everything:
+        assert everything.get(OfferingBlueprint, shared_id).name == "Shared"
+    assert scoped(globex).get(OfferingBlueprint, shared_id) is not None and scoped(acme).get(OfferingBlueprint, shared_id) is not None
+    # a row of the session's own organization is deleted as before: a blueprint, a campaign and a client
+    mine = scoped(acme)
+    for model, row_id in ((OfferingBlueprint, shared_id), (Campaign, campaign_id), (Client, client_id)):
+        mine.delete(mine.get(model, row_id))
+    mine.commit()
+    with Session(db.engine) as everything:
+        assert [everything.get(model, row_id) for model, row_id in (
+            (OfferingBlueprint, shared_id), (Campaign, campaign_id), (Client, client_id))] == [None, None, None]
+
+
 def test_assign_organization_moves_the_offer_template_tables_with_their_parents(scoped, capsys):
     acme, globex = uuid4(), uuid4()
     def five_tables(session, key):
