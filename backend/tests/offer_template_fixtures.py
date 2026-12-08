@@ -66,6 +66,7 @@ class StubTemplate:
     def parse_config(self, raw): return StubConfig.model_validate(raw)
     def discovery_schema(self, config, selected_optional): return {"fields": ["units"], "selected": list(selected_optional)}
     def estimate_workload(self, request, config, costs): return stub_quote_result().workload
+    def blank_config(self, config): return config.model_copy(update={"unit_price": None}).model_dump(mode="json")
 
     def validate_offer(self, config, costs):
         missing = Issue(path="unit_price", code="missing_price", severity="error", message="Enter a unit price.")

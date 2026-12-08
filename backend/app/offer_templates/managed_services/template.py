@@ -1,6 +1,9 @@
 """The Managed Services commercial template and its registration."""
 import json
+from decimal import Decimal
 from pathlib import Path
+from types import NoneType
+from typing import get_args
 
 from pydantic import BaseModel
 
@@ -23,6 +26,28 @@ from app.offer_templates.managed_services.risk import evaluate_risk
 from app.offer_templates.managed_services.validation import size_issue, validate_config
 from app.offer_templates.managed_services.workload import estimate_workload
 from app.offer_templates.registry import register
+
+
+# Unset whatever their type: tiers and supplier terms hold a tenant's prices and commitments, and the stale-cost limit is
+# an integer policy number. Every other tenant number is an optional exact decimal and is found by its annotation.
+_BLANKED = {"tiers": [], "supplier": None, "stale_cost_days": None}
+
+
+def _blank(node):
+    """A copy with every optional Decimal field None. A required Decimal (a quantity rule's multiplier, allowance or
+    fixed quantity) is structure and stays, as do keys, names, categories, kinds, drivers, terms and the currency."""
+    if isinstance(node, BaseModel):
+        out = {}
+        for name, field in type(node).model_fields.items():
+            value = getattr(node, name)
+            if name in _BLANKED:
+                out[name] = _BLANKED[name]
+            elif isinstance(value, Decimal) and NoneType in get_args(field.annotation):
+                out[name] = None
+            else:
+                out[name] = _blank(value)
+        return out
+    return [_blank(item) for item in node] if isinstance(node, list) else node
 
 
 class ManagedServicesTemplate:
@@ -72,6 +97,11 @@ class ManagedServicesTemplate:
         ]
         refs.extend(CostRef(f"role:{a.role_key}", "labor_role", a.role_key) for a in config.activities)
         return list(dict.fromkeys(refs))
+
+    def blank_config(self, config: ManagedServicesConfig) -> dict:
+        """The configuration as a saved starting point: no price, margin, markup, cost, labor hours, minimum, policy
+        limit, tier or supplier term. Pure; the result is parsed again, so it is normalised and known to be valid."""
+        return ManagedServicesConfig.model_validate(_blank(config)).model_dump(mode="json")
 
 
 register(ManagedServicesTemplate())

@@ -217,6 +217,7 @@ class OfferTemplate(Protocol):
     ) -> RiskResult: ...
     def samples(self) -> list[SampleOffering]: ...
     def cost_keys(self, config) -> list[CostRef]: ...  # what the service must resolve
+    def blank_config(self, config) -> dict: ...  # the configuration with every tenant number unset; it must parse
 
 
 def sample_item_placeholder(sample_key: str, sample_item_key: str) -> UUID:
