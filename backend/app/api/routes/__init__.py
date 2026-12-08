@@ -76,5 +76,8 @@ api_router.include_router(integration_status.router)
 from app.api.routes import offering_templates
 api_router.include_router(offering_templates.router, dependencies=[Caller])
 
+from app.api.routes import offering_blueprints
+api_router.include_router(offering_blueprints.router, dependencies=[Caller])
+
 from app.api.routes import labor_roles
 api_router.include_router(labor_roles.router, dependencies=[Caller])
