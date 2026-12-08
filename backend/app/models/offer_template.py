@@ -1,4 +1,4 @@
-"""Offer-template persistence: activations, commercial config, immutable versions, cost versions, labor roles."""
+"""Offer-template persistence: activations, commercial config, immutable versions, cost versions, labor roles, blueprints."""
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
@@ -91,6 +91,29 @@ class LaborRole(SQLModel, table=True):
     productive_utilization: Decimal | None = Field(default=None, sa_type=Numeric(5, 4))
     bill_rate: Decimal | None = Field(default=None, sa_type=Numeric(14, 2))
     active: bool = True
+    created_at: datetime = Field(default_factory=_now)
+    updated_at: datetime = Field(default_factory=_now)
+
+
+class OfferingBlueprint(SQLModel, table=True):
+    """A saved starting point captured from a templated offering, every tenant number blanked. Private to its
+    organization unless ``shared``; it outlives its offering, so ``source_offering_key`` is no foreign key."""
+    __tablename__ = "offering_blueprint"
+    __table_args__ = (Index("ix_offering_blueprint_organization_status", "organization_id", "status"),
+                      Index("ix_offering_blueprint_shared", "shared"))
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    organization_id: UUID | None = None
+    name: str
+    description: str = Field(default="", sa_type=Text)
+    industry: str = ""
+    commercial_template: str
+    template_version: str
+    content_json: str = Field(sa_type=Text)
+    content_hash: str
+    shared: bool = False
+    status: str = "active"                     # active | archived
+    source_offering_key: str | None = None
+    created_by: str | None = None
     created_at: datetime = Field(default_factory=_now)
     updated_at: datetime = Field(default_factory=_now)
 

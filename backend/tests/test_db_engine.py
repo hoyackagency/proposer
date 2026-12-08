@@ -82,6 +82,7 @@ def test_every_datetime_column_is_timezone_aware():
     on a host, a field annotated for naive storage) must fail here rather than store timestamps without a zone."""
     columns = dict(datetime_columns())
     assert [name for name, kind in columns.items() if kind.timezone is not True] == []
+    # 97: offering blueprints add created_at and updated_at.
     # 95: offer templates add eight (activation, commercial and labor_role created_at/updated_at, offering_version.published_at, catalog_cost_version.created_at).
     # 87: generation usage adds created_at (NRST-121); 86: the settings store adds org_settings.updated_at and
     # settings_event.at.
@@ -89,7 +90,7 @@ def test_every_datetime_column_is_timezone_aware():
     # created_at; 73: Sales-Funnel-Hub handoffs add created_at; 72: planning documents add created_at/updated_at and
     # version created_at/reviewed_at; 68: estimate comparisons added created_at; 67: write jobs added three; 64:
     # estimate checks added two; 62: estimation evidence added four.
-    assert len(columns) == 95
+    assert len(columns) == 97
 
 
 def test_naive_datetime_bind_raises():

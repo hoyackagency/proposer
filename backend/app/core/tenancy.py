@@ -26,14 +26,15 @@ from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import SQLModel
 
 from app.models import AgentConfig, Campaign, Client, Proposal
-from app.models.offer_template import (CatalogCostVersion, LaborRole, OfferingCommercial, OfferingTemplateActivation,
-                                       OfferingVersion)
+from app.models.offer_template import (CatalogCostVersion, LaborRole, OfferingBlueprint, OfferingCommercial,
+                                       OfferingTemplateActivation, OfferingVersion)
 from app.models.quote import CatalogItem, OfferingItem
 
 OFFER_TEMPLATE_MODELS = (OfferingTemplateActivation, OfferingCommercial, OfferingVersion, CatalogCostVersion, LaborRole)
 
 _ORGANIZATION = "organization_id"
 _CRITERIA = "organization_criteria"
+_WRITE_CRITERIA = "organization_write_criteria"
 
 
 def _proposal_children() -> list[type]:
@@ -72,6 +73,14 @@ def scope(session: OrmSession, organization_id: UUID, membership_id: UUID | None
         *(with_loader_criteria(child, child.proposal_id.in_(proposals), include_aliases=True)
           for child in _proposal_children()),
     ]
+    # An offering blueprint is read by its own rule: the organization's own rows, and every organization's shared,
+    # active ones. An ORM bulk update or delete is held to the organization's own rows, as a flushed row is below.
+    own_blueprints = OfferingBlueprint.organization_id == organization_id
+    shared_blueprints = and_(OfferingBlueprint.shared.is_(True), OfferingBlueprint.status == "active")
+    session.info[_WRITE_CRITERIA] = session.info[_CRITERIA] + [
+        with_loader_criteria(OfferingBlueprint, own_blueprints, include_aliases=True)]
+    session.info[_CRITERIA] = session.info[_CRITERIA] + [
+        with_loader_criteria(OfferingBlueprint, or_(own_blueprints, shared_blueprints), include_aliases=True)]
 
 
 def organization_of(session: OrmSession) -> UUID | None:
@@ -85,9 +94,9 @@ def _only_this_organization(state: ORMExecuteState) -> None:
     # A refresh of a row already loaded, or of one of its columns or relationships, is not a new question.
     if not criteria:
         return
-    if state.is_update or state.is_delete or (
-        state.is_select and not state.is_column_load and not state.is_relationship_load
-    ):
+    if state.is_update or state.is_delete:
+        state.statement = state.statement.options(*state.session.info[_WRITE_CRITERIA])
+    elif state.is_select and not state.is_column_load and not state.is_relationship_load:
         state.statement = state.statement.options(*criteria)
 
 
@@ -96,7 +105,7 @@ def _stamp_and_check(session: OrmSession, _context, _instances) -> None:
     organization_id = organization_of(session)
     if organization_id is None:
         return
-    roots = (AgentConfig, Campaign, CatalogItem, Client, Proposal, *OFFER_TEMPLATE_MODELS)
+    roots = (AgentConfig, Campaign, CatalogItem, Client, Proposal, *OFFER_TEMPLATE_MODELS, OfferingBlueprint)
     membership_id = session.info["membership_id"]
     private_only = session.info["private_only"]
     for row in session.new:

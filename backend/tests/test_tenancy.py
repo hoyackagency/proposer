@@ -11,8 +11,8 @@ from sqlalchemy import delete, func, update
 from sqlmodel import Session, select
 
 from app.core import db, tenancy
-from app.models import (Campaign, CatalogCostVersion, Client, LaborRole, OfferingCommercial, OfferingTemplateActivation,
-                        OfferingVersion, Proposal, QARecord)
+from app.models import (Campaign, CatalogCostVersion, Client, LaborRole, OfferingBlueprint, OfferingCommercial,
+                        OfferingTemplateActivation, OfferingVersion, Proposal, QARecord)
 from app.models.quote import CatalogItem
 from scripts import assign_organization
 
@@ -183,6 +183,48 @@ def test_offer_template_tables_are_stamped_and_scoped(scoped):
     theirs = scoped(globex); theirs.add(LaborRole(key="x", name="X", organization_id=acme))
     with pytest.raises(HTTPException) as refused: theirs.flush()
     assert refused.value.status_code == 404
+
+
+def _blueprint(**fields) -> OfferingBlueprint:
+    return OfferingBlueprint(**{"name": "B", "commercial_template": "stub", "template_version": "1", "content_json": "{}",
+                                "content_hash": "h", **fields})
+
+
+def test_a_blueprint_is_private_until_shared_and_never_writable_elsewhere(scoped):
+    acme, globex = uuid4(), uuid4()
+    ours = scoped(acme)
+    private, shared = _blueprint(name="Private"), _blueprint(name="Shared", shared=True)
+    ours.add_all([private, shared]); ours.commit()
+    assert (private.organization_id, shared.organization_id, private.shared, private.status) == (acme, acme, False, "active")
+    assert OfferingBlueprint not in tenancy.OFFER_TEMPLATE_MODELS            # its read rule is its own
+    private_id, shared_id = private.id, shared.id
+    def seen(organization_id):
+        session = scoped(organization_id)
+        return sorted(row.name for row in session.exec(select(OfferingBlueprint)).all())
+    assert seen(acme) == ["Private", "Shared"] and seen(globex) == ["Shared"]
+    assert scoped(globex).get(OfferingBlueprint, private_id) is None
+    assert scoped(globex).exec(select(func.count()).select_from(OfferingBlueprint)).one() == 1
+    # readable there, never writable: a loaded row, a bulk update and a bulk delete
+    theirs = scoped(globex)
+    row = theirs.get(OfferingBlueprint, shared_id); row.shared = False; theirs.add(row)
+    with pytest.raises(HTTPException) as refused: theirs.flush()
+    assert refused.value.status_code == 404
+    theirs.rollback()
+    theirs.exec(update(OfferingBlueprint).values(name="Taken", shared=False)); theirs.commit()
+    theirs.exec(delete(OfferingBlueprint)); theirs.commit()
+    assert seen(acme) == ["Private", "Shared"] and seen(globex) == ["Shared"]
+    forged = scoped(globex); forged.add(_blueprint(name="Forged", organization_id=acme, shared=True))
+    with pytest.raises(HTTPException): forged.flush()
+    # unsharing or archiving removes it elsewhere; the owner still has both
+    for change in ({"shared": False}, {"shared": True, "status": "archived"}):
+        mine = scoped(acme); row = mine.get(OfferingBlueprint, shared_id)
+        for name, value in change.items(): setattr(row, name, value)
+        mine.add(row); mine.commit()
+        assert seen(globex) == [] and scoped(globex).get(OfferingBlueprint, shared_id) is None and len(seen(acme)) == 2
+    with Session(db.engine) as everything:                                  # a session nobody scoped sees and writes all
+        everything.add(_blueprint(name="Local")); everything.commit()
+        assert len(everything.exec(select(OfferingBlueprint)).all()) == 3
+    assert seen(globex) == [] and len(seen(acme)) == 2                      # a private row with no organization is nobody's
 
 
 def test_assign_organization_moves_the_offer_template_tables_with_their_parents(scoped, capsys):

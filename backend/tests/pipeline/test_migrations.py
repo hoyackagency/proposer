@@ -1038,3 +1038,20 @@ def test_0034_offer_templates_foundation_up_down(postgres) -> None:
         connection.execute(text(insert))                      # the local twin: one key among rows with no organization
     _alembic(postgres, "downgrade", "0033")
     assert not set(OFFER_TEMPLATE_TABLES) & set(inspect(postgres).get_table_names())
+
+
+def test_0035_offering_blueprint_up_down(postgres) -> None:
+    """0035 creates offering_blueprint (no foreign key, two indexes) and nothing else; downgrade drops it."""
+    _alembic(postgres, "upgrade", "0034")
+    before = set(inspect(postgres).get_table_names())
+    assert "offering_blueprint" not in before
+    _alembic(postgres, "upgrade", "0035")
+    inspector = inspect(postgres)
+    assert set(inspector.get_table_names()) - before == {"offering_blueprint"}
+    assert inspector.get_foreign_keys("offering_blueprint") == []
+    assert {index["name"]: index["column_names"] for index in inspector.get_indexes("offering_blueprint")} == {
+        "ix_offering_blueprint_organization_status": ["organization_id", "status"], "ix_offering_blueprint_shared": ["shared"]}
+    columns = {column["name"]: column["nullable"] for column in inspector.get_columns("offering_blueprint")}
+    assert [name for name, nullable in columns.items() if nullable] == ["organization_id", "source_offering_key", "created_by"]
+    _alembic(postgres, "downgrade", "0034")
+    assert set(inspect(postgres).get_table_names()) == before
