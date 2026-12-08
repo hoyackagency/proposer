@@ -368,7 +368,11 @@ def _validate_msa_template(filename: str | None, organization_id: UUID | None = 
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not path.is_file() and not file_store.stored(path):
-        raise HTTPException(status_code=400, detail="MSA template not found")
+        # Usually an organization default that names a file this deployment never had (the seeded MSA-2026.md
+        # outside the legacy MSA organization); say what to do about it (UAT 2026-12-07).
+        raise HTTPException(status_code=400, detail=(
+            f"MSA template not found: {path.name}. Upload it under Contracts, or choose another default MSA "
+            "(or No MSA) in Settings > Proposals > Contract."))
 
 
 def _delete_generated_file(session: Session, document: GeneratedDocument) -> None:

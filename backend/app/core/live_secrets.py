@@ -52,7 +52,10 @@ class LiveSecret:
     def snapshot(self) -> LiveSnapshot:
         path = os.environ.get(self._variable)
         if not path:
-            return LiveSnapshot("not_mounted", None, None, getattr(get_settings(), self._field, None))
+            # No file: the start-time Settings value, else the plain variable for a secret with no Settings field
+            # (the status key): Railway delivers variables, not files (UAT 2026-12-07).
+            value = getattr(get_settings(), self._field, None) or os.environ.get(self._field.upper()) or None
+            return LiveSnapshot("not_mounted", None, None, value)
         with self._lock:
             if path != self._path:
                 # A new mount: until the file is read, the last good value is the one read at start.
