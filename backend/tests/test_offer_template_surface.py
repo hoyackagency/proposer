@@ -4,6 +4,7 @@ import json
 import pytest
 
 from app.core.config import get_settings
+from app.models import Campaign
 from tests.offer_template_api import ASK, PRICED, clients, make_templated, offer_templates_on  # noqa: F401
 from tests.offer_template_fixtures import stub_template  # noqa: F401
 from tests.settings_fixtures import ACME, GLOBEX, http, signed_in  # noqa: F401
@@ -19,11 +20,13 @@ MEMBER_WRITES = [("POST", "/offerings/import-sample", {"sample_key": "stub_basic
 OWNER_WRITES = [("PUT", "/offering-templates/stub/activation", {"enabled": True}), ("POST", "/offerings/one/versions", None),
                 ("POST", "/catalog/items/{item}/cost-versions", {"unit_cost": "1", "effective_from": "2026-02-01"}),
                 ("POST", "/labor-roles", {"key": "r_{n}", "name": "R"}), ("PATCH", "/labor-roles/{role}", {"name": "N"}),
+                ("POST", "/offerings/plain/commercial", {"commercial_template": "stub"}),
                 ("POST", "/offerings/one/archive", None)]                      # archive last: it ends the offering
 NEW_OPERATIONS = {("GET", "/api/v1/offering-templates"), ("GET", "/api/v1/offering-templates/{commercial_template}"),
     ("PUT", "/api/v1/offering-templates/{commercial_template}/activation"), ("GET", "/api/v1/offering-templates/{commercial_template}/samples"),
     ("POST", "/api/v1/offerings/import-sample"), ("POST", "/api/v1/offerings/{key}/clone"), ("GET", "/api/v1/offerings/{key}/commercial"),
-    ("PUT", "/api/v1/offerings/{key}/commercial"), ("POST", "/api/v1/offerings/{key}/commercial/validate"),
+    ("PUT", "/api/v1/offerings/{key}/commercial"), ("POST", "/api/v1/offerings/{key}/commercial"),
+    ("POST", "/api/v1/offerings/{key}/commercial/validate"),
     ("GET", "/api/v1/offerings/{key}/versions"), ("GET", "/api/v1/offerings/{key}/versions/{number}"), ("POST", "/api/v1/offerings/{key}/versions"),
     ("POST", "/api/v1/offerings/{key}/archive"), ("GET", "/api/v1/offerings/{key}/discovery-schema"),
     ("POST", "/api/v1/offerings/{key}/quote-preview"), ("POST", "/api/v1/offerings/{key}/simulate"),
@@ -37,6 +40,8 @@ def world(signed_in, db_session, stub_template, offer_templates_on):
     item = acme.owner.post("/api/v1/catalog/items", json={"name": "RMM", "kind": "recurring_service", "billing": "monthly", "unit_price": 0}).json()["id"]
     role = acme.owner.post("/api/v1/labor-roles", json={"key": "l1", "name": "L1"}).json()["id"]
     make_templated(db_session, "one", organization_id=ACME, config=PRICED)
+    db_session.add(Campaign(kind="offering", offering_key="plain", name="Plain", is_active=False, organization_id=ACME))
+    db_session.commit()                                                        # an offering with no pricing model yet
     assert acme.owner.post("/api/v1/offerings/one/versions").status_code == 201
     assert globex.owner.put("/api/v1/offering-templates/stub/activation", json={"enabled": True}).status_code == 200
     acme.globex, acme.ids, acme.counter = globex, {"{item}": item, "{role}": role}, itertools.count()
@@ -57,7 +62,7 @@ def call(world, client, row):
     return client.request(method, fill(world, path), json=body)
 
 def test_the_route_guard_covers_exactly_these_operations():
-    assert len(NEW_OPERATIONS) == 22 and NEW_OPERATIONS <= _api_operations()
+    assert len(NEW_OPERATIONS) == 23 and NEW_OPERATIONS <= _api_operations()
     assert {o for o in _api_operations() if "offering-templates" in o[1] or "labor-roles" in o[1] or "cost-versions" in o[1]} <= NEW_OPERATIONS
 
 def test_roles_on_every_route_class(world):
@@ -95,7 +100,7 @@ def test_turning_the_setting_off_leaves_templated_offerings_to_the_legacy_routes
     owner = world.owner
     listed = owner.get("/api/v1/offerings")
     assert listed.status_code == 200 and [o["profile"]["key"] for o in listed.json()] == ["one"]         # the published one, as any offering
-    assert {o["profile"]["key"] for o in owner.get("/api/v1/offerings?include_inactive=true").json()} == {"one", "kept_draft"}
+    assert {o["profile"]["key"] for o in owner.get("/api/v1/offerings?include_inactive=true").json()} == {"one", "kept_draft", "plain"}
     assert owner.get("/api/v1/offerings/one").json()["is_active"] is True and owner.get("/api/v1/offerings/kept_draft").json()["is_active"] is False
     renamed = owner.patch("/api/v1/offerings/kept_draft", json={"name": "Renamed", "is_active": False, "profile": {"key": "kept_draft"}})
     assert renamed.status_code == 200 and renamed.json()["name"] == "Renamed"

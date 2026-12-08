@@ -107,6 +107,10 @@ class CostVersionRead(StrictModel):
     created_by: str | None
 
 
+class CommercialAttach(StrictModel):
+    commercial_template: str = Field(min_length=1, max_length=64)
+
+
 class CommercialWrite(StrictModel):
     config: dict
     expected_revision: int = Field(ge=1, le=INTEGER_MAX - 1)  # the write stores expected_revision + 1

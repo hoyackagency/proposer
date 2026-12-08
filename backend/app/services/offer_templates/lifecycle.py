@@ -108,6 +108,33 @@ def get_commercial(session: Session, key: str) -> tuple[Campaign, OfferingCommer
     return campaign, commercial
 
 
+def attach(session: Session, key: str, commercial_template: str) -> tuple[Campaign, OfferingCommercial]:
+    """Gives an existing offering its commercial row: a draft at revision 1 holding the template's default configuration.
+    Refused while the offering is active, so a live offering is never pulled from the pickers and only publishing
+    activates a templated offering (record 9.5)."""
+    try:
+        campaign = offerings.get_offering(session, key)
+    except LookupError:
+        raise Refusal(404, f"Offering {key!r} not found.", "offering_not_found") from None
+    template = template_or_refuse(commercial_template)
+    require_enabled(session, template.key)
+    already = Refusal(409, f"Offering {key!r} already has a commercial template.", "offering_already_templated")
+    if session.exec(select(OfferingCommercial).where(OfferingCommercial.offering_id == campaign.id)).first() is not None:
+        raise already
+    if campaign.is_active:
+        raise Refusal(409, f"Offering {key!r} is active. Deactivate the offering first, or clone it.", "offering_active")
+    config = template.parse_config({}).model_dump(mode="json")
+    try:
+        commercial = create_commercial(session, campaign, commercial_template=template.key,
+                                       template_version=template.version, config=config)
+        session.commit()
+    except IntegrityError:  # two attaches at once: the unique offering_id settles it
+        session.rollback()
+        raise already from None
+    session.refresh(commercial)
+    return campaign, commercial
+
+
 def latest_version(session: Session, offering_id: UUID) -> OfferingVersion | None:
     return session.exec(select(OfferingVersion).where(OfferingVersion.offering_id == offering_id).order_by(
         col(OfferingVersion.number).desc())).first()

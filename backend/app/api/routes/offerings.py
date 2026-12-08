@@ -9,7 +9,7 @@ from app.api.deps import OfferTemplates, SessionDep
 from app.core.auth import Caller, Member, is_member, sees_internal_pricing
 from app.models import Campaign
 from app.offer_templates.contracts import ValidationResult
-from app.schemas.offer_template import (INTEGER_MAX, CloneRequest, CommercialWrite, OfferingCommercialRead, OfferingVersionRead,
+from app.schemas.offer_template import (INTEGER_MAX, CloneRequest, CommercialAttach, CommercialWrite, OfferingCommercialRead, OfferingVersionRead,
                                          OfferingVersionSummary, QuotePreviewRequest, SampleImportRequest, SampleImportResult,
                                          SimulateRequest)
 from app.services.offer_templates import Refusal, lifecycle, quoting, samples
@@ -110,6 +110,13 @@ def delete_offering_item(key: str, item_id: UUID, session: SessionDep) -> Respon
 @router.get("/{key}/commercial", response_model=OfferingCommercialRead, dependencies=[OfferTemplates, Member])
 def get_offering_commercial(key: str, session: SessionDep):
     campaign, commercial = lifecycle.get_commercial(session, key)
+    return lifecycle.commercial_read(session, campaign, commercial)
+
+
+@router.post("/{key}/commercial", response_model=OfferingCommercialRead, status_code=201, dependencies=[OfferTemplates])
+def attach_offering_commercial(key: str, body: CommercialAttach, session: SessionDep):
+    """Owner only: it is not in MEMBER_OFFERING_WRITES."""
+    campaign, commercial = lifecycle.attach(session, key, body.commercial_template)
     return lifecycle.commercial_read(session, campaign, commercial)
 
 
