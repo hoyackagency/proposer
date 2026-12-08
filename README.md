@@ -63,7 +63,7 @@ Updraft includes its own optional MCP adapter for reads and calls Proposer REST 
 | `frontend/` | React 18 + TypeScript + Chakra UI + TanStack Query + React Router, served by the Vite dev server on port 5175, which proxies `/api` to the backend. Pages: dashboard, proposals and the proposal workspace, clients, campaigns, contracts, agents, settings, company profile. |
 | `db` | Postgres 16 in Docker, named volume `postgres_data`. This is the live data; the `proposer.db` SQLite files in the repo are local leftovers. |
 | Workers | Daemon threads started in the FastAPI lifespan (`backend/app/main.py`) over database queues: the write worker, the adversarial review worker, the layout worker, the visuals worker and, when Conch is on, the Conch inbox worker. There is no Redis or Celery. |
-| `mcp-server/` | MCP server with 138 tools, a thin adapter over the REST API. The desktop deployment uses Streamable HTTP at `http://localhost:8810/mcp`; stdio is also supported. |
+| `mcp-server/` | MCP server with 140 tools, a thin adapter over the REST API. The desktop deployment uses Streamable HTTP at `http://localhost:8810/mcp`; stdio is also supported. |
 | Hermes gateway | On the host (`127.0.0.1:8642`). It is the only path to a language model. It serves Proposer's 26 profiles, declared in `hermes/profiles.yaml`: eight specialists (`proposal-writer` among them), `art-director`, `cover-judge` and the 16 reviewers. |
 
 Alembic owns the Postgres schema (`backend/alembic/`). On startup `init_db()` (`backend/app/core/db.py`) upgrades
@@ -715,7 +715,7 @@ deleted while it has proposals (409).
 
 ## MCP server
 
-`mcp-server/` provides 138 tools, over stdio and over Streamable HTTP. They cover clients, campaigns, offerings, agent configs and proposals;
+`mcp-server/` provides 140 tools, over stdio and over Streamable HTTP. They cover clients, campaigns, offerings, agent configs and proposals;
 the interview, Fireflies, recordings and sources; authoring (`write_proposal_from_input`, `write_proposal`,
 `get_write_job`, `get_latest_draft`, `update_draft`, `update_gov_draft`, `regenerate_section`, cross-examination and
 pain chain); the review (`get_review_status`, `get_review_report`, `answer_review_cluster`, `apply_review_answers`);
@@ -1017,7 +1017,7 @@ value before the deploy, and the new head, its `to=` value after it.
    (`OFFER_TEMPLATES_ENABLED=false` in the deploy directory's `.env`, which reaches the backend only through the
    environment list of every compose file passed with `-f`; see the settings table) and recreate the backend:
    `docker compose up -d --no-build --force-recreate backend`. Settings are read at start, so editing `.env` alone
-   changes nothing. Then the commercial-template routes, and so the fifteen MCP tools (the MCP server
+   changes nothing. Then the commercial-template routes, and so the seventeen MCP tools (the MCP server
    reads no setting; it relays the backend's 404), answer 404. The code stays in the image, and an offering already
    published stays an active offering (see "What the setting does and does not protect" under Commercial templates).
 2. **Image rollback.** The backend runs `alembic upgrade head` at start, and an image that does not contain the

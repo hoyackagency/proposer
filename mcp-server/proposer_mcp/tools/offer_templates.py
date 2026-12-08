@@ -1,7 +1,9 @@
 """Commercial-template (templated offering) tools: thin proxies over the offering-template routes.
 
 A templated offering is an offering with a commercial template (first: managed_services); the "engine offer" is
-unrelated. Owner actions (publish, archive, template activation, cost versions, labor-role writes) have no tool.
+unrelated. Owner actions (publish, archive, template activation, cost versions, labor-role writes) have no tool. An
+offering blueprint (a saved starting point) is listed, read and imported here; saving, renaming, sharing and archiving
+one are owner actions too, and have no tool.
 
 Ids that go into a path are typed (a pattern, an integer or a UUID), so a tool argument cannot carry path text (such
 as "x?" or "../") to a different route. The client relays only `detail` from a refusal, so the backend writes what to
@@ -13,6 +15,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
+from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from ..client import ProposerClient
@@ -47,24 +50,55 @@ def register(mcp: Any, client: ProposerClient) -> None:
         return client.get(f"/offering-templates/{commercial_template}/samples")
 
     @mcp.tool()
+    def list_offering_blueprints(
+        commercial_template: TemplateKey | None = None, include_archived: bool | None = None
+    ) -> list:
+        """List offering blueprints: saved starting points for a templated offering, with no price or cost in them.
+
+        Returns this organization's own blueprints and the ones shared with every organization; `mine` tells them
+        apart. Each row has a `summary` (counts of drivers, components, activities and catalog entries) and no
+        content: read one with get_offering_blueprint. `include_archived=true` adds this organization's archived
+        ones; `commercial_template` keeps one template's. Saving, renaming, sharing and archiving a blueprint are owner
+        actions with no tool.
+        """
+        params = compact(commercial_template=commercial_template, include_archived=include_archived)
+        return client.get("/offering-blueprints", params=params or None)
+
+    @mcp.tool()
+    def get_offering_blueprint(blueprint_id: UUID) -> dict:
+        """Get one offering blueprint with its `content`: the offering text, catalog entries and blank configuration.
+
+        The content holds an offering's structure and no price, cost or supplier term: every such number is null.
+        Start an offering from it with import_sample_offering and `blueprint_id`. A blueprint of another organization
+        that is not shared answers 404. Changing a blueprint is an owner action with no tool.
+        """
+        return client.get(f"/offering-blueprints/{blueprint_id}")
+
+    @mcp.tool()
     def import_sample_offering(
-        sample_key: str,
         offering_key: OfferingKey,
         import_key: ImportKey,
+        sample_key: str | None = None,
+        blueprint_id: UUID | None = None,
         name: str | None = None,
         catalog_mapping: dict | None = None,
         dry_run: bool | None = None,
     ) -> dict:
-        """Import a sample offering as an inactive draft with no prices.
+        """Import a sample offering, or an offering blueprint, as an inactive draft with no prices.
 
-        Creates an inactive draft with no prices, and the sample's catalog items at price 0 with no cost. `import_key`
-        (1 to 255 printable characters, no spaces) is the idempotency key: the same key returns the draft already
-        made, whatever else is sent. `dry_run=true` previews and writes nothing. When a catalog item of the sample
-        already exists the import is refused (409) and the refusal text names the items to map: pass them in
-        `catalog_mapping` (sample item key to existing catalog item id). The draft shows in list_campaigns as an
-        inactive row: never attach it to a proposal, and never report it as published.
+        Pass exactly one of `sample_key` (from list_sample_offerings) or `blueprint_id` (from
+        list_offering_blueprints). Creates an inactive draft with no prices, and the source's catalog items at price 0
+        with no cost. `import_key` (1 to 255 printable characters, no spaces) is the idempotency key: the same key
+        returns the draft already made, whatever else is sent. `dry_run=true` previews and writes nothing. When a
+        catalog item of the source already exists the import is refused (409) and the refusal text names the items to
+        map: pass them in `catalog_mapping` (sample item key to existing catalog item id). An archived blueprint is
+        refused (409). The draft shows in list_campaigns as an inactive row: never attach it to a proposal, and never
+        report it as published.
         """
-        body = {"sample_key": sample_key, "offering_key": offering_key, "import_key": import_key}
+        if (sample_key is None) == (blueprint_id is None):
+            raise ToolError("Pass exactly one of sample_key or blueprint_id.")
+        source = {"sample_key": sample_key} if blueprint_id is None else {"blueprint_id": str(blueprint_id)}
+        body = {**source, "offering_key": offering_key, "import_key": import_key}
         body.update(compact(name=name, catalog_mapping=catalog_mapping, dry_run=dry_run))
         return client.post("/offerings/import-sample", json=body)
 
