@@ -5,7 +5,8 @@ DATABASE_URL, once, after a database from before sign-in is brought to revision 
 
 A signed-in caller sees only their organization's rows, so rows left without one are seen by nobody. Rows that
 already have an organization are not touched. Clients go first: a proposal's organization has to be its client's.
---campaigns also moves the offerings' commercial templates, published versions and template activations, and
+--campaigns also moves the offerings' commercial templates, published versions, template activations and saved
+blueprints (a blueprint saved while sign-in was off has no organization, and no foreign key: it goes last), and
 --catalog the catalog's cost versions and the labor roles, each after its parent table: a campaign delete checks
 for a commercial row in the caller's organization, and one left behind would fail its foreign key instead.
 """
@@ -17,11 +18,11 @@ from sqlalchemy import update
 from sqlmodel import Session
 
 from app.core import db
-from app.models import (AgentConfig, Campaign, CatalogCostVersion, Client, LaborRole, OfferingCommercial,
+from app.models import (AgentConfig, Campaign, CatalogCostVersion, Client, LaborRole, OfferingBlueprint, OfferingCommercial,
                         OfferingTemplateActivation, OfferingVersion, Proposal)
 from app.models.quote import CatalogItem
 
-CAMPAIGN_TABLES = (Campaign, OfferingCommercial, OfferingVersion, OfferingTemplateActivation)  # parents first
+CAMPAIGN_TABLES = (Campaign, OfferingCommercial, OfferingVersion, OfferingTemplateActivation, OfferingBlueprint)  # parents first
 CATALOG_TABLES = (CatalogItem, CatalogCostVersion, LaborRole)
 
 
@@ -48,8 +49,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("organization", type=UUID, help="the core.organizations id the rows are given")
     parser.add_argument("--dry-run", action="store_true", help="count the rows and change nothing")
     parser.add_argument("--campaigns", action="store_true",
-                        help="also assign legacy campaigns and offerings, with their commercial templates, versions and "
-                             "template activations")
+                        help="also assign legacy campaigns and offerings, with their commercial templates, versions, "
+                             "template activations and saved blueprints")
     parser.add_argument("--agent-configs", action="store_true", help="also assign legacy agent configuration")
     parser.add_argument("--catalog", action="store_true",
                         help="also assign the legacy catalog, with its cost versions and the labor roles")

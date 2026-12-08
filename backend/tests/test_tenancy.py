@@ -254,3 +254,23 @@ def test_assign_organization_moves_the_offer_template_tables_with_their_parents(
         assert len(scoped(acme).exec(select(model)).all()) == 1 and len(scoped(globex).exec(select(model)).all()) == 1, model
     with Session(db.engine) as everything:
         assert all(everything.exec(select(model).where(model.organization_id.is_(None))).all() == [] for model in new)
+
+
+def test_assign_organization_moves_blueprints_saved_without_an_organization(scoped, capsys):
+    """A blueprint saved while sign-in was off has no organization; --campaigns gives it one, with the offerings it
+    was captured from, and leaves another organization's alone."""
+    acme, globex = uuid4(), uuid4()
+    def blueprint(session, name):
+        session.add(OfferingBlueprint(name=name, commercial_template="stub", template_version="1", content_json="{}",
+                                      content_hash="h"))
+        session.commit()
+    with Session(db.engine) as everything:
+        blueprint(everything, "Legacy")
+    blueprint(scoped(globex), "Theirs")
+    names = lambda organization: [each.name for each in scoped(organization).exec(select(OfferingBlueprint)).all()]
+    assert assign_organization.main([str(acme)]) == 0 and names(acme) == []            # not without --campaigns
+    assert assign_organization.main([str(acme), "--campaigns", "--dry-run"]) == 0 and names(acme) == []
+    assert "offering_blueprint: 1 would be given" in capsys.readouterr().out
+    assert assign_organization.main([str(acme), "--campaigns"]) == 0
+    assert f"offering_blueprint: 1 given {acme}" in capsys.readouterr().out
+    assert names(acme) == ["Legacy"] and names(globex) == ["Theirs"]
