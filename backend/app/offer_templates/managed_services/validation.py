@@ -19,6 +19,7 @@ from app.offer_templates.managed_services.config import (
     FixedRate,
     Included,
     ManagedServicesConfig,
+    ON_CALL,
     Markup,
     PassThrough,
     PooledCost,
@@ -408,7 +409,7 @@ def validate_config(config: ManagedServicesConfig, costs: CostSnapshot) -> Valid
     if _term_bad(terms.customer_term_months):
         out.append(_issue("terms/customer_term_months", "term_invalid", "The customer term is outside the supported range.",
                           "Set terms/customer_term_months to a whole number of months in the supported range."))
-    if _ALWAYS_ON_CALL.search(terms.service_window) and not any(a.category == "on_call" for a in config.activities):
+    if _ALWAYS_ON_CALL.search(terms.service_window) and not any(a.category == ON_CALL for a in config.activities):
         out.append(_issue("terms/service_window", "coverage_not_staffed", "Round-the-clock coverage is promised but no on-call activity staffs it.",
                           "Add an on_call activity, or change terms/service_window."))
     _commitment_rules(out, config)

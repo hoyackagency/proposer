@@ -107,6 +107,10 @@ class CostVersionRead(StrictModel):
     created_by: str | None
 
 
+class CommercialAttach(StrictModel):
+    commercial_template: str = Field(min_length=1, max_length=64)
+
+
 class CommercialWrite(StrictModel):
     config: dict
     expected_revision: int = Field(ge=1, le=INTEGER_MAX - 1)  # the write stores expected_revision + 1
@@ -141,13 +145,98 @@ class OfferingVersionRead(OfferingVersionSummary):
     content: dict
 
 
+class BlueprintSummary(StrictModel):
+    drivers: int
+    components: int
+    activities: int
+    catalog: int
+
+
+class BlueprintCatalogEntry(StrictModel):
+    """A catalog entry of a blueprint as any reader sees it. The item it was captured from is stored and never read."""
+    sample_item_key: str
+    name: str
+    kind: str
+    unit: str
+    billing: str
+    sku: str | None
+
+
+class BlueprintOffering(StrictModel):
+    name: str
+    description: str
+    deliverables: list
+    exclusions: list
+
+
+class BlueprintContent(StrictModel):
+    offering: BlueprintOffering
+    catalog: list[BlueprintCatalogEntry]
+    config: dict
+
+
+class OfferingBlueprintRead(StrictModel):
+    id: UUID
+    name: str
+    description: str
+    industry: str
+    commercial_template: str
+    template_version: str
+    shared: bool
+    mine: bool
+    status: str
+    summary: BlueprintSummary
+    created_at: datetime
+    updated_at: datetime
+
+
+class OfferingBlueprintDetail(OfferingBlueprintRead):
+    content: BlueprintContent
+
+
+BlueprintName = Annotated[str, Field(min_length=1, max_length=200)]
+BlueprintDescription = Annotated[str, Field(max_length=2000)]
+BlueprintIndustry = Annotated[str, Field(max_length=80)]
+
+
+class OfferingBlueprintCreate(StrictModel):
+    offering_key: str = Field(min_length=1, max_length=255)
+    name: BlueprintName
+    description: BlueprintDescription = ""
+    industry: BlueprintIndustry = ""
+    version: int | None = Field(default=None, ge=1, le=INTEGER_MAX)
+
+
+class OfferingBlueprintUpdate(StrictModel):
+    name: BlueprintName | None = None
+    description: BlueprintDescription | None = None
+    industry: BlueprintIndustry | None = None
+    shared: bool | None = None
+    status: Literal["active", "archived"] | None = None
+
+    @model_validator(mode="after")
+    def _not_null(self):
+        for name in self.model_fields_set:
+            if getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null")
+        return self
+
+
 class SampleImportRequest(StrictModel):
-    sample_key: str
+    """What to import as an inactive draft: a shipped sample (``sample_key``) or a saved blueprint (``blueprint_id``)."""
+    sample_key: str | None = None
+    blueprint_id: UUID | None = None
     offering_key: str = Field(pattern=OFFERING_KEY_PATTERN)
     name: str | None = None
     import_key: str = Field(pattern=r"^[!-~]{1,255}$")
     catalog_mapping: dict[str, UUID] = {}
     dry_run: bool = False
+
+    @model_validator(mode="after")
+    def _one_source(self):
+        if (self.sample_key is None) == (self.blueprint_id is None):
+            raise ValueError("Give exactly one of sample_key or blueprint_id.")
+        return self
 
 
 class ImportCatalogEntry(StrictModel):

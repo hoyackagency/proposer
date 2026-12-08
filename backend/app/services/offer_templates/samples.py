@@ -1,4 +1,5 @@
-"""Importing a shipped sample offering as an inactive draft, idempotently by ``import_key`` (design record 9.4, 9.11)."""
+"""Importing a shipped sample offering, or a saved blueprint, as an inactive draft, idempotently by ``import_key``
+(design record 9.4, 9.11)."""
 import json
 from decimal import Decimal
 from uuid import UUID
@@ -18,7 +19,7 @@ from app.schemas.quote import CatalogItemCreate
 from app.services import offerings
 from app.services.creation_defaults import MissingCampaignRate
 from app.services.offer_templates import Refusal
-from app.services.offer_templates import lifecycle
+from app.services.offer_templates import blueprints, lifecycle
 
 
 def find_sample(sample_key: str) -> tuple[OfferTemplate, SampleOffering]:
@@ -38,6 +39,16 @@ def _replay(session: Session, import_key: str) -> SampleImportResult | None:
                               commercial=lifecycle.commercial_read(session, campaign, commercial), catalog=[])
 
 
+def _source_item(session: Session, raw: dict) -> UUID | None:
+    """The catalog item a blueprint entry was captured from, when this session can read it; None for a shipped sample's
+    entry, for another organization's item and for one that is gone."""
+    try:
+        source_id = UUID(str(raw.get("source_item_id")))
+    except ValueError:
+        return None
+    return session.exec(select(CatalogItem.id).where(CatalogItem.id == source_id)).first()
+
+
 def _plan(session: Session, sample: SampleOffering, mapping: dict[str, UUID]) -> list[ImportCatalogEntry]:
     entries = []
     for raw in sample.catalog:
@@ -47,6 +58,10 @@ def _plan(session: Session, sample: SampleOffering, mapping: dict[str, UUID]) ->
             if session.exec(select(CatalogItem.id).where(CatalogItem.id == mapped_id)).first() is None:
                 raise Refusal(404, f"Catalog item {mapped_id} not found.", "catalog_item_not_found")
             entries.append(ImportCatalogEntry(**base, action="mapped", catalog_item_id=mapped_id))
+            continue
+        source_id = _source_item(session, raw)
+        if source_id is not None:  # a blueprint entry whose item this session can read: the organization that saved it
+            entries.append(ImportCatalogEntry(**base, action="mapped", catalog_item_id=source_id))
             continue
         existing = None if raw.get("sku") is None else session.exec(
             select(CatalogItem.id).where(CatalogItem.sku == raw["sku"])).first()
@@ -72,7 +87,8 @@ def import_sample(session: Session, data: SampleImportRequest) -> SampleImportRe
     replayed = _replay(session, data.import_key)
     if replayed is not None:
         return replayed
-    template, sample = find_sample(data.sample_key)
+    template, sample = (find_sample(data.sample_key) if data.blueprint_id is None
+                        else blueprints.as_sample(session, data.blueprint_id))
     lifecycle.require_enabled(session, template.key)
     plan = _plan(session, sample, data.catalog_mapping)
     if data.dry_run:

@@ -108,6 +108,48 @@ def get_commercial(session: Session, key: str) -> tuple[Campaign, OfferingCommer
     return campaign, commercial
 
 
+def lock_campaign(session: Session, campaign_id: UUID) -> Campaign | None:
+    """The campaign read again under its row lock (``SELECT ... FOR UPDATE``), which the transaction keeps until the
+    caller commits or rolls back. Attaching a commercial row and activating an offering both take it before their
+    checks, so the second of two concurrent requests waits and then sees what the first committed: an active offering is
+    never left with a draft commercial row. It is an ORM select, so the session's tenancy criteria apply; None when
+    the row is gone or is not this organization's. SQLite has no row locks and reads the row again without one."""
+    return session.exec(select(Campaign).where(Campaign.id == campaign_id).with_for_update()
+                        .execution_options(populate_existing=True)).first()
+
+
+def attach(session: Session, key: str, commercial_template: str) -> tuple[Campaign, OfferingCommercial]:
+    """Gives an existing offering its commercial row: a draft at revision 1 holding the template's default configuration.
+    Refused while the offering is active, so a live offering is never pulled from the pickers and only publishing
+    activates a templated offering (record 9.5). ``is_active`` is read under the campaign's row lock, which is held to
+    the commit, so an activation at the same moment (``refuse_activation``) either committed first and is seen here, or
+    waits and finds the draft row."""
+    try:
+        campaign = offerings.get_offering(session, key)
+    except LookupError:
+        raise Refusal(404, f"Offering {key!r} not found.", "offering_not_found") from None
+    template = template_or_refuse(commercial_template)
+    require_enabled(session, template.key)
+    campaign = lock_campaign(session, campaign.id)
+    if campaign is None:  # deleted since it was loaded
+        raise Refusal(404, f"Offering {key!r} not found.", "offering_not_found")
+    already = Refusal(409, f"Offering {key!r} already has a commercial template.", "offering_already_templated")
+    if session.exec(select(OfferingCommercial).where(OfferingCommercial.offering_id == campaign.id)).first() is not None:
+        raise already
+    if campaign.is_active:
+        raise Refusal(409, f"Offering {key!r} is active. Deactivate the offering first, or clone it.", "offering_active")
+    config = template.parse_config({}).model_dump(mode="json")
+    try:
+        commercial = create_commercial(session, campaign, commercial_template=template.key,
+                                       template_version=template.version, config=config)
+        session.commit()
+    except IntegrityError:  # two attaches at once: the unique offering_id settles it
+        session.rollback()
+        raise already from None
+    session.refresh(commercial)
+    return campaign, commercial
+
+
 def latest_version(session: Session, offering_id: UUID) -> OfferingVersion | None:
     return session.exec(select(OfferingVersion).where(OfferingVersion.offering_id == offering_id).order_by(
         col(OfferingVersion.number).desc())).first()
@@ -309,7 +351,10 @@ def get_version(session: Session, key: str, number: int) -> OfferingVersion:
 
 
 def refuse_activation(session: Session, campaign: Campaign) -> None:
-    """A templated offering becomes active only by publishing (record 9.5)."""
+    """A templated offering becomes active only by publishing (record 9.5). Takes the campaign's row lock before looking
+    for the commercial row; the caller sets ``is_active`` and commits in the same transaction, so an ``attach`` at the
+    same moment has either committed its draft row, which is found here, or waits and finds the offering active."""
+    lock_campaign(session, campaign.id)
     commercial = session.exec(select(OfferingCommercial).where(OfferingCommercial.offering_id == campaign.id)).first()
     if commercial is not None and commercial.status != "published":
         raise Refusal(409, "Publish this offering to make it active.", "offering_not_published")

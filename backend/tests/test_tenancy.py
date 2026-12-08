@@ -11,8 +11,8 @@ from sqlalchemy import delete, func, update
 from sqlmodel import Session, select
 
 from app.core import db, tenancy
-from app.models import (Campaign, CatalogCostVersion, Client, LaborRole, OfferingCommercial, OfferingTemplateActivation,
-                        OfferingVersion, Proposal, QARecord)
+from app.models import (Campaign, CatalogCostVersion, Client, LaborRole, OfferingBlueprint, OfferingCommercial,
+                        OfferingTemplateActivation, OfferingVersion, Proposal, QARecord)
 from app.models.quote import CatalogItem
 from scripts import assign_organization
 
@@ -185,6 +185,77 @@ def test_offer_template_tables_are_stamped_and_scoped(scoped):
     assert refused.value.status_code == 404
 
 
+def _blueprint(**fields) -> OfferingBlueprint:
+    return OfferingBlueprint(**{"name": "B", "commercial_template": "stub", "template_version": "1", "content_json": "{}",
+                                "content_hash": "h", **fields})
+
+
+def test_a_blueprint_is_private_until_shared_and_never_writable_elsewhere(scoped):
+    acme, globex = uuid4(), uuid4()
+    ours = scoped(acme)
+    private, shared = _blueprint(name="Private"), _blueprint(name="Shared", shared=True)
+    ours.add_all([private, shared]); ours.commit()
+    assert (private.organization_id, shared.organization_id, private.shared, private.status) == (acme, acme, False, "active")
+    assert OfferingBlueprint not in tenancy.OFFER_TEMPLATE_MODELS            # its read rule is its own
+    private_id, shared_id = private.id, shared.id
+    def seen(organization_id):
+        session = scoped(organization_id)
+        return sorted(row.name for row in session.exec(select(OfferingBlueprint)).all())
+    assert seen(acme) == ["Private", "Shared"] and seen(globex) == ["Shared"]
+    assert scoped(globex).get(OfferingBlueprint, private_id) is None
+    assert scoped(globex).exec(select(func.count()).select_from(OfferingBlueprint)).one() == 1
+    # readable there, never writable: a loaded row, a bulk update and a bulk delete
+    theirs = scoped(globex)
+    row = theirs.get(OfferingBlueprint, shared_id); row.shared = False; theirs.add(row)
+    with pytest.raises(HTTPException) as refused: theirs.flush()
+    assert refused.value.status_code == 404
+    theirs.rollback()
+    theirs.exec(update(OfferingBlueprint).values(name="Taken", shared=False)); theirs.commit()
+    theirs.exec(delete(OfferingBlueprint)); theirs.commit()
+    assert seen(acme) == ["Private", "Shared"] and seen(globex) == ["Shared"]
+    forged = scoped(globex); forged.add(_blueprint(name="Forged", organization_id=acme, shared=True))
+    with pytest.raises(HTTPException): forged.flush()
+    # unsharing or archiving removes it elsewhere; the owner still has both
+    for change in ({"shared": False}, {"shared": True, "status": "archived"}):
+        mine = scoped(acme); row = mine.get(OfferingBlueprint, shared_id)
+        for name, value in change.items(): setattr(row, name, value)
+        mine.add(row); mine.commit()
+        assert seen(globex) == [] and scoped(globex).get(OfferingBlueprint, shared_id) is None and len(seen(acme)) == 2
+    with Session(db.engine) as everything:                                  # a session nobody scoped sees and writes all
+        everything.add(_blueprint(name="Local")); everything.commit()
+        assert len(everything.exec(select(OfferingBlueprint)).all()) == 3
+    assert seen(globex) == [] and len(seen(acme)) == 2                      # a private row with no organization is nobody's
+
+
+def test_a_shared_blueprint_cannot_be_deleted_by_the_organization_that_only_reads_it(scoped):
+    """A shared, active blueprint loads in another organization's session, so `session.delete` on the loaded row has to
+    be refused at the flush like any other write of it: 404, and the row stays. The owner's own deletes still go through."""
+    acme, globex = uuid4(), uuid4()
+    ours = scoped(acme)
+    shared, campaign, client = _blueprint(name="Shared", shared=True), Campaign(name="O", kind="offering", offering_key="o"), \
+        Client(company_name="Ours Co")
+    ours.add_all([shared, campaign, client]); ours.commit()
+    shared_id, campaign_id, client_id = shared.id, campaign.id, client.id
+    theirs = scoped(globex)
+    row = theirs.get(OfferingBlueprint, shared_id)
+    assert row is not None and row.organization_id == acme                  # readable there
+    theirs.delete(row)
+    with pytest.raises(HTTPException) as refused: theirs.commit()
+    assert (refused.value.status_code, refused.value.detail) == (404, "OfferingBlueprint not found")
+    theirs.rollback()
+    with Session(db.engine) as everything:
+        assert everything.get(OfferingBlueprint, shared_id).name == "Shared"
+    assert scoped(globex).get(OfferingBlueprint, shared_id) is not None and scoped(acme).get(OfferingBlueprint, shared_id) is not None
+    # a row of the session's own organization is deleted as before: a blueprint, a campaign and a client
+    mine = scoped(acme)
+    for model, row_id in ((OfferingBlueprint, shared_id), (Campaign, campaign_id), (Client, client_id)):
+        mine.delete(mine.get(model, row_id))
+    mine.commit()
+    with Session(db.engine) as everything:
+        assert [everything.get(model, row_id) for model, row_id in (
+            (OfferingBlueprint, shared_id), (Campaign, campaign_id), (Client, client_id))] == [None, None, None]
+
+
 def test_assign_organization_moves_the_offer_template_tables_with_their_parents(scoped, capsys):
     acme, globex = uuid4(), uuid4()
     def five_tables(session, key):
@@ -212,3 +283,23 @@ def test_assign_organization_moves_the_offer_template_tables_with_their_parents(
         assert len(scoped(acme).exec(select(model)).all()) == 1 and len(scoped(globex).exec(select(model)).all()) == 1, model
     with Session(db.engine) as everything:
         assert all(everything.exec(select(model).where(model.organization_id.is_(None))).all() == [] for model in new)
+
+
+def test_assign_organization_moves_blueprints_saved_without_an_organization(scoped, capsys):
+    """A blueprint saved while sign-in was off has no organization; --campaigns gives it one, with the offerings it
+    was captured from, and leaves another organization's alone."""
+    acme, globex = uuid4(), uuid4()
+    def blueprint(session, name):
+        session.add(OfferingBlueprint(name=name, commercial_template="stub", template_version="1", content_json="{}",
+                                      content_hash="h"))
+        session.commit()
+    with Session(db.engine) as everything:
+        blueprint(everything, "Legacy")
+    blueprint(scoped(globex), "Theirs")
+    names = lambda organization: [each.name for each in scoped(organization).exec(select(OfferingBlueprint)).all()]
+    assert assign_organization.main([str(acme)]) == 0 and names(acme) == []            # not without --campaigns
+    assert assign_organization.main([str(acme), "--campaigns", "--dry-run"]) == 0 and names(acme) == []
+    assert "offering_blueprint: 1 would be given" in capsys.readouterr().out
+    assert assign_organization.main([str(acme), "--campaigns"]) == 0
+    assert f"offering_blueprint: 1 given {acme}" in capsys.readouterr().out
+    assert names(acme) == ["Legacy"] and names(globex) == ["Theirs"]

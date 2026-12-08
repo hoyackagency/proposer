@@ -11,7 +11,8 @@ SIX = {("POST", "offerings/import-sample"), ("POST", "offerings/{key}/clone"), (
        ("POST", "offerings/{key}/simulate")}
 OWNER_TEMPLATES = [("POST", "offerings/{key}/versions"), ("POST", "offerings/{key}/archive"), ("PATCH", "offerings/{key}"),
                    ("PUT", "offering-templates/{commercial_template}/activation"), ("POST", "labor-roles"),
-                   ("PATCH", "labor-roles/{role_id}"), ("POST", "catalog/items/{item_id}/cost-versions")]
+                   ("PATCH", "labor-roles/{role_id}"), ("POST", "catalog/items/{item_id}/cost-versions"),
+                   ("POST", "offerings/{key}/commercial")]
 READ = "/api/v1/offerings/k/commercial"
 
 def _probe(client) -> TestClient:                      # the real require_caller on throwaway routes
@@ -32,10 +33,10 @@ def test_the_member_writes_are_exactly_six():
 def test_who_may_call_what(signed_in):
     viewer, member, owner, machine = (_probe(signed_in(p)) for p in (person("viewer"), person("member"), person("owner"), key("member")))
     bound = _probe(signed_in(bound_key("member"), membership_role="member"))
-    assert _codes(viewer, sorted(SIX) + OWNER_TEMPLATES) == [403] * 13
+    assert _codes(viewer, sorted(SIX) + OWNER_TEMPLATES) == [403] * 14
     for client in (member, machine):
-        assert _codes(client, sorted(SIX)) == [200] * 6 and _codes(client, OWNER_TEMPLATES) == [403] * 7
-    assert _codes(owner, sorted(SIX) + OWNER_TEMPLATES) == [200] * 13
+        assert _codes(client, sorted(SIX)) == [200] * 6 and _codes(client, OWNER_TEMPLATES) == [403] * 8
+    assert _codes(owner, sorted(SIX) + OWNER_TEMPLATES) == [200] * 14
     assert _codes(bound, sorted(SIX)) == [403] * 6                       # an Updraft key keeps its six writes only
     assert member.post("/api/v1/labor-roles").json()["code"] == "insufficient_role"
     assert [c.get(READ).status_code for c in (viewer, member, owner, machine)] == [403, 200, 200, 200]

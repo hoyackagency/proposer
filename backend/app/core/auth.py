@@ -131,7 +131,7 @@ def require_caller(request: Request) -> Principal | None:
         or request.url.path.startswith(f"{get_settings().api_v1_prefix}/{resource}/")
         for resource in ("agent-configs", "adversarial/config",
                          "catalog", "offerings", "campaigns", "msa-templates",
-                         "offering-templates", "labor-roles")
+                         "offering-templates", "labor-roles", "offering-blueprints")
     ):
         needed = "owner"
         template = request.scope["route"].path.removeprefix(get_settings().api_v1_prefix).strip("/")

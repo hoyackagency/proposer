@@ -6,7 +6,8 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
-from app.models import Campaign, CatalogCostVersion, LaborRole, OfferingCommercial, OfferingTemplateActivation, OfferingVersion
+from app.models import (Campaign, CatalogCostVersion, LaborRole, OfferingBlueprint, OfferingCommercial, OfferingTemplateActivation,
+                        OfferingVersion)
 from app.models.estimation_evidence import ImmutablePayloadError
 from app.models.quote import CatalogItem
 
@@ -59,3 +60,14 @@ def test_deleting_a_catalog_item_takes_its_cost_versions_with_it(db_session):
     _saved(db_session, CatalogCostVersion(catalog_item_id=item.id, unit_cost=Decimal("1"), effective_from=date(2026, 1, 1)))
     db_session.delete(item); db_session.commit()              # the database cascades; the listener guards ORM deletes only
     assert db_session.exec(select(CatalogCostVersion)).all() == []
+
+def test_a_blueprint_defaults_to_private_and_active_and_outlives_its_offering(db_session):
+    campaign = _campaign(db_session)
+    blueprint = _saved(db_session, OfferingBlueprint(name="B", commercial_template="stub", template_version="1", content_json="{}",
+                                                     content_hash="h", source_offering_key=campaign.offering_key))
+    assert (blueprint.shared, blueprint.status, blueprint.description, blueprint.industry) == (False, "active", "", "")
+    assert (blueprint.organization_id, blueprint.created_by) == (None, None) and blueprint.created_at.tzinfo is not None
+    db_session.delete(campaign); db_session.commit()                            # no foreign key: the blueprint stays
+    assert db_session.get(OfferingBlueprint, blueprint.id).source_offering_key == "o"
+    indexes = {index.name: [c.name for c in index.columns] for index in OfferingBlueprint.__table__.indexes}
+    assert indexes == {"ix_offering_blueprint_organization_status": ["organization_id", "status"], "ix_offering_blueprint_shared": ["shared"]}

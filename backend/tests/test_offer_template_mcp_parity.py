@@ -6,6 +6,8 @@ MCP_ROUTES = {  # tool -> route template; the same calls as CASES in mcp-server/
     "list_offering_templates": ("GET", "/offering-templates"),
     "get_offering_template": ("GET", "/offering-templates/{commercial_template}"),
     "list_sample_offerings": ("GET", "/offering-templates/{commercial_template}/samples"),
+    "list_offering_blueprints": ("GET", "/offering-blueprints"),
+    "get_offering_blueprint": ("GET", "/offering-blueprints/{blueprint_id}"),
     "import_sample_offering": ("POST", "/offerings/import-sample"),
     "clone_offering": ("POST", "/offerings/{key}/clone"),
     "get_offering_commercial": ("GET", "/offerings/{key}/commercial"),
@@ -24,10 +26,13 @@ MCP_ROUTES = {  # tool -> route template; the same calls as CASES in mcp-server/
 def test_every_mcp_route_exists_and_none_is_an_owner_write():
     served = {(method, path.removeprefix("/api/v1")) for method, path in _api_operations()}
     called = set(MCP_ROUTES.values())
-    assert len(MCP_ROUTES) == 15 and called <= served
+    assert len(MCP_ROUTES) == 17 and called <= served
     # The role rule of require_caller: a read needs a viewer; a write under the offering, catalog, campaign, template
     # and labor-role prefixes needs an owner unless it is in MEMBER_OFFERING_WRITES. So every tool is a read or one of
     # those member writes.
     writes = {(method, path.strip("/")) for method, path in called if method not in READ_METHODS}
     assert writes and writes <= MEMBER_OFFERING_WRITES
     assert {method for method, path in called if (method, path.strip("/")) not in writes} == {"GET"}
+    # A blueprint is read and imported through MCP; saving and changing one (POST, PATCH) are owner calls with no tool.
+    assert {method for method, path in called if path.startswith("/offering-blueprints")} == {"GET"}
+    assert {("POST", "/offering-blueprints"), ("PATCH", "/offering-blueprints/{blueprint_id}")} <= served - called
