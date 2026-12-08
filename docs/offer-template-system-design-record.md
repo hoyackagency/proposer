@@ -520,7 +520,7 @@ Offering blueprints, the attach route and tenant categories, as implemented on `
 
 ### 10.4 `blank_config` (B3)
 
-`OfferTemplate.blank_config(config) -> dict` unsets every tenant number (prices, margins, markups, amounts, costs, labor hours and rates, package numbers, minimum revenue, policy floors and limits, `stale_cost_days`, `minimum_units`), empties `tiers` and removes `supplier`; structure stays, and the result parses. **Deviation:** `customer_term_months` survives blanking.
+`OfferTemplate.blank_config(config) -> dict` unsets every tenant number (prices, margins, markups, amounts, costs, labor hours and rates, package numbers, minimum revenue, policy floors and limits, `stale_cost_days`, `minimum_units`, `customer_term_months`), empties `tiers` and removes `supplier`; structure stays, and the result parses. Every optional number is found by its annotation, a whole number (the customer's term in months, the stale-cost limit in days) as well as an exact decimal; a required one (a quantity rule's multiplier, allowance or fixed quantity) is structure.
 
 ### 10.5 Routes and roles (B5)
 

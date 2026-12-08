@@ -477,9 +477,10 @@ code; an industry template is this data.
 - *Tenancy.* The read rule is the blueprint's own, `organization_id = caller's OR (shared AND status = 'active')`,
   and a write is held to the caller's own rows. Another organization's private, unshared or archived blueprint is
   404 `blueprint_not_found`, as an unknown id is.
-- *What is never stored.* No price, margin, markup, cost, unit cost, labor hour or rate, package number, policy floor
-  or supplier term: the capture nulls them, empties `tiers` and removes `supplier`. Structure stays (keys, names,
-  categories, quantity rules, billing, dependencies, activities, terms text, currency, and `customer_term_months`).
+- *What is never stored.* No price, margin, markup, cost, unit cost, labor hour or rate, package number, policy floor,
+  supplier term or customer term (`customer_term_months`): the capture nulls them, empties `tiers` and removes
+  `supplier`. Structure stays (keys, names, categories, quantity rules, billing, dependencies, activities, terms text,
+  currency).
   Each catalog entry stores the id of the item it was captured from (`source_item_id`) so that the organization that
   saved it can reuse that item; no read returns it. A referenced catalog item that no longer exists becomes a `none`
   cost.

@@ -1,10 +1,14 @@
 """OfferTemplate.blank_config: the configuration with every tenant number unset and its structure kept (Plan 2, B3)."""
 import re
+from types import NoneType
+from typing import Annotated, get_args, get_origin
 from uuid import uuid4
 
 import pytest
+from pydantic import BaseModel
 
 from app.offer_templates.contracts import OfferTemplate
+from app.offer_templates.managed_services.config import ManagedServicesConfig
 from app.offer_templates.managed_services.template import ManagedServicesTemplate
 from app.offer_templates.registry import get_template
 from tests import managed_services_fixtures as fx
@@ -13,8 +17,8 @@ from tests.test_ms_samples import tenant_numbers
 
 T = ManagedServicesTemplate()
 ITEM = str(uuid4())
-# The numbers that are structure, by field name: the shape of a quantity rule, and the customer's term in months.
-STRUCTURAL = {"multiplier", "allowance_per_unit", "quantity", "customer_term_months"}
+# The numbers that are structure, by field name: the shape of a quantity rule. The customer's term is a tenant's number.
+STRUCTURAL = {"multiplier", "allowance_per_unit", "quantity"}
 NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
 
 
@@ -66,19 +70,58 @@ def test_a_fully_priced_configuration_blanks_to_no_tenant_number():
     assert sorted((path, value) for path, _name, value in numbers_left(blank)) == [
         ("config/components/0/quantity/multiplier", "1.5"), ("config/components/1/quantity/multiplier", "1"),
         ("config/components/2/quantity/allowance_per_unit", "1"), ("config/components/3/quantity/multiplier", "1"),
-        ("config/components/4/quantity/quantity", "1"), ("config/components/5/quantity/quantity", "2"),
-        ("config/terms/customer_term_months", 36)]
+        ("config/components/4/quantity/quantity", "1"), ("config/components/5/quantity/quantity", "2")]
     parsed = T.parse_config(blank)                                                            # the result must parse
     assert parsed.model_dump(mode="json") == blank and T.blank_config(parsed) == blank        # normalised, and a fixed point
-    assert tenant_numbers(parsed) == [("config/terms/customer_term_months", 36)]              # walked by field, not by key list
+    assert tenant_numbers(parsed) == []                                                       # walked by field, not by key list
     assert all(c.supplier is None for c in parsed.components)
     assert [c.price.tiers for c in parsed.components if c.price.kind == "fixed_rate"] == [[]]
     assert parsed.policies.stale_cost_days is None and parsed.package.minimum_monthly_revenue is None
+    assert config.terms.customer_term_months == 36 and parsed.terms.customer_term_months is None
+
+
+def _is_optional_int(annotation) -> bool:
+    """`int | None`, with or without constraints (`Annotated[int, ...] | None`). A bool is a choice, not a number."""
+    args = get_args(annotation)
+    return NoneType in args and any(a is int or (get_origin(a) is Annotated and get_args(a)[0] is int) for a in args)
+
+
+def _models(annotation, found: set) -> set:
+    """Every model class reachable from an annotation, through unions, lists and Annotated."""
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        if annotation not in found:
+            found.add(annotation)
+            for field in annotation.model_fields.values():
+                _models(field.annotation, found)
+    for inner in get_args(annotation):
+        _models(inner, found)
+    return found
+
+
+def _whole_numbers_set(node) -> set:
+    """(model, field) of every optional whole number holding a value, anywhere in a parsed configuration."""
+    if isinstance(node, BaseModel):
+        here = {(type(node).__name__, name) for name, field in type(node).model_fields.items()
+                if _is_optional_int(field.annotation) and getattr(node, name) is not None}
+        return here.union(*(_whole_numbers_set(getattr(node, name)) for name in type(node).model_fields))
+    return set().union(*(_whole_numbers_set(item) for item in node)) if isinstance(node, (list, tuple)) else set()
+
+
+def test_every_optional_whole_number_a_tenant_enters_is_blanked():
+    """Found from the models, not from a list of names: a term in months and a limit in days are whole numbers, so the
+    optional-decimal rule alone misses them. A new one must be set in priced() before this passes, and is then checked."""
+    declared = {(model.__name__, name) for model in _models(ManagedServicesConfig, set())
+                for name, field in model.model_fields.items() if _is_optional_int(field.annotation)}
+    assert {("ServiceTerms", "customer_term_months"), ("Policies", "stale_cost_days"), ("SupplierTerms", "term_months")} <= declared
+    config = T.parse_config(priced())
+    assert _whole_numbers_set(config) == declared                                             # the fixture sets every one
+    assert _whole_numbers_set(T.parse_config(T.blank_config(config))) == set()
 
 
 def test_structure_survives_blanking():
     config = T.parse_config(priced()); blank = T.parse_config(T.blank_config(config))
-    assert blank.currency == "USD" and blank.drivers == config.drivers and blank.terms == config.terms
+    assert blank.currency == "USD" and blank.drivers == config.drivers
+    assert blank.terms == config.terms.model_copy(update={"customer_term_months": None})      # the terms text and choices stay
     for was, now in zip(config.components, blank.components, strict=True):
         same = ("key", "name", "category", "quantity", "unit", "billing", "allocation_key", "requirement", "depends_on", "excludes")
         assert all(getattr(was, f) == getattr(now, f) for f in same), was.key
@@ -99,7 +142,10 @@ def test_structure_survives_blanking():
 def test_a_shipped_sample_is_a_fixed_point_and_a_priced_one_blanks_back_to_it(sample):
     shipped = T.parse_config(sample.config).model_dump(mode="json")
     assert T.blank_config(T.parse_config(sample.config)) == shipped
-    assert T.blank_config(T.parse_config(fx.fill_numbers(sample.config))) == shipped
+    priced_sample = fx.fill_numbers(sample.config)
+    priced_sample["terms"] = {**priced_sample.get("terms", {}), "customer_term_months": 36}
+    priced_sample["policies"] = {**priced_sample.get("policies", {}), "stale_cost_days": 90}
+    assert T.blank_config(T.parse_config(priced_sample)) == shipped
     assert numbers_left(shipped) and {name for _path, name, _value in numbers_left(shipped)} <= STRUCTURAL
 
 

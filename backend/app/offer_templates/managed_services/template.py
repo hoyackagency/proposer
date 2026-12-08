@@ -28,21 +28,24 @@ from app.offer_templates.managed_services.workload import estimate_workload
 from app.offer_templates.registry import register
 
 
-# Unset whatever their type: tiers and supplier terms hold a tenant's prices and commitments, and the stale-cost limit is
-# an integer policy number. Every other tenant number is an optional exact decimal and is found by its annotation.
-_BLANKED = {"tiers": [], "supplier": None, "stale_cost_days": None}
+# Unset whatever their type: tiers and supplier terms hold a tenant's prices and commitments. Every other tenant number
+# is an optional exact decimal or an optional whole number (the customer's term in months, the stale-cost limit in days)
+# and is found by its annotation.
+_BLANKED = {"tiers": [], "supplier": None}
 
 
 def _blank(node):
-    """A copy with every optional Decimal field None. A required Decimal (a quantity rule's multiplier, allowance or
-    fixed quantity) is structure and stays, as do keys, names, categories, kinds, drivers, terms and the currency."""
+    """A copy with every optional number None. A required Decimal (a quantity rule's multiplier, allowance or fixed
+    quantity) is structure and stays, as do keys, names, categories, kinds, drivers, terms text and choices, and the
+    currency. A bool is a choice, not a number."""
     if isinstance(node, BaseModel):
         out = {}
         for name, field in type(node).model_fields.items():
             value = getattr(node, name)
             if name in _BLANKED:
                 out[name] = _BLANKED[name]
-            elif isinstance(value, Decimal) and NoneType in get_args(field.annotation):
+            elif (isinstance(value, (Decimal, int)) and not isinstance(value, bool)
+                  and NoneType in get_args(field.annotation)):
                 out[name] = None
             else:
                 out[name] = _blank(value)
@@ -100,7 +103,8 @@ class ManagedServicesTemplate:
 
     def blank_config(self, config: ManagedServicesConfig) -> dict:
         """The configuration as a saved starting point: no price, margin, markup, cost, labor hours, minimum, policy
-        limit, tier or supplier term. Pure; the result is parsed again, so it is normalised and known to be valid."""
+        limit, tier, supplier term or customer term. Pure; the result is parsed again, so it is normalised and known to
+        be valid."""
         return ManagedServicesConfig.model_validate(_blank(config)).model_dump(mode="json")
 
 
