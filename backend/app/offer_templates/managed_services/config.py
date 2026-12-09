@@ -228,8 +228,13 @@ class PackagePricing(StrictModel):
     minimum_monthly_revenue: ExactDecimal | None = None
 
 
+class DefaultScenario(StrictModel):
+    name: str
+    labor_hours_multiplier: ExactDecimal | None = None  # unset until the tenant chooses it
+
+
 class Policies(OmitsDefaults):
-    omit_when = {"max_complexity_multiplier": None}
+    omit_when = {"max_complexity_multiplier": None, "default_scenarios": []}
 
     margin_floor: ExactDecimal | None = None
     missing_cost: Literal["warn", "block"] = "block"
@@ -238,6 +243,7 @@ class Policies(OmitsDefaults):
     max_discount_percent: ExactDecimal | None = None
     rounding: Literal["cents", "whole"] = "cents"
     max_complexity_multiplier: ExactDecimal | None = None  # the most that chosen complexity factors can scale one activity
+    default_scenarios: list[DefaultScenario] = []  # run when a simulation sends no scenarios
 
 
 class ServiceTerms(StrictModel):
