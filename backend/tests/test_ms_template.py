@@ -64,8 +64,9 @@ def test_cost_keys_are_unique_and_none_are_resolved_for_a_configuration_above_a_
 
 
 def test_blank_config_new_fields():
+    """Plan 2b: a configuration that sets every new tenant number parses, and blank_config leaves each one None.
+    (Priority minutes are covered in test_blank_config.py.)"""
     T = ManagedServicesTemplate()
-    """Plan 2b: a configuration that sets every new tenant number parses, and blank_config leaves each one None."""
     raw = fx.extended()
     by_key = {c["key"]: c for c in raw["components"]}
     by_key["licenses"]["price"] = {"kind": "hours_block", "included_hours": "10", "block_price": "1500", "overage_rate": "175",

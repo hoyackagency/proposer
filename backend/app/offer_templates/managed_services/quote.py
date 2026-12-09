@@ -149,6 +149,11 @@ def _shown(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
 
+def _hours_shown(value: Decimal) -> Decimal:
+    """A quantity without trailing zeros and without an exponent (7.0 shows as 7, 70 stays 70)."""
+    return Decimal(_shown(value))
+
+
 _EMPTY_WORKLOAD = WorkloadResult(lines=[], monthly_hours=_ZERO, one_time_hours=_ZERO, hours_by_role={}, hours_by_category={})
 
 
@@ -183,6 +188,7 @@ class _Item:
     amount: Decimal = _ZERO
     discounted: bool = False
     installments: list[Decimal] | None = None  # an amortized one-time line: the whole schedule; `amount` is the first
+    installments_of: str | None = None  # an included line follows the amortized line it is included in
     margin_source: MarginSource | None = None  # a margin price: where its margin came from
 
     @property
@@ -299,8 +305,17 @@ def _overage_line(item: _Item, component: Component, price: HoursBlock, workload
         return None
     amount = _guard(item.path, round_money, _guard(item.path, overage_charge, used, included, price.overage_rate), policy)
     return PricedLine(key=f"{item.key}:overage", name=f"{component.name} overage", category=component.category, billing="usage",
-                      quantity=hours, unit="hour", unit_price=_guard(item.path, round_money, price.overage_rate, policy), amount=amount, optional=False, selected=True,
+                      quantity=_hours_shown(hours), unit="hour", unit_price=_guard(item.path, round_money, price.overage_rate, policy), amount=amount, optional=False, selected=True,
                       included_in=None, cost=_ZERO, margin=None)
+
+
+def _installments_sentence(item: _Item, policy: RoundingPolicy) -> str:
+    schedule = item.installments or []
+    name = item.component.name if item.component is not None else ""
+    sentence = f"{name} is billed in {len(schedule)} monthly installment{'s' if len(schedule) != 1 else ''}"
+    if len(schedule) > 1 and schedule[-1] != schedule[0]:
+        return f"{sentence}; the last is {round_money(schedule[-1], policy)}."
+    return f"{sentence}."
 
 
 def _monthly_cost(cost: Decimal | None, term: int, path: str) -> Decimal | None:
@@ -383,6 +398,14 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
             if request.mode == "firm" and driver.required and entry is not None and entry.source in ("extracted", "estimated"):
                 issues.append(_issue(path, "quantity_not_confirmed", f"The quantity of '{driver.label}' is {entry.source}, not confirmed.",
                                      f"Confirm the quantity at {path}, or quote it as an indicative estimate."))
+    for driver in counted:  # a counted driver prices nothing but its value is stated to the client: the same checks apply
+        if driver.key in request.quantities:
+            try:
+                resolve_quantity(driver.key, request.quantities)
+            except UnknownQuantity:
+                pass
+            except RuleError as error:
+                issues.append(_issue(f"quantities/{driver.key}", error.code, _rule_message(error), f"Correct the quantity at quantities/{driver.key}."))
     if _fatal(issues):
         return _closed(config, costs, issues, quantities)
     unknown_keys = {d.key for d in unknown}
@@ -398,7 +421,7 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
     for d in counted:
         entry = request.quantities.get(d.key)
         if entry is not None and entry.value is not None:
-            assumptions.append(f"{_shown(entry.value)} {d.unit} counted, not covered.")
+            assumptions.append(f"{d.label} ({_shown(entry.value)} {d.unit}) counted, not covered.")
     coverage = _COVERAGE_WORDS.get(config.terms.coverage or "")
     if coverage is not None:
         assumptions.append(f"Coverage: {coverage}.")
@@ -593,10 +616,19 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
                 item.amount = item.installments[0]
                 cost_base[item.key] = _monthly_cost(cost_base[item.key], term, item.path)
                 item.cost = _monthly_cost(item.cost, term, item.path)
+                assumptions.append(_installments_sentence(item, policy))
+                for member in items:  # a line included in it follows its billing: its cost is spread alike
+                    if member is not item and member.charge == item.key:
+                        member.cost = _monthly_cost(member.cost, term, member.path)
+                        member.installments_of = item.key
             except _Refused as refused:
                 issues.append(_issue(refused.path, refused.code, refused.message, "Correct the price or the term."))
     if _fatal(issues):
         return _closed(config, costs, issues, quantities)
+
+    for item in items:
+        if item.component is not None and item.component.billing == "one_time" and item.component.onboarding == "waive":
+            assumptions.append(f"{item.component.name} is waived.")
 
     # 6c. Fees: a percent of the final rounded amounts of their base lines (waived lines count 0). Never discounted, cost 0.
     for fee in (item for item in items if _is_fee(item)):
@@ -628,7 +660,7 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
                     unit_price = _ZERO
                 else:
                     unit_price = _guard(item.path, round_money, _guard(item.path, divide, item.amount, item.billable), policy)
-            if item.installments is not None:
+            if item.installments is not None or item.installments_of is not None:
                 billing = "recurring_monthly"
             lines.append(PricedLine(
                 key=item.key, name=name, category=category, billing=billing, quantity=item.billable, unit=unit,

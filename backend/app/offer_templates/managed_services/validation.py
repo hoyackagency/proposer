@@ -199,6 +199,9 @@ def _price_rules(out: list[Issue], i: int, c: Component, defaults: MarginDefault
     elif isinstance(price, FixedAmount):
         _number(out, f"{base}/amount", price.amount, "price_not_configured", "The amount")
     elif isinstance(price, HoursBlock):
+        if c.billing == "usage":  # a block is a fixed charge per month (or once): it cannot be metered
+            out.append(_issue(f"{base}", "cadence_mismatch", "An hours block cannot be billed as usage.",
+                              f"Bill the component at {base} monthly or one time, or price it another way."))
         _number(out, f"{base}/included_hours", price.included_hours, "price_not_configured", "The included hours")
         _number(out, f"{base}/block_price", price.block_price, "price_not_configured", "The block price")
         _number(out, f"{base}/overage_rate", price.overage_rate, "price_not_configured", "The overage rate")

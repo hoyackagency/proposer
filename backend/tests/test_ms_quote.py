@@ -314,9 +314,24 @@ def test_uncovered_driver_is_stated_in_assumptions_and_prices_nothing():
     base = calculate_quote(fx.request(), fx.config(), fx.costs())
     q = {**fx.qty(users=50, endpoints=65, licenses=50, sites=1), **fx.qty(printers=7)}
     r = calculate_quote(fx.request(quantities=q), fx.config(counted_config()), fx.costs())
-    assert r.state == "calculated" and r.assumptions == ["7 printer counted, not covered."]
+    assert r.state == "calculated" and r.assumptions == ["Printers (7 printer) counted, not covered."]
     assert (r.lines, r.totals) == (base.lines, base.totals) and set(r.quantities) == {"users", "endpoints", "licenses", "sites", "printers"}
     assert calculate_quote(fx.request(), fx.config(counted_config()), fx.costs()).state == "calculated"   # no value: no statement
+
+
+@pytest.mark.parametrize("value,code", [("-5", "negative_quantity")])
+def test_a_counted_driver_value_is_validated_like_a_covered_one(value, code):
+    q = {**fx.qty(users=50, endpoints=65, licenses=50, sites=1), **fx.qty(printers=value)}
+    r = calculate_quote(fx.request(quantities=q), fx.config(counted_config()), fx.costs())
+    assert brief(r) == [(code, "error", "quantities/printers")] and r.state == "invalid"
+    assert not any("counted" in a for a in r.assumptions)
+
+
+def test_a_counted_driver_with_an_inverted_range_is_refused():
+    q = {**fx.qty(users=50, endpoints=65, licenses=50, sites=1),
+         "printers": QuantityInput(low=D(9), value=D(7), high=D(8), source="confirmed")}
+    r = calculate_quote(fx.request(quantities=q), fx.config(counted_config()), fx.costs())
+    assert brief(r) == [("quantity_range_invalid", "error", "quantities/printers")]
 
 
 def _with_factor(multiplier="1.25"):
@@ -469,6 +484,29 @@ def _onboard_quote(mode, amount="1500", request_term=12, **terms):
                            fx.config(_onboarding(mode, amount, **terms)), fx.costs())
 
 
+def _kit_source(mode="amortize"):
+    source = _onboarding(mode)
+    source["components"].append({"key": "kit", "name": "Onboarding kit", "category": "transition", "unit": "kit",
+                                 "billing": "one_time", "requirement": "optional", "depends_on": ["onboarding"],
+                                 "quantity": {"kind": "fixed", "quantity": "1"},
+                                 "price": {"kind": "included", "in_component": "onboarding"},
+                                 "cost": {"kind": "fixed", "unit_cost": "1200"}})
+    return source
+
+
+def test_an_included_line_in_an_amortized_onboarding_spreads_its_cost_too():
+    kwargs = dict(selected_optional=["onboarding", "kit"], term_months=12)
+    am = calculate_quote(fx.request(**kwargs), fx.config(_kit_source()), fx.costs())
+    charged = calculate_quote(fx.request(**kwargs), fx.config(_kit_source("charge")), fx.costs())
+    assert am.state == "calculated" and am.internal.one_time_cost == 0
+    assert (line(am, "kit").cost, line(am, "kit").billing) == (D("100.00"), "recurring_monthly")
+    assert am.internal.recurring_monthly_cost == charged.internal.recurring_monthly_cost + D("125.00")
+    assert charged.internal.one_time_cost == D("1500.00")
+    revenue = am.totals.recurring_monthly
+    assert am.internal.blended_margin == (revenue - am.internal.recurring_monthly_cost) / revenue
+    assert am.internal.margin_by_category["transition"] == D("0")   # 125 of revenue on (25 + 100) of monthly cost
+
+
 def test_waive_keeps_cost_zero_charge():
     charged = _onboard_quote("charge")
     waived = calculate_quote(fx.request(selected_optional=["onboarding"], term_months=12, discount_percent=D("10")),
@@ -589,8 +627,10 @@ def test_fee_blocked_when_the_blocked_line_is_included_in_its_base():
     source = fx.extended()
     source["components"].append({"key": "fee", "name": "Fee", "category": "fees", "quantity": {"kind": "fixed", "quantity": "1"},
                                  "price": {"kind": "percent_of_subtotal", "percent": "5", "base": ["extra_endpoints"]}})
-    r = calculate_quote(fx.request(quantities=fx.qty(endpoints=65, licenses=50, sites=1)), fx.config(source), fx.costs())
-    assert r.state == "needs_input" and not any(l.key in ("extra_endpoints", "fee") for l in r.lines)   # users unknown
+    for base in (["package"], []):
+        source["components"][-1]["price"]["base"] = base
+        r = calculate_quote(fx.request(quantities=fx.qty(users=50, endpoints=None, licenses=50, sites=1)), fx.config(source), fx.costs())
+        assert r.state == "needs_input" and not any(l.key in ("extra_endpoints", "fee") for l in r.lines)   # endpoints unknown
 
 
 def test_default_base_is_the_other_charging_lines_with_the_fees_billing_and_never_a_fee():
@@ -709,3 +749,26 @@ def test_a_result_with_no_margin_default_hashes_as_before():
     r = calculate_quote(fx.request(), fx.config(), fx.costs())
     dumped = json.dumps(r.model_dump(mode="json"))
     assert "margin_source" in dumped and "margin_defaults" not in dumped   # the line's source is set; the empty defaults are omitted
+
+
+def test_the_overage_hours_show_without_a_trailing_zero():
+    r = calculate_quote(fx.request(), fx.config(_block(hours="40.5", included="33.5")), fx.costs())
+    over = line(r, "block:overage")
+    assert over.quantity == D("7") and str(over.quantity) == "7" and over.amount == D("840.00")
+
+
+def test_a_hours_block_cannot_be_billed_as_usage():
+    source = _block()
+    next(c for c in source["components"] if c["key"] == "block")["billing"] = "usage"
+    r = calculate_quote(fx.request(), fx.config(source), fx.costs())
+    assert ("cadence_mismatch", "error", "components/2/price") in brief(r) and r.state == "invalid"
+
+
+def test_amortized_and_waived_onboarding_are_explained_without_figures_of_cost():
+    am = _onboard_quote("amortize", "1000")
+    assert "Onboarding is billed in 12 monthly installments; the last is 83.37." in am.assumptions
+    even = _onboard_quote("amortize", "1200")
+    assert "Onboarding is billed in 12 monthly installments." in even.assumptions
+    waived = _onboard_quote("waive")
+    assert "Onboarding is waived." in waived.assumptions
+    assert "waived" not in " ".join(_onboard_quote("charge").assumptions)
