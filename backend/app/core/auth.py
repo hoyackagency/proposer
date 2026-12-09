@@ -55,6 +55,12 @@ MEMBER_OFFERING_WRITES = frozenset({  # the offering routes a member may call; e
     ("POST", "offerings/{key}/commercial/validate"), ("POST", "offerings/{key}/quote-preview"),
     ("POST", "offerings/{key}/simulate"),
 })
+# The planning-scope calculator prices with Hoyack's calibrated planning hours, which stay with the internal
+# organization: a client or partner organization gets 403 on these routes (route templates, without the API prefix).
+PLANNING_CALCULATOR_ROUTES = frozenset({
+    "pricing/planning/catalog", "pricing/planning/quote", "proposals/{proposal_id}/pricing/planning",
+})
+PLANNING_CALCULATOR_REFUSAL = "The planning calculator is available only to the internal workspace."
 
 
 def enabled() -> bool:
@@ -82,6 +88,12 @@ def organization_kind(organization_id: UUID) -> str | None:
     if kind is not None:
         _kinds[organization_id] = kind
     return kind
+
+
+def is_internal(organization_id: UUID | None) -> bool:
+    """Whether the organization is the internal one, or sign-in is off (no organization: the unit suite, a host dev
+    server, the office host), so Hoyack's own material (planning calculator, wording) is in reach."""
+    return organization_id is None or not enabled() or organization_kind(organization_id) == "internal"
 
 
 _UNDEFINED_FUNCTION = "42883"  # Postgres: core.organization_plan is not there
@@ -148,6 +160,9 @@ def require_caller(request: Request) -> Principal | None:
     if any(route == prefix or route.startswith(prefix + "/") for prefix in operator_routes):
         if route not in ("/llm/usage", "/llm/usage/calls") and organization_kind(principal.organization_id) != "internal":
             raise InsufficientRole("This operation requires an internal workspace.")
+    if (request.scope["route"].path.removeprefix(get_settings().api_v1_prefix).strip("/") in PLANNING_CALCULATOR_ROUTES
+            and not is_internal(principal.organization_id)):
+        raise InsufficientRole(PLANNING_CALCULATOR_REFUSAL)
     private_only = principal.via == "api_key" and principal.person is not None
     if private_only:
         northstar.check_app(principal, "updraft", needed)

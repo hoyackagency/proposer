@@ -8,11 +8,13 @@ from pydantic import ValidationError
 from sqlmodel import select
 
 from app.api.deps import SessionDep
+from app.core import auth
 from app.models import AgentRun, Proposal, QARecord, WriteJob
 from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.schemas.agent import AgentRunRead, WriteJobRead
 from app.schemas.gov import GovDraftUpdate
-from app.schemas.proposal_writer import ProposalDraftUpdate, ProposalSectionRegenerateRequest, ProposalWriterInputRequest, ProposalWriterRequest
+from app.schemas.proposal_writer import (PLANNING_ENGAGEMENT_KINDS, ProposalDraftUpdate, ProposalSectionRegenerateRequest,
+                                        ProposalWriterInputRequest, ProposalWriterRequest)
 from app.schemas.usage import GenerationLimitResponse
 from app.services.agent_service import run_cross_examination, run_pain_chain
 from app.services.exhibits import ExhibitValidationError
@@ -120,6 +122,13 @@ def _refuse_over_limit(session: SessionDep, proposal_id: UUID, kind: str) -> UUI
     return write_jobs.reserve(session, proposal_id, kind)  # its commit ends the check's lock
 
 
+def _refuse_planning_for_client(proposal: Proposal, payload: ProposalWriterRequest | None) -> None:
+    """A planning engagement is priced by the planning calculator (Hoyack's calibrated hours), which only the internal
+    organization may use (auth.PLANNING_CALCULATOR_ROUTES): 403 for a client or partner organization's proposal."""
+    if payload is not None and payload.engagement_kind in PLANNING_ENGAGEMENT_KINDS and not auth.is_internal(proposal.organization_id):
+        raise HTTPException(status_code=403, detail=auth.PLANNING_CALCULATOR_REFUSAL)
+
+
 _LIMIT_REACHED = {402: {"model": GenerationLimitResponse,
                          "description": "The generation would go past a limit of the organization's plan."}}
 
@@ -131,8 +140,10 @@ def write_proposal(
     payload: ProposalWriterRequest | None = None,
     background: bool = False,
 ) -> AgentRun:
-    if session.get(Proposal, proposal_id) is None:
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
+    _refuse_planning_for_client(proposal, payload)
     if background:
         return _queue_write(session, proposal_id, "write_proposal", payload)
     reservation = _refuse_sync_write(session, proposal_id, "write_proposal")
@@ -163,8 +174,10 @@ def write_proposal_from_input(
     payload: ProposalWriterInputRequest,
     background: bool = False,
 ) -> AgentRun:
-    if session.get(Proposal, proposal_id) is None:
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
+    _refuse_planning_for_client(proposal, payload)
     LOGGER.info(
         "write_from_input.received proposal_id=%s input_chars=%s definition_snapshot_id=%s constraint_chars=%s profile=%s pricing_method=%s research_mode=%s force_llm=%s engagement_kind=%s background=%s",
         proposal_id,
