@@ -377,3 +377,65 @@ def test_coverage_adds_one_assumption_sentence():
     r = calculate_quote(fx.request(), fx.config(source), fx.costs())
     assert r.assumptions == [*base.assumptions, "Coverage: business hours (8×5)."]
     assert (r.lines, r.totals) == (base.lines, base.totals)
+
+
+# --- Plan 2b task 5: included-hours blocks with overage ---
+def _block(hours="45", included="40", price="2500", rate="120", overage="estimate", quantity="1", **kept):
+    source = fx.raw()
+    source["components"].append({
+        "key": "block", "name": "Support block", "category": "reactive", "unit": "block",
+        "quantity": {"kind": "fixed", "quantity": quantity},
+        "price": {"kind": "hours_block", "included_hours": included, "block_price": price, "overage_rate": rate,
+                  "overage": overage, **kept}})
+    source["activities"].append({"key": "block_work", "name": "Block work", "category": "reactive", "role_key": "l1",
+                                 "method": {"kind": "fixed_hours", "hours": hours}, "covered_by": "block"})
+    return source
+
+
+def test_block_with_estimated_overage():
+    r = calculate_quote(fx.request(), fx.config(_block()), fx.costs())
+    assert r.state == "calculated" and r.issues == []
+    block, over = line(r, "block"), line(r, "block:overage")
+    assert (block.billing, block.amount, block.cost) == ("recurring_monthly", D("2500.00"), D("2250.00"))
+    assert (over.billing, over.quantity, over.unit_price, over.amount, over.cost, over.category, over.name, over.unit, over.optional) == (
+        "usage", D("5"), D("120.00"), D("600.00"), D("0"), "reactive", "Support block overage", "hour", False)
+    assert r.totals.usage_estimate_monthly == D("600.00")
+    assert r.lines.index(over) == r.lines.index(block) + 1
+    assert r.internal.margin_by_category["reactive"] is not None
+
+
+def test_block_rate_only():
+    r = calculate_quote(fx.request(), fx.config(_block(overage="rate_only")), fx.costs())
+    assert not any(l.key == "block:overage" for l in r.lines) and r.totals.usage_estimate_monthly == D("0")
+    assert "Hours beyond 40 a month are billed at 120.00 an hour." in r.assumptions
+
+
+def test_no_overage_line_when_the_hours_fit():
+    r = calculate_quote(fx.request(), fx.config(_block(hours="30")), fx.costs())
+    assert not any(l.key == "block:overage" for l in r.lines)
+
+
+def test_monitoring_plus_billable_remediation():
+    r = calculate_quote(fx.request(), fx.config(_block(included="0")), fx.costs())
+    assert (line(r, "block:overage").quantity, line(r, "block:overage").amount) == (D("45"), D("5400.00"))
+
+
+def test_block_quantity_scales_allowance():
+    r = calculate_quote(fx.request(), fx.config(_block(quantity="2", hours="85")), fx.costs())
+    assert (line(r, "block").amount, line(r, "block:overage").quantity) == (D("5000.00"), D("5"))
+
+
+def test_the_discount_applies_to_the_block_not_the_overage():
+    r = calculate_quote(fx.request(discount_percent=D("10")), fx.config(_block()), fx.costs())
+    assert (line(r, "block").amount, line(r, "block:overage").amount) == (D("2250.00"), D("600.00"))
+
+
+@pytest.mark.parametrize("field", ["included_hours", "block_price", "overage_rate"])
+def test_unset_block_numbers_are_not_configured(field):
+    source = _block(); source["components"][-1]["price"][field] = None
+    r = calculate_quote(fx.request(), fx.config(source), fx.costs())
+    assert r.state == "invalid" and ("price_not_configured", f"components/{len(source['components']) - 1}/price/{field}") in {(i.code, i.path) for i in r.issues}
+
+
+def test_a_config_without_a_block_dumps_no_hours_block():
+    assert "hours_block" not in json.dumps(fx.config().model_dump(mode="json"))

@@ -84,6 +84,15 @@ class PassThrough(StrictModel):
     kind: Literal["pass_through"] = "pass_through"
 
 
+class HoursBlock(StrictModel):
+    """A block price that includes a number of labor hours a month; hours beyond them are charged at `overage_rate`."""
+    kind: Literal["hours_block"] = "hours_block"
+    included_hours: ExactDecimal | None = None
+    block_price: ExactDecimal | None = None
+    overage_rate: ExactDecimal | None = None
+    overage: Literal["estimate", "rate_only"] = "estimate"
+
+
 class Included(StrictModel):
     kind: Literal["included"] = "included"
     in_component: str  # "package" or a component key
@@ -119,7 +128,7 @@ ROLE_PREFIX = "role:"
 
 QuantityRule = Annotated[DriverQuantity | ExcessQuantity | FixedQuantity, Field(discriminator="kind")]
 PricePolicy = Annotated[
-    FixedRate | FixedAmount | TargetMargin | Markup | PassThrough | Included | CustomerProvided, Field(discriminator="kind")
+    FixedRate | FixedAmount | TargetMargin | Markup | PassThrough | HoursBlock | Included | CustomerProvided, Field(discriminator="kind")
 ]
 CostSource = Annotated[CatalogCost | FixedCost | PooledCost | NoCost, Field(discriminator="kind")]
 

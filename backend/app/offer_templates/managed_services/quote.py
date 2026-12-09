@@ -35,6 +35,7 @@ from app.offer_templates.managed_services.config import (
     FixedAmount,
     FixedCost,
     FixedRate,
+    HoursBlock,
     Included,
     ManagedServicesConfig,
     Markup,
@@ -58,6 +59,7 @@ from app.offer_templates.managed_services.validation import (
 )
 from app.offer_templates.managed_services.workload import estimate_workload
 from app.offer_templates.shared import RuleError
+from app.offer_templates.shared.allowance import overage_charge, overage_hours
 from app.offer_templates.shared.adjustments import apply_discount, apply_minimum_revenue
 from app.offer_templates.shared.dependencies import validate_graph
 from app.offer_templates.shared.margins import blended_margin, margin_of, price_from_margin, price_from_markup
@@ -241,7 +243,9 @@ def _line_margin(item: _Item, cost_base: dict[str, Decimal | None]) -> Decimal |
     return _guard(item.path, margin_of, item.amount, base)
 
 
-def _margin_by_category(items: list[_Item], cost_base: dict[str, Decimal | None]) -> dict[str, Decimal | None]:
+def _margin_by_category(items: list[_Item], cost_base: dict[str, Decimal | None],
+                        extras: list[tuple[str, Decimal]] = ()) -> dict[str, Decimal | None]:  # type: ignore[assignment]
+    """`extras` are (category, revenue) pairs of cost-free lines (an hours block's overage) added under their category."""
     sums: dict[str, tuple[Decimal, Decimal | None]] = {}
     for item in items:
         if not _charging(item):
@@ -251,8 +255,30 @@ def _margin_by_category(items: list[_Item], cost_base: dict[str, Decimal | None]
         base = cost_base[item.key]
         sums[category] = (_guard(item.path, _add, revenue, item.amount),
                           None if cost is None or base is None else _guard(item.path, _add, cost, base))
+    for category, amount in extras:
+        revenue, cost = sums.get(category, (_ZERO, _ZERO))
+        sums[category] = (_guard(f"categories/{category}", _add, revenue, amount), cost)
     return {category: None if cost is None else _guard(f"categories/{category}", margin_of, revenue, cost)
             for category, (revenue, cost) in sums.items()}
+
+
+def _overage_line(item: _Item, component: Component, price: HoursBlock, workload: WorkloadResult) -> PricedLine | None:
+    """The estimated overage of an hours block: monthly hours covered by the block beyond its allowance (one block's
+    hours times the quantity). Cost 0: the labor stays on the block line. Not discounted. None when rate-only or no excess."""
+    if price.overage == "rate_only" or price.included_hours is None or price.overage_rate is None:
+        return None
+    used = _ZERO
+    for w in workload.lines:
+        if w.cadence == "monthly" and w.covered_by == item.key:
+            used = _guard(item.path, _add, used, w.hours)
+    included = _guard(item.path, _mul, price.included_hours, item.quantity)
+    hours = _guard(item.path, overage_hours, used, included)
+    if hours == 0:
+        return None
+    amount = _guard(item.path, round_money, _guard(item.path, overage_charge, used, included, price.overage_rate))
+    return PricedLine(key=f"{item.key}:overage", name=f"{component.name} overage", category=component.category, billing="usage",
+                      quantity=hours, unit="hour", unit_price=price.overage_rate, amount=amount, optional=False, selected=True,
+                      included_in=None, cost=_ZERO, margin=None)
 
 
 def _blended(revenue: Decimal, cost: Decimal | None) -> Decimal | None:
@@ -359,6 +385,9 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
     keys = {c.key for c in in_quote}
     counted = [a for a in config.activities
                if (a.requires_component is None or a.requires_component in keys) and (a.covered_by == "package" or a.covered_by in keys)]
+    for c in in_quote:
+        if isinstance(c.price, HoursBlock) and c.price.included_hours is not None and c.price.overage_rate is not None:
+            assumptions.append(f"Hours beyond {_shown(c.price.included_hours)} a month are billed at {round_money(c.price.overage_rate)} an hour.")
     items: list[_Item] = []
     if config.package is not None:
         package = _Item("package", None, -1, "package")
@@ -484,6 +513,10 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
                         price = base
                 elif isinstance(policy_obj, FixedAmount):
                     price = _need(f"{price_path}/amount", policy_obj.amount)
+                elif isinstance(policy_obj, HoursBlock):
+                    _need(f"{price_path}/included_hours", policy_obj.included_hours)
+                    _need(f"{price_path}/overage_rate", policy_obj.overage_rate)
+                    price = _guard(item.path, _mul, item.quantity, _need(f"{price_path}/block_price", policy_obj.block_price))
                 elif isinstance(policy_obj, UnitRates):
                     price = _ZERO
                     for k, rate in enumerate(policy_obj.rates):
@@ -512,6 +545,7 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
 
     # 7. Lines and totals.
     lines: list[PricedLine] = []
+    overage_extras: list[tuple[str, Decimal]] = []
     try:
         for item in items:
             component = item.component
@@ -530,6 +564,11 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
                 unit_price=unit_price, amount=item.amount, optional=component is not None and component.requirement == "optional",
                 selected=True, included_in=component.price.in_component if component is not None and isinstance(component.price, Included) else None,
                 cost=item.cost, margin=_line_margin(item, cost_base)))
+            if component is not None and isinstance(component.price, HoursBlock):
+                over = _overage_line(item, component, component.price, workload)
+                if over is not None:
+                    lines.append(over)
+                    overage_extras.append((component.category, over.amount))
         recurring = one_time = usage = recurring_cost = one_time_cost = _ZERO
         recurring_cost_known = True
         for line in lines:
@@ -555,7 +594,7 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
 
     # 7b. Margins, floor, break-even and commitment exposure.
     try:
-        by_category = _margin_by_category(items, cost_base)
+        by_category = _margin_by_category(items, cost_base, overage_extras)
         revenue = _guard("totals", _add, recurring, usage)
         blended = _guard("totals", _blended, revenue, recurring_cost if recurring_cost_known else None)
         floor = config.policies.margin_floor

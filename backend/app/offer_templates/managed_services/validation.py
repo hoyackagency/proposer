@@ -17,6 +17,7 @@ from app.offer_templates.managed_services.config import (
     FixedAmount,
     FixedCost,
     FixedRate,
+    HoursBlock,
     Included,
     ManagedServicesConfig,
     ON_CALL,
@@ -184,6 +185,10 @@ def _price_rules(out: list[Issue], i: int, c: Component) -> None:
                               f"Set {base}/minimum_units to zero or a positive number."))
     elif isinstance(price, FixedAmount):
         _number(out, f"{base}/amount", price.amount, "price_not_configured", "The amount")
+    elif isinstance(price, HoursBlock):
+        _number(out, f"{base}/included_hours", price.included_hours, "price_not_configured", "The included hours")
+        _number(out, f"{base}/block_price", price.block_price, "price_not_configured", "The block price")
+        _number(out, f"{base}/overage_rate", price.overage_rate, "price_not_configured", "The overage rate")
     elif isinstance(price, TargetMargin):
         _margin(out, f"{base}/margin", price.margin, "The margin", required=True)
     elif isinstance(price, Markup):
