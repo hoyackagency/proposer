@@ -29,6 +29,13 @@ def test_registered_on_first_lookup():
     assert fresh.stdout.strip() == "1.0.0"
 
 
+def test_config_summary_counts():
+    c = ManagedServicesTemplate().parse_config(fx.raw())
+    assert ManagedServicesTemplate().config_summary(c) == {"drivers": len(c.drivers), "components": len(c.components),
+                                                           "activities": len(c.activities)}
+    assert len(c.drivers) > 0 and len(c.components) > 0
+
+
 def test_protocol_methods_delegate():
     t = ManagedServicesTemplate(); c = t.parse_config(fx.raw())
     assert t.configuration_schema() == ManagedServicesConfig.model_json_schema()

@@ -101,6 +101,9 @@ class ManagedServicesTemplate:
         refs.extend(CostRef(f"role:{a.role_key}", "labor_role", a.role_key) for a in config.activities)
         return list(dict.fromkeys(refs))
 
+    def config_summary(self, config: ManagedServicesConfig) -> dict[str, int]:
+        return {"drivers": len(config.drivers), "components": len(config.components), "activities": len(config.activities)}
+
     def blank_config(self, config: ManagedServicesConfig) -> dict:
         """The configuration as a saved starting point: no price, margin, markup, cost, labor hours, minimum, policy
         limit, tier, supplier term or customer term. Pure; the result is parsed again, so it is normalised and known to

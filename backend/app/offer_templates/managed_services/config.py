@@ -9,16 +9,14 @@ from uuid import UUID
 
 from pydantic import Field, field_validator, model_validator
 
-from app.offer_templates.contracts import ExactDecimal
+from app.offer_templates.contracts import CATEGORY_PATTERN, CategorySlug, ExactDecimal  # noqa: F401  (CATEGORY_PATTERN is re-exported)
 from app.offer_templates.shared.commitments import SupplierTerms
 from app.offer_templates.shared.defaults import OmitsDefaults
 from app.offer_templates.shared.tiers import Tier
 from app.schemas.gov import StrictModel
 
 
-CATEGORY_PATTERN = r"^[a-z][a-z0-9_]{0,39}$"
 # A tenant's own vocabulary (Plan 2, B1): any slug. The lists below are only suggestions, shown as schema examples.
-CategorySlug = Annotated[str, Field(pattern=CATEGORY_PATTERN)]
 DRIVER_CLASSIFICATIONS = ["user", "endpoint", "server", "network", "site", "license", "resource", "usage", "custom"]
 COMPONENT_CATEGORIES = ["end_user_support", "endpoints", "infrastructure", "networking", "office_equipment", "productivity",
                         "management_protection", "data_protection", "telecom", "it_operations", "transition", "devops", "custom"]

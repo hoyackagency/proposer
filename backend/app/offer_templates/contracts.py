@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Annotated, Literal, NamedTuple, Protocol, runtime_checkable
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from pydantic import BaseModel, BeforeValidator, Field, computed_field
+from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, computed_field
 
 from app.estimation.canonical import canonical_json
 from app.offer_templates.shared.defaults import OmitsDefaults
@@ -24,6 +24,12 @@ def _exact_input(raw: object) -> Decimal:
 
 
 ExactDecimal = Annotated[Decimal, BeforeValidator(_exact_input)]  # pydantic reports the ValueError at the field
+
+CATEGORY_PATTERN = r"^[a-z][a-z0-9_]{0,39}$"
+CategorySlug = Annotated[str, Field(pattern=CATEGORY_PATTERN)]
+CHOICE_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
+Choice = Annotated[str, StringConstraints(pattern=CHOICE_PATTERN)]
+MAX_CHOICES = 10
 
 Severity = Literal["error", "warning", "approval_required", "info"]
 
@@ -63,6 +69,7 @@ class QuoteRequest(StrictModel):
     discount_percent: ExactDecimal = Decimal(0)
     term_months: int | None = None
     complexity: list[str] = Field(default=[], max_length=MAX_COMPLEXITY_FACTORS)  # chosen complexity factor keys
+    choices: dict[Choice, Choice] = Field(default={}, max_length=MAX_CHOICES)  # a template's own named choices (Plan 3); Managed Services takes none
 
 
 class CostEntry(StrictModel):
@@ -185,7 +192,9 @@ class InternalEconomics(OmitsDefaults):
     onboarding_exposure: Decimal = Decimal(0)  # amortized onboarding not yet recovered after the first installment
 
 
-class QuoteResult(StrictModel):
+class QuoteResult(OmitsDefaults):
+    omit_when = {"choices": {}}  # a Plan 3 field: a result with no choices hashes as before
+
     commercial_template: str
     template_version: str
     engine_version: str
@@ -200,6 +209,7 @@ class QuoteResult(StrictModel):
     assumptions: list[str]
     issues: list[Issue]
     content_hash: str
+    choices: dict[str, str] = {}  # the request's choices as the template applied them
 
 
 class Scenario(StrictModel):
@@ -261,6 +271,7 @@ class OfferTemplate(Protocol):
     def samples(self) -> list[SampleOffering]: ...
     def cost_keys(self, config) -> list[CostRef]: ...  # what the service must resolve
     def blank_config(self, config) -> dict: ...  # the configuration with every tenant number unset; it must parse
+    def config_summary(self, config) -> dict[str, int]: ...  # counts of what the configuration holds, for a blueprint summary
 
 
 def sample_item_placeholder(sample_key: str, sample_item_key: str) -> UUID:

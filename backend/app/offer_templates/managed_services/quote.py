@@ -75,7 +75,7 @@ QUOTE_ISSUE_CODES = ("unknown_component", "dependency_not_selected", "excluded_t
                      "quantity_unknown", "negative_quantity", "quantity_range_invalid", "quantity_above_last_tier",
                      "number_out_of_range", "zero_cost_price", "discount_out_of_range", "discount_exceeds_maximum",
                      "margin_below_floor", "margin_unverifiable", "uncovered_commitment", "quantity_not_confirmed", "unknown_complexity_factor",
-                     "complexity_not_configured", "amortize_needs_term", "onboarding_exposure")
+                     "complexity_not_configured", "amortize_needs_term", "onboarding_exposure", "unknown_choice")
 
 _ZERO = Decimal(0)
 _COVERAGE_WORDS = {"business_hours_8x5": "business hours (8×5)", "extended_12x5": "extended hours (12×5)",
@@ -357,6 +357,8 @@ def _with_request_term(issues: list[Issue], request: QuoteRequest, config: Manag
 
 def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs: CostSnapshot) -> QuoteResult:
     issues: list[Issue] = list(validate_config(config, costs).issues)
+    issues += [_issue(f"choices/{key}", "unknown_choice", f"This template takes no choice named '{key}'.",
+                      f"Remove choices/{key} from the request.") for key in sorted(request.choices)]
 
     # 1. Validate the configuration, the request and the selection.
     known = {c.key for c in config.components}
