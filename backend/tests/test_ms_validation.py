@@ -322,3 +322,11 @@ def test_eligibility_range_and_list_cap():
     assert run(source).ok
     source["eligibility"]["technologies"] = ["t"] * (validation.MAX_TERMS_ENTRIES + 1)
     assert [i.code for i in run(source).issues] == ["too_many_terms_entries"]
+
+
+@pytest.mark.parametrize("field", ["included_hours", "block_price", "overage_rate"])
+def test_validate_reports_each_unset_hours_block_number(field):
+    from tests.test_ms_quote import _block
+    source = _block(); source["components"][-1]["price"][field] = None
+    issues = validate_config(fx.config(source), fx.costs()).issues
+    assert ("price_not_configured", f"components/{len(source['components']) - 1}/price/{field}") in {(i.code, i.path) for i in issues}

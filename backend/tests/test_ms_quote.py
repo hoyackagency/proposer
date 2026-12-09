@@ -439,3 +439,17 @@ def test_unset_block_numbers_are_not_configured(field):
 
 def test_a_config_without_a_block_dumps_no_hours_block():
     assert "hours_block" not in json.dumps(fx.config().model_dump(mode="json"))
+
+
+def test_the_overage_line_follows_the_whole_rounding_policy():
+    source = _block(rate="120.40", overage="estimate"); source["policies"]["rounding"] = "whole"
+    r = calculate_quote(fx.request(), fx.config(source), fx.costs())
+    over = line(r, "block:overage")
+    assert (over.unit_price, over.amount) == (D("120"), D("602"))
+    assert not any("an hour" in a for a in r.assumptions)
+    only = _block(rate="120.40", overage="rate_only"); only["policies"]["rounding"] = "whole"
+    assert "Hours beyond 40 a month are billed at 120 an hour." in calculate_quote(fx.request(), fx.config(only), fx.costs()).assumptions
+
+
+def test_estimate_mode_has_no_rate_sentence():
+    assert not any("an hour" in a for a in calculate_quote(fx.request(), fx.config(_block()), fx.costs()).assumptions)

@@ -6,7 +6,7 @@ step, the result is the fail-closed one (state invalid, no lines, every total ze
 keys, never a cost, margin or other figure.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation, Overflow
 from typing import Any
@@ -244,7 +244,7 @@ def _line_margin(item: _Item, cost_base: dict[str, Decimal | None]) -> Decimal |
 
 
 def _margin_by_category(items: list[_Item], cost_base: dict[str, Decimal | None],
-                        extras: list[tuple[str, Decimal]] = ()) -> dict[str, Decimal | None]:  # type: ignore[assignment]
+                        extras: Sequence[tuple[str, Decimal]] = ()) -> dict[str, Decimal | None]:
     """`extras` are (category, revenue) pairs of cost-free lines (an hours block's overage) added under their category."""
     sums: dict[str, tuple[Decimal, Decimal | None]] = {}
     for item in items:
@@ -262,7 +262,8 @@ def _margin_by_category(items: list[_Item], cost_base: dict[str, Decimal | None]
             for category, (revenue, cost) in sums.items()}
 
 
-def _overage_line(item: _Item, component: Component, price: HoursBlock, workload: WorkloadResult) -> PricedLine | None:
+def _overage_line(item: _Item, component: Component, price: HoursBlock, workload: WorkloadResult,
+                  policy: RoundingPolicy) -> PricedLine | None:
     """The estimated overage of an hours block: monthly hours covered by the block beyond its allowance (one block's
     hours times the quantity). Cost 0: the labor stays on the block line. Not discounted. None when rate-only or no excess."""
     if price.overage == "rate_only" or price.included_hours is None or price.overage_rate is None:
@@ -275,9 +276,9 @@ def _overage_line(item: _Item, component: Component, price: HoursBlock, workload
     hours = _guard(item.path, overage_hours, used, included)
     if hours == 0:
         return None
-    amount = _guard(item.path, round_money, _guard(item.path, overage_charge, used, included, price.overage_rate))
+    amount = _guard(item.path, round_money, _guard(item.path, overage_charge, used, included, price.overage_rate), policy)
     return PricedLine(key=f"{item.key}:overage", name=f"{component.name} overage", category=component.category, billing="usage",
-                      quantity=hours, unit="hour", unit_price=price.overage_rate, amount=amount, optional=False, selected=True,
+                      quantity=hours, unit="hour", unit_price=_guard(item.path, round_money, price.overage_rate, policy), amount=amount, optional=False, selected=True,
                       included_in=None, cost=_ZERO, margin=None)
 
 
@@ -386,8 +387,9 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
     counted = [a for a in config.activities
                if (a.requires_component is None or a.requires_component in keys) and (a.covered_by == "package" or a.covered_by in keys)]
     for c in in_quote:
-        if isinstance(c.price, HoursBlock) and c.price.included_hours is not None and c.price.overage_rate is not None:
-            assumptions.append(f"Hours beyond {_shown(c.price.included_hours)} a month are billed at {round_money(c.price.overage_rate)} an hour.")
+        if (isinstance(c.price, HoursBlock) and c.price.overage == "rate_only" and c.price.included_hours is not None
+                and c.price.overage_rate is not None):
+            assumptions.append(f"Hours beyond {_shown(c.price.included_hours)} a month are billed at {round_money(c.price.overage_rate, RoundingPolicy(mode=config.policies.rounding))} an hour.")
     items: list[_Item] = []
     if config.package is not None:
         package = _Item("package", None, -1, "package")
@@ -565,7 +567,7 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
                 selected=True, included_in=component.price.in_component if component is not None and isinstance(component.price, Included) else None,
                 cost=item.cost, margin=_line_margin(item, cost_base)))
             if component is not None and isinstance(component.price, HoursBlock):
-                over = _overage_line(item, component, component.price, workload)
+                over = _overage_line(item, component, component.price, workload, policy)
                 if over is not None:
                     lines.append(over)
                     overage_extras.append((component.category, over.amount))
