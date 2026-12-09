@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 from pydantic import Field, field_validator, model_validator
 
 from app.offer_templates.contracts import CategorySlug, ExactDecimal
+from app.offer_templates.shared.defaults import OmitsDefaults
 from app.schemas.gov import StrictModel
 
 EngagementKind = Literal["greenfield", "brownfield", "audit"]
@@ -17,7 +18,9 @@ PlanningTier = Literal["poc", "sprint", "program"]
 BillingMode = Literal["catalog_tier", "actual_hours"]
 
 
-class ScopeDriver(StrictModel):
+class ScopeDriver(OmitsDefaults):
+    omit_when = {"kind": "count", "required": True}
+
     key: str
     label: str
     unit: str
@@ -30,7 +33,9 @@ class Once(StrictModel):
     kind: Literal["once"] = "once"
 
 
-class PerDriver(StrictModel):
+class PerDriver(OmitsDefaults):
+    omit_when = {"divisor": Decimal(1), "omit_when_zero": True}
+
     kind: Literal["per_driver"] = "per_driver"
     driver: str
     divisor: ExactDecimal = Decimal(1)  # the driver's count is divided by it
@@ -48,7 +53,9 @@ class BlocksOver(StrictModel):
 QuantityRule = Annotated[Once | PerDriver | BlocksOver, Field(discriminator="kind")]
 
 
-class PlanningItem(StrictModel):
+class PlanningItem(OmitsDefaults):
+    omit_when = {"when": [], "omit_tiers": []}
+
     key: str
     label: str
     group: CategorySlug
@@ -61,7 +68,9 @@ class PlanningItem(StrictModel):
     omit_tiers: list[PlanningTier] = []
 
 
-class TierRules(StrictModel):
+class TierRules(OmitsDefaults):
+    omit_when = {"historical_fee_band_low": None, "historical_fee_band_high": None}
+
     calibration_efficiency_factor: ExactDecimal
     efficiency_factor: ExactDecimal
     review_iteration_pct: ExactDecimal
@@ -98,14 +107,18 @@ class PlanningCatalog(StrictModel):
     items: list[PlanningItem]
 
 
-class DeliveryRole(StrictModel):
+class DeliveryRole(OmitsDefaults):
+    omit_when = {"bill_rate": None}
+
     key: str
     name: str
     labor_role: str  # the labor role whose cost the cost snapshot holds, keyed "role:<labor_role>"
     bill_rate: ExactDecimal | None = None
 
 
-class CapacityBlock(StrictModel):
+class CapacityBlock(OmitsDefaults):
+    omit_when = {"included_hours": None, "block_price": None, "overage_rate": None, "expected_hours_driver": None}
+
     key: str
     name: str
     role: str
@@ -122,14 +135,18 @@ class TimeAndMaterials(StrictModel):
     hours_driver: str
 
 
-class AssessmentPolicy(StrictModel):
+class AssessmentPolicy(OmitsDefaults):
+    omit_when = {"items": ["intake"], "tier": "poc", "repos_driver": "repos_or_locations", "access_flag": "repository_access"}
+
     items: list[str] = ["intake"]
     tier: PlanningTier = "poc"
     repos_driver: str = "repos_or_locations"
     access_flag: str = "repository_access"
 
 
-class SdPolicies(StrictModel):
+class SdPolicies(OmitsDefaults):
+    omit_when = {"margin_floor": None, "max_discount_percent": None, "missing_cost": "block", "stale_cost_days": None, "rounding": "cents"}
+
     margin_floor: ExactDecimal | None = None
     max_discount_percent: ExactDecimal | None = None
     missing_cost: Literal["warn", "block"] = "block"
@@ -137,7 +154,9 @@ class SdPolicies(StrictModel):
     rounding: Literal["cents", "whole"] = "cents"
 
 
-class DeliveryTerms(StrictModel):
+class DeliveryTerms(OmitsDefaults):
+    omit_when = {"payment_terms": "", "acceptance": "", "warranty": "", "change_control": "", "exclusions": [], "due_at_signing_percent": None}
+
     implementation_note: str
     audit_note: str
     payment_terms: str = ""
@@ -156,7 +175,9 @@ def _unique(label: str, keys: list[str]) -> None:
         seen.add(key)
 
 
-class SoftwareDevelopmentConfig(StrictModel):
+class SoftwareDevelopmentConfig(OmitsDefaults):
+    omit_when = {"currency": "USD", "capacity_blocks": [], "time_and_materials": [], "assessment": {}, "policies": {}}
+
     commercial_template: Literal["software_development"]
     currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] = "USD"
     engagement_kinds: list[EngagementKind]

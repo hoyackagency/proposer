@@ -195,3 +195,18 @@ def test_messages_name_fields_not_figures():
     raw = fx.raw_config(); raw["roles"][0]["bill_rate"] = None; raw["roles"][1]["bill_rate"] = "-150"
     result = validate_config(SoftwareDevelopmentConfig.model_validate(raw), fx.costs())
     assert result.issues and not any(ch.isdigit() for i in result.issues for ch in i.message.replace("roles/", ""))
+
+
+def test_dump_omits_defaults_and_round_trips():
+    raw = fx.raw_config(("greenfield",)); raw["roles"][1]["bill_rate"] = None
+    config = SoftwareDevelopmentConfig.model_validate(raw)
+    dump = config.model_dump(mode="json")
+    assert "capacity_blocks" not in dump and "policies" not in dump and "currency" not in dump
+    assert "assessment" in dump and dump["assessment"] == {"items": ["intake", "inventory", "inventory_loc"]}
+    assert "bill_rate" not in dump["roles"][1] and dump["roles"][0]["bill_rate"] == "150"
+    assert dump["planning"]["items"][0]["quantity"] == {"kind": "once"} and "when" not in dump["planning"]["items"][0]
+    assert "kind" not in dump["drivers"][0] and dump["drivers"][6]["kind"] == "flag"
+    assert "historical_fee_band_low" not in dump["planning"]["rules"] and "payment_terms" not in dump["terms"]
+    assert SoftwareDevelopmentConfig.model_validate(dump) == config
+    blank = SoftwareDevelopmentConfig.model_validate({**raw, "assessment": {}})
+    assert "assessment" not in blank.model_dump(mode="json")
