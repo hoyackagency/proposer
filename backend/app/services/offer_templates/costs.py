@@ -2,16 +2,20 @@
 import json
 from collections.abc import Iterator
 from datetime import date
+from decimal import Decimal
 from uuid import UUID
 
 from sqlmodel import Session, col, select
 
 from app.models.offer_template import CatalogCostVersion, LaborRole
 from app.models.quote import CatalogItem
-from app.offer_templates.contracts import CostEntry, CostRef, CostSnapshot
+from app.offer_templates.contracts import CostEntry, CostRef, CostSnapshot, MarginDefaults
 from app.schemas.offer_template import CostVersionCreate
+from app.schemas.org_settings import OrgMarginDefaults
 from app.services.offer_templates import Refusal
 from app.services.offer_templates.labor_roles import effective_hourly_cost
+from app.services.pricing.money import _plain
+from app.services.settings_store import get_org_settings
 
 
 def _item_or_refuse(session: Session, item_id: UUID) -> CatalogItem:
@@ -103,10 +107,20 @@ def _role_entry(ref: CostRef, role: LaborRole | None) -> CostEntry:
                      source="labor_role", ref_id=str(role.id), replayable=False)
 
 
-def resolve_costs(session: Session, refs: list[CostRef], as_of: date, stale_days: int | None) -> CostSnapshot:
+def margin_defaults_of(session: Session, organization_id: UUID | None) -> OrgMarginDefaults | None:
+    """The margin defaults in the settings of this organization (the offering's own), None when it sets none."""
+    return get_org_settings(session, organization_id).internal_pricing.margin_defaults
+
+
+def resolve_costs(session: Session, refs: list[CostRef], as_of: date, stale_days: int | None,
+                  margin_defaults: OrgMarginDefaults | None = None) -> CostSnapshot:
     """One CostEntry per allocation key (a later ref overwrites an earlier one), read in a bounded number of queries:
     the items by id, their versions in effect, the roles by key. Every query is a select, so a scoped session's
-    organization criteria (app/core/tenancy.py) hold for all three."""
+    organization criteria (app/core/tenancy.py) hold for all three.
+
+    The snapshot also carries the margins a quote falls back to: the organization's `margin_defaults`, and the
+    target margin of each catalog item the refs reached, keyed by its allocation key. Those come from the items already
+    loaded for the costs, so only an item this session can see (its own organization's) contributes."""
     item_ids = list(dict.fromkeys(item_id for ref in refs if ref.kind == "catalog_item"
                                   if (item_id := _item_id(ref)) is not None))
     role_keys = list(dict.fromkeys(ref.ref for ref in refs if ref.kind == "labor_role" and ref.ref))
@@ -114,10 +128,17 @@ def resolve_costs(session: Session, refs: list[CostRef], as_of: date, stale_days
     versions = _effective_versions(session, list(items), as_of)
     roles = _roles(session, role_keys)
     entries: dict[str, CostEntry] = {}
+    by_catalog_item: dict[str, Decimal] = {}
     for ref in refs:
         if ref.kind == "catalog_item":
             item = items.get(item_id) if (item_id := _item_id(ref)) is not None else None
             entries[ref.allocation_key] = _catalog_entry(ref, item, versions.get(item.id) if item else None, as_of, stale_days)
+            if item is not None and item.target_margin is not None:
+                by_catalog_item[ref.allocation_key] = _plain(Decimal(item.target_margin).normalize())  # 0.350000 in the column reads 0.35
+            else:
+                by_catalog_item.pop(ref.allocation_key, None)  # a later ref overwrites an earlier one, margin included
         elif ref.kind == "labor_role":
             entries[ref.allocation_key] = _role_entry(ref, roles.get(ref.ref) if ref.ref else None)
-    return CostSnapshot(as_of=as_of, entries=entries)
+    defaults = MarginDefaults(default=margin_defaults.default if margin_defaults else None,
+                              by_category=dict(margin_defaults.by_category) if margin_defaults else {}, by_catalog_item=by_catalog_item)
+    return CostSnapshot(as_of=as_of, entries=entries, margin_defaults=defaults)

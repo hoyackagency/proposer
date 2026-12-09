@@ -39,6 +39,8 @@ def cases() -> dict[str, tuple[ManagedServicesConfig, QuoteRequest]]:
 
 def compared(config: ManagedServicesConfig, request: QuoteRequest) -> dict:
     dumped = calculate_quote(request, config, _costs(config)).model_dump(mode="json")
+    for line in dumped["lines"]:
+        line.pop("margin_source", None)  # Plan 2b task 8 adds this internal field (where a margin came from); no other line field moved
     return {k: dumped[k] for k in COMPARED}
 
 

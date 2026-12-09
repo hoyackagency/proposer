@@ -1,5 +1,7 @@
 """GET /settings, PATCH /settings/{group} and GET /settings/history (Unified Settings step 3)."""
 
+import pytest
+
 from app.main import app
 from tests.identity_fixtures import identity_body
 from tests.settings_fixtures import ACME, bound_key, http, key, person, signed_in  # noqa: F401
@@ -150,3 +152,32 @@ def test_the_openapi_document_names_the_operations_and_the_conflict_model():
     assert paths["/api/v1/settings/history"]["get"]["operationId"] == "read_settings_history_api_v1_settings_history_get"
     conflict = schema["components"]["schemas"]["SettingsConflict"]
     assert set(conflict["required"]) == {"detail", "code", "current"}
+
+
+def test_an_owner_sets_margin_defaults_and_a_member_never_reads_them(signed_in):
+    owner, member = signed_in(person("owner")), signed_in(person("member"))
+    body = {"upwork_fee_percent": 10, "rate_floor": 175, "labor_cost_rates": None,
+            "margin_defaults": {"default": "0.35", "by_category": {"endpoints": "0.4", "seat_care": 0.25}}}
+    saved = owner.patch("/api/v1/settings/internal_pricing", json=body, headers={"If-Match": "1"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["settings"]["internal_pricing"]["margin_defaults"] == {
+        "default": "0.35", "by_category": {"endpoints": "0.4", "seat_care": "0.25"}}
+    assert owner.get("/api/v1/settings").json()["settings"]["internal_pricing"]["margin_defaults"]["default"] == "0.35"
+    assert member.get("/api/v1/settings").json()["settings"]["internal_pricing"] is None
+    cleared = owner.patch("/api/v1/settings/internal_pricing", json={**body, "margin_defaults": None}, headers={"If-Match": "2"})
+    assert cleared.json()["settings"]["internal_pricing"]["margin_defaults"] is None
+
+
+@pytest.mark.parametrize("bad, where", [
+    ({"default": "1", "by_category": {}}, ["default"]), ({"default": "-0.1", "by_category": {}}, ["default"]),
+    ({"default": None, "by_category": {"endpoints": "1"}}, ["by_category", "endpoints"]),
+    ({"default": None, "by_category": {"Bad Slug": "0.2"}}, ["by_category", "Bad Slug"]),
+    ({"default": "0.1234567", "by_category": {}}, ["default"]), ({"default": "NaN", "by_category": {}}, ["default"]),
+    ({"default": None, "by_category": {}, "extra": 1}, ["extra"]),
+])
+def test_margin_defaults_outside_the_rules_are_refused(signed_in, bad, where):
+    owner = signed_in(person("owner"))
+    body = {"upwork_fee_percent": 10, "rate_floor": 175, "labor_cost_rates": None, "margin_defaults": bad}
+    refused = owner.patch("/api/v1/settings/internal_pricing", json=body, headers={"If-Match": "1"})
+    assert refused.status_code == 422
+    assert any(e["loc"][:2] == ["body", "margin_defaults"] and list(e["loc"][2:2 + len(where)]) == where for e in refused.json()["detail"]), refused.json()

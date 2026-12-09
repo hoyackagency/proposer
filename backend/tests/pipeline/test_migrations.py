@@ -609,7 +609,8 @@ def test_0019_quote_lines_up_down(postgres) -> None:
     inspector = inspect(postgres)
     for name in ("catalog_item", "offering_item", "quote_line", "quote_version"):
         assert {c["name"] for c in inspector.get_columns(name)} == {
-            c.name for c in SQLModel.metadata.tables[name].columns} - ({"organization_id"} if name == "catalog_item" else set())
+            c.name for c in SQLModel.metadata.tables[name].columns} - (
+                {"organization_id", "target_margin"} if name == "catalog_item" else set())  # added by 0021 and 0036
     assert "quote_terms_json" in {c["name"] for c in inspector.get_columns("proposal")}
     actions = _delete_actions(postgres)
     assert {actions[n] for n in CASCADE_FKS_0019} == {"c"} and {actions[n] for n in SET_NULL_FKS_0019} == {"n"}
@@ -1055,3 +1056,26 @@ def test_0035_offering_blueprint_up_down(postgres) -> None:
     assert [name for name, nullable in columns.items() if nullable] == ["organization_id", "source_offering_key", "created_by"]
     _alembic(postgres, "downgrade", "0034")
     assert set(inspect(postgres).get_table_names()) == before
+
+
+def test_0036_catalog_item_target_margin_up_down(postgres) -> None:
+    """0036 adds the nullable, checked catalog_item.target_margin and nothing else; downgrade drops it with its values."""
+    _alembic(postgres, "upgrade", "0035")
+    assert "target_margin" not in {c["name"] for c in inspect(postgres).get_columns("catalog_item")}
+    with postgres.begin() as connection:
+        connection.execute(text("INSERT INTO catalog_item (id, name, kind, unit, billing, unit_price, taxable, deposit_included, active, source, "
+                                "created_at, updated_at, description) VALUES (gen_random_uuid(), 'old', 'recurring_service', 'each', 'monthly', 0, "
+                                "false, true, true, 'manual', now(), now(), '')"))
+    before = {c["name"] for c in inspect(postgres).get_columns("catalog_item")}
+    _alembic(postgres, "upgrade", "0036")
+    columns = {c["name"]: c for c in inspect(postgres).get_columns("catalog_item")}
+    assert set(columns) - before == {"target_margin"} and columns["target_margin"]["nullable"]
+    assert (columns["target_margin"]["type"].precision, columns["target_margin"]["type"].scale) == (7, 6)
+    with postgres.begin() as connection:
+        assert connection.execute(text("SELECT target_margin FROM catalog_item")).scalar() is None
+        connection.execute(text("UPDATE catalog_item SET target_margin = 0.5"))
+    for bad in ("1", "-0.1"):
+        with pytest.raises(IntegrityError), postgres.begin() as connection:
+            connection.execute(text(f"UPDATE catalog_item SET target_margin = {bad}"))
+    _alembic(postgres, "downgrade", "0035")
+    assert {c["name"] for c in inspect(postgres).get_columns("catalog_item")} == before

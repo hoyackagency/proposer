@@ -8,7 +8,7 @@ import re
 from decimal import Decimal, InvalidOperation, Overflow
 from typing import NamedTuple
 
-from app.offer_templates.contracts import MAX_COMPLEXITY_FACTORS, CostSnapshot, Issue, ValidationResult
+from app.offer_templates.contracts import MAX_COMPLEXITY_FACTORS, CostSnapshot, Issue, MarginDefaults, ValidationResult
 from app.offer_templates.managed_services.config import (
     CatalogCost,
     Component,
@@ -151,6 +151,16 @@ def _margin(out: list[Issue], path: str, value: Decimal | None, what: str, *, re
                           f"Set {path} to a fraction from 0 up to, not including, 1."))
 
 
+def margin_for(defaults: MarginDefaults, own: Decimal | None, component: Component | None):
+    """A margin price's margin and where it came from (None, None: nothing sets one). The package line (component
+    None) takes only its own margin or the organization's default; a component also takes its catalog item's margin
+    (when its cost is a catalog cost, by its cost key) and its category's."""
+    if component is None:
+        return defaults.resolve(own)
+    return defaults.resolve(own, category=component.category,
+                            catalog_key=component.cost_key if isinstance(component.cost, CatalogCost) else None)
+
+
 def _quantity_rules(out: list[Issue], i: int, c: Component) -> None:
     rule, base = c.quantity, f"components/{i}/quantity"
     if isinstance(rule, DriverQuantity):
@@ -164,7 +174,7 @@ def _quantity_rules(out: list[Issue], i: int, c: Component) -> None:
                           f"Set {base}/{field} to zero or a positive number."))
 
 
-def _price_rules(out: list[Issue], i: int, c: Component) -> None:
+def _price_rules(out: list[Issue], i: int, c: Component, defaults: MarginDefaults) -> None:
     price, base = c.price, f"components/{i}/price"
     if isinstance(price, FixedRate):
         if price.tiers:
@@ -195,7 +205,7 @@ def _price_rules(out: list[Issue], i: int, c: Component) -> None:
     elif isinstance(price, PercentOfSubtotal):
         _number(out, f"{base}/percent", price.percent, "price_not_configured", "The fee percent")
     elif isinstance(price, TargetMargin):
-        _margin(out, f"{base}/margin", price.margin, "The margin", required=True)
+        _margin(out, f"{base}/margin", margin_for(defaults, price.margin, c)[0], "The margin", required=True)
     elif isinstance(price, Markup):
         if price.markup is None:
             out.append(_issue(f"{base}/markup", "price_not_configured", "The markup is not set.", f"Set {base}/markup."))
@@ -412,7 +422,7 @@ def validate_config(config: ManagedServicesConfig, costs: CostSnapshot) -> Valid
     out: list[Issue] = []
     for i, c in enumerate(config.components):
         _quantity_rules(out, i, c)
-        _price_rules(out, i, c)
+        _price_rules(out, i, c, costs.margin_defaults)
         _cost_rules(out, i, c)
         _supplier_rules(out, i, c)
         if c.onboarding != "charge" and c.billing != "one_time":
@@ -442,7 +452,7 @@ def validate_config(config: ManagedServicesConfig, costs: CostSnapshot) -> Valid
     else:
         price = config.package.price
         if isinstance(price, TargetMargin):
-            _margin(out, "package/price/margin", price.margin, "The package margin", required=True)
+            _margin(out, "package/price/margin", margin_for(costs.margin_defaults, price.margin, None)[0], "The package margin", required=True)
         elif isinstance(price, Markup):
             if price.markup is None:
                 out.append(_issue("package/price/markup", "price_not_configured", "The package markup is not set.",

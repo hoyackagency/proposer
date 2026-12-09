@@ -405,3 +405,21 @@ def test_a_usage_fee_and_a_fee_with_onboarding_treatment_are_fee_base_invalid():
     assert _at(run(waived), "fee_base_invalid") == [("error", "components/4/onboarding")]
     amortized = _fee(billing="one_time", onboarding="amortize", base=())
     assert _at(run(amortized), "fee_base_invalid") == [("error", "components/4/onboarding")]
+
+
+def test_a_margin_the_defaults_supply_is_not_a_missing_margin():
+    from app.offer_templates.contracts import MarginDefaults
+    from tests.test_ms_quote import SEATS
+    source = fx.raw()
+    source["components"].append(SEATS)
+    source["package"]["price"]["margin"] = None
+    snapshot = fx.costs(fx.role("l1", "50"), CostEntry(allocation_key="seats", unit_cost=D("10"), currency="USD", source="catalog_item"))
+    missing = run(source, snapshot)
+    assert {(i.code, i.path) for i in missing.issues} == {("price_not_configured", "package/price/margin"), ("price_not_configured", "components/2/price/margin")}
+    with_default = snapshot.model_copy(update={"margin_defaults": MarginDefaults(default=D("0.4"))})
+    assert run(source, with_default).issues == []
+    only_item = snapshot.model_copy(update={"margin_defaults": MarginDefaults(by_catalog_item={"seats": D("0.4")}, by_category={"package": D("0.4")})})
+    assert {(i.code, i.path) for i in run(source, only_item).issues} == {("price_not_configured", "package/price/margin")}
+    odd = snapshot.model_copy(update={"margin_defaults": MarginDefaults(default=D("1"))})   # a default that cannot be a margin is refused
+    assert {i.code for i in run(source, odd).issues} == {"margin_out_of_range"}
+    assert {i.message for i in run(source, odd).issues} == {"The package margin must be zero or more and below one.", "The margin must be zero or more and below one."}

@@ -17,6 +17,7 @@ from app.offer_templates.contracts import (
     CostSnapshot,
     InternalEconomics,
     Issue,
+    MarginSource,
     PricedLine,
     QuantityInput,
     QuoteRequest,
@@ -55,6 +56,7 @@ from app.offer_templates.managed_services.validation import (
     commitment_probe,
     exposure_of,
     graph_inputs,
+    margin_for,
     size_issue,
     validate_config,
 )
@@ -181,6 +183,7 @@ class _Item:
     amount: Decimal = _ZERO
     discounted: bool = False
     installments: list[Decimal] | None = None  # an amortized one-time line: the whole schedule; `amount` is the first
+    margin_source: MarginSource | None = None  # a margin price: where its margin came from
 
     @property
     def path(self) -> str:
@@ -542,7 +545,8 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
                         issues.append(_issue(price_path, "zero_cost_price", "A margin or markup price has no cost to build on.",
                                              "Set a price that does not depend on cost, or enter the cost.", "approval_required"))
                     if isinstance(policy_obj, TargetMargin):
-                        price = _guard(price_path, price_from_margin, base, _need(f"{price_path}/margin", policy_obj.margin))
+                        margin, item.margin_source = margin_for(costs.margin_defaults, policy_obj.margin, component)
+                        price = _guard(price_path, price_from_margin, base, _need(f"{price_path}/margin", margin))
                     elif isinstance(policy_obj, Markup):
                         price = _guard(price_path, price_from_markup, base, _need(f"{price_path}/markup", policy_obj.markup))
                     else:
@@ -630,7 +634,7 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
                 key=item.key, name=name, category=category, billing=billing, quantity=item.billable, unit=unit,
                 unit_price=unit_price, amount=item.amount, optional=component is not None and component.requirement == "optional",
                 selected=True, included_in=component.price.in_component if component is not None and isinstance(component.price, Included) else None,
-                cost=item.cost, margin=_line_margin(item, cost_base)))
+                cost=item.cost, margin=_line_margin(item, cost_base), margin_source=item.margin_source))
             if component is not None and isinstance(component.price, HoursBlock):
                 over = _overage_line(item, component, component.price, workload, policy)
                 if over is not None:
@@ -721,7 +725,7 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
     return _finish(QuoteResult(
         commercial_template=config.commercial_template, template_version=TEMPLATE_VERSION, engine_version=ENGINE_VERSION,
         currency=config.currency, state=state, quantities=quantities, workload=workload,
-        cost_snapshot=CostSnapshot(as_of=costs.as_of, entries=entries), lines=lines,
+        cost_snapshot=CostSnapshot(as_of=costs.as_of, entries=entries, margin_defaults=costs.margin_defaults), lines=lines,
         totals=QuoteTotals(recurring_monthly=recurring, one_time=one_time, usage_estimate_monthly=usage, term_months=term,
                            contract_value=contract, first_year_value=first_year),
         internal=InternalEconomics(recurring_monthly_cost=recurring_cost, one_time_cost=one_time_cost, margin_by_category=by_category,

@@ -76,3 +76,103 @@ def test_a_supplier_number_that_is_not_finite_or_exact_is_a_422(signed_in, db_se
     refused = owner.post(f"/api/v1/catalog/items/{item['id']}/cost-versions", content=body, headers=JSON)
     assert refused.status_code == 422 and ["body", "supplier", "minimum_quantity"] in [e["loc"] for e in refused.json()["detail"]]
     assert db_session.exec(select(CatalogCostVersion)).all() == []
+
+
+# Plan 2b task 8: margin defaults by organization, category and catalog item
+from tests.settings_fixtures import ACME, with_internal_pricing  # noqa: E402
+from tests.offer_template_api import ASK as _ASK, make_templated  # noqa: E402
+
+MS_ASK = {"quantities": {}, "as_of": "2026-03-01"}
+
+
+def _seat_config(item_id: str, **price) -> dict:
+    return {"commercial_template": "managed_services", "currency": "USD", "drivers": [], "activities": [], "package": None,
+            "components": [{"key": "seats", "name": "Seats", "category": "seat_care", "unit": "seat",
+                            "quantity": {"kind": "fixed", "quantity": "10"}, "cost": {"kind": "catalog", "catalog_item_id": item_id},
+                            "price": {"kind": "target_margin", "margin": price.get("margin")}}]}
+
+
+def _item(client, **over) -> dict:
+    body = {"name": "Seat", "kind": "recurring_service", "billing": "monthly", "unit_price": 0, "unit_cost": 10, **over}
+    made = client.post("/api/v1/catalog/items", json=body)
+    assert made.status_code == 201, made.text
+    return made.json()
+
+
+def test_resolution_builds_the_item_margins_from_the_items_it_loads(db_session):
+    from app.schemas.org_settings import OrgMarginDefaults
+    plain = CatalogItem(name="Plain", kind="recurring_service", billing="monthly", unit_price=Decimal("0"), unit_cost=Decimal("9"))
+    marked = CatalogItem(name="Marked", kind="recurring_service", billing="monthly", unit_price=Decimal("0"), unit_cost=Decimal("9"),
+                         target_margin=Decimal("0.350000"))
+    unlisted = CatalogItem(name="Unlisted", kind="recurring_service", billing="monthly", unit_price=Decimal("0"), target_margin=Decimal("0.9"))
+    db_session.add_all([plain, marked, unlisted]); db_session.commit()
+    refs = [CostRef("plain", "catalog_item", str(plain.id)), CostRef("marked", "catalog_item", str(marked.id)),
+            CostRef("gone", "catalog_item", str(uuid4())), CostRef("role:l1", "labor_role", "l1")]
+    defaults = OrgMarginDefaults(default=Decimal("0.3"), by_category={"seat_care": Decimal("0.4")})
+    snapshot = resolve_costs(db_session, refs, date(2026, 3, 1), None, defaults)
+    assert snapshot.margin_defaults.default == Decimal("0.3") and snapshot.margin_defaults.by_category == {"seat_care": Decimal("0.4")}
+    assert snapshot.margin_defaults.by_catalog_item == {"marked": Decimal("0.35")}      # keyed by the allocation key; no ref, no entry
+    bare = resolve_costs(db_session, refs, date(2026, 3, 1), None)
+    assert bare.margin_defaults.default is None and bare.margin_defaults.by_category == {}
+    assert bare.margin_defaults.by_catalog_item == {"marked": Decimal("0.35")}
+
+
+def test_two_organizations_never_share_margin_defaults(signed_in, db_session, offer_templates_on):    # Review Focus 5
+    from app.schemas.org_settings import OrgMarginDefaults
+    acme, globex = clients(signed_in), clients(signed_in, GLOBEX)
+    mine = _item(acme.owner, target_margin=0.75)
+    theirs = _item(globex.owner, target_margin=0.9)
+    plain = _item(globex.owner)
+    with_internal_pricing(db_session, ACME, margin_defaults=OrgMarginDefaults(default=Decimal("0.5"), by_category={"seat_care": Decimal("0.6")}))
+    with_internal_pricing(db_session, GLOBEX, margin_defaults=OrgMarginDefaults(default=Decimal("0.3")))
+    make_templated(db_session, "mine", organization_id=ACME, commercial_template="managed_services", template_version="1.0.0",
+                   config=_seat_config(mine["id"]))
+    make_templated(db_session, "borrowed", organization_id=ACME, commercial_template="managed_services", template_version="1.0.0",
+                   config=_seat_config(theirs["id"]))
+    make_templated(db_session, "plain", organization_id=GLOBEX, commercial_template="managed_services", template_version="1.0.0",
+                   config=_seat_config(plain["id"]))
+    own = acme.owner.post("/api/v1/offerings/mine/quote-preview", json=MS_ASK).json()
+    assert own["state"] == "calculated" and (own["lines"][0]["amount"], own["lines"][0]["margin_source"]) == ("400.00", "catalog_item")
+    assert own["cost_snapshot"]["margin_defaults"] == {"default": "0.5", "by_category": {"seat_care": "0.6"}, "by_catalog_item": {"seats": "0.75"}}
+    foreign = acme.owner.post("/api/v1/offerings/borrowed/quote-preview", json=MS_ASK).json()   # B's item is not visible to A
+    assert foreign["state"] == "invalid" and [i["code"] for i in foreign["issues"]] == ["cost_missing"] and foreign["lines"] == []
+    assert foreign["cost_snapshot"]["margin_defaults"]["by_catalog_item"] == {}
+    assert foreign["cost_snapshot"]["margin_defaults"]["default"] == "0.5"
+    other = globex.owner.post("/api/v1/offerings/plain/quote-preview", json=MS_ASK).json()      # B: its own default, not A's category margin
+    assert (other["lines"][0]["amount"], other["lines"][0]["margin_source"]) == ("142.86", "organization")
+    assert other["cost_snapshot"]["margin_defaults"] == {"default": "0.3", "by_category": {}, "by_catalog_item": {}}
+    public = acme.member.post("/api/v1/offerings/mine/quote-preview", json=MS_ASK).text
+    assert "margin_source" not in public and "margin_defaults" not in public
+
+
+def test_target_margin_round_trips_on_a_catalog_item(signed_in, offer_templates_on):
+    owner = clients(signed_in).owner
+    made = _item(owner, target_margin=0.355)
+    assert made["target_margin"] == 0.355 and owner.get(f"/api/v1/catalog/items/{made['id']}").json()["target_margin"] == 0.355
+    assert _item(owner, name="No margin")["target_margin"] is None
+    url = f"/api/v1/catalog/items/{made['id']}"
+    assert owner.patch(url, json={"name": "Renamed"}).json()["target_margin"] == 0.355            # not sent: unchanged
+    assert owner.patch(url, json={"target_margin": 0}).json()["target_margin"] == 0               # zero is a margin
+    assert owner.patch(url, json={"target_margin": 0.4}).json()["target_margin"] == 0.4
+    assert owner.patch(url, json={"target_margin": None}).json()["target_margin"] is None         # null clears it
+    assert [i["target_margin"] for i in owner.get("/api/v1/catalog/items").json() if i["id"] == made["id"]] == [None]
+
+
+@pytest.mark.parametrize("raw", ["1", "-0.1", "1.5", "NaN", "Infinity"])
+def test_a_target_margin_of_one_or_below_zero_is_a_422(signed_in, offer_templates_on, raw):
+    owner = clients(signed_in).owner
+    body = '{"name": "X", "kind": "recurring_service", "billing": "monthly", "unit_price": 0, "target_margin": %s}' % raw
+    refused = owner.post("/api/v1/catalog/items", content=body, headers=JSON)
+    assert refused.status_code == 422 and ["body", "target_margin"] in [e["loc"] for e in refused.json()["detail"]]
+    made = _item(owner)
+    patched = owner.patch(f"/api/v1/catalog/items/{made['id']}", content='{"target_margin": %s}' % raw, headers=JSON)
+    assert patched.status_code == 422 and owner.get(f"/api/v1/catalog/items/{made['id']}").json()["target_margin"] is None
+
+
+def test_target_margin_is_shown_exactly_where_the_unit_cost_is(signed_in, offer_templates_on):
+    acme, globex = clients(signed_in), clients(signed_in, GLOBEX)
+    made = _item(acme.owner, target_margin=0.4)
+    for caller in (acme.viewer, acme.member, acme.owner, acme.key):
+        read = caller.get(f"/api/v1/catalog/items/{made['id']}").json()
+        assert (read["unit_cost"] is None) == (read["target_margin"] is None)
+    assert globex.owner.get(f"/api/v1/catalog/items/{made['id']}").status_code == 404

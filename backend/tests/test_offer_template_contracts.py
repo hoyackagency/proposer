@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from app.offer_templates import ENGINE_VERSION
 from app.offer_templates.contracts import (
-    INTERNAL_KEYS, CostEntry, CostRef, CostSnapshot, Issue, OfferTemplate, PricedLine, QuantityInput, QuoteRequest,
+    INTERNAL_KEYS, CostEntry, CostRef, CostSnapshot, Issue, MarginDefaults, OfferTemplate, PricedLine, QuantityInput, QuoteRequest,
     QuoteResult, Scenario, ValidationResult, WorkloadLine, public_projection, result_hash, sample_item_placeholder,
 )
 from tests.offer_template_fixtures import SECRETS, STUB_KEY, StubTemplate, stub_quote_result
@@ -100,14 +100,14 @@ def test_package_is_pure_and_under_the_float_guard() -> None:
 
 
 def test_public_projection_drops_every_internal_field_at_any_depth() -> None:
-    assert INTERNAL_KEYS == {"cost", "margin", "hourly_cost", "cost_snapshot", "internal"}
+    assert INTERNAL_KEYS == {"cost", "margin", "hourly_cost", "cost_snapshot", "internal", "margin_source"}
     assert {"cost", "margin"} <= set(PricedLine.model_fields) and {"hourly_cost", "cost"} <= set(WorkloadLine.model_fields)
     assert {"cost_snapshot", "internal"} <= set(QuoteResult.model_fields)
     flag = Issue(path="lines/0", code="margin_below_floor", severity="approval_required", message="Needs approval.")
     result = stub_quote_result().model_copy(update={"issues": [flag]})
     public = public_projection(result)
     assert "cost_snapshot" not in public and "internal" not in public
-    assert set(public["lines"][0]) == set(PricedLine.model_fields) - {"cost", "margin"}
+    assert set(public["lines"][0]) == set(PricedLine.model_fields) - {"cost", "margin", "margin_source"}
     assert set(public["workload"]["lines"][0]) == set(WorkloadLine.model_fields) - {"hourly_cost", "cost"}
     assert set(public["quantities"]) == {"users", "cost"}  # a tenant's driver key is data, not a field
     assert public["workload"]["hours_by_role"] == {"l1": "17.5"} and public["workload"]["hours_by_category"] == {"reactive": "17.5"}
@@ -233,3 +233,35 @@ def test_the_stub_template_is_the_one_part_a2_drives() -> None:
     risk = stub.evaluate_risk(quote, ask, priced, none, [Scenario(name="stress", monthly_labor_hours=D(60))])
     assert [scenario.name for scenario in risk.scenarios] == ["stress"]
     assert stub.discovery_schema(priced, ["a", "b"]) == {"fields": ["units"], "selected": ["a", "b"]}
+
+
+def test_margin_defaults_resolve_offering_then_item_then_category_then_organization() -> None:
+    both = MarginDefaults(default=D("0.3"), by_category={"endpoints": D("0.4")}, by_catalog_item={"rmm": D("0.5")})
+    assert both.resolve(D("0.1"), category="endpoints", catalog_key="rmm") == (D("0.1"), "offering")
+    assert both.resolve(None, category="endpoints", catalog_key="rmm") == (D("0.5"), "catalog_item")
+    assert both.resolve(None, category="endpoints", catalog_key="other") == (D("0.4"), "category")
+    assert both.resolve(None, category="other", catalog_key="other") == (D("0.3"), "organization")
+    assert both.resolve(None) == (D("0.3"), "organization")  # a package line names neither a category nor a catalog item
+    assert MarginDefaults().resolve(None, category="endpoints", catalog_key="rmm") == (None, None)
+    assert MarginDefaults().resolve(D("0"), category="endpoints") == (D("0"), "offering")  # zero is a margin, not "unset"
+
+
+def test_a_snapshot_without_margin_defaults_hashes_as_before() -> None:
+    plain = stub_quote_result()
+    dumped = plain.model_dump(mode="json")
+    assert "margin_defaults" not in dumped["cost_snapshot"] and "margin_source" not in dumped["lines"][0]
+    assert plain.lines[0].margin_source is None and plain.cost_snapshot.margin_defaults == MarginDefaults()
+    filled = plain.cost_snapshot.model_copy(update={"margin_defaults": MarginDefaults(default=D("0.3"))})
+    assert filled.model_dump(mode="json")["margin_defaults"]["default"] == "0.3"
+
+
+def test_public_projection_drops_margin_source_and_margin_defaults() -> None:
+    base = stub_quote_result()
+    marked = base.model_copy(update={
+        "lines": [base.lines[0].model_copy(update={"margin_source": "organization"})],
+        "cost_snapshot": base.cost_snapshot.model_copy(update={"margin_defaults": MarginDefaults(
+            default=D("0.4321"), by_category={"endpoints": D("0.4322")}, by_catalog_item={"rmm": D("0.4323")})})})
+    assert "margin_source" in marked.model_dump(mode="json")["lines"][0] and "margin_defaults" in json.dumps(marked.model_dump(mode="json"))
+    public = public_projection(marked)
+    assert "margin_source" not in public["lines"][0] and "margin_defaults" not in json.dumps(public) and "0.432" not in json.dumps(public)
+    assert public == public_projection(base)  # nothing of the margin source or the defaults reaches the customer

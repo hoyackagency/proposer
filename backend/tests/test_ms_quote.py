@@ -643,3 +643,69 @@ def test_an_unset_or_negative_fee_percent_is_refused_by_the_existing_codes():
 def test_fee_issue_codes_are_listed():
     from app.offer_templates.managed_services.validation import CONFIG_ISSUE_CODES
     assert {"fee_base_invalid", "fee_quantity_invalid"} <= set(CONFIG_ISSUE_CODES)
+
+
+# Plan 2b task 8: margin defaults by organization, category and catalog item
+SEATS = {"key": "seats", "name": "Seats", "category": "seat_care", "unit": "seat", "quantity": {"kind": "fixed", "quantity": "10"},
+         "price": {"kind": "target_margin", "margin": None}, "cost": {"kind": "catalog", "catalog_item_id": "00000000-0000-4000-8000-000000000001"}}
+
+
+def seats_quote(defaults=None, *, margin=None, package_margin="0.5"):
+    from app.offer_templates.contracts import CostEntry, MarginDefaults
+    source = fx.raw()
+    source["components"].append({**SEATS, "price": {"kind": "target_margin", "margin": margin}})
+    source["package"]["price"]["margin"] = package_margin
+    entry = CostEntry(allocation_key="seats", unit_cost=D("10"), currency="USD", source="catalog_item")
+    snapshot = fx.costs(fx.role("l1", "50"), entry).model_copy(update={"margin_defaults": defaults or MarginDefaults()})
+    return calculate_quote(fx.request(), fx.config(source), snapshot)
+
+
+def test_margin_resolution_order():
+    from app.offer_templates.contracts import MarginDefaults
+    everything = MarginDefaults(default=D("0.5"), by_category={"seat_care": D("0.6")}, by_catalog_item={"seats": D("0.75")})
+    item = seats_quote(everything)
+    assert (line(item, "seats").amount, line(item, "seats").cost, line(item, "seats").margin_source) == (D("400.00"), D("100.00"), "catalog_item")
+    assert line(item, "seats").margin == D("0.75") and item.state == "calculated" and item.issues == []
+    category = seats_quote(MarginDefaults(default=D("0.5"), by_category={"seat_care": D("0.6")}))
+    assert (line(category, "seats").amount, line(category, "seats").margin_source) == (D("250.00"), "category")
+    organization = seats_quote(MarginDefaults(default=D("0.5"), by_category={"other": D("0.6")}))
+    assert (line(organization, "seats").amount, line(organization, "seats").margin_source) == (D("200.00"), "organization")
+    explicit = seats_quote(everything, margin="0.2")
+    assert (line(explicit, "seats").amount, line(explicit, "seats").margin_source) == (D("125.00"), "offering")
+    none = seats_quote()
+    assert none.state == "invalid" and brief(none) == [("price_not_configured", "error", "components/2/price/margin")]
+    assert none.lines == []
+
+
+def test_a_package_margin_left_blank_uses_only_the_organization_default():
+    from app.offer_templates.contracts import MarginDefaults
+    plain = calculate_quote(fx.request(), fx.config(), fx.costs())
+    defaults = MarginDefaults(default=D("0.5"), by_category={"package": D("0.9")}, by_catalog_item={"package": D("0.9")})
+    package = line(seats_quote(defaults, margin="0.5", package_margin=None), "package")
+    assert (package.amount, package.margin_source) == (line(plain, "package").amount, "organization")
+    assert line(plain, "package").margin_source == "offering" and line(plain, "tooling").margin_source is None   # not a margin price
+    only_category = seats_quote(MarginDefaults(by_category={"package": D("0.9")}, by_catalog_item={"seats": D("0.5")}), package_margin=None)
+    assert only_category.state == "invalid" and brief(only_category) == [("price_not_configured", "error", "package/price/margin")]
+
+
+def test_a_catalog_margin_applies_only_to_a_catalog_cost():
+    from app.offer_templates.contracts import MarginDefaults
+    source = fx.raw()
+    source["components"].append({**SEATS, "key": "tools", "cost": {"kind": "fixed", "unit_cost": "10"}})
+    defaults = MarginDefaults(default=D("0.5"), by_catalog_item={"tools": D("0.75")})
+    r = calculate_quote(fx.request(), fx.config(source), fx.costs().model_copy(update={"margin_defaults": defaults}))
+    assert (line(r, "tools").amount, line(r, "tools").margin_source) == (D("200.00"), "organization")
+
+
+def test_margin_defaults_never_reach_the_public_view():
+    from app.offer_templates.contracts import MarginDefaults, public_projection
+    r = seats_quote(MarginDefaults(default=D("0.5"), by_category={"seat_care": D("0.6173")}, by_catalog_item={"seats": D("0.7319")}))
+    public = json.dumps(public_projection(r))
+    assert "margin_source" not in public and "margin_defaults" not in public and "0.6173" not in public and "0.7319" not in public
+    assert "margin_source" in json.dumps(r.model_dump(mode="json")) and "margin_defaults" in json.dumps(r.model_dump(mode="json"))
+
+
+def test_a_result_with_no_margin_default_hashes_as_before():
+    r = calculate_quote(fx.request(), fx.config(), fx.costs())
+    dumped = json.dumps(r.model_dump(mode="json"))
+    assert "margin_source" in dumped and "margin_defaults" not in dumped   # the line's source is set; the empty defaults are omitted
