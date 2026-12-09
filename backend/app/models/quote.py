@@ -47,6 +47,7 @@ class CatalogItem(SQLModel, table=True):
     billing: str
     unit_price: Decimal = Field(sa_type=_money())
     unit_cost: Decimal | None = Field(default=None, sa_type=_money())
+    target_margin: Decimal | None = Field(default=None, sa_type=Numeric(7, 6))  # the margin its price is built to; None: the organization's
     taxable: bool = False
     default_term_months: int | None = None
     deposit_included: bool = True

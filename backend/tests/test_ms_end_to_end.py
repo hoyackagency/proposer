@@ -174,9 +174,9 @@ def test_an_oversized_draft_is_refused_without_resolving_a_cost(clients, monkeyp
     from app.services.offer_templates import costs, lifecycle, quoting
     resolved: list[int] = []
 
-    def counted(session, refs, as_of, stale_days):
+    def counted(session, refs, as_of, stale_days, *margin_defaults):
         resolved.append(len(refs))
-        return costs.resolve_costs(session, refs, as_of, stale_days)
+        return costs.resolve_costs(session, refs, as_of, stale_days, *margin_defaults)
 
     monkeypatch.setattr(lifecycle, "resolve_costs", counted)
     monkeypatch.setattr(quoting, "resolve_costs", counted)

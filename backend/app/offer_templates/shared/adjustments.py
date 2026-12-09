@@ -26,6 +26,12 @@ def apply_surcharge(amount: Decimal, percent: Decimal) -> Decimal:
     return divide(amount * (100 + percent), Decimal(100))
 
 
+def percent_of(amount: Decimal, percent: Decimal) -> Decimal:
+    """`percent` percent of `amount`, unrounded: a fee on a subtotal. Neither may be negative."""
+    _non_negative(amount, percent)
+    return divide(amount * percent, Decimal(100))
+
+
 def apply_minimum_revenue(amount: Decimal, minimum: Decimal | None) -> Decimal:
     _non_negative(amount, minimum)
     return amount if minimum is None else max(amount, minimum)

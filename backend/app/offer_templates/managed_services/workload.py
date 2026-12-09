@@ -47,6 +47,26 @@ def _hours(activity: LaborActivity, request: QuoteRequest) -> Decimal | None:
     return None
 
 
+def _complexity_map(request: QuoteRequest, config: ManagedServicesConfig) -> dict[str, list[Decimal]]:
+    """Built once per quote: activity key -> the multipliers of the chosen factors that name it."""
+    chosen = set(request.complexity)
+    out: dict[str, list[Decimal]] = {}
+    for f in config.complexity_factors:
+        if f.key in chosen and f.multiplier is not None:  # None: the quote has already refused it (complexity_not_configured)
+            for key in set(f.activities):
+                out.setdefault(key, []).append(f.multiplier)
+    return out
+
+
+def _complexity(factors: list[Decimal], config: ManagedServicesConfig) -> Decimal:
+    """The product of the factors, held to the cap (a cap below one is ignored here; validation reports it)."""
+    if not factors:
+        return Decimal(1)
+    product = _times(*factors)
+    cap = config.policies.max_complexity_multiplier
+    return min(product, cap) if cap is not None and cap >= 1 else product
+
+
 def _plus(totals: dict[str, Decimal], key: str, hours: Decimal) -> Decimal:
     return _plain(CALC_CONTEXT.add(totals.get(key, Decimal(0)), hours))
 
@@ -59,6 +79,7 @@ def estimate_workload(request: QuoteRequest, config: ManagedServicesConfig, cost
     one_time = Decimal(0)
     by_role: dict[str, Decimal] = {}
     by_category: dict[str, Decimal] = {}
+    by_activity = _complexity_map(request, config)
     for activity in config.activities:
         if activity.requires_component is not None and activity.requires_component not in quoted:
             continue
@@ -68,6 +89,9 @@ def estimate_workload(request: QuoteRequest, config: ManagedServicesConfig, cost
             hours = _hours(activity, request)
             if hours is None:
                 continue
+            multiplier = _complexity(by_activity.get(activity.key, []), config)
+            if multiplier != 1:
+                hours = _times(hours, multiplier)
             # the running totals are worked out before anything is kept: a total the context cannot hold drops the
             # activity (the quote reports it as number_out_of_range) instead of raising
             if activity.cadence == "monthly":
@@ -90,6 +114,7 @@ def estimate_workload(request: QuoteRequest, config: ManagedServicesConfig, cost
             WorkloadLine(
                 activity_key=activity.key, role_key=activity.role_key, category=activity.category,
                 cadence=activity.cadence, hours=hours, hourly_cost=hourly, cost=cost, covered_by=activity.covered_by,
+                complexity_multiplier=multiplier,
             )
         )
         monthly, one_time = monthly_next, one_time_next

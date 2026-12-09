@@ -40,7 +40,10 @@ def priced() -> dict:
                        "max_discount_percent": "10", "rounding": "whole"}
     raw["terms"] = {"customer_term_months": 36, "customer_billing": "annual_prepaid", "customer_can_reduce_quantities": False,
                     "service_window": "Weekdays 8 to 6", "response_objective": "1 hour", "restoration_objective": "8 hours",
-                    "exclusions": ["Hardware purchases"]}
+                    "exclusions": ["Hardware purchases"], "coverage": "extended_12x5", "price_adjustment": "annual_percent",
+                    "price_adjustment_percent": "3", "early_termination": "fixed_fee", "early_termination_fee": "1500",
+                    "priorities": [{"key": "p1", "label": "P1", "response_minutes": 15, "restoration_minutes": 240}]}
+    raw["eligibility"] = {"size_driver": "users", "min_size": 10, "max_size": 250, "regions": ["US"]}
     return raw
 
 
@@ -121,7 +124,9 @@ def test_every_optional_whole_number_a_tenant_enters_is_blanked():
 def test_structure_survives_blanking():
     config = T.parse_config(priced()); blank = T.parse_config(T.blank_config(config))
     assert blank.currency == "USD" and blank.drivers == config.drivers
-    assert blank.terms == config.terms.model_copy(update={"customer_term_months": None})      # the terms text and choices stay
+    unset = {"customer_term_months": None, "price_adjustment_percent": None, "early_termination_fee": None,
+             "priorities": [p.model_copy(update={"response_minutes": None, "restoration_minutes": None}) for p in config.terms.priorities]}
+    assert blank.terms == config.terms.model_copy(update=unset)      # the terms text and choices stay
     for was, now in zip(config.components, blank.components, strict=True):
         same = ("key", "name", "category", "quantity", "unit", "billing", "allocation_key", "requirement", "depends_on", "excludes")
         assert all(getattr(was, f) == getattr(now, f) for f in same), was.key

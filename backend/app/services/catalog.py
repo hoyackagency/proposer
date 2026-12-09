@@ -7,7 +7,7 @@ not become 2750.0999999. apply_offering_items never commits: the caller owns the
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -20,6 +20,7 @@ from app.services import offerings as offerings_service
 
 _CENTS = Decimal("0.01")
 _QUARTER_MILLI = Decimal("0.0001")
+_MARGIN_PLACES = Decimal("0.000001")
 
 
 class DuplicateSku(ValueError):
@@ -28,6 +29,11 @@ class DuplicateSku(ValueError):
 
 def _money(value: float | Decimal | None) -> Decimal | None:
     return None if value is None else Decimal(str(value)).quantize(_CENTS, rounding=ROUND_HALF_UP)
+
+
+def _margin(value: float | Decimal | None) -> Decimal | None:
+    """A target margin at the column's six places, never rounded up to one (the schema bound is below one)."""
+    return None if value is None else Decimal(str(value)).quantize(_MARGIN_PLACES, rounding=ROUND_DOWN)
 
 
 def _quantity(value: float | Decimal) -> Decimal:
@@ -83,6 +89,7 @@ def create_item(session: Session, data: CatalogItemCreate) -> CatalogItem:
     fields = data.model_dump()
     fields["unit_price"] = _money(data.unit_price)
     fields["unit_cost"] = _money(data.unit_cost)
+    fields["target_margin"] = _margin(data.target_margin)
     item = CatalogItem(**fields)
     session.add(item)
     _commit_unique_sku(session, data.sku)
@@ -96,6 +103,8 @@ def update_item(session: Session, item_id: UUID, data: CatalogItemUpdate) -> Cat
     for name in ("unit_price", "unit_cost"):
         if name in changes:
             changes[name] = _money(changes[name])
+    if "target_margin" in changes:
+        changes["target_margin"] = _margin(changes["target_margin"])
     # Merge first, validate the merged kind/billing pair, and only then touch the row.
     check_kind_billing(changes.get("kind", item.kind), changes.get("billing", item.billing))
     if "sku" in changes and _sku_taken(session, changes["sku"], except_id=item.id):

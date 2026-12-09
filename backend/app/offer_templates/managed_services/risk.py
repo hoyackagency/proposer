@@ -23,7 +23,7 @@ from app.offer_templates.shared.margins import margin_of
 from app.offer_templates.shared.rounding import CALC_CONTEXT, OUT_OF_RANGE, divide, round_money
 from app.services.pricing.money import _plain
 
-RISK_ISSUE_CODES = ("invalid_scenario", "margin_below_floor", "scenario_loss")
+RISK_ISSUE_CODES = ("invalid_scenario", "margin_below_floor", "scenario_loss", "scenario_not_configured")
 
 _ZERO = Decimal(0)
 
@@ -99,7 +99,18 @@ def _scenario(index: int, scenario: Scenario, quote: QuoteResult, request: Quote
 def evaluate_risk(quote: QuoteResult, request: QuoteRequest, config: ManagedServicesConfig, costs: CostSnapshot,
                   scenarios: list[Scenario]) -> RiskResult:
     results: list[ScenarioResult] = []
+    unset: set[int] = set()
+    if not scenarios:  # a request that sends none runs the offering's own defaults
+        scenarios = [Scenario(name=d.name, labor_hours_multiplier=d.labor_hours_multiplier) for d in config.policies.default_scenarios]
+        unset = {i for i, d in enumerate(config.policies.default_scenarios) if d.labor_hours_multiplier is None}
     for index, scenario in enumerate(scenarios):
+        if index in unset:
+            results.append(ScenarioResult(
+                name=scenario.name, recurring_monthly_revenue=_ZERO, recurring_monthly_cost=_ZERO, blended_margin=None,
+                issues=[_issue(f"scenarios/{index}", "scenario_not_configured",
+                               "This default scenario has no labor hours multiplier set.",
+                               "Set the default scenario's labor hours multiplier in the offering's policies.", "warning")]))
+            continue
         try:
             results.append(_scenario(index, scenario, quote, request, config, costs))
         except (RuleError, InvalidOperation, Overflow):

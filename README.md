@@ -1121,6 +1121,8 @@ and deploy, so that `migrate` ends `MIGRATE OK` at `0034` and `proposer-api` log
 The blueprint pull request (`feat/offering-blueprints`) adds `0035`, one new table (`offering_blueprint`) whose
 downgrade drops it with its rows: merge it by the same steps, ending `MIGRATE OK` at `0035` and
 `db.schema_current revision=0035`.
+This pull request adds `0036`, a nullable `target_margin` column on `catalog_item` whose downgrade drops it with its
+values; merge it by the same steps, ending `MIGRATE OK` at `0036` and `db.schema_current revision=0036`.
 Read the revision staging is at before you start from `proposer-api`'s last `db.schema_current` line, not from a
 checkout. Merge the other two after the variable is restored; their redeploys need no new pin. Staging's
 `proposer-api` does not set `OFFER_TEMPLATES_ENABLED` (spine `deploy/railway/services.yaml`), so the routes answer 404
@@ -1200,10 +1202,11 @@ is a Playwright UI smoke test of that draft against an isolated test server (`GO
 
 ## Migrations
 
-Alembic owns the Postgres schema (revisions `0001` to `0035` in `backend/alembic/versions/`; `0033` is the
+Alembic owns the Postgres schema (revisions `0001` to `0036` in `backend/alembic/versions/`; `0033` is the
 data-only Thunderstaff retirement, whose downgrade restores nothing, `0034` adds the five commercial-template
-tables, which its downgrade drops, and `0035` adds `offering_blueprint`, which its downgrade drops); `docs/schema.md`
-(local, not committed) describes the tables, delete semantics and the workflow. From the repository root, with
+tables, which its downgrade drops, `0035` adds `offering_blueprint`, which its downgrade drops, and `0036` adds
+`catalog_item.target_margin`, which its downgrade drops); `docs/schema.md` (local, not committed) describes the
+tables, delete semantics and the workflow. From the repository root, with
 `DATABASE_URL` naming a Postgres:
 
 ```bash

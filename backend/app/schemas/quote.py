@@ -86,6 +86,7 @@ class CatalogItemCreate(StrictModel):
     billing: Billing
     unit_price: float = Field(ge=0, allow_inf_nan=False)
     unit_cost: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    target_margin: float | None = Field(default=None, ge=0, lt=1, allow_inf_nan=False)
     taxable: bool = False
     default_term_months: int | None = Field(default=None, ge=1, le=120)
     deposit_included: bool = True
@@ -101,7 +102,7 @@ class CatalogItemCreate(StrictModel):
 
 
 class CatalogItemUpdate(StrictModel):
-    NULLABLE: ClassVar[frozenset[str]] = frozenset({"sku", "unit_cost", "default_term_months"})
+    NULLABLE: ClassVar[frozenset[str]] = frozenset({"sku", "unit_cost", "target_margin", "default_term_months"})
 
     sku: str | None = Field(default=None, min_length=1, max_length=80)
     name: str | None = Field(default=None, min_length=1, max_length=200)
@@ -111,6 +112,7 @@ class CatalogItemUpdate(StrictModel):
     billing: Billing | None = None
     unit_price: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     unit_cost: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    target_margin: float | None = Field(default=None, ge=0, lt=1, allow_inf_nan=False)
     taxable: bool | None = None
     default_term_months: int | None = Field(default=None, ge=1, le=120)
     deposit_included: bool | None = None
@@ -121,7 +123,7 @@ class CatalogItemUpdate(StrictModel):
 
     @model_validator(mode="after")
     def _kind_billing(self):
-        # PATCH semantics: a field not sent is unchanged; sku, unit_cost and default_term_months sent as null are
+        # PATCH semantics: a field not sent is unchanged; sku, unit_cost, target_margin and default_term_months sent as null are
         # cleared, and every other field refuses null. A change to only one of kind/billing is checked against the
         # stored row by the service that applies it.
         for name in self.model_fields_set - self.NULLABLE:
@@ -142,6 +144,7 @@ class CatalogItemRead(_ReadModel):
     billing: Billing
     unit_price: float
     unit_cost: float | None
+    target_margin: float | None
     taxable: bool
     default_term_months: int | None
     deposit_included: bool

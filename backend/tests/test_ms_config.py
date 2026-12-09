@@ -93,3 +93,66 @@ def test_a_defaulted_multiplier_serializes_like_an_explicit_one_and_a_dump_is_a_
         for source in sources:
             once = canonical(ManagedServicesConfig.model_validate(source).model_dump(mode="json"))[0]
             assert canonical(ManagedServicesConfig.model_validate(json.loads(once)).model_dump(mode="json"))[0] == once
+
+
+@pytest.mark.parametrize("where", ["component", "activity", "unit_rates"])
+def test_uncovered_driver_cannot_be_priced(where):
+    src = fx.raw()
+    src["drivers"][3]["covered"] = False                      # "sites": used by the site-visit activity in the fixture
+    if where == "component":
+        src["activities"].pop(); src["components"][0]["quantity"] = {"kind": "driver", "driver": "sites"}
+    elif where == "unit_rates":
+        src["activities"].pop(); src["package"]["price"] = {"kind": "unit_rates", "rates": [{"driver": "sites", "unit_price": "5"}]}
+    with pytest.raises(ValidationError, match="driver sites is counted but not covered and cannot be priced"):
+        fx.config(src)
+
+
+def test_covered_defaults_true_and_drivers_counted_lists_uncovered():
+    c = fx.config()
+    assert all(d.covered for d in c.drivers) and c.drivers_counted() == []
+    src = fx.raw(); src["drivers"].append({"key": "printers", "label": "Printers", "unit": "printer", "classification": "custom", "covered": False})
+    c = fx.config(src)
+    assert [d.key for d in c.drivers_counted()] == ["printers"] and "printers" not in [d.key for d in c.drivers_used([])]
+
+
+def test_a_factor_naming_an_unknown_activity_is_refused():
+    src = fx.raw()
+    src["complexity_factors"] = [{"key": "f", "label": "F", "multiplier": "1.2", "activities": ["nope"]}]
+    with pytest.raises(ValidationError, match="unknown activity: nope"):
+        fx.config(src)
+    src["complexity_factors"] = [{"key": "f", "label": "F", "activities": ["reactive"]}, {"key": "f", "label": "G", "activities": []}]
+    with pytest.raises(ValidationError, match="duplicate complexity factor key: f"):
+        fx.config(src)
+
+
+def test_new_2b_fields_are_omitted_from_a_dump_at_their_defaults():
+    dumped = fx.config().model_dump(mode="json")
+    assert "complexity_factors" not in dumped and "max_complexity_multiplier" not in dumped["policies"]
+    assert "covered" not in dumped["drivers"][0]
+
+
+def _src(**extra):
+    src = fx.raw(); src.update(extra); return src
+
+
+def test_new_terms_and_eligibility_are_omitted_at_their_defaults_and_round_trip():
+    dumped = fx.config().model_dump(mode="json")
+    assert set(dumped["terms"]) == {"customer_term_months", "customer_billing", "customer_can_reduce_quantities", "service_window",
+                                    "response_objective", "restoration_objective", "exclusions"}
+    assert "eligibility" not in dumped
+    src = _src(eligibility={"size_driver": "users", "min_size": 10, "regions": ["US", "US-CA"]})
+    src["terms"].update(coverage="extended_12x5", true_up="monthly", priorities=[{"key": "p1", "label": "P1"}])
+    cfg = fx.config(src)
+    again = ManagedServicesConfig.model_validate(cfg.model_dump(mode="json"))
+    assert again == cfg and again.terms.true_up == "monthly" and again.eligibility.regions == ["US", "US-CA"]
+
+
+def test_duplicate_priority_keys_unknown_size_driver_and_bad_region_are_refused():
+    src = fx.raw(); src["terms"]["priorities"] = [{"key": "p", "label": "A"}, {"key": "p", "label": "B"}]
+    with pytest.raises(ValidationError, match="duplicate priority key: p"):
+        fx.config(src)
+    with pytest.raises(ValidationError, match="unknown driver: nope"):
+        fx.config(_src(eligibility={"size_driver": "nope"}))
+    for bad in ("us", "USA", "US-abcd"):
+        with pytest.raises(ValidationError):
+            fx.config(_src(eligibility={"regions": [bad]}))

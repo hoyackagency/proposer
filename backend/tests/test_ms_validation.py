@@ -239,3 +239,187 @@ def test_the_activity_count_is_capped():
     assert not result.ok and "too_many_activities" in CONFIG_ISSUE_CODES
     source["activities"] = source["activities"][:validation.MAX_ACTIVITIES]
     assert "too_many_activities" not in {i.code for i in run(source).issues}
+
+
+def test_cap_below_one_is_issue():
+    source = fx.raw(); source["policies"]["max_complexity_multiplier"] = "0.9"
+    result = run(source)
+    assert [(i.code, i.path) for i in result.issues if i.code == "complexity_cap_invalid"] == [("complexity_cap_invalid", "policies/max_complexity_multiplier")]
+    assert "complexity_cap_invalid" in CONFIG_ISSUE_CODES and not result.ok
+    source["policies"]["max_complexity_multiplier"] = "1"
+    assert run(source).ok
+
+
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_a_factor_multiplier_at_or_below_zero_is_an_issue(value):
+    source = fx.raw()
+    source["complexity_factors"] = [{"key": "f", "label": "F", "multiplier": value, "activities": ["reactive"]}]
+    result = run(source)
+    assert [(i.code, i.path) for i in result.issues] == [("negative_amount", "complexity_factors/0/multiplier")]
+
+
+def test_an_unset_factor_multiplier_keeps_a_blank_config_valid():
+    source = fx.raw()
+    source["complexity_factors"] = [{"key": "f", "label": "F", "activities": ["reactive"]}]
+    assert run(source).ok   # a blank starting point stays valid
+
+
+def test_complexity_factor_counts_are_capped():
+    from app.offer_templates.contracts import MAX_COMPLEXITY_FACTORS
+    source = fx.raw()
+    factor = {"key": "f", "label": "F", "multiplier": "1.1", "activities": ["reactive"]}
+    source["complexity_factors"] = [{**factor, "key": f"f{n}"} for n in range(MAX_COMPLEXITY_FACTORS + 1)]
+    result = run(source)
+    assert [(i.code, i.path) for i in result.issues] == [("too_many_complexity_factors", "complexity_factors")]
+    assert "too_many_complexity_factors" in CONFIG_ISSUE_CODES
+    source["complexity_factors"] = source["complexity_factors"][:MAX_COMPLEXITY_FACTORS]
+    assert run(source).ok
+    source["complexity_factors"] = [{**factor, "activities": ["reactive"] * (validation.MAX_ACTIVITIES + 1)}]
+    assert [i.code for i in run(source).issues] == ["too_many_complexity_factors"]
+
+
+def _terms(**terms):
+    source = fx.raw(); source["terms"].update(terms)
+    return source
+
+
+def test_structured_24x7_needs_on_call():
+    source = _terms(coverage="always_24x7")
+    assert [(i.code, i.path) for i in run(source).issues] == [("coverage_not_staffed", "terms/coverage")]
+    source["activities"][0]["category"] = "on_call"
+    assert run(source).ok
+    # the free-text check is unchanged
+    assert [(i.code, i.path) for i in run(_terms(service_window="24/7 desk")).issues] == [("coverage_not_staffed", "terms/service_window")]
+
+
+def test_text_contradicts_coverage():
+    result = run(_terms(coverage="business_hours_8x5", service_window="24/7 support"))
+    assert "coverage_conflict" in codes(result, "error")
+    assert run(_terms(coverage="business_hours_8x5", service_window="8x5 support")).ok
+
+
+def test_restoration_before_response_warns():
+    prio = [{"key": "p1", "label": "P1", "response_minutes": 60, "restoration_minutes": 30}]
+    result = run(_terms(priorities=prio))
+    assert codes(result, "warning") == ["priority_targets_inverted"] and result.ok
+    prio[0]["restoration_minutes"] = 240
+    assert not run(_terms(priorities=prio)).issues
+
+
+def test_annual_percent_needs_percent_and_fixed_fee_needs_fee():
+    assert codes(run(_terms(price_adjustment="annual_percent")), "error") == ["price_adjustment_incomplete"]
+    assert run(_terms(price_adjustment="annual_percent", price_adjustment_percent="3")).ok
+    assert codes(run(_terms(early_termination="fixed_fee")), "error") == ["early_termination_incomplete"]
+    assert run(_terms(early_termination="fixed_fee", early_termination_fee="500")).ok
+    assert run(_terms(price_adjustment="index_linked", early_termination="remaining_term_fees")).ok
+
+
+def test_eligibility_range_and_list_cap():
+    source = fx.raw(); source["eligibility"] = {"size_driver": "users", "min_size": 50, "max_size": 10}
+    result = run(source)
+    assert [(i.code, i.path) for i in result.issues] == [("eligibility_range_invalid", "eligibility/min_size")]
+    source["eligibility"]["max_size"] = 50
+    assert run(source).ok
+    source["eligibility"]["technologies"] = ["t"] * (validation.MAX_TERMS_ENTRIES + 1)
+    assert [i.code for i in run(source).issues] == ["too_many_terms_entries"]
+
+
+@pytest.mark.parametrize("field", ["included_hours", "block_price", "overage_rate"])
+def test_validate_reports_each_unset_hours_block_number(field):
+    from tests.test_ms_quote import _block
+    source = _block(); source["components"][-1]["price"][field] = None
+    issues = validate_config(fx.config(source), fx.costs()).issues
+    assert ("price_not_configured", f"components/{len(source['components']) - 1}/price/{field}") in {(i.code, i.path) for i in issues}
+
+
+@pytest.mark.parametrize("billing", ["recurring_monthly", "usage"])
+@pytest.mark.parametrize("mode", ["waive", "amortize"])
+def test_onboarding_treatment_needs_a_one_time_component(billing, mode):
+    source = fx.raw(); source["components"][1].update(billing=billing, onboarding=mode, price={"kind": "fixed_rate", "unit_price": "30"})
+    result = run(source)
+    assert [(i.code, i.severity, i.path) for i in result.issues if i.code == "onboarding_not_one_time"] == [
+        ("onboarding_not_one_time", "error", "components/1/onboarding")]
+    assert "onboarding_not_one_time" in CONFIG_ISSUE_CODES and not result.ok
+
+
+def test_charge_and_one_time_waive_are_valid():
+    source = fx.extended()
+    assert run(source).ok
+    source["components"][-1]["onboarding"] = "amortize"
+    assert run(source).ok
+
+
+# --- Plan 2b task 7: percent-of-subtotal fee ---
+def _fee(base=("svc_a",), **over):
+    from tests.test_ms_quote import _fee_source
+    source = _fee_source(base=base)
+    source["components"][-1].update(over)
+    return source
+
+
+def _at(result, code):
+    return [(i.severity, i.path) for i in result.issues if i.code == code]
+
+
+def test_a_well_formed_fee_is_valid_and_blank_percent_is_not_configured():
+    assert run(_fee(base=("svc_a", "svc_b", "package"))).ok and run(_fee(base=())).ok
+    source = _fee(); source["components"][-1]["price"]["percent"] = None
+    assert [(i.code, i.path) for i in run(source).issues] == [("price_not_configured", "components/4/price/percent")]
+    source["components"][-1]["price"]["percent"] = "-1"
+    assert [(i.code, i.path) for i in run(source).issues] == [("negative_amount", "components/4/price/percent")]
+
+
+@pytest.mark.parametrize("base", [("fee",), ("nope",), ("svc_a", "nope")])
+def test_a_base_naming_a_fee_or_an_unknown_key_is_fee_base_invalid(base):
+    result = run(_fee(base=base))
+    assert [(i.code, i.severity) for i in result.issues] == [("fee_base_invalid", "error")] and not result.ok
+    assert result.issues[0].path.startswith("components/4/price/base/")
+
+
+def test_another_fee_in_the_base_and_another_billing_are_fee_base_invalid():
+    from tests.test_ms_quote import _fee_source
+    source = _fee_source(base=("svc_a", "second"))
+    source["components"].append({**source["components"][-1], "key": "second", "price": {"kind": "percent_of_subtotal", "percent": "5", "base": ["svc_a"]}})
+    assert _at(run(source), "fee_base_invalid") == [("error", "components/4/price/base/1")]
+    other = _fee(base=("svc_a",)); other["components"][2]["billing"] = "one_time"
+    assert _at(run(other), "fee_base_invalid") == [("error", "components/4/price/base/0")]
+
+
+def test_effective_billing_decides_the_base_so_an_amortized_one_time_line_is_recurring():
+    source = _fee(base=("svc_a",)); source["components"][2].update(billing="one_time", onboarding="amortize")
+    assert not _at(run(source), "fee_base_invalid")
+    source["components"][4]["billing"] = "one_time"   # the fee itself one time: the amortized line no longer matches it
+    assert _at(run(source), "fee_base_invalid") == [("error", "components/4/price/base/0")]
+
+
+@pytest.mark.parametrize("quantity", [{"kind": "fixed", "quantity": "2"}, {"kind": "fixed", "quantity": "0"},
+                                      {"kind": "driver", "driver": "users"}])
+def test_a_fee_quantity_other_than_fixed_one_is_fee_quantity_invalid(quantity):
+    result = run(_fee(quantity=quantity))
+    assert _at(result, "fee_quantity_invalid") == [("error", "components/4/quantity")] and not result.ok
+
+
+def test_a_usage_fee_and_a_fee_with_onboarding_treatment_are_fee_base_invalid():
+    assert _at(run(_fee(billing="usage", base=())), "fee_base_invalid") == [("error", "components/4/billing")]
+    waived = _fee(billing="one_time", onboarding="waive", base=())
+    assert _at(run(waived), "fee_base_invalid") == [("error", "components/4/onboarding")]
+    amortized = _fee(billing="one_time", onboarding="amortize", base=())
+    assert _at(run(amortized), "fee_base_invalid") == [("error", "components/4/onboarding")]
+
+
+def test_a_margin_the_defaults_supply_is_not_a_missing_margin():
+    from app.offer_templates.contracts import MarginDefaults
+    from tests.test_ms_quote import SEATS
+    source = fx.raw()
+    source["components"].append(SEATS)
+    source["package"]["price"]["margin"] = None
+    snapshot = fx.costs(fx.role("l1", "50"), CostEntry(allocation_key="seats", unit_cost=D("10"), currency="USD", source="catalog_item"))
+    missing = run(source, snapshot)
+    assert {(i.code, i.path) for i in missing.issues} == {("price_not_configured", "package/price/margin"), ("price_not_configured", "components/2/price/margin")}
+    with_default = snapshot.model_copy(update={"margin_defaults": MarginDefaults(default=D("0.4"))})
+    assert run(source, with_default).issues == []
+    only_item = snapshot.model_copy(update={"margin_defaults": MarginDefaults(by_catalog_item={"seats": D("0.4")}, by_category={"package": D("0.4")})})
+    assert {(i.code, i.path) for i in run(source, only_item).issues} == {("price_not_configured", "package/price/margin")}
+    odd = snapshot.model_copy(update={"margin_defaults": MarginDefaults(default=D("1"))})   # a default that cannot be a margin is refused
+    assert {i.code for i in run(source, odd).issues} == {"margin_out_of_range"}
+    assert {i.message for i in run(source, odd).issues} == {"The package margin must be zero or more and below one.", "The margin must be zero or more and below one."}

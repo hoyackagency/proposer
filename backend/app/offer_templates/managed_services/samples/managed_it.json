@@ -532,7 +532,13 @@
     },
     "commercial_template": "managed_services",
     "currency": "USD",
-    "policies": {},
+    "policies": {
+      "default_scenarios": [
+        {"name": "optimistic", "labor_hours_multiplier": null},
+        {"name": "expected", "labor_hours_multiplier": null},
+        {"name": "adverse", "labor_hours_multiplier": null}
+      ]
+    },
     "terms": {
       "exclusions": [
         "Major migrations",

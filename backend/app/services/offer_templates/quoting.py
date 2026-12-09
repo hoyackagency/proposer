@@ -5,7 +5,7 @@ from sqlmodel import Session
 
 from app.offer_templates.contracts import QuoteRequest, Scenario, public_projection
 from app.services.offer_templates import Refusal
-from app.services.offer_templates.costs import resolve_costs
+from app.services.offer_templates.costs import margin_defaults_of, resolve_costs
 from app.services.offer_templates.lifecycle import Loaded, load, require_enabled
 
 
@@ -19,7 +19,8 @@ def _quote(session: Session, key: str, request: QuoteRequest, version: int | Non
         raise Refusal(422, "as_of cannot be after today.", "as_of_in_future")
     request = request.model_copy(update={"as_of": request.as_of or today})
     stale_days = getattr(getattr(loaded.config, "policies", None), "stale_cost_days", None)
-    costs = resolve_costs(session, loaded.template.cost_keys(loaded.config), request.as_of, stale_days)
+    defaults = margin_defaults_of(session, loaded.commercial.organization_id)  # this offering's organization only
+    costs = resolve_costs(session, loaded.template.cost_keys(loaded.config), request.as_of, stale_days, defaults)
     result = loaded.template.calculate_quote(request, loaded.config, costs)
     return loaded, request, costs, result
 

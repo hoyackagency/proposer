@@ -1,11 +1,14 @@
 """The organization settings document: the company profile regrouped, one model per group (Unified Settings step 3)."""
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Any, ClassVar, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
+from app.offer_templates.contracts import ExactDecimal
+from app.offer_templates.managed_services.config import CATEGORY_PATTERN
 from app.schemas.company_profile import (
     CompanyProfile, ExperienceEntry, known_checks, non_negative_rates, strip_policies, unique_ids,
 )
@@ -69,6 +72,36 @@ class CommercialSettings(BaseModel):
         return self
 
 
+_MARGIN = Annotated[ExactDecimal, Field(ge=0, lt=1)]  # a fraction: zero up to, not including, one; the column holds six places
+
+
+def _six_places(value: Decimal) -> Decimal:
+    if value.as_tuple().exponent < -6:
+        raise ValueError("a margin has at most 6 decimal places")
+    return value
+
+
+class OrgMarginDefaults(BaseModel):
+    """The margins a quote falls back to when a margin price sets none: one for every category, and per category."""
+
+    model_config = _STRICT
+
+    default: _MARGIN | None = None
+    by_category: dict[Annotated[str, StringConstraints(pattern=CATEGORY_PATTERN)], _MARGIN] = Field(default_factory=dict, max_length=200)
+
+    @field_validator("default")
+    @classmethod
+    def _default_places(cls, value: Decimal | None) -> Decimal | None:
+        return None if value is None else _six_places(value)
+
+    @field_validator("by_category")
+    @classmethod
+    def _category_places(cls, value: dict[str, Decimal]) -> dict[str, Decimal]:
+        for margin in value.values():
+            _six_places(margin)
+        return value
+
+
 class InternalPricingSettings(BaseModel):
     """Internal pricing: never rendered in client text and hidden from readers who are not owners."""
 
@@ -77,6 +110,7 @@ class InternalPricingSettings(BaseModel):
     upwork_fee_percent: float = Field(default=10.0, ge=0, lt=50)
     rate_floor: float = Field(default=175.0, ge=0)
     labor_cost_rates: dict[Literal["project_management", "senior", "engineer_qa", "devops"], float] | None = None
+    margin_defaults: OrgMarginDefaults | None = None  # offer templates: the margin a margin price falls back to (Plan 2b)
 
     non_negative_rates = field_validator("labor_cost_rates")(non_negative_rates)
 
@@ -250,8 +284,11 @@ GROUPS: dict[str, type[BaseModel]] = {
 # from its `base`.
 BASE_GROUPS: tuple[str, ...] = ("identity", "contract", "document_defaults")
 
+# Settings a company profile never held: they live only in the settings document, and a profile write keeps them.
+NON_PROFILE_FIELDS: frozenset[str] = frozenset({"margin_defaults"})
+
 # The profile fields that are internal pricing; a profile read for a non-owner drops them.
-INTERNAL_PROFILE_FIELDS: frozenset[str] = frozenset(InternalPricingSettings.model_fields)
+INTERNAL_PROFILE_FIELDS: frozenset[str] = frozenset(InternalPricingSettings.model_fields) - NON_PROFILE_FIELDS
 
 
 # The profile fields of the commercial group; the profile's default_payment_terms is the group's hourly terms.
@@ -312,7 +349,8 @@ def from_profile(profile: CompanyProfile, commercial: CommercialSettings, *,
     groups: dict[str, Any] = {}
     for group in GROUPS:
         if group != "commercial":
-            start = rest[group].model_dump() if group in rest else {}
+            kept = rest.get(group) or (getattr(base, group) if base is not None else None)  # fields the profile does not hold
+            start = kept.model_dump() if kept is not None else {}
             groups[group] = {**start, **{name: data[name] for name in _profile_fields(group)}}
     payment_terms = commercial.payment_terms.model_copy(
         update={"hourly": hourly_from_profile(profile.default_payment_terms)})

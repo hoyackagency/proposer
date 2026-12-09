@@ -8,7 +8,7 @@ import re
 from decimal import Decimal, InvalidOperation, Overflow
 from typing import NamedTuple
 
-from app.offer_templates.contracts import CostSnapshot, Issue, ValidationResult
+from app.offer_templates.contracts import MAX_COMPLEXITY_FACTORS, CostSnapshot, Issue, MarginDefaults, ValidationResult
 from app.offer_templates.managed_services.config import (
     CatalogCost,
     Component,
@@ -16,12 +16,15 @@ from app.offer_templates.managed_services.config import (
     ExcessQuantity,
     FixedAmount,
     FixedCost,
+    FixedQuantity,
     FixedRate,
+    HoursBlock,
     Included,
     ManagedServicesConfig,
     ON_CALL,
     Markup,
     PassThrough,
+    PercentOfSubtotal,
     PooledCost,
     ServiceTerms,
     TargetMargin,
@@ -39,15 +42,19 @@ CONFIG_ISSUE_CODES = NOT_CONFIGURED_CODES + (
     "dependency_not_selected", "duplicate_allocation_key", "margin_out_of_range", "markup_negative",
     "negative_quantity", "negative_amount", "tiers_invalid", "discount_out_of_range", "term_invalid",
     "cadence_mismatch", "uncovered_commitment", "coverage_not_staffed", "too_many_components", "too_many_dependencies",
-    "too_many_activities")
+    "too_many_activities", "complexity_cap_invalid",
+    "too_many_complexity_factors", "coverage_conflict", "priority_targets_inverted", "price_adjustment_incomplete",
+    "early_termination_incomplete", "eligibility_range_invalid", "too_many_terms_entries", "onboarding_not_one_time",
+    "fee_base_invalid", "fee_quantity_invalid")
 
 MAX_COMPONENTS = 500  # the dependency closure is O(edges * components); a member-sized configuration cannot drive it
 MAX_DEPENDENCY_EDGES = 5000  # depends_on plus excludes entries over all components, and each list is capped at MAX_COMPONENTS
 MAX_ACTIVITIES = 2000  # each activity is a workload line, a cost lookup and possibly an issue; a member-sized list cannot drive them
+MAX_TERMS_ENTRIES = 100  # priorities, eligibility technologies and eligibility regions; each is a list a member-sized request could grow
 MAX_TERM_MONTHS = 600  # fifty years; a term above it is refused as term_invalid before any rule sizes a list from it
 
 _ALWAYS_ON_CALL = re.compile(r"24\s*[/x]\s*7", re.IGNORECASE)
-_SECTION_ORDER = {"components": 0, "activities": 1, "package": 2, "policies": 3, "terms": 4}
+_SECTION_ORDER = {"components": 0, "activities": 1, "complexity_factors": 2, "package": 3, "policies": 4, "terms": 5, "eligibility": 6}
 _GRAPH_REMEDIATION = {
     "dependency_cycle": "Remove one depends_on entry, or one in_component reference, in the cycle.",
     "excludes_dependency": "Remove the excludes entry or the dependency between the two components.",
@@ -144,6 +151,16 @@ def _margin(out: list[Issue], path: str, value: Decimal | None, what: str, *, re
                           f"Set {path} to a fraction from 0 up to, not including, 1."))
 
 
+def margin_for(defaults: MarginDefaults, own: Decimal | None, component: Component | None):
+    """A margin price's margin and where it came from (None, None: nothing sets one). The package line (component
+    None) takes only its own margin or the organization's default; a component also takes its catalog item's margin
+    (when its cost is a catalog cost, by its cost key) and its category's."""
+    if component is None:
+        return defaults.resolve(own)
+    return defaults.resolve(own, category=component.category,
+                            catalog_key=component.cost_key if isinstance(component.cost, CatalogCost) else None)
+
+
 def _quantity_rules(out: list[Issue], i: int, c: Component) -> None:
     rule, base = c.quantity, f"components/{i}/quantity"
     if isinstance(rule, DriverQuantity):
@@ -157,7 +174,7 @@ def _quantity_rules(out: list[Issue], i: int, c: Component) -> None:
                           f"Set {base}/{field} to zero or a positive number."))
 
 
-def _price_rules(out: list[Issue], i: int, c: Component) -> None:
+def _price_rules(out: list[Issue], i: int, c: Component, defaults: MarginDefaults) -> None:
     price, base = c.price, f"components/{i}/price"
     if isinstance(price, FixedRate):
         if price.tiers:
@@ -181,14 +198,62 @@ def _price_rules(out: list[Issue], i: int, c: Component) -> None:
                               f"Set {base}/minimum_units to zero or a positive number."))
     elif isinstance(price, FixedAmount):
         _number(out, f"{base}/amount", price.amount, "price_not_configured", "The amount")
+    elif isinstance(price, HoursBlock):
+        if c.billing == "usage":  # a block is a fixed charge per month (or once): it cannot be metered
+            out.append(_issue(f"{base}", "cadence_mismatch", "An hours block cannot be billed as usage.",
+                              f"Bill the component at {base} monthly or one time, or price it another way."))
+        _number(out, f"{base}/included_hours", price.included_hours, "price_not_configured", "The included hours")
+        _number(out, f"{base}/block_price", price.block_price, "price_not_configured", "The block price")
+        _number(out, f"{base}/overage_rate", price.overage_rate, "price_not_configured", "The overage rate")
+    elif isinstance(price, PercentOfSubtotal):
+        _number(out, f"{base}/percent", price.percent, "price_not_configured", "The fee percent")
     elif isinstance(price, TargetMargin):
-        _margin(out, f"{base}/margin", price.margin, "The margin", required=True)
+        _margin(out, f"{base}/margin", margin_for(defaults, price.margin, c)[0], "The margin", required=True)
     elif isinstance(price, Markup):
         if price.markup is None:
             out.append(_issue(f"{base}/markup", "price_not_configured", "The markup is not set.", f"Set {base}/markup."))
         elif price.markup < 0:
             out.append(_issue(f"{base}/markup", "markup_negative", "The markup cannot be negative.",
                               f"Set {base}/markup to zero or a positive fraction."))
+
+
+def _fee_rules(out: list[Issue], config: ManagedServicesConfig) -> None:
+    """A fee is one line of fixed quantity 1, billed recurring or one time with no onboarding treatment, on a base of
+    other (non-fee) lines billed the same way after onboarding treatment (an amortized one-time line is monthly)."""
+    by_key = {c.key: c for c in config.components}
+    for i, c in enumerate(config.components):
+        if not isinstance(c.price, PercentOfSubtotal):
+            continue
+        base = f"components/{i}"
+        if not (isinstance(c.quantity, FixedQuantity) and c.quantity.quantity == 1):
+            out.append(_issue(f"{base}/quantity", "fee_quantity_invalid", "A fee is one line, so its quantity must be fixed at 1.",
+                              f"Set {base}/quantity to a fixed quantity of 1."))
+        if c.billing == "usage":
+            out.append(_issue(f"{base}/billing", "fee_base_invalid", "A fee cannot be billed by usage.",
+                              f"Bill the fee monthly or one time at {base}/billing."))
+        if c.onboarding != "charge":
+            out.append(_issue(f"{base}/onboarding", "fee_base_invalid", "A fee cannot be waived or amortized.",
+                              f"Set {base}/onboarding to charge."))
+        for j, key in enumerate(c.price.base):
+            path = f"{base}/price/base/{j}"
+            if key == "package":
+                if config.package is None:
+                    out.append(_issue(path, "fee_base_invalid", "The fee's base names the package, which is not priced.",
+                                      f"Remove it from {base}/price/base, or set the package price."))
+                elif c.effective_billing != "recurring_monthly":
+                    out.append(_issue(path, "fee_base_invalid", "The fee's base line is billed differently from the fee.",
+                                      f"Bill the fee like the lines in {base}/price/base, or change the base."))
+                continue
+            target = by_key.get(key)
+            if target is None:
+                out.append(_issue(path, "fee_base_invalid", "The fee's base names a component that is not in the offering.",
+                                  f"Name a component key at {path}."))
+            elif target.is_fee:
+                out.append(_issue(path, "fee_base_invalid", "A fee cannot be the base of a fee.",
+                                  f"Name a component that is not a fee at {path}."))
+            elif target.effective_billing != c.effective_billing:
+                out.append(_issue(path, "fee_base_invalid", "The fee's base line is billed differently from the fee.",
+                                  f"Bill the fee like the lines in {base}/price/base, or change the base."))
 
 
 def _cost_rules(out: list[Issue], i: int, c: Component) -> None:
@@ -341,6 +406,15 @@ def size_issue(config: ManagedServicesConfig) -> Issue | None:
     if len(config.activities) > MAX_ACTIVITIES:
         return _issue("activities", "too_many_activities", "The configuration has more labor activities than the template supports.",
                       "Remove activities from the configuration.")
+    if len(config.complexity_factors) > MAX_COMPLEXITY_FACTORS or any(len(f.activities) > MAX_ACTIVITIES for f in config.complexity_factors):
+        return _issue("complexity_factors", "too_many_complexity_factors",
+                      "The configuration has more complexity factors, or activities under one factor, than the template supports.",
+                      "Remove complexity factors, or activities from a factor.")
+    elig = config.eligibility
+    if len(config.terms.priorities) > MAX_TERMS_ENTRIES or (elig is not None and (
+            len(elig.technologies) > MAX_TERMS_ENTRIES or len(elig.regions) > MAX_TERMS_ENTRIES)):
+        return _issue("terms", "too_many_terms_entries", "The configuration has more priority targets, technologies or regions than the template supports.",
+                      "Remove priority targets, or eligibility technologies or regions.")
     return None
 
 
@@ -351,9 +425,14 @@ def validate_config(config: ManagedServicesConfig, costs: CostSnapshot) -> Valid
     out: list[Issue] = []
     for i, c in enumerate(config.components):
         _quantity_rules(out, i, c)
-        _price_rules(out, i, c)
+        _price_rules(out, i, c, costs.margin_defaults)
         _cost_rules(out, i, c)
         _supplier_rules(out, i, c)
+        if c.onboarding != "charge" and c.billing != "one_time":
+            out.append(_issue(f"components/{i}/onboarding", "onboarding_not_one_time",
+                              "Only a one-time component can be waived or amortized.",
+                              f"Set components/{i}/onboarding to charge, or bill the component one time."))
+    _fee_rules(out, config)
     _allocation_keys(out, config)
     _graph_rules(out, config)
     _cadence_rules(out, config)
@@ -376,7 +455,7 @@ def validate_config(config: ManagedServicesConfig, costs: CostSnapshot) -> Valid
     else:
         price = config.package.price
         if isinstance(price, TargetMargin):
-            _margin(out, "package/price/margin", price.margin, "The package margin", required=True)
+            _margin(out, "package/price/margin", margin_for(costs.margin_defaults, price.margin, None)[0], "The package margin", required=True)
         elif isinstance(price, Markup):
             if price.markup is None:
                 out.append(_issue("package/price/markup", "price_not_configured", "The package markup is not set.",
@@ -401,6 +480,14 @@ def validate_config(config: ManagedServicesConfig, costs: CostSnapshot) -> Valid
     if policies.max_discount_percent is not None and not 0 <= policies.max_discount_percent <= 100:
         out.append(_issue("policies/max_discount_percent", "discount_out_of_range", "The maximum discount must be from 0 to 100 percent.",
                           "Set policies/max_discount_percent between 0 and 100."))
+    cap = policies.max_complexity_multiplier
+    if cap is not None and cap < 1:
+        out.append(_issue("policies/max_complexity_multiplier", "complexity_cap_invalid", "The complexity cap must be one or more.",
+                          "Set policies/max_complexity_multiplier to one or a larger number."))
+    for i, f in enumerate(config.complexity_factors):
+        if f.multiplier is not None and f.multiplier <= 0:
+            out.append(_issue(f"complexity_factors/{i}/multiplier", "negative_amount", "A complexity multiplier must be above zero.",
+                              f"Set complexity_factors/{i}/multiplier to a positive number."))
     if policies.stale_cost_days is not None and policies.stale_cost_days < 0:
         out.append(_issue("policies/stale_cost_days", "negative_quantity", "The stale-cost age cannot be negative.",
                           "Set policies/stale_cost_days to zero or a positive number of days."))
@@ -412,5 +499,43 @@ def validate_config(config: ManagedServicesConfig, costs: CostSnapshot) -> Valid
     if _ALWAYS_ON_CALL.search(terms.service_window) and not any(a.category == ON_CALL for a in config.activities):
         out.append(_issue("terms/service_window", "coverage_not_staffed", "Round-the-clock coverage is promised but no on-call activity staffs it.",
                           "Add an on_call activity, or change terms/service_window."))
+    if terms.coverage == "always_24x7" and not any(a.category == ON_CALL for a in config.activities):
+        out.append(_issue("terms/coverage", "coverage_not_staffed", "Round-the-clock coverage is promised but no on-call activity staffs it.",
+                          "Add an on_call activity, or change terms/coverage."))
+    if terms.coverage is not None and terms.coverage != "always_24x7" and _ALWAYS_ON_CALL.search(terms.service_window):
+        out.append(_issue("terms/coverage", "coverage_conflict", "The service window text promises round-the-clock coverage but the coverage is not.",
+                          "Make terms/coverage and terms/service_window agree."))
+    for i, p in enumerate(terms.priorities):
+        for field in ("response_minutes", "restoration_minutes"):
+            value = getattr(p, field)
+            if value is not None and value < 0:
+                out.append(_issue(f"terms/priorities/{i}/{field}", "negative_quantity", "A priority target cannot be negative.",
+                                  f"Set terms/priorities/{i}/{field} to zero or a positive number of minutes."))
+        if p.response_minutes is not None and p.restoration_minutes is not None and p.restoration_minutes < p.response_minutes:
+            out.append(_issue(f"terms/priorities/{i}", "priority_targets_inverted", "A priority restores before it responds.",
+                              f"Check the response and restoration targets at terms/priorities/{i}.", "warning"))
+    if terms.price_adjustment == "annual_percent":
+        if terms.price_adjustment_percent is None:
+            out.append(_issue("terms/price_adjustment_percent", "price_adjustment_incomplete", "An annual percent adjustment has no percent.",
+                              "Set terms/price_adjustment_percent, or change terms/price_adjustment."))
+    if terms.price_adjustment_percent is not None and terms.price_adjustment_percent < 0:
+        out.append(_issue("terms/price_adjustment_percent", "negative_amount", "The price adjustment cannot be negative.",
+                          "Set terms/price_adjustment_percent to zero or a positive number."))
+    if terms.early_termination == "fixed_fee" and terms.early_termination_fee is None:
+        out.append(_issue("terms/early_termination_fee", "early_termination_incomplete", "A fixed early-termination fee has no amount.",
+                          "Set terms/early_termination_fee, or change terms/early_termination."))
+    if terms.early_termination_fee is not None and terms.early_termination_fee < 0:
+        out.append(_issue("terms/early_termination_fee", "negative_amount", "The early-termination fee cannot be negative.",
+                          "Set terms/early_termination_fee to zero or a positive number."))
+    elig = config.eligibility
+    if elig is not None:
+        for field in ("min_size", "max_size"):
+            value = getattr(elig, field)
+            if value is not None and value < 0:
+                out.append(_issue(f"eligibility/{field}", "eligibility_range_invalid", "An eligibility size cannot be negative.",
+                                  f"Set eligibility/{field} to zero or a positive whole number."))
+        if elig.min_size is not None and elig.max_size is not None and elig.min_size > elig.max_size:
+            out.append(_issue("eligibility/min_size", "eligibility_range_invalid", "The eligibility minimum size is above the maximum.",
+                              "Set eligibility/min_size at or below eligibility/max_size."))
     _commitment_rules(out, config)
     return ValidationResult(issues=sorted(out, key=_order))

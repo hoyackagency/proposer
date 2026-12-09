@@ -17,31 +17,39 @@ from app.services.offer_templates import costs
 router = APIRouter(prefix="/catalog", tags=["catalog"])
 
 
+def _item_read(item, internal: bool) -> CatalogItemRead:
+    """The read model; the target margin is an internal pricing figure, so it is null for a caller that does not see them."""
+    read = CatalogItemRead.model_validate(item)
+    return read if internal else read.model_copy(update={"target_margin": None})
+
+
 @router.get("/items", response_model=list[CatalogItemRead])
-def list_items(session: SessionDep, kind: ItemKind | None = None, active: bool = True, q: str | None = None):
-    return service.list_items(session, kind=kind, active=active, q=q)
+def list_items(session: SessionDep, request: Request, principal=Caller, kind: ItemKind | None = None, active: bool = True,
+               q: str | None = None):
+    internal = sees_internal_pricing(principal, request)
+    return [_item_read(i, internal) for i in service.list_items(session, kind=kind, active=active, q=q)]
 
 
 @router.post("/items", response_model=CatalogItemRead, status_code=201)
-def create_item(payload: CatalogItemCreate, session: SessionDep):
+def create_item(payload: CatalogItemCreate, session: SessionDep, request: Request, principal=Caller):
     try:
-        return service.create_item(session, payload)
+        return _item_read(service.create_item(session, payload), sees_internal_pricing(principal, request))
     except service.DuplicateSku as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("/items/{item_id}", response_model=CatalogItemRead)
-def get_item(item_id: UUID, session: SessionDep):
+def get_item(item_id: UUID, session: SessionDep, request: Request, principal=Caller):
     try:
-        return service.get_item(session, item_id)
+        return _item_read(service.get_item(session, item_id), sees_internal_pricing(principal, request))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.patch("/items/{item_id}", response_model=CatalogItemRead)
-def update_item(item_id: UUID, payload: CatalogItemUpdate, session: SessionDep):
+def update_item(item_id: UUID, payload: CatalogItemUpdate, session: SessionDep, request: Request, principal=Caller):
     try:
-        return service.update_item(session, item_id, payload)
+        return _item_read(service.update_item(session, item_id, payload), sees_internal_pricing(principal, request))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except service.DuplicateSku as exc:

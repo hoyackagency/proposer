@@ -3,7 +3,7 @@ from pydantic import ValidationError
 
 from app.schemas.company_profile import CompanyProfile
 from app.schemas.org_settings import (
-    BASE_GROUPS, GROUPS, PROFILE_COMMERCIAL_FIELDS, HourlyTerms, InternalPricingSettings, OrgSettings, OrgSettingsRead,
+    BASE_GROUPS, GROUPS, NON_PROFILE_FIELDS, PROFILE_COMMERCIAL_FIELDS, HourlyTerms, InternalPricingSettings, OrgSettings, OrgSettingsRead,
     WriterSettings, from_profile, to_profile,
 )
 from app.schemas.payment_terms import PaymentTerms
@@ -14,7 +14,7 @@ from tests.identity_fixtures import identity_body
 
 def test_every_profile_field_lives_in_exactly_one_group():
     grouped = [name for group, model in GROUPS.items() if group not in ("commercial", *BASE_GROUPS)
-               for name in model.model_fields]
+               for name in model.model_fields if name not in NON_PROFILE_FIELDS]
     grouped += ["prepared_by"]  # the one identity field a profile holds; the rest come from from_profile's base
     grouped += PROFILE_COMMERCIAL_FIELDS  # the profile's default_payment_terms is commercial.payment_terms.hourly
     assert sorted(grouped) == sorted(CompanyProfile.model_fields) and len(grouped) == len(set(grouped))
@@ -68,3 +68,15 @@ def test_the_read_shape_may_leave_internal_pricing_out():
     stored = seed_settings(None).model_dump(mode="json")
     stored.pop("internal_pricing")
     assert OrgSettingsRead.model_validate(stored).internal_pricing is None
+
+
+def test_a_profile_write_keeps_the_margin_defaults_it_does_not_hold():
+    from decimal import Decimal
+    from app.schemas.org_settings import OrgMarginDefaults
+    base = seed_settings(None)
+    base = base.model_copy(update={"internal_pricing": base.internal_pricing.model_copy(update={
+        "margin_defaults": OrgMarginDefaults(default=Decimal("0.35"), by_category={"endpoints": Decimal("0.4")})})})
+    written = from_profile(DEFAULT_PROFILE.model_copy(update={"rate_floor": 200}), base.commercial, base=base)
+    assert written.internal_pricing.rate_floor == 200 and written.internal_pricing.margin_defaults == base.internal_pricing.margin_defaults
+    assert from_profile(DEFAULT_PROFILE, base.commercial).internal_pricing.margin_defaults is None   # no base: nothing to keep
+    assert "margin_defaults" not in to_profile(written).model_dump()

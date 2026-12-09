@@ -6,9 +6,10 @@ from decimal import Decimal
 from typing import Annotated, Literal, NamedTuple, Protocol, runtime_checkable
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from pydantic import BaseModel, BeforeValidator, computed_field
+from pydantic import BaseModel, BeforeValidator, Field, computed_field
 
 from app.estimation.canonical import canonical_json
+from app.offer_templates.shared.defaults import OmitsDefaults
 from app.schemas.gov import StrictModel
 from app.services.pricing.money import _plain, positive_zero, to_decimal
 
@@ -46,9 +47,12 @@ class ValidationResult(StrictModel):
 
 class QuantityInput(StrictModel):
     value: ExactDecimal | None = None  # None means unknown, which is not zero
-    source: Literal["confirmed", "inventory", "derived", "estimated", "unknown"] = "unknown"
+    source: Literal["confirmed", "inventory", "derived", "estimated", "extracted", "unknown"] = "unknown"
     low: ExactDecimal | None = None
     high: ExactDecimal | None = None
+
+
+MAX_COMPLEXITY_FACTORS = 100  # factors a configuration lists, and factors one request chooses
 
 
 class QuoteRequest(StrictModel):
@@ -58,6 +62,7 @@ class QuoteRequest(StrictModel):
     as_of: date | None = None  # cost resolution date; None means today, resolved by the service
     discount_percent: ExactDecimal = Decimal(0)
     term_months: int | None = None
+    complexity: list[str] = Field(default=[], max_length=MAX_COMPLEXITY_FACTORS)  # chosen complexity factor keys
 
 
 class CostEntry(StrictModel):
@@ -71,9 +76,40 @@ class CostEntry(StrictModel):
     replayable: bool = True  # False when read from the mutable catalog_item.unit_cost
 
 
-class CostSnapshot(StrictModel):
+MarginSource = Literal["offering", "catalog_item", "category", "organization"]
+
+
+class MarginDefaults(StrictModel):
+    """The margins a quote falls back to when a margin price leaves its own margin unset (Plan 2b, decision 2); internal.
+
+    Resolution order: the offering's own margin, the catalog item's (`by_catalog_item`, keyed by the component's cost
+    key), the category's (`by_category`), the organization's `default`."""
+
+    default: Decimal | None = None
+    by_category: dict[str, Decimal] = {}
+    by_catalog_item: dict[str, Decimal] = {}
+
+    def resolve(self, own: Decimal | None, *, category: str | None = None,
+                catalog_key: str | None = None) -> tuple[Decimal | None, MarginSource | None]:
+        """The margin and where it came from; (None, None) when nothing sets one. A package line names neither a
+        category nor a catalog item, so only its own margin or the organization's default applies."""
+        if own is not None:
+            return own, "offering"
+        if catalog_key is not None and catalog_key in self.by_catalog_item:
+            return self.by_catalog_item[catalog_key], "catalog_item"
+        if category is not None and category in self.by_category:
+            return self.by_category[category], "category"
+        if self.default is not None:
+            return self.default, "organization"
+        return None, None
+
+
+class CostSnapshot(OmitsDefaults):
+    omit_when = {"margin_defaults": {"default": None, "by_category": {}, "by_catalog_item": {}}}  # a Plan 2b field: no defaults hashes as before
+
     as_of: date
     entries: dict[str, CostEntry]  # keyed by allocation_key ("role:<key>" for labor roles)
+    margin_defaults: MarginDefaults = MarginDefaults()  # internal
 
     def mixed_currency(self, currency: str) -> list[Issue]:
         return [
@@ -98,6 +134,7 @@ class WorkloadLine(StrictModel):
     hourly_cost: Decimal | None
     cost: Decimal | None
     covered_by: str
+    complexity_multiplier: Decimal = Decimal(1)
 
 
 class WorkloadResult(StrictModel):
@@ -108,7 +145,9 @@ class WorkloadResult(StrictModel):
     hours_by_category: dict[str, Decimal]
 
 
-class PricedLine(StrictModel):
+class PricedLine(OmitsDefaults):
+    omit_when = {"margin_source": None}  # a Plan 2b field: a line with no margin price hashes as before
+
     key: str
     name: str
     category: str
@@ -122,6 +161,7 @@ class PricedLine(StrictModel):
     included_in: str | None
     cost: Decimal | None  # internal
     margin: Decimal | None  # internal
+    margin_source: MarginSource | None = None  # internal: where a margin price's margin came from; None on any other line
 
 
 class QuoteTotals(StrictModel):
@@ -133,13 +173,16 @@ class QuoteTotals(StrictModel):
     first_year_value: Decimal
 
 
-class InternalEconomics(StrictModel):
+class InternalEconomics(OmitsDefaults):
+    omit_when = {"onboarding_exposure": Decimal(0)}  # a Plan 2b figure: a result without onboarding hashes as before
+
     recurring_monthly_cost: Decimal
     one_time_cost: Decimal
     margin_by_category: dict[str, Decimal | None]
     blended_margin: Decimal | None
     break_even_monthly_labor_hours: Decimal | None
     commitment_exposure: Decimal
+    onboarding_exposure: Decimal = Decimal(0)  # amortized onboarding not yet recovered after the first installment
 
 
 class QuoteResult(StrictModel):
@@ -225,7 +268,7 @@ def sample_item_placeholder(sample_key: str, sample_item_key: str) -> UUID:
     return uuid5(NAMESPACE_URL, f"proposer:sample:{sample_key}:{sample_item_key}")
 
 
-INTERNAL_KEYS = frozenset({"cost", "margin", "hourly_cost", "cost_snapshot", "internal"})
+INTERNAL_KEYS = frozenset({"cost", "margin", "hourly_cost", "cost_snapshot", "internal", "margin_source"})
 _DATA_KEYED = frozenset({"quantities", "hours_by_role", "hours_by_category"})  # their keys are tenant data
 
 

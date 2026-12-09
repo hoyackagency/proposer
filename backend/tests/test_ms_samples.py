@@ -50,7 +50,9 @@ def test_sample_parses_with_every_tenant_number_null_and_only_not_configured_err
     assert (s.offering["name"], s.offering["description"]) == (s.name, s.description)
     assert fx.numbers(s.config) and all(v is None for v in fx.numbers(s.config))
     assert tenant_numbers(c) == []                                        # every number in the parsed model, not a key list
-    assert c.policies == Policies() and c.package.minimum_monthly_revenue is None
+    assert [(d.name, d.labor_hours_multiplier) for d in c.policies.default_scenarios] == [
+        ("optimistic", None), ("expected", None), ("adverse", None)]
+    assert c.policies.model_copy(update={"default_scenarios": []}) == Policies() and c.package.minimum_monthly_revenue is None
     assert c.terms.model_dump(exclude={"exclusions"}) == ServiceTerms().model_dump(exclude={"exclusions"})
     assert all(x.supplier is None for x in c.components)
     errors = {i.code for i in T.validate_offer(c, EMPTY).issues if i.severity == "error"}
@@ -109,3 +111,13 @@ def test_ac11_m2_prices_a_retainer_plus_resources_usage_and_role_hours_without_a
     assert (by_key["cloud_spend"].amount, by_key["cloud_administration"].included_in) == (D("0"), "package")
     assert (r.totals.recurring_monthly, r.totals.usage_estimate_monthly, r.totals.one_time) == (D("4400"), D("75"), D("0"))
     assert r.workload.hours_by_role == {"platform_engineer": D("20"), "site_reliability_engineer": D("22")}
+
+
+@pytest.mark.parametrize("key", ["managed_it", "managed_devops"])
+def test_blank_config_keeps_default_scenario_names(key):
+    s = SAMPLES[key]; c = T.parse_config(fx.fill_numbers(s.config))
+    c = c.model_copy(update={"policies": c.policies.model_copy(update={"default_scenarios": [
+        d.model_copy(update={"labor_hours_multiplier": D("1.25")}) for d in c.policies.default_scenarios]})})
+    blank = T.parse_config(T.blank_config(c))
+    assert [(d.name, d.labor_hours_multiplier) for d in blank.policies.default_scenarios] == [
+        ("optimistic", None), ("expected", None), ("adverse", None)]

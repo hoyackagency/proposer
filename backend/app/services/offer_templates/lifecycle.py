@@ -23,7 +23,7 @@ from app.schemas.offering import OfferingCreate
 from app.services import catalog, offerings
 from app.services.offer_templates import Refusal
 from app.services.creation_defaults import MissingCampaignRate
-from app.services.offer_templates.costs import resolve_costs
+from app.services.offer_templates.costs import margin_defaults_of, resolve_costs
 
 T = TypeVar("T")
 
@@ -273,7 +273,8 @@ def put_config(session: Session, key: str, config: dict, expected_revision: int)
 def validate(session: Session, key: str, *, today: date | None = None) -> ValidationResult:
     loaded = load(session, key)
     stale_days = getattr(getattr(loaded.config, "policies", None), "stale_cost_days", None)
-    costs = resolve_costs(session, loaded.template.cost_keys(loaded.config), today or datetime.now(timezone.utc).date(), stale_days)
+    costs = resolve_costs(session, loaded.template.cost_keys(loaded.config), today or datetime.now(timezone.utc).date(), stale_days,
+                          margin_defaults_of(session, loaded.commercial.organization_id))
     return loaded.template.validate_offer(loaded.config, costs)
 
 
@@ -290,7 +291,7 @@ def publish(session: Session, key: str, *, actor: str | None, today: date | None
         raise Refusal(409, "An archived offering cannot be published.", "offering_archived")
     require_enabled(session, commercial.commercial_template)
     costs = resolve_costs(session, loaded.template.cost_keys(loaded.config), today or datetime.now(timezone.utc).date(),
-                          _stale_days(loaded.config))
+                          _stale_days(loaded.config), margin_defaults_of(session, commercial.organization_id))
     issues = loaded.template.validate_offer(loaded.config, costs).issues
     if any(i.severity == "error" for i in issues):
         raise Refusal(422, "This offering cannot be published yet:\n" + issue_lines(issues), "offering_invalid", issues=issues)

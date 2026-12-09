@@ -17,7 +17,7 @@ done
 if [ -n "${UPDRAFT_ORG:-}" ] && [ "$ORG" = "$UPDRAFT_ORG" ]; then
   echo "FAIL ORG is the organization Updraft runs in; refusing" >&2; exit 2
 fi
-B="${B:-http://localhost:8000/api/v1}"; KEY="zz_smoke_offer_templates"
+B="${B:-http://localhost:8000/api/v1}"; KEY="zz_smoke_offer_templates"; KEY2B="zz_smoke_offer_templates_2b"
 OUT="$(mktemp)"; HDR="$(mktemp)"
 trap 'rm -f "$OUT" "$HDR"' EXIT
 chmod 600 "$HDR"; printf 'Authorization: Bearer %s\n' "$T" > "$HDR"
@@ -52,6 +52,29 @@ else
   want state "$(jq -r 'has("state")' "$OUT")" true
   want guard "$(api -X PATCH -d '{"is_active": true}' "$B/offerings/$KEY")" 409
   want guard-code "$(jq -r .code "$OUT")" offering_not_published
+  # Plan 2b: one hours-block quote and one amortized-onboarding quote, on a second small offering whose configuration
+  # is fully priced (the imported sample leaves every tenant number unset, so it cannot quote lines).
+  if [ "$(api "$B/offerings/$KEY2B/commercial")" != 200 ]; then
+    want import-2b "$(api -X POST -d "{\"sample_key\": \"managed_it\", \"offering_key\": \"$KEY2B\", \"import_key\": \"smoke-offer-templates-2b\"}" "$B/offerings/import-sample")" 201
+  fi
+  want commercial-2b "$(api "$B/offerings/$KEY2B/commercial")" 200
+  REV="$(jq -r .revision "$OUT")"
+  CFG2B='{"commercial_template": "managed_services", "currency": "USD",
+    "drivers": [{"key": "users", "label": "Users", "unit": "user", "classification": "user"}],
+    "components": [
+      {"key": "smoke_block", "name": "Support block", "category": "reactive", "unit": "block", "quantity": {"kind": "fixed", "quantity": "1"},
+       "price": {"kind": "hours_block", "included_hours": "40", "block_price": "2500", "overage_rate": "120", "overage": "estimate"}},
+      {"key": "smoke_setup", "name": "Onboarding", "category": "onboarding", "billing": "one_time", "onboarding": "amortize",
+       "quantity": {"kind": "fixed", "quantity": "1"}, "price": {"kind": "fixed_amount", "amount": "1500"}}]}'
+  want put-2b "$(api -X PUT -d "{\"config\": $CFG2B, \"expected_revision\": $REV}" "$B/offerings/$KEY2B/commercial")" 200
+  want preview-2b "$(api -X POST -d '{"mode": "indicative", "term_months": 12}' "$B/offerings/$KEY2B/quote-preview")" 200
+  want state-2b "$(jq -r .state "$OUT")" calculated
+  want block-line "$(jq -r '.lines[] | select(.key == "smoke_block") | .amount' "$OUT")" 2500.00        # hours block: the price of the block
+  want amortized-billing "$(jq -r '.lines[] | select(.key == "smoke_setup") | .billing' "$OUT")" recurring_monthly
+  want amortized-amount "$(jq -r '.lines[] | select(.key == "smoke_setup") | .amount' "$OUT")" 125.00    # 1500 over 12 months
+  want amortized-one-time "$(jq -r '.totals.one_time' "$OUT")" 0
+  want amortize-needs-term "$(api -X POST -d '{"mode": "indicative"}' "$B/offerings/$KEY2B/quote-preview")" 200
+  want amortize-needs-term-state "$(jq -r '[.state, ([.issues[].code] | any(. == "amortize_needs_term") | tostring)] | join(" ")' "$OUT")" "invalid true"
 fi
 want offerings "$(api "$B/offerings")" 200
 jq -r '.[].profile.key' "$OUT" | sort   # the active keys; Step 4 compares them with the file saved in Step 3

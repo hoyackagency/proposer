@@ -4,7 +4,7 @@ from decimal import Decimal as D
 import pytest
 from pydantic import ValidationError
 
-from app.offer_templates.shared.adjustments import amortize, apply_discount, apply_minimum_revenue, apply_surcharge, prorate
+from app.offer_templates.shared.adjustments import amortize, apply_discount, apply_minimum_revenue, apply_surcharge, percent_of, prorate
 from app.offer_templates.shared.commitments import SupplierTerms, commitment_exposure
 from app.offer_templates.shared.margins import as_percent, margin_of
 from app.offer_templates.shared.rounding import RoundingPolicy, round_money
@@ -80,3 +80,11 @@ def test_proration_by_days() -> None:
     for used, period in ((31, 30), (-1, 30), (1, 0)):
         with refuses("proration_invalid"):
             prorate(D("300"), used, period)
+
+
+def test_percent_of_an_amount_is_unrounded_and_refuses_negatives() -> None:
+    assert percent_of(D("1350"), D("5")) == D("67.5") and percent_of(D("100"), D("0")) == D("0")
+    assert percent_of(D("10.01"), D("3")) == D("0.3003") and percent_of(D("100"), D("250")) == D("250")
+    for amount, percent in ((D("-1"), D("5")), (D("100"), D("-5"))):
+        with refuses("negative_amount"):
+            percent_of(amount, percent)

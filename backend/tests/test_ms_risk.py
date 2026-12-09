@@ -70,3 +70,36 @@ def test_a_scenario_with_an_unknown_quantity_carries_the_quotes_issues_not_a_sil
     unknown = risk(Scenario(name="unknown users", quantities=fx.qty(users=None))).scenarios[0]
     assert (unknown.recurring_monthly_revenue, unknown.recurring_monthly_cost, unknown.blended_margin) == (D("0"), D("0"), None)
     assert [(i.code, i.path) for i in unknown.issues] == [("quantity_unknown", "quantities/users")]
+
+
+def _with_defaults(*defaults):
+    source = fx.raw(); source["policies"]["default_scenarios"] = [dict(zip(("name", "labor_hours_multiplier"), d)) for d in defaults]
+    request, config, costs = fx.request(), fx.config(source), fx.costs()
+    return request, config, costs, calculate_quote(request, config, costs)
+
+
+def test_empty_request_uses_default_scenarios():
+    request, config, costs, quote = _with_defaults(("optimistic", "0.85"), ("expected", "1"), ("adverse", "1.25"))
+    result = evaluate_risk(quote, request, config, costs, [])
+    assert [s.name for s in result.scenarios] == ["optimistic", "expected", "adverse"]
+    assert len({s.recurring_monthly_revenue for s in result.scenarios}) == 1
+    costs_ = [s.recurring_monthly_cost for s in result.scenarios]
+    assert costs_[0] < costs_[1] < costs_[2] and costs_[1] == quote.internal.recurring_monthly_cost
+
+
+def test_sent_scenarios_override_defaults():
+    request, config, costs, quote = _with_defaults(("optimistic", "0.85"), ("adverse", "1.25"))
+    result = evaluate_risk(quote, request, config, costs, [Scenario(name="mine", labor_hours_multiplier=D("2"))])
+    assert [s.name for s in result.scenarios] == ["mine"]
+
+
+def test_unset_default_multiplier_warns():
+    request, config, costs, quote = _with_defaults(("expected", None))
+    (s,) = evaluate_risk(quote, request, config, costs, []).scenarios
+    assert [(i.code, i.severity, i.path) for i in s.issues] == [("scenario_not_configured", "warning", "scenarios/0")]
+    assert s.blended_margin is None and "scenario_not_configured" in RISK_ISSUE_CODES
+
+
+def test_no_defaults_and_no_scenarios_is_empty_and_dump_omits_the_field():
+    config = fx.config()
+    assert "default_scenarios" not in config.policies.model_dump(mode="json")
