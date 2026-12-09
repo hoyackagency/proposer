@@ -73,6 +73,8 @@ QUOTE_ISSUE_CODES = ("unknown_component", "dependency_not_selected", "excluded_t
                      "complexity_not_configured")
 
 _ZERO = Decimal(0)
+_COVERAGE_WORDS = {"business_hours_8x5": "business hours (8×5)", "extended_12x5": "extended hours (12×5)",
+                   "always_24x7": "around the clock (24×7)"}
 _SELECTION_REMEDIATION = {
     "dependency_not_selected": "Select the component it needs, or deselect this one.",
     "excluded_together": "Deselect one of the two components.",
@@ -338,6 +340,9 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
         entry = request.quantities.get(d.key)
         if entry is not None and entry.value is not None:
             assumptions.append(f"{_shown(entry.value)} {d.unit} counted, not covered.")
+    coverage = _COVERAGE_WORDS.get(config.terms.coverage or "")
+    if coverage is not None:
+        assumptions.append(f"Coverage: {coverage}.")
     if config.terms.customer_billing == "annual_prepaid":
         assumptions.append("Recurring charges are billed annually in advance; the monthly figure is an equivalent.")
     discount = request.discount_percent

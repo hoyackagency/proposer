@@ -276,3 +276,49 @@ def test_complexity_factor_counts_are_capped():
     assert run(source).ok
     source["complexity_factors"] = [{**factor, "activities": ["reactive"] * (validation.MAX_ACTIVITIES + 1)}]
     assert [i.code for i in run(source).issues] == ["too_many_complexity_factors"]
+
+
+def _terms(**terms):
+    source = fx.raw(); source["terms"].update(terms)
+    return source
+
+
+def test_structured_24x7_needs_on_call():
+    source = _terms(coverage="always_24x7")
+    assert [(i.code, i.path) for i in run(source).issues] == [("coverage_not_staffed", "terms/coverage")]
+    source["activities"][0]["category"] = "on_call"
+    assert run(source).ok
+    # the free-text check is unchanged
+    assert [(i.code, i.path) for i in run(_terms(service_window="24/7 desk")).issues] == [("coverage_not_staffed", "terms/service_window")]
+
+
+def test_text_contradicts_coverage():
+    result = run(_terms(coverage="business_hours_8x5", service_window="24/7 support"))
+    assert "coverage_conflict" in codes(result, "error")
+    assert run(_terms(coverage="business_hours_8x5", service_window="8x5 support")).ok
+
+
+def test_restoration_before_response_warns():
+    prio = [{"key": "p1", "label": "P1", "response_minutes": 60, "restoration_minutes": 30}]
+    result = run(_terms(priorities=prio))
+    assert codes(result, "warning") == ["priority_targets_inverted"] and result.ok
+    prio[0]["restoration_minutes"] = 240
+    assert not run(_terms(priorities=prio)).issues
+
+
+def test_annual_percent_needs_percent_and_fixed_fee_needs_fee():
+    assert codes(run(_terms(price_adjustment="annual_percent")), "error") == ["price_adjustment_incomplete"]
+    assert run(_terms(price_adjustment="annual_percent", price_adjustment_percent="3")).ok
+    assert codes(run(_terms(early_termination="fixed_fee")), "error") == ["early_termination_incomplete"]
+    assert run(_terms(early_termination="fixed_fee", early_termination_fee="500")).ok
+    assert run(_terms(price_adjustment="index_linked", early_termination="remaining_term_fees")).ok
+
+
+def test_eligibility_range_and_list_cap():
+    source = fx.raw(); source["eligibility"] = {"size_driver": "users", "min_size": 50, "max_size": 10}
+    result = run(source)
+    assert [(i.code, i.path) for i in result.issues] == [("eligibility_range_invalid", "eligibility/min_size")]
+    source["eligibility"]["max_size"] = 50
+    assert run(source).ok
+    source["eligibility"]["technologies"] = ["t"] * (validation.MAX_TERMS_ENTRIES + 1)
+    assert [i.code for i in run(source).issues] == ["too_many_terms_entries"]

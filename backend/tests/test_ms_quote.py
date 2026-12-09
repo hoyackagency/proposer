@@ -369,3 +369,11 @@ def test_a_request_choosing_too_many_factors_is_refused():
     assert fx.request(complexity=["a"] * MAX_COMPLEXITY_FACTORS)
     with pytest.raises(ValidationError):
         fx.request(complexity=["a"] * (MAX_COMPLEXITY_FACTORS + 1))
+
+
+def test_coverage_adds_one_assumption_sentence():
+    source = fx.raw(); source["terms"]["coverage"] = "business_hours_8x5"
+    base = calculate_quote(fx.request(), fx.config(), fx.costs())
+    r = calculate_quote(fx.request(), fx.config(source), fx.costs())
+    assert r.assumptions == [*base.assumptions, "Coverage: business hours (8×5)."]
+    assert (r.lines, r.totals) == (base.lines, base.totals)

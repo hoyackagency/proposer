@@ -129,3 +129,30 @@ def test_new_2b_fields_are_omitted_from_a_dump_at_their_defaults():
     dumped = fx.config().model_dump(mode="json")
     assert "complexity_factors" not in dumped and "max_complexity_multiplier" not in dumped["policies"]
     assert "covered" not in dumped["drivers"][0]
+
+
+def _src(**extra):
+    src = fx.raw(); src.update(extra); return src
+
+
+def test_new_terms_and_eligibility_are_omitted_at_their_defaults_and_round_trip():
+    dumped = fx.config().model_dump(mode="json")
+    assert set(dumped["terms"]) == {"customer_term_months", "customer_billing", "customer_can_reduce_quantities", "service_window",
+                                    "response_objective", "restoration_objective", "exclusions"}
+    assert "eligibility" not in dumped
+    src = _src(eligibility={"size_driver": "users", "min_size": 10, "regions": ["US", "US-CA"]})
+    src["terms"].update(coverage="extended_12x5", true_up="monthly", priorities=[{"key": "p1", "label": "P1"}])
+    cfg = fx.config(src)
+    again = ManagedServicesConfig.model_validate(cfg.model_dump(mode="json"))
+    assert again == cfg and again.terms.true_up == "monthly" and again.eligibility.regions == ["US", "US-CA"]
+
+
+def test_duplicate_priority_keys_unknown_size_driver_and_bad_region_are_refused():
+    src = fx.raw(); src["terms"]["priorities"] = [{"key": "p", "label": "A"}, {"key": "p", "label": "B"}]
+    with pytest.raises(ValidationError, match="duplicate priority key: p"):
+        fx.config(src)
+    with pytest.raises(ValidationError, match="unknown driver: nope"):
+        fx.config(_src(eligibility={"size_driver": "nope"}))
+    for bad in ("us", "USA", "US-abcd"):
+        with pytest.raises(ValidationError):
+            fx.config(_src(eligibility={"regions": [bad]}))

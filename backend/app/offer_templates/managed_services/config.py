@@ -246,7 +246,19 @@ class Policies(OmitsDefaults):
     default_scenarios: list[DefaultScenario] = []  # run when a simulation sends no scenarios
 
 
-class ServiceTerms(StrictModel):
+class PriorityTarget(StrictModel):
+    key: str
+    label: str
+    response_minutes: int | None = None
+    restoration_minutes: int | None = None
+
+
+class ServiceTerms(OmitsDefaults):
+    # Plan 2b fields are dropped from a dump at their defaults, so a configuration stored before 2b hashes as before.
+    omit_when = {"coverage": None, "priorities": [], "onsite": None, "remote": None, "after_hours": None,
+                 "hardware_replacement": None, "third_party_support": None, "true_up": "none", "price_adjustment": "fixed",
+                 "price_adjustment_percent": None, "early_termination": "not_specified", "early_termination_fee": None}
+
     customer_term_months: int | None = None
     customer_billing: Literal["monthly", "annual_prepaid"] = "monthly"
     customer_can_reduce_quantities: bool = True
@@ -254,6 +266,40 @@ class ServiceTerms(StrictModel):
     response_objective: str = ""
     restoration_objective: str = ""
     exclusions: list[str] = []
+    coverage: Literal["business_hours_8x5", "extended_12x5", "always_24x7"] | None = None
+    priorities: list[PriorityTarget] = []
+    onsite: Literal["included", "limited", "billed"] | None = None
+    remote: Literal["unlimited", "capped", "block"] | None = None
+    after_hours: Literal["included", "premium", "not_offered"] | None = None
+    hardware_replacement: Literal["not_included", "labor_only", "included"] | None = None
+    third_party_support: Literal["coordination", "full_management"] | None = None
+    true_up: Literal["none", "monthly", "quarterly", "annual"] = "none"
+    price_adjustment: Literal["fixed", "annual_percent", "index_linked"] = "fixed"
+    price_adjustment_percent: ExactDecimal | None = None
+    early_termination: Literal["not_specified", "unamortized_onboarding", "remaining_term_fees", "fixed_fee"] = "not_specified"
+    early_termination_fee: ExactDecimal | None = None
+
+    @model_validator(mode="after")
+    def _unique_priorities(self):
+        seen: set[str] = set()
+        for p in self.priorities:
+            if p.key in seen:
+                raise ValueError(f"duplicate priority key: {p.key}")
+            seen.add(p.key)
+        return self
+
+
+REGION_PATTERN = r"^[A-Z]{2}(-[A-Z0-9]{1,3})?$"
+
+
+class Eligibility(StrictModel):
+    """Who the offering is for. Stored and validated only; it has no effect on a quote."""
+
+    size_driver: str | None = None
+    min_size: int | None = None
+    max_size: int | None = None
+    technologies: list[str] = []
+    regions: list[Annotated[str, Field(pattern=REGION_PATTERN)]] = []
 
 
 def _quantity_drivers(rule: QuantityRule) -> list[str]:
@@ -274,7 +320,7 @@ class ComplexityFactor(StrictModel):
 
 
 class ManagedServicesConfig(OmitsDefaults):
-    omit_when = {"complexity_factors": []}
+    omit_when = {"complexity_factors": [], "eligibility": None}
 
     commercial_template: Literal["managed_services"] = "managed_services"
     currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] = "USD"
@@ -285,6 +331,7 @@ class ManagedServicesConfig(OmitsDefaults):
     package: PackagePricing | None = None
     policies: Policies = Field(default_factory=Policies)
     terms: ServiceTerms = Field(default_factory=ServiceTerms)
+    eligibility: Eligibility | None = None
 
     @field_validator("currency", mode="before")
     @classmethod
@@ -328,6 +375,8 @@ class ManagedServicesConfig(OmitsDefaults):
         for key in priced:
             if key in uncovered:
                 raise ValueError(f"driver {key} is counted but not covered and cannot be priced")
+        if self.eligibility is not None and self.eligibility.size_driver is not None:
+            driver(self.eligibility.size_driver)
         for c in self.components:
             if isinstance(c.price, Included):
                 component(c.price.in_component, allow_package=True)

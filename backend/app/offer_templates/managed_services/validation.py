@@ -40,15 +40,17 @@ CONFIG_ISSUE_CODES = NOT_CONFIGURED_CODES + (
     "negative_quantity", "negative_amount", "tiers_invalid", "discount_out_of_range", "term_invalid",
     "cadence_mismatch", "uncovered_commitment", "coverage_not_staffed", "too_many_components", "too_many_dependencies",
     "too_many_activities", "complexity_cap_invalid",
-    "too_many_complexity_factors")
+    "too_many_complexity_factors", "coverage_conflict", "priority_targets_inverted", "price_adjustment_incomplete",
+    "early_termination_incomplete", "eligibility_range_invalid", "too_many_terms_entries")
 
 MAX_COMPONENTS = 500  # the dependency closure is O(edges * components); a member-sized configuration cannot drive it
 MAX_DEPENDENCY_EDGES = 5000  # depends_on plus excludes entries over all components, and each list is capped at MAX_COMPONENTS
 MAX_ACTIVITIES = 2000  # each activity is a workload line, a cost lookup and possibly an issue; a member-sized list cannot drive them
+MAX_TERMS_ENTRIES = 100  # priorities, eligibility technologies and eligibility regions; each is a list a member-sized request could grow
 MAX_TERM_MONTHS = 600  # fifty years; a term above it is refused as term_invalid before any rule sizes a list from it
 
 _ALWAYS_ON_CALL = re.compile(r"24\s*[/x]\s*7", re.IGNORECASE)
-_SECTION_ORDER = {"components": 0, "activities": 1, "complexity_factors": 2, "package": 3, "policies": 4, "terms": 5}
+_SECTION_ORDER = {"components": 0, "activities": 1, "complexity_factors": 2, "package": 3, "policies": 4, "terms": 5, "eligibility": 6}
 _GRAPH_REMEDIATION = {
     "dependency_cycle": "Remove one depends_on entry, or one in_component reference, in the cycle.",
     "excludes_dependency": "Remove the excludes entry or the dependency between the two components.",
@@ -346,6 +348,11 @@ def size_issue(config: ManagedServicesConfig) -> Issue | None:
         return _issue("complexity_factors", "too_many_complexity_factors",
                       "The configuration has more complexity factors, or activities under one factor, than the template supports.",
                       "Remove complexity factors, or activities from a factor.")
+    elig = config.eligibility
+    if len(config.terms.priorities) > MAX_TERMS_ENTRIES or (elig is not None and (
+            len(elig.technologies) > MAX_TERMS_ENTRIES or len(elig.regions) > MAX_TERMS_ENTRIES)):
+        return _issue("terms", "too_many_terms_entries", "The configuration has more priority targets, technologies or regions than the template supports.",
+                      "Remove priority targets, or eligibility technologies or regions.")
     return None
 
 
@@ -425,5 +432,43 @@ def validate_config(config: ManagedServicesConfig, costs: CostSnapshot) -> Valid
     if _ALWAYS_ON_CALL.search(terms.service_window) and not any(a.category == ON_CALL for a in config.activities):
         out.append(_issue("terms/service_window", "coverage_not_staffed", "Round-the-clock coverage is promised but no on-call activity staffs it.",
                           "Add an on_call activity, or change terms/service_window."))
+    if terms.coverage == "always_24x7" and not any(a.category == ON_CALL for a in config.activities):
+        out.append(_issue("terms/coverage", "coverage_not_staffed", "Round-the-clock coverage is promised but no on-call activity staffs it.",
+                          "Add an on_call activity, or change terms/coverage."))
+    if terms.coverage is not None and terms.coverage != "always_24x7" and _ALWAYS_ON_CALL.search(terms.service_window):
+        out.append(_issue("terms/coverage", "coverage_conflict", "The service window text promises round-the-clock coverage but the coverage is not.",
+                          "Make terms/coverage and terms/service_window agree."))
+    for i, p in enumerate(terms.priorities):
+        for field in ("response_minutes", "restoration_minutes"):
+            value = getattr(p, field)
+            if value is not None and value < 0:
+                out.append(_issue(f"terms/priorities/{i}/{field}", "negative_quantity", "A priority target cannot be negative.",
+                                  f"Set terms/priorities/{i}/{field} to zero or a positive number of minutes."))
+        if p.response_minutes is not None and p.restoration_minutes is not None and p.restoration_minutes < p.response_minutes:
+            out.append(_issue(f"terms/priorities/{i}", "priority_targets_inverted", "A priority restores before it responds.",
+                              f"Check the response and restoration targets at terms/priorities/{i}.", "warning"))
+    if terms.price_adjustment == "annual_percent":
+        if terms.price_adjustment_percent is None:
+            out.append(_issue("terms/price_adjustment_percent", "price_adjustment_incomplete", "An annual percent adjustment has no percent.",
+                              "Set terms/price_adjustment_percent, or change terms/price_adjustment."))
+    if terms.price_adjustment_percent is not None and terms.price_adjustment_percent < 0:
+        out.append(_issue("terms/price_adjustment_percent", "negative_amount", "The price adjustment cannot be negative.",
+                          "Set terms/price_adjustment_percent to zero or a positive number."))
+    if terms.early_termination == "fixed_fee" and terms.early_termination_fee is None:
+        out.append(_issue("terms/early_termination_fee", "early_termination_incomplete", "A fixed early-termination fee has no amount.",
+                          "Set terms/early_termination_fee, or change terms/early_termination."))
+    if terms.early_termination_fee is not None and terms.early_termination_fee < 0:
+        out.append(_issue("terms/early_termination_fee", "negative_amount", "The early-termination fee cannot be negative.",
+                          "Set terms/early_termination_fee to zero or a positive number."))
+    elig = config.eligibility
+    if elig is not None:
+        for field in ("min_size", "max_size"):
+            value = getattr(elig, field)
+            if value is not None and value < 0:
+                out.append(_issue(f"eligibility/{field}", "eligibility_range_invalid", "An eligibility size cannot be negative.",
+                                  f"Set eligibility/{field} to zero or a positive whole number."))
+        if elig.min_size is not None and elig.max_size is not None and elig.min_size > elig.max_size:
+            out.append(_issue("eligibility/min_size", "eligibility_range_invalid", "The eligibility minimum size is above the maximum.",
+                              "Set eligibility/min_size at or below eligibility/max_size."))
     _commitment_rules(out, config)
     return ValidationResult(issues=sorted(out, key=_order))
