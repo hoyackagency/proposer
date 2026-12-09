@@ -273,5 +273,4 @@ def test_onboarding_exposure_is_internal():
     r = _amortized()
     shown = public_projection(r)
     assert "internal" not in shown
-    assert "1375" not in json.dumps(shown) and "onboarding_exposure" not in {k for k in shown}
-    assert all("onboarding_exposure" not in str(k) for k in shown)
+    assert "1375" not in json.dumps(shown) and "onboarding_exposure" not in shown

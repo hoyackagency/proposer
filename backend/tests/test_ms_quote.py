@@ -529,3 +529,14 @@ def test_a_config_that_charges_onboarding_dumps_no_onboarding_field():
     assert '"onboarding"' not in json.dumps([c["onboarding"] for c in fx.config(fx.extended()).model_dump(mode="json")["components"]
                                              if "onboarding" in c])
     assert all("onboarding" not in c for c in fx.config(fx.extended()).model_dump(mode="json")["components"])
+
+
+@pytest.mark.parametrize("mode,amount,billing", [("waive", D("0"), "one_time"), ("amortize", D("375.00"), "recurring_monthly")])
+def test_a_fixed_rate_onboarding_line_adds_up(mode, amount, billing):
+    source = _onboarding(mode)
+    next(c for c in source["components"] if c["key"] == "onboarding").update(
+        quantity={"kind": "fixed", "quantity": "3"}, price={"kind": "fixed_rate", "unit_price": "1500"})
+    r = calculate_quote(fx.request(selected_optional=["onboarding"], term_months=12), fx.config(source), fx.costs())
+    onb = line(r, "onboarding")
+    assert onb.billing == billing and onb.amount == (amount if mode == "waive" else D("375.00"))
+    assert onb.unit_price * onb.quantity == onb.amount

@@ -582,7 +582,7 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
                 unit_price, name, category, billing, unit = item.amount, config.package.name, "package", "recurring_monthly", "month"  # type: ignore[union-attr]
             else:
                 name, category, billing, unit = component.name, component.category, component.billing, component.unit
-                if item.key in unit_price_of and not item.discounted:  # an untiered fixed rate at its list unit price
+                if item.key in unit_price_of and not item.discounted and component.onboarding == "charge":  # an untiered fixed rate at its list unit price
                     unit_price = unit_price_of[item.key]
                 elif item.billable == 0 or (component.onboarding == "waive" and component.billing == "one_time"):
                     unit_price = _ZERO
