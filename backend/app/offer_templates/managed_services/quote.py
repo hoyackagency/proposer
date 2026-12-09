@@ -60,7 +60,7 @@ from app.offer_templates.managed_services.validation import (
 from app.offer_templates.managed_services.workload import estimate_workload
 from app.offer_templates.shared import RuleError
 from app.offer_templates.shared.allowance import overage_charge, overage_hours
-from app.offer_templates.shared.adjustments import apply_discount, apply_minimum_revenue
+from app.offer_templates.shared.adjustments import amortize, apply_discount, apply_minimum_revenue
 from app.offer_templates.shared.dependencies import validate_graph
 from app.offer_templates.shared.margins import blended_margin, margin_of, price_from_margin, price_from_markup
 from app.offer_templates.shared.quantities import UnknownQuantity, excess_quantity, resolve_quantity
@@ -72,7 +72,7 @@ QUOTE_ISSUE_CODES = ("unknown_component", "dependency_not_selected", "excluded_t
                      "quantity_unknown", "negative_quantity", "quantity_range_invalid", "quantity_above_last_tier",
                      "number_out_of_range", "zero_cost_price", "discount_out_of_range", "discount_exceeds_maximum",
                      "margin_below_floor", "margin_unverifiable", "uncovered_commitment", "quantity_not_confirmed", "unknown_complexity_factor",
-                     "complexity_not_configured")
+                     "complexity_not_configured", "amortize_needs_term", "onboarding_exposure")
 
 _ZERO = Decimal(0)
 _COVERAGE_WORDS = {"business_hours_8x5": "business hours (8×5)", "extended_12x5": "extended hours (12×5)",
@@ -179,6 +179,7 @@ class _Item:
     cost: Decimal | None = _ZERO  # own cost only
     amount: Decimal = _ZERO
     discounted: bool = False
+    installments: list[Decimal] | None = None  # an amortized one-time line: the whole schedule; `amount` is the first
 
     @property
     def path(self) -> str:
@@ -282,6 +283,10 @@ def _overage_line(item: _Item, component: Component, price: HoursBlock, workload
                       included_in=None, cost=_ZERO, margin=None)
 
 
+def _monthly_cost(cost: Decimal | None, term: int, path: str) -> Decimal | None:
+    return None if cost is None else _guard(path, round_money, _guard(path, divide, cost, Decimal(term)))
+
+
 def _blended(revenue: Decimal, cost: Decimal | None) -> Decimal | None:
     return blended_margin([(revenue, cost)])
 
@@ -323,6 +328,13 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
     chosen = [key for key in dict.fromkeys(request.selected_optional) if key in known]
     issues = _with_request_term(issues, request, config, chosen)
     issues += _request_issues(request, config, costs)
+    term = request.term_months or config.terms.customer_term_months
+    if term is None:  # amortizing needs a term from the request or the terms; no default is ever assumed
+        for c in config.in_quote(chosen):
+            if c.billing == "one_time" and c.onboarding == "amortize":
+                issues.append(_issue(f"components/{config.components.index(c)}/onboarding", "amortize_needs_term",
+                                     "Amortized onboarding needs a term, and neither the request nor the terms set one.",
+                                     "Set term_months on the request, or terms/customer_term_months, or stop amortizing the onboarding."))
     seen = {(i.path, i.code) for i in issues}  # built once: the selection issues are checked against it in linear time
     issues += [i for i in _selection_issues(request, config, chosen, known) if (i.path, i.code) not in seen]
     oversized = size_issue(config) is not None
@@ -535,6 +547,8 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
                         unit_price_of[item.key] = unit_price
                 else:  # pragma: no cover - every price policy is handled above
                     raise _Refused(price_path, "price_not_configured", "The price policy is not supported.")
+            if component is not None and component.billing == "one_time" and component.onboarding == "waive":
+                price, item.discounted = _ZERO, False  # waived: nothing is charged, nothing is discounted, the cost stays
             if item.discounted:  # the package's minimum revenue applies after the discount
                 price = _guard(price_path, apply_discount, price, discount)
             if component is None:
@@ -542,6 +556,19 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
             item.amount = _guard(item.path, round_money, price, policy)
         except _Refused as refused:
             issues.append(_issue(refused.path, refused.code, refused.message, "Correct the price or the quantities."))
+    if _fatal(issues):
+        return _closed(config, costs, issues, quantities)
+
+    # 6b. Amortized onboarding: the one-time price is spread over the term as a monthly line; its cost is spread alike.
+    for item in items:
+        if item.component is not None and item.component.billing == "one_time" and item.component.onboarding == "amortize":
+            try:
+                item.installments = _guard(item.path, amortize, item.amount, term, policy)  # term is set: see amortize_needs_term
+                item.amount = item.installments[0]
+                cost_base[item.key] = _monthly_cost(cost_base[item.key], term, item.path)
+                item.cost = _monthly_cost(item.cost, term, item.path)
+            except _Refused as refused:
+                issues.append(_issue(refused.path, refused.code, refused.message, "Correct the price or the term."))
     if _fatal(issues):
         return _closed(config, costs, issues, quantities)
 
@@ -557,10 +584,12 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
                 name, category, billing, unit = component.name, component.category, component.billing, component.unit
                 if item.key in unit_price_of and not item.discounted:  # an untiered fixed rate at its list unit price
                     unit_price = unit_price_of[item.key]
-                elif item.billable == 0:
+                elif item.billable == 0 or (component.onboarding == "waive" and component.billing == "one_time"):
                     unit_price = _ZERO
                 else:
                     unit_price = _guard(item.path, round_money, _guard(item.path, divide, item.amount, item.billable), policy)
+            if item.installments is not None:
+                billing = "recurring_monthly"
             lines.append(PricedLine(
                 key=item.key, name=name, category=category, billing=billing, quantity=item.billable, unit=unit,
                 unit_price=unit_price, amount=item.amount, optional=component is not None and component.requirement == "optional",
@@ -584,9 +613,15 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
                     usage = _add(usage, line.amount)
                 else:
                     recurring = _add(recurring, line.amount)
-        term = request.term_months or config.terms.customer_term_months
-        contract = None if term is None else _add(_mul(recurring, Decimal(term)), one_time)
-        first_year = _add(_mul(recurring, Decimal(min(12, term or 12))), one_time)
+        schedules = [item.installments for item in items if item.installments is not None]
+        steady = recurring  # the recurring lines that repeat every month: an amortized line pays its schedule instead
+        for installments in schedules:  # the installments differ by the residue, so the schedule, not amount x term, is summed
+            steady = _add(steady, -installments[0])
+        contract = None if term is None else _add(_mul(steady, Decimal(term)), one_time)
+        first_year = _add(_mul(steady, Decimal(min(12, term or 12))), one_time)
+        for installments in schedules:
+            contract = None if contract is None else _add(contract, sum(installments, _ZERO))
+            first_year = _add(first_year, sum(installments[:12], _ZERO))
     except _Refused as refused:
         issues.append(_issue(refused.path, refused.code, refused.message, "Reduce the quantities."))
         return _closed(config, costs, issues, quantities)
@@ -608,6 +643,16 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
             issues.append(_issue("policies/margin_floor", "margin_unverifiable",
                                  "The blended margin after discount cannot be worked out, so this offering's margin floor cannot be checked.",
                                  "Enter the missing costs, or have the discount approved.", "approval_required"))
+        onboarding_exposure = _ZERO
+        for item in items:
+            if item.installments is None:
+                continue
+            owed = _guard(f"{item.path}/onboarding", _add, sum(item.installments, _ZERO), -item.installments[0])
+            onboarding_exposure = _guard("totals", _add, onboarding_exposure, owed)
+            if owed > 0 and config.terms.early_termination != "unamortized_onboarding":
+                issues.append(_issue(f"{item.path}/onboarding", "onboarding_exposure",
+                                     "The amortized onboarding is not recovered if the customer leaves early.",
+                                     "Make the early-termination terms recover the unamortized onboarding, or charge it up front.", "warning"))
         break_even = _break_even(workload, {line.key for line in lines}, revenue, recurring_cost if recurring_cost_known else None)
         terms = config.terms.model_copy(update={"customer_term_months": term})
         exposure = _ZERO
@@ -644,5 +689,6 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
         totals=QuoteTotals(recurring_monthly=recurring, one_time=one_time, usage_estimate_monthly=usage, term_months=term,
                            contract_value=contract, first_year_value=first_year),
         internal=InternalEconomics(recurring_monthly_cost=recurring_cost, one_time_cost=one_time_cost, margin_by_category=by_category,
-                                   blended_margin=blended, break_even_monthly_labor_hours=break_even, commitment_exposure=exposure),
+                                   blended_margin=blended, break_even_monthly_labor_hours=break_even, commitment_exposure=exposure,
+                                   onboarding_exposure=onboarding_exposure),
         assumptions=assumptions, issues=issues, content_hash=""))

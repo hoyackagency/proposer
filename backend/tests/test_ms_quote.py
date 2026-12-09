@@ -453,3 +453,79 @@ def test_the_overage_line_follows_the_whole_rounding_policy():
 
 def test_estimate_mode_has_no_rate_sentence():
     assert not any("an hour" in a for a in calculate_quote(fx.request(), fx.config(_block()), fx.costs()).assumptions)
+
+
+# --- Plan 2b task 6: onboarding treatment ---
+def _onboarding(mode, amount="1500", **terms):
+    source = fx.extended()
+    onboarding = next(c for c in source["components"] if c["key"] == "onboarding")
+    onboarding.update(onboarding=mode, price={"kind": "fixed_amount", "amount": amount})
+    source["terms"].update(terms)
+    return source
+
+
+def _onboard_quote(mode, amount="1500", request_term=12, **terms):
+    return calculate_quote(fx.request(selected_optional=["onboarding"], term_months=request_term, **{}),
+                           fx.config(_onboarding(mode, amount, **terms)), fx.costs())
+
+
+def test_waive_keeps_cost_zero_charge():
+    charged = _onboard_quote("charge")
+    waived = calculate_quote(fx.request(selected_optional=["onboarding"], term_months=12, discount_percent=D("10")),
+                             fx.config(_onboarding("waive")), fx.costs())
+    assert (line(charged, "onboarding").amount, line(charged, "onboarding").cost) == (D("1500.00"), D("300.00"))
+    onb = line(waived, "onboarding")
+    assert (onb.amount, onb.unit_price, onb.cost, onb.billing, onb.margin) == (D("0"), D("0"), D("300.00"), "one_time", None)
+    assert waived.totals.one_time == 0 and waived.internal.one_time_cost == D("300.00")
+    assert waived.state == "calculated" and not any(i.code.startswith("onboarding") for i in waived.issues)
+
+
+def test_amortize_over_term():
+    from app.offer_templates.shared.adjustments import amortize
+    charged, am = _onboard_quote("charge"), _onboard_quote("amortize")
+    onb = line(am, "onboarding")
+    assert (onb.billing, onb.amount, onb.cost) == ("recurring_monthly", D("125.00"), D("25.00"))
+    assert am.totals.one_time == 0 and am.internal.one_time_cost == 0
+    assert am.totals.recurring_monthly == charged.totals.recurring_monthly + D("125.00")
+    assert am.totals.contract_value == charged.totals.recurring_monthly * 12 + sum(amortize(D("1500"), 12))
+    assert am.totals.contract_value == charged.totals.contract_value
+    assert am.internal.recurring_monthly_cost == charged.internal.recurring_monthly_cost + D("25.00")
+
+
+def test_amortize_keeps_every_cent_when_the_installments_differ():
+    from app.offer_templates.shared.adjustments import amortize
+    base = _onboard_quote("charge", "1000")
+    am = _onboard_quote("amortize", "1000")
+    installments = amortize(D("1000"), 12)
+    assert installments[0] == D("83.33") and installments[-1] == D("83.37")
+    assert line(am, "onboarding").amount == D("83.33")
+    assert am.totals.contract_value == base.totals.recurring_monthly * 12 + sum(installments) == base.totals.contract_value
+    assert am.totals.first_year_value == base.totals.recurring_monthly * 12 + sum(installments[:12])
+
+
+def test_amortize_uses_the_configured_term_and_the_whole_rounding_policy():
+    source = _onboarding("amortize", "1000", customer_term_months=24)
+    source["policies"]["rounding"] = "whole"
+    r = calculate_quote(fx.request(selected_optional=["onboarding"]), fx.config(source), fx.costs())
+    assert line(r, "onboarding").amount == D("41") and r.totals.term_months == 24
+    from app.offer_templates.shared.adjustments import amortize
+    from app.offer_templates.shared.rounding import RoundingPolicy
+    inst = amortize(D("1000"), 24, RoundingPolicy(mode="whole"))
+    assert r.totals.first_year_value == (r.totals.recurring_monthly - inst[0]) * 12 + sum(inst[:12])
+
+
+def test_amortize_needs_term():
+    r = calculate_quote(fx.request(selected_optional=["onboarding"]), fx.config(_onboarding("amortize")), fx.costs())
+    assert r.state == "invalid" and r.lines == [] and "amortize_needs_term" in QUOTE_ISSUE_CODES
+    assert brief(r) == [("amortize_needs_term", "error", "components/4/onboarding")]
+    assert not any(ch.isdigit() for ch in r.issues[0].message)
+    # an unselected optional onboarding does not need a term
+    assert calculate_quote(fx.request(), fx.config(_onboarding("amortize")), fx.costs()).state == "calculated"
+    # the term can come from the configuration instead of the request
+    assert _onboard_quote("amortize", request_term=None, customer_term_months=12).state == "calculated"
+
+
+def test_a_config_that_charges_onboarding_dumps_no_onboarding_field():
+    assert '"onboarding"' not in json.dumps([c["onboarding"] for c in fx.config(fx.extended()).model_dump(mode="json")["components"]
+                                             if "onboarding" in c])
+    assert all("onboarding" not in c for c in fx.config(fx.extended()).model_dump(mode="json")["components"])

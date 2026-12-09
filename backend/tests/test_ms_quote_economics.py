@@ -250,3 +250,28 @@ def test_commitment_exposure_is_rounded_to_cents():
                         ({"kind": "fixed", "unit_cost": "22.375"}, "13425.00")):
         source = fx.raw(); source["components"][1].update(cost=cost, supplier=locked)
         assert str(quote(source).internal.commitment_exposure) == shown
+
+
+# --- Plan 2b task 6: onboarding exposure ---
+def _amortized(**terms):
+    from tests.test_ms_quote import _onboarding
+    return calculate_quote(fx.request(selected_optional=["onboarding"], term_months=12), fx.config(_onboarding("amortize", **terms)), fx.costs())
+
+
+def test_onboarding_exposure():
+    r = _amortized()
+    assert r.internal.onboarding_exposure == D("1375.00")             # 1500 less the first installment of 125
+    assert [(i.code, i.severity, i.path) for i in r.issues] == [("onboarding_exposure", "warning", "components/4/onboarding")]
+    assert r.state == "calculated" and not any(ch.isdigit() for ch in r.issues[0].message)
+    assert _amortized(early_termination="unamortized_onboarding").issues == []
+    assert _amortized(early_termination="unamortized_onboarding").internal.onboarding_exposure == D("1375.00")
+    plain = quote()
+    assert plain.internal.onboarding_exposure == 0 and plain.issues == []
+
+
+def test_onboarding_exposure_is_internal():
+    r = _amortized()
+    shown = public_projection(r)
+    assert "internal" not in shown
+    assert "1375" not in json.dumps(shown) and "onboarding_exposure" not in {k for k in shown}
+    assert all("onboarding_exposure" not in str(k) for k in shown)

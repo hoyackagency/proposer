@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from pydantic import BaseModel, BeforeValidator, Field, computed_field
 
 from app.estimation.canonical import canonical_json
+from app.offer_templates.shared.defaults import OmitsDefaults
 from app.schemas.gov import StrictModel
 from app.services.pricing.money import _plain, positive_zero, to_decimal
 
@@ -138,13 +139,16 @@ class QuoteTotals(StrictModel):
     first_year_value: Decimal
 
 
-class InternalEconomics(StrictModel):
+class InternalEconomics(OmitsDefaults):
+    omit_when = {"onboarding_exposure": Decimal(0)}  # a Plan 2b figure: a result without onboarding hashes as before
+
     recurring_monthly_cost: Decimal
     one_time_cost: Decimal
     margin_by_category: dict[str, Decimal | None]
     blended_margin: Decimal | None
     break_even_monthly_labor_hours: Decimal | None
     commitment_exposure: Decimal
+    onboarding_exposure: Decimal = Decimal(0)  # amortized onboarding not yet recovered after the first installment
 
 
 class QuoteResult(StrictModel):

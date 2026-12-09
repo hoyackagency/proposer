@@ -133,7 +133,9 @@ PricePolicy = Annotated[
 CostSource = Annotated[CatalogCost | FixedCost | PooledCost | NoCost, Field(discriminator="kind")]
 
 
-class Component(StrictModel):
+class Component(OmitsDefaults):
+    omit_when = {"onboarding": "charge"}  # a Plan 2b field: a stored configuration hashes as before
+
     key: str
     name: str
     category: Annotated[CategorySlug, Field(examples=COMPONENT_CATEGORIES)]
@@ -147,6 +149,7 @@ class Component(StrictModel):
     depends_on: list[str] = []
     excludes: list[str] = []
     supplier: SupplierTerms | None = None
+    onboarding: Literal["charge", "waive", "amortize"] = "charge"  # only a one_time component can be waived or amortized
 
     @field_validator("key")
     @classmethod

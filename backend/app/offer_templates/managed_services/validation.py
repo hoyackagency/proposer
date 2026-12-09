@@ -42,7 +42,7 @@ CONFIG_ISSUE_CODES = NOT_CONFIGURED_CODES + (
     "cadence_mismatch", "uncovered_commitment", "coverage_not_staffed", "too_many_components", "too_many_dependencies",
     "too_many_activities", "complexity_cap_invalid",
     "too_many_complexity_factors", "coverage_conflict", "priority_targets_inverted", "price_adjustment_incomplete",
-    "early_termination_incomplete", "eligibility_range_invalid", "too_many_terms_entries")
+    "early_termination_incomplete", "eligibility_range_invalid", "too_many_terms_entries", "onboarding_not_one_time")
 
 MAX_COMPONENTS = 500  # the dependency closure is O(edges * components); a member-sized configuration cannot drive it
 MAX_DEPENDENCY_EDGES = 5000  # depends_on plus excludes entries over all components, and each list is capped at MAX_COMPONENTS
@@ -371,6 +371,10 @@ def validate_config(config: ManagedServicesConfig, costs: CostSnapshot) -> Valid
         _price_rules(out, i, c)
         _cost_rules(out, i, c)
         _supplier_rules(out, i, c)
+        if c.onboarding != "charge" and c.billing != "one_time":
+            out.append(_issue(f"components/{i}/onboarding", "onboarding_not_one_time",
+                              "Only a one-time component can be waived or amortized.",
+                              f"Set components/{i}/onboarding to charge, or bill the component one time."))
     _allocation_keys(out, config)
     _graph_rules(out, config)
     _cadence_rules(out, config)

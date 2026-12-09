@@ -330,3 +330,20 @@ def test_validate_reports_each_unset_hours_block_number(field):
     source = _block(); source["components"][-1]["price"][field] = None
     issues = validate_config(fx.config(source), fx.costs()).issues
     assert ("price_not_configured", f"components/{len(source['components']) - 1}/price/{field}") in {(i.code, i.path) for i in issues}
+
+
+@pytest.mark.parametrize("billing", ["recurring_monthly", "usage"])
+@pytest.mark.parametrize("mode", ["waive", "amortize"])
+def test_onboarding_treatment_needs_a_one_time_component(billing, mode):
+    source = fx.raw(); source["components"][1].update(billing=billing, onboarding=mode, price={"kind": "fixed_rate", "unit_price": "30"})
+    result = run(source)
+    assert [(i.code, i.severity, i.path) for i in result.issues if i.code == "onboarding_not_one_time"] == [
+        ("onboarding_not_one_time", "error", "components/1/onboarding")]
+    assert "onboarding_not_one_time" in CONFIG_ISSUE_CODES and not result.ok
+
+
+def test_charge_and_one_time_waive_are_valid():
+    source = fx.extended()
+    assert run(source).ok
+    source["components"][-1]["onboarding"] = "amortize"
+    assert run(source).ok
