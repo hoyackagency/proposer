@@ -8,7 +8,7 @@ import re
 from decimal import Decimal, InvalidOperation, Overflow
 from typing import NamedTuple
 
-from app.offer_templates.contracts import CostSnapshot, Issue, ValidationResult
+from app.offer_templates.contracts import MAX_COMPLEXITY_FACTORS, CostSnapshot, Issue, ValidationResult
 from app.offer_templates.managed_services.config import (
     CatalogCost,
     Component,
@@ -39,7 +39,8 @@ CONFIG_ISSUE_CODES = NOT_CONFIGURED_CODES + (
     "dependency_not_selected", "duplicate_allocation_key", "margin_out_of_range", "markup_negative",
     "negative_quantity", "negative_amount", "tiers_invalid", "discount_out_of_range", "term_invalid",
     "cadence_mismatch", "uncovered_commitment", "coverage_not_staffed", "too_many_components", "too_many_dependencies",
-    "too_many_activities", "complexity_cap_invalid")
+    "too_many_activities", "complexity_cap_invalid",
+    "too_many_complexity_factors")
 
 MAX_COMPONENTS = 500  # the dependency closure is O(edges * components); a member-sized configuration cannot drive it
 MAX_DEPENDENCY_EDGES = 5000  # depends_on plus excludes entries over all components, and each list is capped at MAX_COMPONENTS
@@ -341,6 +342,10 @@ def size_issue(config: ManagedServicesConfig) -> Issue | None:
     if len(config.activities) > MAX_ACTIVITIES:
         return _issue("activities", "too_many_activities", "The configuration has more labor activities than the template supports.",
                       "Remove activities from the configuration.")
+    if len(config.complexity_factors) > MAX_COMPLEXITY_FACTORS or any(len(f.activities) > MAX_ACTIVITIES for f in config.complexity_factors):
+        return _issue("complexity_factors", "too_many_complexity_factors",
+                      "The configuration has more complexity factors, or activities under one factor, than the template supports.",
+                      "Remove complexity factors, or activities from a factor.")
     return None
 
 

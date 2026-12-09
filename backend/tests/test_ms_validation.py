@@ -258,7 +258,21 @@ def test_a_factor_multiplier_at_or_below_zero_is_an_issue(value):
     assert [(i.code, i.path) for i in result.issues] == [("negative_amount", "complexity_factors/0/multiplier")]
 
 
-def test_an_unset_factor_multiplier_is_not_configured_only_when_chosen():
+def test_an_unset_factor_multiplier_keeps_a_blank_config_valid():
     source = fx.raw()
     source["complexity_factors"] = [{"key": "f", "label": "F", "activities": ["reactive"]}]
     assert run(source).ok   # a blank starting point stays valid
+
+
+def test_complexity_factor_counts_are_capped():
+    from app.offer_templates.contracts import MAX_COMPLEXITY_FACTORS
+    source = fx.raw()
+    factor = {"key": "f", "label": "F", "multiplier": "1.1", "activities": ["reactive"]}
+    source["complexity_factors"] = [{**factor, "key": f"f{n}"} for n in range(MAX_COMPLEXITY_FACTORS + 1)]
+    result = run(source)
+    assert [(i.code, i.path) for i in result.issues] == [("too_many_complexity_factors", "complexity_factors")]
+    assert "too_many_complexity_factors" in CONFIG_ISSUE_CODES
+    source["complexity_factors"] = source["complexity_factors"][:MAX_COMPLEXITY_FACTORS]
+    assert run(source).ok
+    source["complexity_factors"] = [{**factor, "activities": ["reactive"] * (validation.MAX_ACTIVITIES + 1)}]
+    assert [i.code for i in run(source).issues] == ["too_many_complexity_factors"]

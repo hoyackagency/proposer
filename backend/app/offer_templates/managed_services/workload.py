@@ -47,11 +47,19 @@ def _hours(activity: LaborActivity, request: QuoteRequest) -> Decimal | None:
     return None
 
 
-def _complexity(activity: LaborActivity, request: QuoteRequest, config: ManagedServicesConfig) -> Decimal:
-    """The product of the chosen factors that name the activity, held to the cap (a cap below one is refused by validation)."""
+def _complexity_map(request: QuoteRequest, config: ManagedServicesConfig) -> dict[str, list[Decimal]]:
+    """Built once per quote: activity key -> the multipliers of the chosen factors that name it."""
     chosen = set(request.complexity)
-    factors = [f.multiplier for f in config.complexity_factors
-               if f.key in chosen and activity.key in f.activities and f.multiplier is not None]
+    out: dict[str, list[Decimal]] = {}
+    for f in config.complexity_factors:
+        if f.key in chosen and f.multiplier is not None:  # None: the quote has already refused it (complexity_not_configured)
+            for key in set(f.activities):
+                out.setdefault(key, []).append(f.multiplier)
+    return out
+
+
+def _complexity(factors: list[Decimal], config: ManagedServicesConfig) -> Decimal:
+    """The product of the factors, held to the cap (a cap below one is ignored here; validation reports it)."""
     if not factors:
         return Decimal(1)
     product = _times(*factors)
@@ -71,6 +79,7 @@ def estimate_workload(request: QuoteRequest, config: ManagedServicesConfig, cost
     one_time = Decimal(0)
     by_role: dict[str, Decimal] = {}
     by_category: dict[str, Decimal] = {}
+    by_activity = _complexity_map(request, config)
     for activity in config.activities:
         if activity.requires_component is not None and activity.requires_component not in quoted:
             continue
@@ -80,7 +89,7 @@ def estimate_workload(request: QuoteRequest, config: ManagedServicesConfig, cost
             hours = _hours(activity, request)
             if hours is None:
                 continue
-            multiplier = _complexity(activity, request, config)
+            multiplier = _complexity(by_activity.get(activity.key, []), config)
             if multiplier != 1:
                 hours = _times(hours, multiplier)
             # the running totals are worked out before anything is kept: a total the context cannot hold drops the

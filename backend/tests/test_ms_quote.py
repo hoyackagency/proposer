@@ -346,3 +346,26 @@ def test_a_chosen_factor_raises_the_quote_and_discovery_lists_factors():
     assert r.state == "calculated" and r.totals != base.totals
     assert discovery_schema(c, [])["x-complexity-factors"] == [{"key": "legacy", "label": "Legacy"}]
     assert "x-complexity-factors" not in discovery_schema(fx.config(), [])
+
+
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_a_chosen_factor_at_or_below_zero_is_not_configured(value):
+    r = calculate_quote(fx.request(complexity=["legacy"]), _with_factor(value), fx.costs())
+    assert r.state == "invalid" and [(i.code, i.path) for i in r.issues if i.code == "complexity_not_configured"] == [
+        ("complexity_not_configured", "complexity_factors/0/multiplier")]
+
+
+def test_a_cap_below_one_is_refused_by_the_quote():
+    source = fx.raw()
+    source["complexity_factors"] = [{"key": "legacy", "label": "L", "multiplier": "1.25", "activities": ["reactive"]}]
+    source["policies"]["max_complexity_multiplier"] = "0.5"
+    r = calculate_quote(fx.request(complexity=["legacy"]), fx.config(source), fx.costs())
+    assert r.state == "invalid" and "complexity_cap_invalid" in {i.code for i in r.issues}
+
+
+def test_a_request_choosing_too_many_factors_is_refused():
+    from pydantic import ValidationError
+    from app.offer_templates.contracts import MAX_COMPLEXITY_FACTORS
+    assert fx.request(complexity=["a"] * MAX_COMPLEXITY_FACTORS)
+    with pytest.raises(ValidationError):
+        fx.request(complexity=["a"] * (MAX_COMPLEXITY_FACTORS + 1))

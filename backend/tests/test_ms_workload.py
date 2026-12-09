@@ -100,3 +100,8 @@ def test_factor_on_unquoted_activity_is_inert():
     base = estimate_workload(fx.request(), fx.config(source), fx.costs())
     chosen = estimate_workload(fx.request(complexity=["v"]), fx.config(source), fx.costs())
     assert chosen == base
+
+
+def test_a_cap_below_one_is_ignored_by_the_workload():
+    c = _factors(("a", "1.25", ["reactive"]), cap="0.5")
+    assert estimate_workload(fx.request(complexity=["a"]), c, fx.costs()).lines[0].complexity_multiplier == D("1.25")

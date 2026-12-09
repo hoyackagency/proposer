@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Annotated, Literal, NamedTuple, Protocol, runtime_checkable
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from pydantic import BaseModel, BeforeValidator, computed_field
+from pydantic import BaseModel, BeforeValidator, Field, computed_field
 
 from app.estimation.canonical import canonical_json
 from app.schemas.gov import StrictModel
@@ -51,6 +51,9 @@ class QuantityInput(StrictModel):
     high: ExactDecimal | None = None
 
 
+MAX_COMPLEXITY_FACTORS = 100  # factors a configuration lists, and factors one request chooses
+
+
 class QuoteRequest(StrictModel):
     quantities: dict[str, QuantityInput] = {}
     selected_optional: list[str] = []  # component keys
@@ -58,7 +61,7 @@ class QuoteRequest(StrictModel):
     as_of: date | None = None  # cost resolution date; None means today, resolved by the service
     discount_percent: ExactDecimal = Decimal(0)
     term_months: int | None = None
-    complexity: list[str] = []  # chosen complexity factor keys
+    complexity: list[str] = Field(default=[], max_length=MAX_COMPLEXITY_FACTORS)  # chosen complexity factor keys
 
 
 class CostEntry(StrictModel):
