@@ -93,3 +93,23 @@ def test_a_defaulted_multiplier_serializes_like_an_explicit_one_and_a_dump_is_a_
         for source in sources:
             once = canonical(ManagedServicesConfig.model_validate(source).model_dump(mode="json"))[0]
             assert canonical(ManagedServicesConfig.model_validate(json.loads(once)).model_dump(mode="json"))[0] == once
+
+
+@pytest.mark.parametrize("where", ["component", "activity", "unit_rates"])
+def test_uncovered_driver_cannot_be_priced(where):
+    src = fx.raw()
+    src["drivers"][3]["covered"] = False                      # "sites": used by the site-visit activity in the fixture
+    if where == "component":
+        src["activities"].pop(); src["components"][0]["quantity"] = {"kind": "driver", "driver": "sites"}
+    elif where == "unit_rates":
+        src["activities"].pop(); src["package"]["price"] = {"kind": "unit_rates", "rates": [{"driver": "sites", "unit_price": "5"}]}
+    with pytest.raises(ValidationError, match="driver sites is counted but not covered and cannot be priced"):
+        fx.config(src)
+
+
+def test_covered_defaults_true_and_drivers_counted_lists_uncovered():
+    c = fx.config()
+    assert all(d.covered for d in c.drivers) and c.drivers_counted() == []
+    src = fx.raw(); src["drivers"].append({"key": "printers", "label": "Printers", "unit": "printer", "classification": "custom", "covered": False})
+    c = fx.config(src)
+    assert [d.key for d in c.drivers_counted()] == ["printers"] and "printers" not in [d.key for d in c.drivers_used([])]

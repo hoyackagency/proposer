@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_serializer, model_validator
 
 from app.offer_templates.contracts import ExactDecimal
 from app.offer_templates.shared.commitments import SupplierTerms
@@ -31,6 +31,15 @@ class Driver(StrictModel):
     unit: str
     classification: Annotated[CategorySlug, Field(examples=DRIVER_CLASSIFICATIONS)]
     required: bool = True
+    covered: bool = True  # False: counted for the proposal's scope statement but never priced (Plan 2b)
+
+    @model_serializer(mode="wrap")
+    def _omit_default_covered(self, handler):
+        """A covered driver dumps as before 2b, so a stored configuration keeps its content hash."""
+        out = handler(self)
+        if out.get("covered") is True:
+            del out["covered"]
+        return out
 
 
 # quantity rules
@@ -296,6 +305,14 @@ class ManagedServicesConfig(StrictModel):
         if self.package is not None and isinstance(self.package.price, UnitRates):
             for rate in self.package.price.rates:
                 driver(rate.driver)
+        uncovered = {d.key for d in self.drivers if not d.covered}
+        priced = [k for c in self.components for k in _quantity_drivers(c.quantity)]
+        priced += [k for a in self.activities for k in _method_drivers(a.method)]
+        if self.package is not None and isinstance(self.package.price, UnitRates):
+            priced += [r.driver for r in self.package.price.rates]
+        for key in priced:
+            if key in uncovered:
+                raise ValueError(f"driver {key} is counted but not covered and cannot be priced")
         for c in self.components:
             if isinstance(c.price, Included):
                 component(c.price.in_component, allow_package=True)
@@ -325,3 +342,7 @@ class ManagedServicesConfig(StrictModel):
         if self.package is not None and isinstance(self.package.price, UnitRates):
             used.update(r.driver for r in self.package.price.rates)
         return [d for d in self.drivers if d.key in used]
+
+    def drivers_counted(self) -> list[Driver]:
+        """Drivers counted but not covered: asked and stated, never priced."""
+        return [d for d in self.drivers if not d.covered]

@@ -1,4 +1,6 @@
+import json
 from datetime import date
+from pathlib import Path
 from decimal import Decimal as D
 from uuid import uuid4
 
@@ -79,8 +81,8 @@ def test_ac22_totals_equal_displayed_lines_and_optional_counts_only_when_selecte
 def test_ac22_assumptions_label_unconfirmed_counts_and_annual_billing():
     source = fx.raw(); source["terms"] = {"customer_billing": "annual_prepaid", "customer_term_months": 12}
     q = {**REST, "users": QuantityInput(value=D(50), source="estimated")}
-    r = calculate_quote(fx.request(quantities=q), fx.config(source), fx.costs())
-    assert r.assumptions == ["Supported users (50 user) is estimated, not confirmed.",
+    r = calculate_quote(fx.request(quantities=q, mode="indicative"), fx.config(source), fx.costs())    # firm refuses an estimate (2b)
+    assert r.assumptions == ["Indicative estimate, not a firm quote.", "Supported users (50 user) is estimated, not confirmed.",
                              "Recurring charges are billed annually in advance; the monthly figure is an equivalent."]
     assert (r.totals.term_months, r.totals.contract_value) == (12, D("85320"))
 
@@ -261,3 +263,57 @@ def test_a_configuration_over_the_dependency_cap_closes_the_quote():
     r = calculate_quote(fx.request(), fx.config(source), fx.costs())
     assert r.state == "invalid" and brief(r) == [("too_many_dependencies", "error", "components")] and r.lines == []
     assert (r.totals.recurring_monthly, r.internal.recurring_monthly_cost) == (0, 0)
+
+
+# Plan 2b task 1: extracted quantities, firm confirmation, uncovered drivers
+PRE_2B = Path(__file__).parent / "fixtures" / "ms_pre_2b_quotes.json"
+
+
+def test_pre_2b_config_quotes_unchanged():
+    """The oracle was captured from engine ot-1 (HEAD 276287a) before any 2b change, not computed from the same code."""
+    from tests.ms_pre_2b_capture import cases, compared
+    expected = json.loads(PRE_2B.read_text())
+    assert set(expected) == set(cases()) and len(expected) == 4
+    for name, (config, request) in cases().items():
+        assert compared(config, request) == expected[name], name
+        assert calculate_quote(request, config, fx.costs()).engine_version == "ot-2"
+    assert all(v["state"] == "calculated" and v["lines"] for v in expected.values())
+
+
+@pytest.mark.parametrize("source", ["extracted", "estimated"])
+def test_firm_refuses_an_unconfirmed_count_on_a_required_driver(source):
+    q = {**REST, "users": QuantityInput(value=D(50), source=source)}
+    r = calculate_quote(fx.request(quantities=q, mode="firm"), fx.config(), fx.costs())
+    assert r.state == "invalid" and brief(r) == [("quantity_not_confirmed", "error", "quantities/users")]
+    assert "quantity_not_confirmed" in QUOTE_ISSUE_CODES and "1.0" not in r.issues[0].message
+
+
+def test_firm_accepts_a_derived_or_inventory_count_and_an_optional_driver_unconfirmed():
+    for source in ("derived", "inventory", "confirmed"):
+        q = {**REST, "users": QuantityInput(value=D(50), source=source)}
+        assert calculate_quote(fx.request(quantities=q), fx.config(), fx.costs()).state == "calculated"
+    src = fx.raw(); src["drivers"][0]["required"] = False
+    q = {**REST, "users": QuantityInput(value=D(50), source="extracted")}
+    assert calculate_quote(fx.request(quantities=q), fx.config(src), fx.costs()).state == "calculated"
+
+
+def test_indicative_states_extracted():
+    q = {**REST, "users": QuantityInput(value=D(50), source="extracted")}
+    r = calculate_quote(fx.request(quantities=q, mode="indicative"), fx.config(), fx.costs())
+    assert r.state == "calculated" and r.issues == []
+    assert "Supported users (50 user) is extracted, not confirmed." in r.assumptions
+
+
+def counted_config() -> dict:
+    src = fx.raw()
+    src["drivers"].append({"key": "printers", "label": "Printers", "unit": "printer", "classification": "custom", "covered": False})
+    return src
+
+
+def test_uncovered_driver_is_stated_in_assumptions_and_prices_nothing():
+    base = calculate_quote(fx.request(), fx.config(), fx.costs())
+    q = {**fx.qty(users=50, endpoints=65, licenses=50, sites=1), **fx.qty(printers=7)}
+    r = calculate_quote(fx.request(quantities=q), fx.config(counted_config()), fx.costs())
+    assert r.state == "calculated" and r.assumptions == ["7 printer counted, not covered."]
+    assert (r.lines, r.totals) == (base.lines, base.totals) and set(r.quantities) == {"users", "endpoints", "licenses", "sites", "printers"}
+    assert calculate_quote(fx.request(), fx.config(counted_config()), fx.costs()).state == "calculated"   # no value: no statement

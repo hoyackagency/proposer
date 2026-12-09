@@ -69,7 +69,7 @@ from app.services.pricing.money import _plain
 QUOTE_ISSUE_CODES = ("unknown_component", "dependency_not_selected", "excluded_together", "term_invalid", "as_of_mismatch",
                      "quantity_unknown", "negative_quantity", "quantity_range_invalid", "quantity_above_last_tier",
                      "number_out_of_range", "zero_cost_price", "discount_out_of_range", "discount_exceeds_maximum",
-                     "margin_below_floor", "margin_unverifiable", "uncovered_commitment")
+                     "margin_below_floor", "margin_unverifiable", "uncovered_commitment", "quantity_not_confirmed")
 
 _ZERO = Decimal(0)
 _SELECTION_REMEDIATION = {
@@ -287,7 +287,8 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
     issues += [i for i in _selection_issues(request, config, chosen, known) if (i.path, i.code) not in seen]
     oversized = size_issue(config) is not None
     drivers = [] if oversized else config.drivers_used(chosen)
-    quantities = {d.key: request.quantities[d.key] for d in drivers if d.key in request.quantities}
+    counted = [] if oversized else config.drivers_counted()
+    quantities = {d.key: request.quantities[d.key] for d in (*drivers, *counted) if d.key in request.quantities}
     if _fatal(issues):
         return _closed(config, costs, issues, quantities)
 
@@ -305,6 +306,11 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
                                  f"Enter the quantity at {path}.", severity))
         except RuleError as error:
             issues.append(_issue(path, error.code, _rule_message(error), f"Correct the quantity at {path}."))
+        else:
+            entry = request.quantities.get(driver.key)
+            if request.mode == "firm" and driver.required and entry is not None and entry.source in ("extracted", "estimated"):
+                issues.append(_issue(path, "quantity_not_confirmed", f"The quantity of '{driver.label}' is {entry.source}, not confirmed.",
+                                     f"Confirm the quantity at {path}, or quote it as an indicative estimate."))
     if _fatal(issues):
         return _closed(config, costs, issues, quantities)
     unknown_keys = {d.key for d in unknown}
@@ -315,8 +321,12 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
     assumptions += [f"{d.label} is unknown; lines that depend on it are not priced." for d in unknown]
     for d in drivers:
         entry = request.quantities.get(d.key)
-        if d.key in values and entry is not None and entry.source in ("estimated", "derived"):
+        if d.key in values and entry is not None and entry.source in ("estimated", "derived", "extracted"):
             assumptions.append(f"{d.label} ({_shown(values[d.key])} {d.unit}) is {entry.source}, not confirmed.")
+    for d in counted:
+        entry = request.quantities.get(d.key)
+        if entry is not None and entry.value is not None:
+            assumptions.append(f"{_shown(entry.value)} {d.unit} counted, not covered.")
     if config.terms.customer_billing == "annual_prepaid":
         assumptions.append("Recurring charges are billed annually in advance; the monthly figure is an equivalent.")
     discount = request.discount_percent

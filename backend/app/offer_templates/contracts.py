@@ -46,7 +46,7 @@ class ValidationResult(StrictModel):
 
 class QuantityInput(StrictModel):
     value: ExactDecimal | None = None  # None means unknown, which is not zero
-    source: Literal["confirmed", "inventory", "derived", "estimated", "unknown"] = "unknown"
+    source: Literal["confirmed", "inventory", "derived", "estimated", "extracted", "unknown"] = "unknown"
     low: ExactDecimal | None = None
     high: ExactDecimal | None = None
 

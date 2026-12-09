@@ -27,10 +27,10 @@ LAWN = {
     "package": {"name": "Grounds care", "price": {"kind": "target_margin", "margin": "0.5"}},
     "policies": {"margin_floor": "0.3"}, "terms": {},
 }
-# Recorded on main (929fe22) before the literals were widened: (stored configuration hash, priced preview hash).
+# Stored configuration hash recorded on main (929fe22) and unchanged; priced preview hash re-recorded for engine ot-2 (identical under ot-1).
 SAMPLE_HASHES = {
-    "managed_devops": ("de917ffbb9f3cad191e0cf62896d07104dd4bc5d0fb296cf70516ace2a0f9ed7", "80260c5c7af618ad1dd36725fe30ce29e20d6cda55bfe84858ee0c38fecfe5a9"),
-    "managed_it": ("ab9649fde634457fe8cb4f0ceefb6ac4a00d33c5183efba89038dd6bafd3af2e", "f4da5658ba9911a60e4650435576099332881adeb65abf36ab0ee816d79faf60"),
+    "managed_devops": ("de917ffbb9f3cad191e0cf62896d07104dd4bc5d0fb296cf70516ace2a0f9ed7", "f2ff07b4a943f68ce1cf81af5174cfc9778c8294d96db316d13b5d32749f2cf1"),
+    "managed_it": ("ab9649fde634457fe8cb4f0ceefb6ac4a00d33c5183efba89038dd6bafd3af2e", "53f1fa368c1736226d3a563d5d34c50db5217d1c3b899a41406df6ffb820e491"),
 }
 
 

@@ -19,3 +19,14 @@ def test_schema_shape_unit_classification_and_required():
                                                  "x-unit": "device", "x-classification": "endpoint"}
     assert schema["required"] == ["users", "endpoints", "licenses", "phone_seats"]
     assert schema["$defs"]["QuantityInput"] == QuantityInput.model_json_schema()
+
+
+def test_uncovered_driver_is_asked_after_the_used_ones_and_never_required():
+    source = fx.raw(); source["drivers"].insert(0, {"key": "printers", "label": "Printers", "unit": "printer",
+                                                    "classification": "custom", "covered": False})
+    schema = discovery_schema(fx.config(source), [])
+    assert list(schema["properties"]) == ["users", "endpoints", "licenses", "sites", "printers"]
+    assert schema["required"] == ["users", "endpoints", "licenses", "sites"]
+    assert schema["properties"]["printers"] == {"$ref": "#/$defs/QuantityInput", "title": "Printers", "x-unit": "printer",
+                                                "x-classification": "custom", "x-covered": False}
+    assert "x-covered" not in schema["properties"]["users"]

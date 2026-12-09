@@ -83,7 +83,7 @@ def test_the_purity_guard_sees_through_relative_aliased_and_dynamic_imports(sour
 def test_package_is_pure_and_under_the_float_guard() -> None:
     from tests.test_estimation_registry import FLOAT_GUARD_ROOTS
 
-    assert ENGINE_VERSION == "ot-1" and PACKAGE in FLOAT_GUARD_ROOTS
+    assert ENGINE_VERSION == "ot-2" and PACKAGE in FLOAT_GUARD_ROOTS
     allowed = ("from . import shared", "from .contracts import Issue", "from ..contracts import Issue",
                "from ...estimation.canonical import canonical_json", "import importlib\nimportlib.import_module('decimal')")
     assert [s for s in allowed if _purity_offenders("app.offer_templates.shared.rounding", s)] == []
