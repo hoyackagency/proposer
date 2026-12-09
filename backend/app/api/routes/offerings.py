@@ -75,25 +75,31 @@ def update_offering(key: str, payload: OfferingUpdate, session: SessionDep) -> O
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-def _detail(mapping, item) -> OfferingItemDetail:
+def _detail(mapping, item, internal: bool) -> OfferingItemDetail:
+    read = CatalogItemRead.model_validate(item)
+    if not internal:
+        read = read.model_copy(update={"target_margin": None})        # an internal pricing figure
     return OfferingItemDetail.model_validate({**{f: getattr(mapping, f) for f in OfferingItemDetail.model_fields if f != "item"},
-                                              "item": CatalogItemRead.model_validate(item)})
+                                              "item": read})
 
 
 @router.get("/{key}/items", response_model=list[OfferingItemDetail])
-def list_offering_items(key: str, session: SessionDep) -> list[OfferingItemDetail]:
+def list_offering_items(key: str, session: SessionDep, request: Request, principal=Caller) -> list[OfferingItemDetail]:
+    internal = sees_internal_pricing(principal, request)
     try:
-        return [_detail(m, i) for m, i in catalog_service.list_offering_items(session, key)]
+        return [_detail(m, i, internal) for m, i in catalog_service.list_offering_items(session, key)]
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.put("/{key}/items/{item_id}", response_model=OfferingItemDetail)
-def put_offering_item(key: str, item_id: UUID, payload: OfferingItemWrite, session: SessionDep) -> OfferingItemDetail:
+def put_offering_item(key: str, item_id: UUID, payload: OfferingItemWrite, session: SessionDep, request: Request,
+                      principal=Caller) -> OfferingItemDetail:
     if payload.item_id != item_id:
         raise HTTPException(status_code=422, detail="item_id in the body must match the path")
     try:
-        return _detail(*catalog_service.upsert_offering_item(session, key, item_id, payload))
+        return _detail(*catalog_service.upsert_offering_item(session, key, item_id, payload),
+                       sees_internal_pricing(principal, request))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

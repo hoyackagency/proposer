@@ -169,10 +169,18 @@ def test_a_target_margin_of_one_or_below_zero_is_a_422(signed_in, offer_template
     assert patched.status_code == 422 and owner.get(f"/api/v1/catalog/items/{made['id']}").json()["target_margin"] is None
 
 
-def test_target_margin_is_shown_exactly_where_the_unit_cost_is(signed_in, offer_templates_on):
+def test_target_margin_is_hidden_from_readers_without_internal_pricing(signed_in, offer_templates_on):
     acme, globex = clients(signed_in), clients(signed_in, GLOBEX)
     made = _item(acme.owner, target_margin=0.4)
-    for caller in (acme.viewer, acme.member, acme.owner, acme.key):
-        read = caller.get(f"/api/v1/catalog/items/{made['id']}").json()
-        assert (read["unit_cost"] is None) == (read["target_margin"] is None)
+    assert made["target_margin"] == 0.4                                   # the owner's create response carries it
+    for caller in (acme.viewer, acme.member):
+        listed = [row for row in caller.get("/api/v1/catalog/items").json() if row["id"] == made["id"]]
+        assert len(listed) == 1 and listed[0]["target_margin"] is None
+        assert caller.get(f"/api/v1/catalog/items/{made['id']}").json()["target_margin"] is None
+    for caller in (acme.owner, acme.key):
+        listed = [row for row in caller.get("/api/v1/catalog/items").json() if row["id"] == made["id"]]
+        assert listed[0]["target_margin"] == 0.4
+        assert caller.get(f"/api/v1/catalog/items/{made['id']}").json()["target_margin"] == 0.4
+    patched = acme.owner.patch(f"/api/v1/catalog/items/{made['id']}", json={"target_margin": 0.5})
+    assert patched.status_code == 200 and patched.json()["target_margin"] == 0.5
     assert globex.owner.get(f"/api/v1/catalog/items/{made['id']}").status_code == 404
