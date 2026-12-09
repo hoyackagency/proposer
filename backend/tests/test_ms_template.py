@@ -61,3 +61,42 @@ def test_cost_keys_are_unique_and_none_are_resolved_for_a_configuration_above_a_
     tangled = fx.raw(); tangled["components"][0]["excludes"] = ["licenses"] * 5001
     for oversized in (many, busy, tangled):
         assert ManagedServicesTemplate().cost_keys(fx.config(oversized)) == []
+
+
+def test_blank_config_new_fields():
+    T = ManagedServicesTemplate()
+    """Plan 2b: a configuration that sets every new tenant number parses, and blank_config leaves each one None."""
+    raw = fx.extended()
+    by_key = {c["key"]: c for c in raw["components"]}
+    by_key["licenses"]["price"] = {"kind": "hours_block", "included_hours": "10", "block_price": "1500", "overage_rate": "175",
+                                   "overage": "rate_only"}
+    by_key["tooling"]["billing"] = "one_time"
+    by_key["tooling"]["onboarding"] = "amortize"
+    by_key["tooling"]["price"] = {"kind": "fixed_rate", "unit_price": "40"}
+    raw["components"].append({"key": "admin_fee", "name": "Admin fee", "category": "fees", "quantity": {"kind": "fixed", "quantity": "1"},
+                              "price": {"kind": "percent_of_subtotal", "percent": "2.5", "base": ["licenses"]}})
+    activity = raw["activities"][0]["key"]
+    raw["complexity_factors"] = [{"key": "legacy", "label": "Legacy estate", "multiplier": "1.3", "activities": [activity]}]
+    raw["policies"] = {**raw.get("policies", {}), "max_complexity_multiplier": "1.5",
+                       "default_scenarios": [{"name": "Heavy", "labor_hours_multiplier": "1.2"}]}
+    raw["terms"] = {**raw.get("terms", {}), "early_termination": "fixed_fee", "early_termination_fee": "1500",
+                    "price_adjustment": "annual_percent", "price_adjustment_percent": "3", "customer_term_months": 36}
+    raw["eligibility"] = {"size_driver": "users", "min_size": 10, "max_size": 250}
+    config = T.parse_config(raw)
+    before = config.model_dump(mode="json")
+    assert before["policies"]["max_complexity_multiplier"] == "1.5" and before["eligibility"]["min_size"] == 10
+    blank = T.blank_config(config)
+    assert config.model_dump(mode="json") == before                       # pure
+    parsed = T.parse_config(blank)                                        # the blank result parses
+    comp = {c.key: c for c in parsed.components}
+    block = comp["licenses"].price
+    assert (block.included_hours, block.block_price, block.overage_rate, block.overage) == (None, None, None, "rate_only")
+    assert comp["admin_fee"].price.percent is None and comp["admin_fee"].price.base == ["licenses"]
+    assert comp["tooling"].onboarding == "amortize"                      # a choice, kept
+    assert parsed.complexity_factors[0].multiplier is None and parsed.complexity_factors[0].activities == [activity]
+    assert parsed.policies.max_complexity_multiplier is None
+    assert [(s.name, s.labor_hours_multiplier) for s in parsed.policies.default_scenarios] == [("Heavy", None)]
+    assert (parsed.terms.early_termination, parsed.terms.early_termination_fee) == ("fixed_fee", None)
+    assert parsed.terms.price_adjustment_percent is None and parsed.terms.customer_term_months is None
+    assert (parsed.eligibility.min_size, parsed.eligibility.max_size, parsed.eligibility.size_driver) == (None, None, "users")
+    assert T.blank_config(parsed) == blank                                # a fixed point

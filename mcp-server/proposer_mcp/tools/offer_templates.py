@@ -166,6 +166,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         as_of: IsoDate | None = None,
         discount_percent: float | str | None = None,
         term_months: int | None = None,
+        complexity: list[str] | None = None,
         version: VersionNumber | None = None,
     ) -> dict:
         """Preview an offering's price; it saves nothing and is written to no proposal.
@@ -173,38 +174,42 @@ def register(mcp: Any, client: ProposerClient) -> None:
         `quantities` maps a driver key to `{value, source, low, high}`; pass a quantity you do not know as
         `{"value": null, "source": "unknown"}`, never as zero (zero means the customer has none). With mode `firm` an
         unknown required quantity blocks the quote. `as_of` (YYYY-MM-DD) cannot be after today: a later date is
-        refused (422). `discount_percent` takes a number or a string; a string such as `"7.5"` is exact. Money comes
+        refused (422). `discount_percent` takes a number or a string; a string such as `"7.5"` is exact. `complexity` lists
+        the keys of the complexity factors that apply; a key the offering does not define is refused. Money comes
         back as strings. An `approval_required` issue needs the owner. Costs and margins are internal, never client
         figures.
         """
         body = compact(
             quantities=quantities, selected_optional=selected_optional, mode=mode, as_of=as_of,
-            discount_percent=discount_percent, term_months=term_months, version=version,
+            discount_percent=discount_percent, term_months=term_months, complexity=complexity, version=version,
         )
         return client.post(f"/offerings/{key}/quote-preview", json=body)
 
     @mcp.tool()
     def simulate_offering_margin(
         key: OfferingKey,
-        scenarios: list[dict],
+        scenarios: list[dict] | None = None,
         quantities: dict | None = None,
         selected_optional: list[str] | None = None,
         mode: Mode | None = None,
         as_of: IsoDate | None = None,
         discount_percent: float | str | None = None,
         term_months: int | None = None,
+        complexity: list[str] | None = None,
         version: VersionNumber | None = None,
     ) -> dict:
         """Compare margin scenarios for an offering; saves nothing.
 
-        Results are internal, never client figures; a caller not allowed internal pricing gets 403. Pass unknown
+        Leave `scenarios` out (or empty) to run the offering's default scenarios. A scenario is `{name,
+        monthly_labor_hours, labor_hours_multiplier, quantities, discount_percent}`; `complexity` lists the complexity
+        factor keys that apply to every scenario. Results are internal, never client figures; a caller not allowed internal pricing gets 403. Pass unknown
         quantities as unknown, never as zero. `as_of` cannot be after today (422).
         """
         body = compact(
             quantities=quantities, selected_optional=selected_optional, mode=mode, as_of=as_of,
-            discount_percent=discount_percent, term_months=term_months, version=version,
+            discount_percent=discount_percent, term_months=term_months, complexity=complexity, version=version,
         )
-        return client.post(f"/offerings/{key}/simulate", json={"scenarios": scenarios, **body})
+        return client.post(f"/offerings/{key}/simulate", json={"scenarios": scenarios or [], **body})
 
     @mcp.tool()
     def list_labor_roles() -> list:

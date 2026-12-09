@@ -55,6 +55,12 @@ CASES = [  # (tool, arguments, the one call it makes)
      ("POST", f"{K}/simulate", None, {"scenarios": SCEN, "quantities": QTY})),
     ("simulate_offering_margin", {"key": "acme_it", "scenarios": SCEN, **FULL},  # version, discount, mode, as_of, ...
      ("POST", f"{K}/simulate", None, {"scenarios": SCEN, **FULL})),
+    ("calculate_offering_price", {"key": "acme_it", "complexity": ["legacy", "after_hours"]},
+     ("POST", f"{K}/quote-preview", None, {"complexity": ["legacy", "after_hours"]})),
+    ("simulate_offering_margin", {"key": "acme_it"},  # no scenarios: the offering's default scenarios run
+     ("POST", f"{K}/simulate", None, {"scenarios": []})),
+    ("simulate_offering_margin", {"key": "acme_it", "scenarios": SCEN, "complexity": ["legacy"]},
+     ("POST", f"{K}/simulate", None, {"scenarios": SCEN, "complexity": ["legacy"]})),
     ("list_labor_roles", {}, ("GET", "/labor-roles", None, None)),
     ("list_catalog_cost_versions", {"item_id": ITEM}, ("GET", f"/catalog/items/{ITEM}/cost-versions", None, None)),
 ]
