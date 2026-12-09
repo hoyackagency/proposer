@@ -37,11 +37,11 @@ from app.services.offering_binding import effective_review_gate
 from app.services.planning_documents.catalog import DOCUMENT_CATALOG, planning_settings
 from app.services.planning_documents.service import create_run_from_jira, review_document
 from app.services.proposal_definition import (
-    EVIDENCE_PREAMBLE,
     DefinitionInput,
     _source_block,
     combine_blocks,
     definition_digest,
+    evidence_preamble,
     format_smartform,
     selected_sources,
 )
@@ -93,7 +93,7 @@ def input_definition(session: Session, proposal_id: UUID, *, include_smartform: 
     blocks.append(("Meeting Notes", notes_text))
     sources = selected_sources(session, proposal_id)
     if sources:
-        blocks.append(("Evidence Notice", EVIDENCE_PREAMBLE))
+        blocks.append(("Evidence Notice", evidence_preamble(session.get(Proposal, proposal_id))))
         blocks.extend(_source_block(source) for source in sources)
     manifest.extend({"source_id": str(s.id), "kind": s.kind, "title": s.title, "revision": s.revision,
                      "position": s.position} for s in sources)
