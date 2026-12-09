@@ -69,7 +69,8 @@ from app.services.pricing.money import _plain
 QUOTE_ISSUE_CODES = ("unknown_component", "dependency_not_selected", "excluded_together", "term_invalid", "as_of_mismatch",
                      "quantity_unknown", "negative_quantity", "quantity_range_invalid", "quantity_above_last_tier",
                      "number_out_of_range", "zero_cost_price", "discount_out_of_range", "discount_exceeds_maximum",
-                     "margin_below_floor", "margin_unverifiable", "uncovered_commitment", "quantity_not_confirmed")
+                     "margin_below_floor", "margin_unverifiable", "uncovered_commitment", "quantity_not_confirmed", "unknown_complexity_factor",
+                     "complexity_not_configured")
 
 _ZERO = Decimal(0)
 _SELECTION_REMEDIATION = {
@@ -194,7 +195,7 @@ def _selection_issues(request: QuoteRequest, config: ManagedServicesConfig, chos
     return out
 
 
-def _request_issues(request: QuoteRequest, costs: CostSnapshot) -> list[Issue]:
+def _request_issues(request: QuoteRequest, config: ManagedServicesConfig, costs: CostSnapshot) -> list[Issue]:
     out: list[Issue] = []
     if not 0 <= request.discount_percent < 100:  # 100 is refused, not priced at zero: the margin of no revenue is undefined
         out.append(_issue("discount_percent", "discount_out_of_range", "The discount must be at least 0 and below 100 percent.",
@@ -205,6 +206,16 @@ def _request_issues(request: QuoteRequest, costs: CostSnapshot) -> list[Issue]:
     if request.as_of is not None and request.as_of != costs.as_of:
         out.append(_issue("as_of", "as_of_mismatch", "The costs were resolved for another date than the request names.",
                           "Resolve the costs for the request's date."))
+    factors = {f.key: (i, f) for i, f in enumerate(config.complexity_factors)}
+    for j, key in enumerate(request.complexity):
+        if key not in factors:
+            out.append(_issue(f"complexity/{j}", "unknown_complexity_factor", "The complexity factor is not in the configuration.",
+                              f"Choose a factor the configuration lists, or correct complexity/{j}."))
+            continue
+        i, factor = factors[key]
+        if factor.multiplier is None or factor.multiplier <= 0:
+            out.append(_issue(f"complexity_factors/{i}/multiplier", "complexity_not_configured",
+                              "The chosen complexity factor has no usable multiplier.", f"Set complexity_factors/{i}/multiplier above zero."))
     return out
 
 
@@ -282,7 +293,7 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
     known = {c.key for c in config.components}
     chosen = [key for key in dict.fromkeys(request.selected_optional) if key in known]
     issues = _with_request_term(issues, request, config, chosen)
-    issues += _request_issues(request, costs)
+    issues += _request_issues(request, config, costs)
     seen = {(i.path, i.code) for i in issues}  # built once: the selection issues are checked against it in linear time
     issues += [i for i in _selection_issues(request, config, chosen, known) if (i.path, i.code) not in seen]
     oversized = size_issue(config) is not None

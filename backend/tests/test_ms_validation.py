@@ -239,3 +239,26 @@ def test_the_activity_count_is_capped():
     assert not result.ok and "too_many_activities" in CONFIG_ISSUE_CODES
     source["activities"] = source["activities"][:validation.MAX_ACTIVITIES]
     assert "too_many_activities" not in {i.code for i in run(source).issues}
+
+
+def test_cap_below_one_is_issue():
+    source = fx.raw(); source["policies"]["max_complexity_multiplier"] = "0.9"
+    result = run(source)
+    assert [(i.code, i.path) for i in result.issues if i.code == "complexity_cap_invalid"] == [("complexity_cap_invalid", "policies/max_complexity_multiplier")]
+    assert "complexity_cap_invalid" in CONFIG_ISSUE_CODES and not result.ok
+    source["policies"]["max_complexity_multiplier"] = "1"
+    assert run(source).ok
+
+
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_a_factor_multiplier_at_or_below_zero_is_an_issue(value):
+    source = fx.raw()
+    source["complexity_factors"] = [{"key": "f", "label": "F", "multiplier": value, "activities": ["reactive"]}]
+    result = run(source)
+    assert [(i.code, i.path) for i in result.issues] == [("negative_amount", "complexity_factors/0/multiplier")]
+
+
+def test_an_unset_factor_multiplier_is_not_configured_only_when_chosen():
+    source = fx.raw()
+    source["complexity_factors"] = [{"key": "f", "label": "F", "activities": ["reactive"]}]
+    assert run(source).ok   # a blank starting point stays valid

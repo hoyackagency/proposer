@@ -317,3 +317,32 @@ def test_uncovered_driver_is_stated_in_assumptions_and_prices_nothing():
     assert r.state == "calculated" and r.assumptions == ["7 printer counted, not covered."]
     assert (r.lines, r.totals) == (base.lines, base.totals) and set(r.quantities) == {"users", "endpoints", "licenses", "sites", "printers"}
     assert calculate_quote(fx.request(), fx.config(counted_config()), fx.costs()).state == "calculated"   # no value: no statement
+
+
+def _with_factor(multiplier="1.25"):
+    source = fx.raw()
+    source["complexity_factors"] = [{"key": "legacy", "label": "Legacy", "multiplier": multiplier, "activities": ["reactive"]}]
+    return fx.config(source)
+
+
+def test_unknown_factor_refused():
+    r = calculate_quote(fx.request(complexity=["nope"]), _with_factor(), fx.costs())
+    assert [(i.code, i.path, i.severity) for i in r.issues if i.code == "unknown_complexity_factor"] == [("unknown_complexity_factor", "complexity/0", "error")]
+    assert r.state == "invalid" and "unknown_complexity_factor" in QUOTE_ISSUE_CODES
+
+
+def test_chosen_factor_without_multiplier():
+    r = calculate_quote(fx.request(complexity=["legacy"]), _with_factor(None), fx.costs())
+    assert [(i.code, i.path) for i in r.issues if i.code == "complexity_not_configured"] == [("complexity_not_configured", "complexity_factors/0/multiplier")]
+    assert r.state == "invalid"
+    assert calculate_quote(fx.request(), _with_factor(None), fx.costs()).state == "calculated"
+
+
+def test_a_chosen_factor_raises_the_quote_and_discovery_lists_factors():
+    from app.offer_templates.managed_services.discovery import discovery_schema
+    c = _with_factor()
+    base = calculate_quote(fx.request(), c, fx.costs())
+    r = calculate_quote(fx.request(complexity=["legacy"]), c, fx.costs())
+    assert r.state == "calculated" and r.totals != base.totals
+    assert discovery_schema(c, [])["x-complexity-factors"] == [{"key": "legacy", "label": "Legacy"}]
+    assert "x-complexity-factors" not in discovery_schema(fx.config(), [])

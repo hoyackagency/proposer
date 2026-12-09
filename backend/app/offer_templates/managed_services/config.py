@@ -7,10 +7,11 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, field_validator, model_serializer, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from app.offer_templates.contracts import ExactDecimal
 from app.offer_templates.shared.commitments import SupplierTerms
+from app.offer_templates.shared.defaults import OmitsDefaults
 from app.offer_templates.shared.tiers import Tier
 from app.schemas.gov import StrictModel
 
@@ -25,21 +26,15 @@ ACTIVITY_CATEGORIES = ["reactive", "proactive", "strategic", "onsite", "on_call"
 ON_CALL = "on_call"  # the one category with a meaning: the 24/7 check in validation.py
 
 
-class Driver(StrictModel):
+class Driver(OmitsDefaults):
+    omit_when = {"covered": True}  # a covered driver dumps as before 2b
+
     key: str
     label: str
     unit: str
     classification: Annotated[CategorySlug, Field(examples=DRIVER_CLASSIFICATIONS)]
     required: bool = True
     covered: bool = True  # False: counted for the proposal's scope statement but never priced (Plan 2b)
-
-    @model_serializer(mode="wrap")
-    def _omit_default_covered(self, handler):
-        """A covered driver dumps as before 2b, so a stored configuration keeps its content hash."""
-        out = handler(self)
-        if out.get("covered") is True:
-            del out["covered"]
-        return out
 
 
 # quantity rules
@@ -233,13 +228,16 @@ class PackagePricing(StrictModel):
     minimum_monthly_revenue: ExactDecimal | None = None
 
 
-class Policies(StrictModel):
+class Policies(OmitsDefaults):
+    omit_when = {"max_complexity_multiplier": None}
+
     margin_floor: ExactDecimal | None = None
     missing_cost: Literal["warn", "block"] = "block"
     stale_cost_days: int | None = None
     commitment_exposure: Literal["warn", "block"] = "warn"
     max_discount_percent: ExactDecimal | None = None
     rounding: Literal["cents", "whole"] = "cents"
+    max_complexity_multiplier: ExactDecimal | None = None  # the most that chosen complexity factors can scale one activity
 
 
 class ServiceTerms(StrictModel):
@@ -262,12 +260,22 @@ def _method_drivers(method: LaborMethod) -> list[str]:
     return [method.driver] if isinstance(method, (PerUnit, TicketRate)) else []
 
 
-class ManagedServicesConfig(StrictModel):
+class ComplexityFactor(StrictModel):
+    key: str
+    label: str
+    multiplier: ExactDecimal | None = None
+    activities: list[str] = []  # the activity keys whose hours it scales
+
+
+class ManagedServicesConfig(OmitsDefaults):
+    omit_when = {"complexity_factors": []}
+
     commercial_template: Literal["managed_services"] = "managed_services"
     currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] = "USD"
     drivers: list[Driver] = []
     components: list[Component] = []
     activities: list[LaborActivity] = []
+    complexity_factors: list[ComplexityFactor] = []
     package: PackagePricing | None = None
     policies: Policies = Field(default_factory=Policies)
     terms: ServiceTerms = Field(default_factory=ServiceTerms)
@@ -279,7 +287,8 @@ class ManagedServicesConfig(StrictModel):
 
     @model_validator(mode="after")
     def _check_references(self):
-        for label, items in (("driver", self.drivers), ("component", self.components), ("activity", self.activities)):
+        for label, items in (("driver", self.drivers), ("component", self.components), ("activity", self.activities),
+                             ("complexity factor", self.complexity_factors)):
             seen: set[str] = set()
             for item in items:
                 if item.key in seen:
@@ -322,6 +331,11 @@ class ManagedServicesConfig(StrictModel):
             component(a.covered_by, allow_package=True)
             if a.requires_component is not None:
                 component(a.requires_component)
+        activities = {a.key for a in self.activities}
+        for f in self.complexity_factors:
+            for key in f.activities:
+                if key not in activities:
+                    raise ValueError(f"unknown activity: {key}")
         for c in self.components:
             if c.key in (*c.depends_on, *c.excludes) or (isinstance(c.price, Included) and c.price.in_component == c.key):
                 raise ValueError(f"component {c.key} refers to itself")

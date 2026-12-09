@@ -47,6 +47,18 @@ def _hours(activity: LaborActivity, request: QuoteRequest) -> Decimal | None:
     return None
 
 
+def _complexity(activity: LaborActivity, request: QuoteRequest, config: ManagedServicesConfig) -> Decimal:
+    """The product of the chosen factors that name the activity, held to the cap (a cap below one is refused by validation)."""
+    chosen = set(request.complexity)
+    factors = [f.multiplier for f in config.complexity_factors
+               if f.key in chosen and activity.key in f.activities and f.multiplier is not None]
+    if not factors:
+        return Decimal(1)
+    product = _times(*factors)
+    cap = config.policies.max_complexity_multiplier
+    return min(product, cap) if cap is not None and cap >= 1 else product
+
+
 def _plus(totals: dict[str, Decimal], key: str, hours: Decimal) -> Decimal:
     return _plain(CALC_CONTEXT.add(totals.get(key, Decimal(0)), hours))
 
@@ -68,6 +80,9 @@ def estimate_workload(request: QuoteRequest, config: ManagedServicesConfig, cost
             hours = _hours(activity, request)
             if hours is None:
                 continue
+            multiplier = _complexity(activity, request, config)
+            if multiplier != 1:
+                hours = _times(hours, multiplier)
             # the running totals are worked out before anything is kept: a total the context cannot hold drops the
             # activity (the quote reports it as number_out_of_range) instead of raising
             if activity.cadence == "monthly":
@@ -90,6 +105,7 @@ def estimate_workload(request: QuoteRequest, config: ManagedServicesConfig, cost
             WorkloadLine(
                 activity_key=activity.key, role_key=activity.role_key, category=activity.category,
                 cadence=activity.cadence, hours=hours, hourly_cost=hourly, cost=cost, covered_by=activity.covered_by,
+                complexity_multiplier=multiplier,
             )
         )
         monthly, one_time = monthly_next, one_time_next

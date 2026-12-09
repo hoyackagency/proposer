@@ -58,6 +58,7 @@ class QuoteRequest(StrictModel):
     as_of: date | None = None  # cost resolution date; None means today, resolved by the service
     discount_percent: ExactDecimal = Decimal(0)
     term_months: int | None = None
+    complexity: list[str] = []  # chosen complexity factor keys
 
 
 class CostEntry(StrictModel):
@@ -98,6 +99,7 @@ class WorkloadLine(StrictModel):
     hourly_cost: Decimal | None
     cost: Decimal | None
     covered_by: str
+    complexity_multiplier: Decimal = Decimal(1)
 
 
 class WorkloadResult(StrictModel):

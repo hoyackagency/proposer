@@ -113,3 +113,19 @@ def test_covered_defaults_true_and_drivers_counted_lists_uncovered():
     src = fx.raw(); src["drivers"].append({"key": "printers", "label": "Printers", "unit": "printer", "classification": "custom", "covered": False})
     c = fx.config(src)
     assert [d.key for d in c.drivers_counted()] == ["printers"] and "printers" not in [d.key for d in c.drivers_used([])]
+
+
+def test_a_factor_naming_an_unknown_activity_is_refused():
+    src = fx.raw()
+    src["complexity_factors"] = [{"key": "f", "label": "F", "multiplier": "1.2", "activities": ["nope"]}]
+    with pytest.raises(ValidationError, match="unknown activity: nope"):
+        fx.config(src)
+    src["complexity_factors"] = [{"key": "f", "label": "F", "activities": ["reactive"]}, {"key": "f", "label": "G", "activities": []}]
+    with pytest.raises(ValidationError, match="duplicate complexity factor key: f"):
+        fx.config(src)
+
+
+def test_new_2b_fields_are_omitted_from_a_dump_at_their_defaults():
+    dumped = fx.config().model_dump(mode="json")
+    assert "complexity_factors" not in dumped and "max_complexity_multiplier" not in dumped["policies"]
+    assert "covered" not in dumped["drivers"][0]

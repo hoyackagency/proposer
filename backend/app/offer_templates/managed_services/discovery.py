@@ -10,7 +10,7 @@ from app.offer_templates.managed_services.config import ManagedServicesConfig
 def discovery_schema(config: ManagedServicesConfig, selected_optional: list[str]) -> dict:
     drivers = config.drivers_used(selected_optional)
     counted = config.drivers_counted()
-    return {
+    schema = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "additionalProperties": False,
@@ -25,3 +25,6 @@ def discovery_schema(config: ManagedServicesConfig, selected_optional: list[str]
         "required": [d.key for d in drivers if d.required],
         "$defs": {"QuantityInput": QuantityInput.model_json_schema()},
     }
+    if config.complexity_factors:
+        schema["x-complexity-factors"] = [{"key": f.key, "label": f.label} for f in config.complexity_factors]
+    return schema

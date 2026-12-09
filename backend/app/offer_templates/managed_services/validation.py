@@ -39,7 +39,7 @@ CONFIG_ISSUE_CODES = NOT_CONFIGURED_CODES + (
     "dependency_not_selected", "duplicate_allocation_key", "margin_out_of_range", "markup_negative",
     "negative_quantity", "negative_amount", "tiers_invalid", "discount_out_of_range", "term_invalid",
     "cadence_mismatch", "uncovered_commitment", "coverage_not_staffed", "too_many_components", "too_many_dependencies",
-    "too_many_activities")
+    "too_many_activities", "complexity_cap_invalid")
 
 MAX_COMPONENTS = 500  # the dependency closure is O(edges * components); a member-sized configuration cannot drive it
 MAX_DEPENDENCY_EDGES = 5000  # depends_on plus excludes entries over all components, and each list is capped at MAX_COMPONENTS
@@ -47,7 +47,7 @@ MAX_ACTIVITIES = 2000  # each activity is a workload line, a cost lookup and pos
 MAX_TERM_MONTHS = 600  # fifty years; a term above it is refused as term_invalid before any rule sizes a list from it
 
 _ALWAYS_ON_CALL = re.compile(r"24\s*[/x]\s*7", re.IGNORECASE)
-_SECTION_ORDER = {"components": 0, "activities": 1, "package": 2, "policies": 3, "terms": 4}
+_SECTION_ORDER = {"components": 0, "activities": 1, "complexity_factors": 2, "package": 3, "policies": 4, "terms": 5}
 _GRAPH_REMEDIATION = {
     "dependency_cycle": "Remove one depends_on entry, or one in_component reference, in the cycle.",
     "excludes_dependency": "Remove the excludes entry or the dependency between the two components.",
@@ -401,6 +401,14 @@ def validate_config(config: ManagedServicesConfig, costs: CostSnapshot) -> Valid
     if policies.max_discount_percent is not None and not 0 <= policies.max_discount_percent <= 100:
         out.append(_issue("policies/max_discount_percent", "discount_out_of_range", "The maximum discount must be from 0 to 100 percent.",
                           "Set policies/max_discount_percent between 0 and 100."))
+    cap = policies.max_complexity_multiplier
+    if cap is not None and cap < 1:
+        out.append(_issue("policies/max_complexity_multiplier", "complexity_cap_invalid", "The complexity cap must be one or more.",
+                          "Set policies/max_complexity_multiplier to one or a larger number."))
+    for i, f in enumerate(config.complexity_factors):
+        if f.multiplier is not None and f.multiplier <= 0:
+            out.append(_issue(f"complexity_factors/{i}/multiplier", "negative_amount", "A complexity multiplier must be above zero.",
+                              f"Set complexity_factors/{i}/multiplier to a positive number."))
     if policies.stale_cost_days is not None and policies.stale_cost_days < 0:
         out.append(_issue("policies/stale_cost_days", "negative_quantity", "The stale-cost age cannot be negative.",
                           "Set policies/stale_cost_days to zero or a positive number of days."))
