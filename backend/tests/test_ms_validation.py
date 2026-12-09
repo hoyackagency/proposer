@@ -347,3 +347,61 @@ def test_charge_and_one_time_waive_are_valid():
     assert run(source).ok
     source["components"][-1]["onboarding"] = "amortize"
     assert run(source).ok
+
+
+# --- Plan 2b task 7: percent-of-subtotal fee ---
+def _fee(base=("svc_a",), **over):
+    from tests.test_ms_quote import _fee_source
+    source = _fee_source(base=base)
+    source["components"][-1].update(over)
+    return source
+
+
+def _at(result, code):
+    return [(i.severity, i.path) for i in result.issues if i.code == code]
+
+
+def test_a_well_formed_fee_is_valid_and_blank_percent_is_not_configured():
+    assert run(_fee(base=("svc_a", "svc_b", "package"))).ok and run(_fee(base=())).ok
+    source = _fee(); source["components"][-1]["price"]["percent"] = None
+    assert [(i.code, i.path) for i in run(source).issues] == [("price_not_configured", "components/4/price/percent")]
+    source["components"][-1]["price"]["percent"] = "-1"
+    assert [(i.code, i.path) for i in run(source).issues] == [("negative_amount", "components/4/price/percent")]
+
+
+@pytest.mark.parametrize("base", [("fee",), ("nope",), ("svc_a", "nope")])
+def test_a_base_naming_a_fee_or_an_unknown_key_is_fee_base_invalid(base):
+    result = run(_fee(base=base))
+    assert [(i.code, i.severity) for i in result.issues] == [("fee_base_invalid", "error")] and not result.ok
+    assert result.issues[0].path.startswith("components/4/price/base/")
+
+
+def test_another_fee_in_the_base_and_another_billing_are_fee_base_invalid():
+    from tests.test_ms_quote import _fee_source
+    source = _fee_source(base=("svc_a", "second"))
+    source["components"].append({**source["components"][-1], "key": "second", "price": {"kind": "percent_of_subtotal", "percent": "5", "base": ["svc_a"]}})
+    assert _at(run(source), "fee_base_invalid") == [("error", "components/4/price/base/1")]
+    other = _fee(base=("svc_a",)); other["components"][2]["billing"] = "one_time"
+    assert _at(run(other), "fee_base_invalid") == [("error", "components/4/price/base/0")]
+
+
+def test_effective_billing_decides_the_base_so_an_amortized_one_time_line_is_recurring():
+    source = _fee(base=("svc_a",)); source["components"][2].update(billing="one_time", onboarding="amortize")
+    assert not _at(run(source), "fee_base_invalid")
+    source["components"][4]["billing"] = "one_time"   # the fee itself one time: the amortized line no longer matches it
+    assert _at(run(source), "fee_base_invalid") == [("error", "components/4/price/base/0")]
+
+
+@pytest.mark.parametrize("quantity", [{"kind": "fixed", "quantity": "2"}, {"kind": "fixed", "quantity": "0"},
+                                      {"kind": "driver", "driver": "users"}])
+def test_a_fee_quantity_other_than_fixed_one_is_fee_quantity_invalid(quantity):
+    result = run(_fee(quantity=quantity))
+    assert _at(result, "fee_quantity_invalid") == [("error", "components/4/quantity")] and not result.ok
+
+
+def test_a_usage_fee_and_a_fee_with_onboarding_treatment_are_fee_base_invalid():
+    assert _at(run(_fee(billing="usage", base=())), "fee_base_invalid") == [("error", "components/4/billing")]
+    waived = _fee(billing="one_time", onboarding="waive", base=())
+    assert _at(run(waived), "fee_base_invalid") == [("error", "components/4/onboarding")]
+    amortized = _fee(billing="one_time", onboarding="amortize", base=())
+    assert _at(run(amortized), "fee_base_invalid") == [("error", "components/4/onboarding")]

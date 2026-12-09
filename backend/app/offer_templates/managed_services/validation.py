@@ -16,6 +16,7 @@ from app.offer_templates.managed_services.config import (
     ExcessQuantity,
     FixedAmount,
     FixedCost,
+    FixedQuantity,
     FixedRate,
     HoursBlock,
     Included,
@@ -23,6 +24,7 @@ from app.offer_templates.managed_services.config import (
     ON_CALL,
     Markup,
     PassThrough,
+    PercentOfSubtotal,
     PooledCost,
     ServiceTerms,
     TargetMargin,
@@ -42,7 +44,8 @@ CONFIG_ISSUE_CODES = NOT_CONFIGURED_CODES + (
     "cadence_mismatch", "uncovered_commitment", "coverage_not_staffed", "too_many_components", "too_many_dependencies",
     "too_many_activities", "complexity_cap_invalid",
     "too_many_complexity_factors", "coverage_conflict", "priority_targets_inverted", "price_adjustment_incomplete",
-    "early_termination_incomplete", "eligibility_range_invalid", "too_many_terms_entries", "onboarding_not_one_time")
+    "early_termination_incomplete", "eligibility_range_invalid", "too_many_terms_entries", "onboarding_not_one_time",
+    "fee_base_invalid", "fee_quantity_invalid")
 
 MAX_COMPONENTS = 500  # the dependency closure is O(edges * components); a member-sized configuration cannot drive it
 MAX_DEPENDENCY_EDGES = 5000  # depends_on plus excludes entries over all components, and each list is capped at MAX_COMPONENTS
@@ -189,6 +192,8 @@ def _price_rules(out: list[Issue], i: int, c: Component) -> None:
         _number(out, f"{base}/included_hours", price.included_hours, "price_not_configured", "The included hours")
         _number(out, f"{base}/block_price", price.block_price, "price_not_configured", "The block price")
         _number(out, f"{base}/overage_rate", price.overage_rate, "price_not_configured", "The overage rate")
+    elif isinstance(price, PercentOfSubtotal):
+        _number(out, f"{base}/percent", price.percent, "price_not_configured", "The fee percent")
     elif isinstance(price, TargetMargin):
         _margin(out, f"{base}/margin", price.margin, "The margin", required=True)
     elif isinstance(price, Markup):
@@ -197,6 +202,45 @@ def _price_rules(out: list[Issue], i: int, c: Component) -> None:
         elif price.markup < 0:
             out.append(_issue(f"{base}/markup", "markup_negative", "The markup cannot be negative.",
                               f"Set {base}/markup to zero or a positive fraction."))
+
+
+def _fee_rules(out: list[Issue], config: ManagedServicesConfig) -> None:
+    """A fee is one line of fixed quantity 1, billed recurring or one time with no onboarding treatment, on a base of
+    other (non-fee) lines billed the same way after onboarding treatment (an amortized one-time line is monthly)."""
+    by_key = {c.key: c for c in config.components}
+    for i, c in enumerate(config.components):
+        if not isinstance(c.price, PercentOfSubtotal):
+            continue
+        base = f"components/{i}"
+        if not (isinstance(c.quantity, FixedQuantity) and c.quantity.quantity == 1):
+            out.append(_issue(f"{base}/quantity", "fee_quantity_invalid", "A fee is one line, so its quantity must be fixed at 1.",
+                              f"Set {base}/quantity to a fixed quantity of 1."))
+        if c.billing == "usage":
+            out.append(_issue(f"{base}/billing", "fee_base_invalid", "A fee cannot be billed by usage.",
+                              f"Bill the fee monthly or one time at {base}/billing."))
+        if c.onboarding != "charge":
+            out.append(_issue(f"{base}/onboarding", "fee_base_invalid", "A fee cannot be waived or amortized.",
+                              f"Set {base}/onboarding to charge."))
+        for j, key in enumerate(c.price.base):
+            path = f"{base}/price/base/{j}"
+            if key == "package":
+                if config.package is None:
+                    out.append(_issue(path, "fee_base_invalid", "The fee's base names the package, which is not priced.",
+                                      f"Remove it from {base}/price/base, or set the package price."))
+                elif c.effective_billing != "recurring_monthly":
+                    out.append(_issue(path, "fee_base_invalid", "The fee's base line is billed differently from the fee.",
+                                      f"Bill the fee like the lines in {base}/price/base, or change the base."))
+                continue
+            target = by_key.get(key)
+            if target is None:
+                out.append(_issue(path, "fee_base_invalid", "The fee's base names a component that is not in the offering.",
+                                  f"Name a component key at {path}."))
+            elif target.is_fee:
+                out.append(_issue(path, "fee_base_invalid", "A fee cannot be the base of a fee.",
+                                  f"Name a component that is not a fee at {path}."))
+            elif target.effective_billing != c.effective_billing:
+                out.append(_issue(path, "fee_base_invalid", "The fee's base line is billed differently from the fee.",
+                                  f"Bill the fee like the lines in {base}/price/base, or change the base."))
 
 
 def _cost_rules(out: list[Issue], i: int, c: Component) -> None:
@@ -375,6 +419,7 @@ def validate_config(config: ManagedServicesConfig, costs: CostSnapshot) -> Valid
             out.append(_issue(f"components/{i}/onboarding", "onboarding_not_one_time",
                               "Only a one-time component can be waived or amortized.",
                               f"Set components/{i}/onboarding to charge, or bill the component one time."))
+    _fee_rules(out, config)
     _allocation_keys(out, config)
     _graph_rules(out, config)
     _cadence_rules(out, config)

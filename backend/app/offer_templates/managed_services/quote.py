@@ -40,6 +40,7 @@ from app.offer_templates.managed_services.config import (
     ManagedServicesConfig,
     Markup,
     PassThrough,
+    PercentOfSubtotal,
     PooledCost,
     TargetMargin,
     UnitRates,
@@ -60,7 +61,7 @@ from app.offer_templates.managed_services.validation import (
 from app.offer_templates.managed_services.workload import estimate_workload
 from app.offer_templates.shared import RuleError
 from app.offer_templates.shared.allowance import overage_charge, overage_hours
-from app.offer_templates.shared.adjustments import amortize, apply_discount, apply_minimum_revenue
+from app.offer_templates.shared.adjustments import amortize, apply_discount, apply_minimum_revenue, percent_of
 from app.offer_templates.shared.dependencies import validate_graph
 from app.offer_templates.shared.margins import blended_margin, margin_of, price_from_margin, price_from_markup
 from app.offer_templates.shared.quantities import UnknownQuantity, excess_quantity, resolve_quantity
@@ -235,6 +236,22 @@ def _quantity_of(component: Component, values: dict[str, Decimal]) -> Decimal:
 
 def _charging(item: _Item) -> bool:
     return item.component is None or not isinstance(item.component.price, (Included, CustomerProvided))
+
+
+def _is_fee(item: _Item) -> bool:
+    return item.component is not None and item.component.is_fee
+
+
+def _fee_base(fee: _Item, items: list[_Item]) -> list[_Item]:
+    """The lines a fee is a percent of: the lines its base names, or, when it names none, every other charging line
+    with the fee's billing after onboarding treatment (an amortized one-time line is monthly). Fees are never in a base."""
+    others = [i for i in items if i is not fee and not _is_fee(i)]
+    price = fee.component.price  # type: ignore[union-attr]
+    if price.base:  # type: ignore[union-attr]
+        wanted = set(price.base)  # type: ignore[union-attr]
+        return [i for i in others if i.key in wanted]
+    billing = fee.component.effective_billing  # type: ignore[union-attr]
+    return [i for i in others if _charging(i) and (i.component.effective_billing if i.component is not None else "recurring_monthly") == billing]
 
 
 def _line_margin(item: _Item, cost_base: dict[str, Decimal | None]) -> Decimal | None:
@@ -415,6 +432,9 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
         if a.covered_by in by_key:
             by_key[a.covered_by].inputs.update(_method_drivers(a.method))
     blocked = {item.charge for item in items if item.inputs & unknown_keys}  # a charging line with an unknown input anywhere in it
+    for fee in (item for item in items if _is_fee(item)):  # a fee on a partial base is never charged on what is left
+        if any(base.charge in blocked for base in _fee_base(fee, items)):
+            blocked.add(fee.charge)
     items = [item for item in items if item.charge not in blocked]
     skipped = bool(blocked)
     for item in items:
@@ -461,7 +481,7 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
         cost_path = f"{item.path}/cost"
         try:
             unit: Decimal | None = _ZERO
-            if isinstance(component.price, CustomerProvided):
+            if isinstance(component.price, (CustomerProvided, PercentOfSubtotal)):  # a fee has no cost of its own
                 unit = _ZERO
             elif isinstance(component.cost, CatalogCost):
                 entry = costs.entries.get(component.cost_key)
@@ -504,6 +524,8 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
         component = item.component
         base = cost_base[item.key]
         price_path = "package/price" if component is None else f"{item.path}/price"
+        if _is_fee(item):
+            continue  # priced after every other line, from their rounded amounts (6c)
         try:
             if component is not None and isinstance(component.price, Included):
                 price, item.billable = _ZERO, item.quantity
@@ -569,6 +591,20 @@ def calculate_quote(request: QuoteRequest, config: ManagedServicesConfig, costs:
                 item.cost = _monthly_cost(item.cost, term, item.path)
             except _Refused as refused:
                 issues.append(_issue(refused.path, refused.code, refused.message, "Correct the price or the term."))
+    if _fatal(issues):
+        return _closed(config, costs, issues, quantities)
+
+    # 6c. Fees: a percent of the final rounded amounts of their base lines (waived lines count 0). Never discounted, cost 0.
+    for fee in (item for item in items if _is_fee(item)):
+        try:
+            subtotal = _ZERO
+            for base in _fee_base(fee, items):
+                subtotal = _guard(fee.path, _add, subtotal, base.amount)
+            percent = _need(f"{fee.path}/price/percent", fee.component.price.percent)  # type: ignore[union-attr]
+            fee.billable = fee.quantity
+            fee.amount = _guard(fee.path, round_money, _guard(fee.path, percent_of, subtotal, percent), policy)
+        except _Refused as refused:
+            issues.append(_issue(refused.path, refused.code, refused.message, "Correct the fee percent or the base lines."))
     if _fatal(issues):
         return _closed(config, costs, issues, quantities)
 

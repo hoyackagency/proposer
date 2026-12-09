@@ -93,6 +93,14 @@ class HoursBlock(StrictModel):
     overage: Literal["estimate", "rate_only"] = "estimate"
 
 
+class PercentOfSubtotal(StrictModel):
+    """A fee of `percent` percent of the final amounts of the `base` lines (component keys, or "package"). An empty
+    base is every other charging line with the fee's billing, other fees excluded."""
+    kind: Literal["percent_of_subtotal"] = "percent_of_subtotal"
+    percent: ExactDecimal | None = None
+    base: list[str] = []
+
+
 class Included(StrictModel):
     kind: Literal["included"] = "included"
     in_component: str  # "package" or a component key
@@ -128,7 +136,7 @@ ROLE_PREFIX = "role:"
 
 QuantityRule = Annotated[DriverQuantity | ExcessQuantity | FixedQuantity, Field(discriminator="kind")]
 PricePolicy = Annotated[
-    FixedRate | FixedAmount | TargetMargin | Markup | PassThrough | HoursBlock | Included | CustomerProvided, Field(discriminator="kind")
+    FixedRate | FixedAmount | TargetMargin | Markup | PassThrough | HoursBlock | PercentOfSubtotal | Included | CustomerProvided, Field(discriminator="kind")
 ]
 CostSource = Annotated[CatalogCost | FixedCost | PooledCost | NoCost, Field(discriminator="kind")]
 
@@ -173,6 +181,15 @@ class Component(OmitsDefaults):
         if v is not None and v.startswith(ROLE_PREFIX):  # the cost snapshot keys labor roles as "role:<key>"
             raise ValueError(f"an allocation key cannot start with '{ROLE_PREFIX}', which names labor-role costs")
         return v
+
+    @property
+    def effective_billing(self) -> str:
+        """The billing after onboarding treatment: an amortized one-time component is billed monthly."""
+        return "recurring_monthly" if self.billing == "one_time" and self.onboarding == "amortize" else self.billing
+
+    @property
+    def is_fee(self) -> bool:
+        return isinstance(self.price, PercentOfSubtotal)
 
     @property
     def cost_key(self) -> str:

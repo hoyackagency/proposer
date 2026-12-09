@@ -540,3 +540,106 @@ def test_a_fixed_rate_onboarding_line_adds_up(mode, amount, billing):
     onb = line(r, "onboarding")
     assert onb.billing == billing and onb.amount == (amount if mode == "waive" else D("375.00"))
     assert onb.unit_price * onb.quantity == onb.amount
+
+
+# --- Plan 2b task 7: percent-of-subtotal fee ---
+def _fee_source(percent="5", base=("svc_a", "svc_b"), **fee):
+    source = fx.raw()
+    source["components"] += [
+        {"key": "svc_a", "name": "Service A", "category": "reactive", "quantity": {"kind": "fixed", "quantity": "1"},
+         "price": {"kind": "fixed_amount", "amount": "1000"}},
+        {"key": "svc_b", "name": "Service B", "category": "reactive", "quantity": {"kind": "fixed", "quantity": "1"},
+         "price": {"kind": "fixed_amount", "amount": "500"}},
+        {"key": "fee", "name": "Administration fee", "category": "fees", "quantity": {"kind": "fixed", "quantity": "1"},
+         "price": {"kind": "percent_of_subtotal", "percent": percent, "base": list(base)}, **fee}]
+    return source
+
+
+def test_fee_on_discounted_base():
+    r = calculate_quote(fx.request(discount_percent=D("10")), fx.config(_fee_source()), fx.costs())
+    assert r.state == "calculated" and r.issues == []
+    assert (line(r, "svc_a").amount, line(r, "svc_b").amount) == (D("900.00"), D("450.00"))
+    fee = line(r, "fee")
+    assert (fee.amount, fee.unit_price, fee.quantity, fee.billing, fee.cost, fee.included_in) == (
+        D("67.50"), D("67.50"), D("1"), "recurring_monthly", D("0"), None)   # 5% of 1350, not discounted again
+    assert r.lines[-1].key == "fee"
+    assert r.totals.recurring_monthly == sum(l.amount for l in r.lines if l.billing == "recurring_monthly")
+    assert "percent_of_subtotal" in json.dumps(fx.config(_fee_source()).model_dump(mode="json"))
+
+
+def test_fee_blocked_with_base():
+    source = fx.extended()
+    source["components"].append({"key": "fee", "name": "Fee", "category": "fees", "quantity": {"kind": "fixed", "quantity": "1"},
+                                 "price": {"kind": "percent_of_subtotal", "percent": "5", "base": ["extra_endpoints", "voip"]}})
+    request = fx.request(selected_optional=["voip"])   # phone_seats is not known: voip is blocked
+    r = calculate_quote(request, fx.config(source), fx.costs())
+    assert r.state == "needs_input"
+    assert not any(l.key in ("voip", "fee") for l in r.lines) and any(l.key == "extra_endpoints" for l in r.lines)
+    assert any(i.code == "quantity_unknown" for i in r.issues)
+    default = fx.extended()   # an empty base is every other charging line, so the same block applies
+    default["components"].append({"key": "fee", "name": "Fee", "category": "fees", "quantity": {"kind": "fixed", "quantity": "1"},
+                                  "price": {"kind": "percent_of_subtotal", "percent": "5"}})
+    r2 = calculate_quote(request, fx.config(default), fx.costs())
+    assert r2.state == "needs_input" and not any(l.key == "fee" for l in r2.lines)
+    ok = calculate_quote(fx.request(), fx.config(default), fx.costs())   # voip not selected: nothing blocks the fee
+    assert ok.state == "calculated" and any(l.key == "fee" for l in ok.lines)
+
+
+def test_fee_blocked_when_the_blocked_line_is_included_in_its_base():
+    source = fx.extended()
+    source["components"].append({"key": "fee", "name": "Fee", "category": "fees", "quantity": {"kind": "fixed", "quantity": "1"},
+                                 "price": {"kind": "percent_of_subtotal", "percent": "5", "base": ["extra_endpoints"]}})
+    r = calculate_quote(fx.request(quantities=fx.qty(endpoints=65, licenses=50, sites=1)), fx.config(source), fx.costs())
+    assert r.state == "needs_input" and not any(l.key in ("extra_endpoints", "fee") for l in r.lines)   # users unknown
+
+
+def test_default_base_is_the_other_charging_lines_with_the_fees_billing_and_never_a_fee():
+    source = _fee_source(base=())
+    source["components"].append({"key": "fee2", "name": "Second fee", "category": "fees", "quantity": {"kind": "fixed", "quantity": "1"},
+                                 "price": {"kind": "percent_of_subtotal", "percent": "10", "base": []}})
+    r = calculate_quote(fx.request(), fx.config(source), fx.costs())
+    package, a, b = line(r, "package").amount, line(r, "svc_a").amount, line(r, "svc_b").amount
+    assert line(r, "fee").amount == line(r, "fee2").amount * D("0.5") == (package + a + b) * D("0.05")
+    assert line(r, "tooling").amount == 0   # an included line adds nothing
+
+
+def test_the_fee_follows_effective_billing_and_waived_and_unselected_lines():
+    source = fx.extended()
+    onboarding = next(c for c in source["components"] if c["key"] == "onboarding")
+    onboarding["price"] = {"kind": "fixed_amount", "amount": "1500"}
+    one_time_fee = {"key": "setup_fee", "name": "Setup fee", "category": "fees", "billing": "one_time",
+                    "quantity": {"kind": "fixed", "quantity": "1"}, "price": {"kind": "percent_of_subtotal", "percent": "10"}}
+    source["components"].append(one_time_fee)
+    unselected = calculate_quote(fx.request(), fx.config(source), fx.costs())
+    assert line(unselected, "setup_fee").amount == D("0")                        # onboarding not selected: no base line
+    charged = calculate_quote(fx.request(selected_optional=["onboarding"], term_months=12), fx.config(source), fx.costs())
+    assert line(charged, "setup_fee").amount == D("150.00")
+    onboarding["onboarding"] = "waive"
+    waived = calculate_quote(fx.request(selected_optional=["onboarding"], term_months=12), fx.config(source), fx.costs())
+    assert line(waived, "setup_fee").amount == D("0")                            # a waived line counts 0
+    onboarding["onboarding"] = "amortize"
+    source["components"] = [c for c in source["components"] if c["key"] != "setup_fee"]
+    source["components"].append({**one_time_fee, "billing": "recurring_monthly", "key": "monthly_fee"})
+    am = calculate_quote(fx.request(selected_optional=["onboarding"], term_months=12), fx.config(source), fx.costs())
+    plain = calculate_quote(fx.request(term_months=12), fx.config(source), fx.costs())
+    assert line(am, "onboarding").billing == "recurring_monthly"
+    assert line(am, "monthly_fee").amount - line(plain, "monthly_fee").amount == D("12.50")   # 10% of the 125.00 installment
+
+
+def test_the_fee_follows_the_rounding_policy():
+    source = _fee_source(percent="3.3333"); source["policies"]["rounding"] = "whole"
+    assert line(calculate_quote(fx.request(), fx.config(source), fx.costs()), "fee").amount == D("50")
+    cents = _fee_source(percent="3.3333")
+    assert line(calculate_quote(fx.request(), fx.config(cents), fx.costs()), "fee").amount == D("50.00")
+
+
+def test_an_unset_or_negative_fee_percent_is_refused_by_the_existing_codes():
+    unset = calculate_quote(fx.request(), fx.config(_fee_source(percent=None)), fx.costs())
+    assert unset.state == "invalid" and ("price_not_configured", "components/4/price/percent") in {(i.code, i.path) for i in unset.issues}
+    negative = calculate_quote(fx.request(), fx.config(_fee_source(percent="-5")), fx.costs())
+    assert negative.state == "invalid" and ("negative_amount", "components/4/price/percent") in {(i.code, i.path) for i in negative.issues}
+
+
+def test_fee_issue_codes_are_listed():
+    from app.offer_templates.managed_services.validation import CONFIG_ISSUE_CODES
+    assert {"fee_base_invalid", "fee_quantity_invalid"} <= set(CONFIG_ISSUE_CODES)
