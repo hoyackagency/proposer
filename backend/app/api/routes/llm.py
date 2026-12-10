@@ -3,6 +3,7 @@
 import json
 import math
 import re
+import time
 import urllib.error
 import urllib.request
 from collections import defaultdict
@@ -53,10 +54,12 @@ def hermes_health(session: SessionDep, request: Request, profile: str | None = N
     # In runtime-gateway mode (staging 04) it probes the signed-in caller's own runtime. The docstring above is the
     # OpenAPI description the fe schema pin hashes; keep it as it is.
     with runtime_resolver.bind_caller(request):
-        return _hermes_health(session, profile)
+        deadline = time.monotonic() + 205
+        with hermes_client.runtime_manifest_snapshot(passive=False):
+            return _hermes_health(session, profile, deadline=deadline)
 
 
-def _hermes_health(session, profile: str | None) -> dict:
+def _hermes_health(session, profile: str | None, *, deadline: float | None = None) -> dict:
     """The check behind hermes_health (described there), against the bound route in runtime-gateway mode."""
     settings = get_settings()
     default_profile = pws.default_hermes_profile(session)
@@ -64,10 +67,12 @@ def _hermes_health(session, profile: str | None) -> dict:
     if not pws.HERMES_PROFILE_RE.match(profile):
         raise HTTPException(status_code=422, detail="Invalid Hermes profile name.")
     api_base, api_key, route_error = settings.hermes_api_base, app_config.get_hermes_api_key(), None
+    target = None
     if runtime_resolver.gateway_enabled():
         try:
-            api_base, api_key = hermes_client.hermes_route()
-        except hermes_client.HermesError as exc:
+            target = runtime_resolver.current_target(wait=False)
+            api_base, api_key = target.base, target.bearer()
+        except (runtime_resolver.RuntimeNotRunning, runtime_resolver.RuntimeUnbound) as exc:
             api_base, api_key, route_error = None, None, str(exc)
     writer_allowed = profile in app_config.writer_profiles()
     result: dict[str, object] = {
@@ -101,12 +106,20 @@ def _hermes_health(session, profile: str | None) -> dict:
     profile_url = pws._hermes_base_url(api_base, profile)
     root = profile_url[: -len("/v1")] if profile == "default" else profile_url.split("/p/")[0]
     result["profile_url"] = profile_url
-    status, _, error = _probe(f"{root}/health", None)
+    def probe(url, key):
+        if target is None:
+            return _probe(url, key)
+        remaining = deadline - time.monotonic() if deadline is not None else 205
+        if remaining <= 0:
+            return None, None, "TimeoutError"
+        return _probe(url, target.bearer(), timeout=min(remaining, hermes_client.RUNTIME_PREFLIGHT_READ_SECONDS))
+
+    status, _, error = probe(f"{root}/health", None)
     result["gateway_health"] = status if status is not None else error
-    status, body, error = _probe(f"{profile_url}/models", api_key)
+    status, body, error = probe(f"{profile_url}/models", api_key)
     result["models_status"] = status if status is not None else error
     result["models"] = hermes_client.advertised_models(body)
-    tools_status, tools_body, tools_error = _probe(f"{profile_url}/toolsets", api_key)
+    tools_status, tools_body, tools_error = probe(f"{profile_url}/toolsets", api_key)
     result["toolsets_status"] = tools_status if tools_status is not None else tools_error
     if isinstance(tools_body, dict) and isinstance(tools_body.get("data"), list):
         result["tools_enabled"] = len(hermes_client.enabled_toolsets(tools_body))
@@ -255,8 +268,9 @@ def llm_usage_calls(
 
 
 @router.get("/status")
-def llm_status_route(session: SessionDep) -> dict:
+def llm_status_route(session: SessionDep, request: Request) -> dict:
     """Gateway health, manifest age, message cap, which writer/art-director/reviewer profiles are attested, which
     reviewer seats are quarantined (profiles.reviewers.quarantined), and roles: every model step's role, its profile and
     that profile's attestation. Cached for 60 s; no model is called."""
-    return llm_status.status(session)
+    with runtime_resolver.bind_caller(request):
+        return llm_status.status(session)

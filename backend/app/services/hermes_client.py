@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
@@ -96,10 +97,37 @@ def message_text_length(content) -> int:
 
 
 MANIFEST_CACHE_SECONDS = 300
-# The authenticated KEDA interceptor can wait up to 90 seconds for a cold pod.
-RUNTIME_PREFLIGHT_READ_SECONDS = 100.0
+# The authenticated KEDA interceptor can wait up to 180 seconds for a cold pod.
+RUNTIME_PREFLIGHT_READ_SECONDS = 195.0
 _manifests: dict[object, tuple[float, str]] = {}
 _manifest_lock = threading.Lock()
+_manifest_snapshot: ContextVar[str | OSError | None] = ContextVar("hermes_manifest_snapshot", default=None)
+
+
+@contextlib.contextmanager
+def runtime_manifest_snapshot(*, passive: bool):
+    """Share one tenant's manifest across a multi-profile status response, including failures."""
+    from app.services import runtime_resolver
+
+    if not runtime_resolver.gateway_enabled():
+        yield
+        return
+    if passive:
+        binding = runtime_resolver.current_binding()
+        with _manifest_lock:
+            cached = _manifests.get(binding.membership_id) if binding else None
+        value = (cached[1] if cached and time.monotonic() - cached[0] < MANIFEST_CACHE_SECONDS
+                 else FileNotFoundError("No recently fetched manifest for this membership."))
+    else:
+        try:
+            value = read_manifest_text()
+        except OSError as exc:
+            value = exc
+    token = _manifest_snapshot.set(value)
+    try:
+        yield
+    finally:
+        _manifest_snapshot.reset(token)
 
 
 def read_manifest_text() -> str:
@@ -108,6 +136,11 @@ def read_manifest_text() -> str:
     FileNotFoundError, an unbound call or any other failure OSError (so readers count it unreadable, never raise)."""
     from app.services import runtime_resolver
 
+    snapshot = _manifest_snapshot.get()
+    if isinstance(snapshot, OSError):
+        raise type(snapshot)(str(snapshot))
+    if snapshot is not None:
+        return snapshot
     if not runtime_resolver.gateway_enabled():
         return Path(get_settings().hermes_review_manifest_file).read_text()
     try:

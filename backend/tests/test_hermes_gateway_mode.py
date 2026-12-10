@@ -127,7 +127,7 @@ def test_review_transport_carries_binding_into_pool_threads(gateway, running, sh
 
     def urlopen(request, timeout):
         seen["url"], seen["auth"] = request.full_url, request.get_header("Authorization")
-        assert timeout == min(100, PanelConfig().job_timeout_seconds)
+        assert timeout == min(195, PanelConfig().job_timeout_seconds)
         return Response()
 
     monkeypatch.setattr(t.urllib.request, "urlopen", urlopen)
@@ -151,7 +151,7 @@ def test_manifest_comes_from_the_runtime(gateway, running, shared_proposal, monk
     asked = []
 
     def get(url, headers, timeout):
-        assert timeout.read == 100 and timeout.connect == 10
+        assert timeout.read == 195 and timeout.connect == 10
         asked.append((url, headers["Authorization"]))
         return httpx.Response(404)
 
@@ -227,4 +227,40 @@ def test_profile_preflight_refreshes_token_after_a_cold_start(monkeypatch):
     transport, calls = recorder([{"data": [{"id": "alias"}]}, {"data": []}])
     assert hermes_client.preflight("ceo", transport=transport) == "alias"
     assert [r.headers["authorization"] for r in calls] == ["Bearer before-wake", "Bearer after-wake"]
-    assert all(r.extensions["timeout"]["read"] == 100 for r in calls)
+    assert all(r.extensions["timeout"]["read"] == 195 for r in calls)
+
+
+def test_passive_status_calls_gateway_health_without_waking_a_member(gateway, running, db_session, monkeypatch):
+    from app.services import llm_status
+
+    asked = []
+    def no_http(*args, **kw):
+        pytest.fail("passive status attempted to fetch a member manifest")
+    monkeypatch.setattr(hermes_client.httpx, "get", no_http)
+    monkeypatch.setattr(llm_status, "_gateway_health", lambda url: asked.append(url) or 200)
+    llm_status.cache_clear()
+    with runtime_resolver.bind_membership(ACME, OWNER):
+        body = llm_status.status(db_session)
+    assert asked == [GATEWAY]
+    assert body["gateway"]["ok"] and not body["manifest"]["present"]
+    assert not body["profiles"]["writer"]["attested"]
+    llm_status.cache_clear()
+
+
+def test_explicit_bound_writer_health_reuses_one_missing_manifest(gateway, running, db_session, monkeypatch):
+    from app.api.routes import llm
+
+    manifests, probes = [], []
+    def get(url, headers, timeout):
+        manifests.append(url)
+        return httpx.Response(404)
+    def probe(url, key, timeout):
+        probes.append((url, key, timeout))
+        return 200, {"data": [{"id": "alias"}] if url.endswith("/models") else []}, None
+    monkeypatch.setattr(hermes_client.httpx, "get", get)
+    monkeypatch.setattr(llm, "_probe", probe)
+    with runtime_resolver.bind_membership(ACME, OWNER), hermes_client.runtime_manifest_snapshot(passive=False):
+        body = llm._hermes_health(db_session, "proposal-writer", deadline=time.monotonic() + 205)
+    assert len(manifests) == 1 and len(probes) == 3
+    assert all(url.startswith(runtime_url(OWNER)) and key and 0 < timeout <= 195 for url, key, timeout in probes)
+    assert body["gateway_health"] == 200 and not body["attested"]

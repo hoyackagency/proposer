@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 
 from app.core.config import get_settings
 from app.schemas.adversarial import default_reviewers
-from app.services import hermes_client, llm_roles
+from app.services import hermes_client, llm_roles, runtime_resolver
 from app.services.adversarial import store as review_store
 from app.services.proposal_writer_service import default_hermes_profile
 from app.services.visuals.config import DEFAULT_SETTINGS as _VISUAL_DEFAULTS
@@ -22,13 +22,12 @@ from app.services.visuals.config import DEFAULT_SETTINGS as _VISUAL_DEFAULTS
 logger = logging.getLogger(__name__)
 CACHE_SECONDS = 60.0
 _lock = threading.Lock()
-_cache: tuple[float, dict] | None = None
+_cache: dict[tuple, tuple[float, dict]] = {}
 
 
 def cache_clear() -> None:
-    global _cache
     with _lock:
-        _cache = None
+        _cache.clear()
 
 
 def _gateway_health(api_base: str | None) -> int | str | None:
@@ -39,7 +38,7 @@ def _gateway_health(api_base: str | None) -> int | str | None:
     if base.endswith("/v1"):
         base = base[: -len("/v1")]
     try:
-        with urllib.request.urlopen(urllib.request.Request(f"{base}/health"), timeout=5.0) as response:
+        with urllib.request.urlopen(urllib.request.Request(f"{base}/healthz" if runtime_resolver.gateway_enabled() else f"{base}/health"), timeout=5.0) as response:
             return response.status
     except urllib.error.HTTPError as exc:
         return exc.code
@@ -125,7 +124,7 @@ def _writer_profile_name(session, settings) -> str | None:
 
 def _build(session) -> dict:
     settings = get_settings()
-    health = _safely(lambda: _gateway_health(settings.hermes_api_base), None)
+    health = _safely(lambda: _gateway_health(settings.runtime_gateway_url or settings.hermes_api_base), None)
     cap, source = _safely(hermes_client.message_cap, (None, None))
     expected = [reviewer.profile for reviewer in default_reviewers()]
     missing = _safely(lambda: [name for name in expected if hermes_client.manifest_profile(name) is None], list(expected))
@@ -154,11 +153,17 @@ def _build(session) -> dict:
 
 
 def status(session) -> dict:
-    global _cache
+    binding = runtime_resolver.current_binding() if runtime_resolver.gateway_enabled() else None
+    key = (runtime_resolver.gateway_enabled(), binding)
     with _lock:
-        if _cache and time.monotonic() - _cache[0] < CACHE_SECONDS:
-            return _cache[1]
-    result = _build(session)
+        cached = _cache.get(key)
+        if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
+            return cached[1]
+    with hermes_client.runtime_manifest_snapshot(passive=True):
+        result = _build(session)
     with _lock:
-        _cache = (time.monotonic(), result)
+        # Keep memory bounded on a long-running multi-tenant service.
+        if key not in _cache and len(_cache) >= 512:
+            del _cache[next(iter(_cache))]
+        _cache[key] = (time.monotonic(), result)
     return result
