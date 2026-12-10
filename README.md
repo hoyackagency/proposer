@@ -82,12 +82,11 @@ with the deployment's access boundary.
 ## Sales-Funnel-Hub integration
 
 `POST /api/v1/integrations/sales-funnel-hub/handoffs` accepts a submitted discovery brief from
-Sales-Funnel-Hub. Set `SALES_FUNNEL_HUB_SIGNING_SECRET` to the same random value as that workspace's
-`proposerSigningSecret`; with no secret the integration routes are closed. One Proposer instance has one
-integration secret, so every workspace sending to it must use that value. This is an instance-wide trust
-boundary: a configured workspace can authenticate requests, while the signed organization id and
-organization-scoped database lookups isolate records. Apply migrations `0017` and `0018`, and keep
-the write worker enabled.
+Sales-Funnel-Hub. For managed handoffs, deliver the same `SALES_PROPOSER_MASTER_KEY`
+to both services from Infisical. Proposer derives a signing key for each organization
+using HMAC-SHA256 over `sfh-proposer:v1:<canonical organization UUID>` and requires
+that organization to have both Sales and Proposer enabled. Explicit organization
+signers retain their existing grants. Keep the write worker enabled.
 
 The request is authenticated by `X-Sales-Funnel-Organization-Id`, `X-Sales-Funnel-Timestamp` and
 `X-Sales-Funnel-Signature`. The HMAC-SHA256 input is
@@ -889,10 +888,9 @@ arrives on an invitation or reset link. Without the two variables it renders as 
 Signing in is not enough: the caller's organization must also have the `proposer` app, which a platform admin turns on
 (`core.set_organization_app`; Proposer is open to internal organizations only). Every route that takes a caller, for a
 person and for a machine key alike, answers 403 `app_not_enabled` otherwise, and turning the app off applies to the next
-request. Three kinds of route make no such check, on purpose: `/health` and `/openapi.json` are open, and the signed
-server-to-server routes (`/api/v1/integrations/sales-funnel-hub/...` and the Conch events) are a separate auth mode, whose
-signature, replay protection and organization id are their check. Disabling the app therefore does not stop a signed
-Sales-Funnel-Hub handoff (`test_the_signed_sfh_integration_route_does_not_check_the_app` pins this).
+request. Health and OpenAPI routes are open. Signed integrations authenticate independently.
+Managed Sales-Funnel-Hub requests additionally require both applications to be enabled.
+Explicit Sales-Funnel-Hub signers retain their separate integration grants.
 
 ### Plans: proposals per month and revisions per proposal
 
@@ -1266,8 +1264,9 @@ its organization UUID through `SALES_FUNNEL_HUB_ORGANIZATION_ID`. The desktop
 override binds its existing signer to Hoyack. For multiple organizations, set
 `SALES_FUNNEL_HUB_SIGNERS_DIR` to a private read-only directory of raw signing
 keys named by canonical organization UUID. That directory takes precedence
-over the single signer for every handoff route. The sender and receiver must
-have the same key for each organization. An unknown tenant is refused.
+over the single signer for every handoff route. Each explicit signer must match the organization's SFH override.
+When managed delivery is configured, an organization with no explicit signer uses the
+derived key and the current organization entitlements.
 
 Signed-in organizations keep their MSA templates in their own directory under
 `GENERATED_DOCUMENTS_DIR/organization-msa/<organization UUID>`. Bucket-backed
