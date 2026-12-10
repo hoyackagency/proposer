@@ -22,6 +22,7 @@ PUBLIC = {
     ("POST", "/api/v1/integrations/conch/events"),  # signed by Conch (app/services/conch_signature.py)
     # Signed by Sales-Funnel-Hub, with the organization id in the signature (app/services/sales_funnel.py).
     ("POST", "/api/v1/integrations/sales-funnel-hub/handoffs"),
+    ("GET", "/api/v1/integrations/sales-funnel-hub/handoffs/offerings/{offering_id}"),
     ("GET", "/api/v1/integrations/sales-funnel-hub/handoffs/{handoff_id}"),
     ("GET", "/api/v1/integrations/sales-funnel-hub/handoffs/{handoff_id}/documents/{document_id}"),
     # Authenticated by the platform status key, app/core/status_key.py.

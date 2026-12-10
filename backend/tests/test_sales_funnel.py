@@ -138,6 +138,9 @@ def test_handoff_binds_an_active_offering_in_the_signed_workspace(api, engine):
         own_id, other_id = own.id, other.id
         session.commit()
     base = "/api/v1/integrations/sales-funnel-hub/handoffs/offerings"
+    path = f"{base}/{own_id}"
+    unsigned = {"X-Sales-Funnel-Organization-Id": str(ORGANIZATION_ID)}
+    assert api.get(path, headers=unsigned).status_code == 400
     for identifier, status in ((own_id, 200), (other_id, 404)):
         path = f"{base}/{identifier}"
         assert api.get(path, headers=headers(b"", method="GET", path=path, idempotency=False)).status_code == status
