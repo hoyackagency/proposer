@@ -281,21 +281,35 @@ def _selected_errors(request: QuoteRequest, config: SoftwareDevelopmentConfig, f
     """Validation reports a missing price or cost of an optional-only role or line as a warning; a selected line makes it an error."""
     chosen = set(request.selected_optional)
     paths: set[str] = set()
-    labor: set[str] = set()
+    labor: set[str] = set()  # labor roles (cost-snapshot keys are `role:<labor_role>`) a selected line uses
     index = {r.key: i for i, r in enumerate(config.roles)}
+    unknown_role = False  # a selected line names a role that does not exist: fail closed
     for i, b in enumerate(config.capacity_blocks):
         if b.key in chosen:
             paths.add(f"capacity_blocks/{i}")
-            labor.add(b.role)
+            if b.role in index:
+                labor.add(config.roles[index[b.role]].labor_role)
+            else:
+                unknown_role = True
     for t in config.time_and_materials:
         if t.key in chosen:
-            paths.add(f"roles/{index[t.role]}/bill_rate")
-            labor.add(t.role)
+            if t.role in index:
+                paths.add(f"roles/{index[t.role]}/bill_rate")
+                labor.add(config.roles[index[t.role]].labor_role)
+            else:
+                unknown_role = True
     block = config.policies.missing_cost == "block"
-    if block:
-        paths.update(f"roles/{index[r]}/labor_role" for r in labor)
-    return [i.model_copy(update={"severity": "error"}) if i.severity == "warning" and i.path in paths
-            and i.code in ("price_not_configured", "cost_missing", "cost_stale") else i for i in found]
+    # A cost issue sits on the first role that uses the labor role, so match every role sharing it, not one path.
+    cost_paths = {f"roles/{i}/labor_role" for i, r in enumerate(config.roles) if r.labor_role in labor} if block else set()
+
+    def upgrade(i: Issue) -> bool:
+        if i.severity != "warning":
+            return False
+        if i.code == "price_not_configured":
+            return unknown_role or i.path in paths
+        return i.code in ("cost_missing", "cost_stale") and (unknown_role or i.path in cost_paths)
+
+    return [i.model_copy(update={"severity": "error"}) if upgrade(i) else i for i in found]
 
 
 def calculate_quote(request: QuoteRequest, config: SoftwareDevelopmentConfig, costs: CostSnapshot) -> QuoteResult:

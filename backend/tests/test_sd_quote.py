@@ -245,6 +245,18 @@ def test_missing_cost_blocks():
     assert result.state == "invalid" and "cost_missing" in codes(result, "error")
 
 
+def test_missing_cost_blocks_when_selected_line_uses_second_role_sharing_a_labor_role():
+    raw = raw_config(("greenfield", "brownfield"))  # the capacity block uses the first engineer role
+    raw["roles"].append({"key": "engineer_two", "name": "Engineer two", "labor_role": "engineer", "bill_rate": "150"})
+    raw["time_and_materials"][0]["role"] = "engineer_two"
+    raw["policies"] = {"missing_cost": "block"}
+    config = SoftwareDevelopmentConfig.model_validate(raw)
+    request = QuoteRequest(quantities=dict(GREEN, tm_hours=q(10)), selected_optional=["tm_engineering"])
+    result = calculate_quote(request, config, costs(role_cost("delivery_lead")))
+    assert result.state == "invalid" and "cost_missing" in codes(result, "error")
+    assert not any(l.key.startswith("tm:") for l in result.lines)
+
+
 def test_totals_follow_managed_services_formulas():
     config = hoyack_config(("brownfield",))
     result = calculate_quote(QuoteRequest(quantities=BROWN, selected_optional=["ongoing_engineering"], term_months=6), config, costs())
