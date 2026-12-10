@@ -129,6 +129,16 @@ def handoff_status(handoff_id: UUID, request: Request, session: Session = Depend
         raise HTTPException(status_code=exc.status, detail=exc.message) from None
 
 
+@router.get("/handoffs/offerings/{offering_id}")
+def offering_status(offering_id: UUID, request: Request, session: Session = Depends(get_session)) -> dict:
+    organization_id = _verify(request, b"", session)
+    try:
+        offer = sales_funnel.active_offering(session, organization_id, offering_id)
+    except sales_funnel.SalesFunnelRejected as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.message) from None
+    return {"id": str(offer.id), "name": offer.name}
+
+
 @router.get("/handoffs/{handoff_id}/documents/{document_id}")
 def handoff_document(
     handoff_id: UUID, document_id: UUID, request: Request, session: Session = Depends(get_session)
