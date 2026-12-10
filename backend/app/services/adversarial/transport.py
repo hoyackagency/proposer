@@ -126,7 +126,10 @@ class HermesTransport:
                 request,
                 timeout=self.config.job_timeout_seconds
                 if body is not None
-                else min(10, self.config.job_timeout_seconds),
+                else min(
+                    hermes_client.RUNTIME_PREFLIGHT_READ_SECONDS if runtime_resolver.gateway_enabled() else 10,
+                    self.config.job_timeout_seconds,
+                ),
             ) as response:
                 data = response.read(2_000_001)
                 if len(data) > 2_000_000:
