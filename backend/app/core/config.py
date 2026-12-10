@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     # Shared with the Sales-Funnel-Hub workspace whose signed handoffs this instance accepts.
     # Unset leaves the integration routes closed; no proposal is created without a valid signature.
     sales_funnel_hub_signing_secret: str | None = None
+    sales_proposer_master_key: str | None = None
     legacy_msa_organization_id: UUID | None = None
     sales_funnel_hub_organization_id: UUID | None = None
     sales_funnel_hub_signers_dir: Path | None = None
@@ -237,7 +238,7 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     mounted = {}
     for field in (
-        "database_url", "fireflies_api_key", "sales_funnel_hub_signing_secret",
+        "database_url", "fireflies_api_key", "sales_funnel_hub_signing_secret", "sales_proposer_master_key",
         "comfyui_api_key", "conch_api_token", "conch_callback_secret",
         "supabase_jwt_secret", "storage_s3_access_key_id", "storage_s3_secret_access_key",
         "storage_supabase_secret_key", "runtime_signing_key",
