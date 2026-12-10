@@ -6,7 +6,9 @@ from uuid import uuid4
 
 import pytest
 
-from app.offer_templates.contracts import QuantityInput
+from pydantic import ValidationError
+
+from app.offer_templates.contracts import QuantityInput, QuoteRequest
 from app.offer_templates.managed_services.quote import QUOTE_ISSUE_CODES, calculate_quote
 from tests import managed_services_fixtures as fx
 
@@ -276,7 +278,8 @@ def test_pre_2b_config_quotes_unchanged():
     assert set(expected) == set(cases()) and len(expected) == 4
     for name, (config, request) in cases().items():
         assert compared(config, request) == expected[name], name
-        assert calculate_quote(request, config, fx.costs()).engine_version == "ot-2"
+        result = calculate_quote(request, config, fx.costs())
+        assert result.engine_version == "ot-3" and "choices" not in result.model_dump(mode="json")
     assert all(v["state"] == "calculated" and v["lines"] for v in expected.values())
 
 
@@ -772,3 +775,28 @@ def test_amortized_and_waived_onboarding_are_explained_without_figures_of_cost()
     waived = _onboard_quote("waive")
     assert "Onboarding is waived." in waived.assumptions
     assert "waived" not in " ".join(_onboard_quote("charge").assumptions)
+
+
+def test_ms_refuses_choices():
+    r = calculate_quote(fx.request(choices={"tier": "poc", "kind": "audit"}), fx.config(), fx.costs())
+    assert r.state == "invalid"
+    assert brief(r) == [("unknown_choice", "error", "choices/kind"), ("unknown_choice", "error", "choices/tier")]
+    assert "unknown_choice" in QUOTE_ISSUE_CODES and r.lines == []
+
+
+def test_ms_hashes_unchanged_without_choices():
+    from tests.ms_pre_2b_capture import cases, compared
+    expected = json.loads(PRE_2B.read_text())
+    for name, (config, request) in cases().items():
+        assert compared(config, request) == expected[name], name  # lines, totals, issues and state
+        assert "choices" not in calculate_quote(request, config, fx.costs()).model_dump()
+
+
+def test_choices_key_pattern():
+    with pytest.raises(ValidationError):
+        QuoteRequest(choices={"Tier": "x"})
+    with pytest.raises(ValidationError):
+        QuoteRequest(choices={"tier": "Poc"})
+    with pytest.raises(ValidationError):
+        QuoteRequest(choices={f"k{i}": "x" for i in range(11)})
+    assert QuoteRequest(choices={"tier": "poc"}).choices == {"tier": "poc"}

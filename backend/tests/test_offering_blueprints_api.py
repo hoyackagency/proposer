@@ -61,7 +61,7 @@ def test_capture_stores_the_structure_and_no_number(world, db_session):
     assert (body["name"], body["description"], body["industry"], body["shared"], body["mine"], body["status"]) == (
         "Desk template", "For desks", "Legal", False, True, "active")
     assert (body["commercial_template"], body["template_version"]) == ("stub", "1")
-    assert body["summary"] == {"drivers": 0, "components": 0, "activities": 0, "catalog": 1}
+    assert body["summary"] == {"drivers": 0, "components": 0, "activities": 0, "catalog": 1, "counts": {}}
     row = db_session.exec(select(OfferingBlueprint)).one()
     stored = json.loads(row.content_json)
     assert stored["catalog"][0]["source_item_id"] == world.item and {k: v for k, v in stored["catalog"][0].items() if k != "source_item_id"} == body["content"]["catalog"][0]
@@ -202,7 +202,9 @@ def test_managed_services_capture_counts_and_drops_missing_items_to_no_cost(db_s
     assert len(costs) > 1 and sum(c["kind"] == "none" for c in after) >= len(costs) - 1
     assert [e.sample_item_key for e in read.content.catalog] == ["kept_item"] and template.parse_config(config) is not None
     assert read.summary.model_dump() == {"drivers": len(config["drivers"]), "components": len(config["components"]),
-                                         "activities": len(config["activities"]), "catalog": 1}
+                                         "activities": len(config["activities"]), "catalog": 1,
+                                         "counts": {"drivers": len(config["drivers"]), "components": len(config["components"]),
+                                                    "activities": len(config["activities"])}}
     assert read.summary.drivers > 0 and read.summary.components > 0 and kept not in read.model_dump_json()
 
 

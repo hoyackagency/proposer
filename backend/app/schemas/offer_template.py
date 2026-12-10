@@ -150,6 +150,7 @@ class BlueprintSummary(StrictModel):
     components: int
     activities: int
     catalog: int
+    counts: dict[str, int] = {}  # what the template's config_summary counted; the three fields above read from it
 
 
 class BlueprintCatalogEntry(StrictModel):

@@ -1,14 +1,30 @@
 #!/usr/bin/env bash
-# Usage: ORG=<organization id> T=<bearer> [B=<API base>] [UPDRAFT_ORG=<organization id>] scripts/offer_templates_smoke.sh off|on
+# Usage: ORG=<organization id> T=<bearer> [B=<API base>] [UPDRAFT_ORG=<organization id>] scripts/offer_templates_smoke.sh [--template managed_services|software_development] [--base <API base>] off|on
+# --template picks the commercial template to exercise (default managed_services). --base is the API path prefix
+# (default /api/v1), joined to the host in H (default http://localhost:8000); a --base that starts with http is a whole
+# API base instead. B, if set, is a whole API base and --base overrides it.
 # ORG: the id of a TEST organization, sent as X-Organization-Id on every call. T: an owner's signed-in bearer for that
 # organization, from the environment and never written down; curl reads it from a mode-600 header file, never argv.
 # B: the API base (default the local backend). UPDRAFT_ORG: the id of the organization Updraft runs in, if exported;
 # the script refuses to run there. Before anything else it reads GET /session and requires sign-in on, the role owner
 # and ORG as the organization. Never run it in the organization Updraft runs in.
 set -euo pipefail
-case "${1:-}" in
-  off|on) MODE="$1" ;;
-  *) echo "usage: ORG=<organization id> T=<bearer> [B=<API base>] [UPDRAFT_ORG=<id>] $0 off|on" >&2; exit 2 ;;
+TEMPLATE="managed_services"; BASE_ARG="/api/v1"; BASE_SET=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --template) TEMPLATE="${2:?--template needs a value}"; shift 2 ;;
+    --base) BASE_ARG="${2:?--base needs a value}"; BASE_SET=1; shift 2 ;;
+    off|on) MODE="$1"; shift ;;
+    *) MODE=""; break ;;
+  esac
+done
+case "${MODE:-}" in
+  off|on) ;;
+  *) echo "usage: ORG=<organization id> T=<bearer> [B=<API base>] [UPDRAFT_ORG=<id>] $0 [--template managed_services|software_development] [--base <API base>] off|on" >&2; exit 2 ;;
+esac
+case "$TEMPLATE" in
+  managed_services|software_development) ;;
+  *) echo "FAIL unknown --template $TEMPLATE" >&2; exit 2 ;;
 esac
 for tool in curl jq; do
   command -v "$tool" >/dev/null || { echo "FAIL $tool is not installed" >&2; exit 2; }
@@ -17,7 +33,9 @@ done
 if [ -n "${UPDRAFT_ORG:-}" ] && [ "$ORG" = "$UPDRAFT_ORG" ]; then
   echo "FAIL ORG is the organization Updraft runs in; refusing" >&2; exit 2
 fi
-B="${B:-http://localhost:8000/api/v1}"; KEY="zz_smoke_offer_templates"; KEY2B="zz_smoke_offer_templates_2b"
+case "$BASE_ARG" in http*) FULL_BASE="$BASE_ARG" ;; *) FULL_BASE="${H:-http://localhost:8000}$BASE_ARG" ;; esac
+if [ "$BASE_SET" = 1 ] || [ -z "${B:-}" ]; then B="$FULL_BASE"; fi
+KEY="zz_smoke_offer_templates"; KEY2B="zz_smoke_offer_templates_2b"
 OUT="$(mktemp)"; HDR="$(mktemp)"
 trap 'rm -f "$OUT" "$HDR"' EXIT
 chmod 600 "$HDR"; printf 'Authorization: Bearer %s\n' "$T" > "$HDR"
@@ -31,6 +49,52 @@ echo "organization: $(jq -r .organization.slug "$OUT") ($ORG)"
 if [ "$MODE" = off ]; then
   want library "$(api "$B/offering-templates")" 404
   want code "$(jq -r .code "$OUT")" offer_templates_disabled
+elif [ "$TEMPLATE" = software_development ]; then
+  SD="software_development"; GKEY="zz_smoke_sd_greenfield"; BKEY="zz_smoke_sd_brownfield"
+  want library "$(api "$B/offering-templates")" 200
+  want registered "$(jq -r 'any(.[]; .key == "software_development")' "$OUT")" true
+  want activate "$(api -X PUT -d '{"enabled": true}' "$B/offering-templates/$SD/activation")" 200
+  want samples "$(api "$B/offering-templates/$SD/samples")" 200
+  want sample-keys "$(jq -c '[.[].sample_key] | sort' "$OUT")" '["brownfield_development","greenfield_development","orphan_adoption"]'
+  GREEN='{"functional_areas": {"value": 12, "source": "confirmed"}, "ux_views": {"value": 14, "source": "confirmed"},
+    "external_integrations": {"value": 4, "source": "confirmed"}, "research_items": {"value": 2, "source": "confirmed"},
+    "has_ux": {"value": 1, "source": "confirmed"}, "prototype": {"value": 1, "source": "confirmed"},
+    "client_hard_specs": {"value": 0, "source": "confirmed"}, "compliance_or_nfr": {"value": 1, "source": "confirmed"}}'
+  BROWN='{"functional_areas": {"value": 3, "source": "confirmed"}, "repos_or_locations": {"value": 3, "source": "estimated"},
+    "approx_loc_k": {"value": 200, "source": "confirmed"}, "repository_access": {"value": 0, "source": "confirmed"},
+    "expected_monthly_hours": {"value": 60, "source": "confirmed"}, "client_hard_specs": {"value": 0, "source": "confirmed"},
+    "compliance_or_nfr": {"value": 0, "source": "confirmed"}, "has_ux": {"value": 0, "source": "confirmed"},
+    "ux_views": {"value": 0, "source": "confirmed"}, "prototype": {"value": 0, "source": "confirmed"},
+    "research_items": {"value": 0, "source": "confirmed"}, "external_integrations": {"value": 1, "source": "confirmed"}}'
+  for pair in "greenfield_development:$GKEY:smoke-sd-greenfield" "brownfield_development:$BKEY:smoke-sd-brownfield"; do
+    IFS=: read -r SAMPLE KEYN IMPORTN <<<"$pair"
+    BODY="\"sample_key\": \"$SAMPLE\", \"offering_key\": \"$KEYN\", \"import_key\": \"$IMPORTN\""
+    if [ "$(api "$B/offerings/$KEYN/commercial")" = 200 ]; then
+      echo "rerun: $KEYN exists, import skipped"
+    else
+      want "import-$SAMPLE" "$(api -X POST -d "{$BODY}" "$B/offerings/import-sample")" 201
+    fi
+    want "replay-$SAMPLE" "$(api -X POST -d "{$BODY}" "$B/offerings/import-sample")" 200
+    want "inactive-$SAMPLE" "$(api "$B/offerings/$KEYN/commercial")" 200
+    want "draft-$SAMPLE" "$(jq -r '[.status, (.is_active | tostring)] | join(" ")' "$OUT")" "draft false"
+  done
+  # The planning rate: the delivery lead's bill rate. The engineer rate stays unset by design, so a planning preview calculates.
+  want commercial-green "$(api "$B/offerings/$GKEY/commercial")" 200
+  REV="$(jq -r .revision "$OUT")"; CFG="$(jq -c '.config | .roles[0].bill_rate = "150"' "$OUT")"
+  want put-rate "$(api -X PUT -d "{\"config\": $CFG, \"expected_revision\": $REV}" "$B/offerings/$GKEY/commercial")" 200
+  want preview-green "$(api -X POST -d "{\"mode\": \"indicative\", \"quantities\": $GREEN}" "$B/offerings/$GKEY/quote-preview")" 200
+  want state-green "$(jq -r .state "$OUT")" calculated
+  want planning-only "$(jq -r '[.lines[].key | startswith("planning")] | all' "$OUT")" true   # never an implementation price
+  # Brownfield: the same rate, then a preview with an estimated repository count and no confirmed access: assessment-first.
+  want commercial-brown "$(api "$B/offerings/$BKEY/commercial")" 200
+  REV="$(jq -r .revision "$OUT")"; CFG="$(jq -c '.config | .roles[0].bill_rate = "150"' "$OUT")"
+  want put-rate-brown "$(api -X PUT -d "{\"config\": $CFG, \"expected_revision\": $REV}" "$B/offerings/$BKEY/commercial")" 200
+  want preview-brown "$(api -X POST -d "{\"mode\": \"indicative\", \"choices\": {\"engagement_kind\": \"brownfield\"}, \"quantities\": $BROWN}" "$B/offerings/$BKEY/quote-preview")" 200
+  want state-brown "$(jq -r .state "$OUT")" calculated
+  want assessment-first "$(jq -r '[.issues[].code] | (any(. == "assessment_first") and any(. == "conditional_scope")) | tostring' "$OUT")" true
+  want assessment-only "$(jq -r '[.lines[] | select(.key | startswith("block:") or startswith("overage:") or startswith("tm:"))] | length' "$OUT")" 0
+  want guard "$(api -X PATCH -d '{"is_active": true}' "$B/offerings/$GKEY")" 409
+  want guard-code "$(jq -r .code "$OUT")" offering_not_published
 else
   want library "$(api "$B/offering-templates")" 200
   want registered "$(jq -r 'any(.[]; .key == "managed_services")' "$OUT")" true

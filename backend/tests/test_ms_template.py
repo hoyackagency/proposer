@@ -15,7 +15,8 @@ from tests import managed_services_fixtures as fx
 
 
 def test_registered_on_first_lookup():
-    assert BUILTIN_MODULES == ("app.offer_templates.managed_services.template",)
+    assert BUILTIN_MODULES == (
+        "app.offer_templates.managed_services.template", "app.offer_templates.software_development.template")
     t = get_template("managed_services")
     assert isinstance(t, OfferTemplate) and get_template("managed_services", "1.0.0") is t
     assert (t.key, t.version, t.name) == ("managed_services", "1.0.0", "Managed and recurring services")
@@ -27,6 +28,13 @@ def test_registered_on_first_lookup():
     fresh = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
                            cwd=Path(__file__).resolve().parents[1])        # a process that has imported no template module
     assert fresh.stdout.strip() == "1.0.0"
+
+
+def test_config_summary_counts():
+    c = ManagedServicesTemplate().parse_config(fx.raw())
+    assert ManagedServicesTemplate().config_summary(c) == {"drivers": len(c.drivers), "components": len(c.components),
+                                                           "activities": len(c.activities)}
+    assert len(c.drivers) > 0 and len(c.components) > 0
 
 
 def test_protocol_methods_delegate():

@@ -27,10 +27,10 @@ LAWN = {
     "package": {"name": "Grounds care", "price": {"kind": "target_margin", "margin": "0.5"}},
     "policies": {"margin_floor": "0.3"}, "terms": {},
 }
-# Stored configuration hash re-recorded in Plan 2b Task 3 (samples now carry default_scenarios); priced preview hash re-recorded for engine ot-2 (WorkloadLine gained complexity_multiplier in Task 2); managed_it's preview hash again in Task 8 (a margin line now names its margin_source; the stored configuration hashes are untouched).
+# Stored configuration hash re-recorded in Plan 2b Task 3 (samples now carry default_scenarios); priced preview hash re-recorded for engine ot-3 in Plan 3 Task 1 (only engine_version moved), earlier for ot-2 (WorkloadLine gained complexity_multiplier in Task 2); managed_it's preview hash again in Task 8 (a margin line now names its margin_source; the stored configuration hashes are untouched).
 SAMPLE_HASHES = {
-    "managed_devops": ("514553e65a4ea933ed523502f3559d82c5b31c8bdec74e39be5985ff841eb6be", "7006d10d9cd28d574e2a65380297563b67f9b09305c1a03699de773361939b97"),
-    "managed_it": ("f281af9d6b7bdf7cc585ee46cbf4f25ce1d74824729bfd7de965a3a8ef7ae7a2", "3a6d5a2c10d4120b10e7777b019758f5cf7240be0d7051019284ab8ff00bb80d"),
+    "managed_devops": ("514553e65a4ea933ed523502f3559d82c5b31c8bdec74e39be5985ff841eb6be", "5b157fe1a6333147c750f10bc22698f1798e176417b4dd9195d9ae944ed330cb"),
+    "managed_it": ("f281af9d6b7bdf7cc585ee46cbf4f25ce1d74824729bfd7de965a3a8ef7ae7a2", "482490f47b569d388d3e2435c6ac013b5a89cccc3be5f27a6f44396fa785044d"),
 }
 
 

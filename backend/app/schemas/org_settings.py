@@ -8,7 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from app.offer_templates.contracts import ExactDecimal
-from app.offer_templates.managed_services.config import CATEGORY_PATTERN
+from app.offer_templates.contracts import CATEGORY_PATTERN
 from app.schemas.company_profile import (
     CompanyProfile, ExperienceEntry, known_checks, non_negative_rates, strip_policies, unique_ids,
 )

@@ -16,9 +16,11 @@ from sqlmodel import Session, col, or_, select
 from app.core import auth, tenancy
 from app.models.offer_template import OfferingBlueprint
 from app.models.quote import CatalogItem
+from app.offer_templates import registry
 from app.offer_templates.contracts import OfferTemplate, SampleOffering, sample_item_placeholder
 from app.schemas.offer_template import (BlueprintCatalogEntry, BlueprintContent, BlueprintSummary, OfferingBlueprintDetail,
                                         OfferingBlueprintRead, OfferingBlueprintUpdate)
+from app.offer_templates.registry import UnknownTemplate
 from app.services.offer_templates import Refusal, lifecycle
 
 _OFFERING_FIELDS = ("name", "description", "deliverables", "exclusions")
@@ -182,15 +184,20 @@ def content_of(row: OfferingBlueprint) -> BlueprintContent:
         config=stored["config"])
 
 
-def _count(config: dict, name: str) -> int:
-    value = config.get(name)
-    return len(value) if isinstance(value, list) else 0
+def _counts(row: OfferingBlueprint, config: dict) -> dict[str, int]:
+    """The template's own counts of a stored configuration; empty when its template is gone or the configuration no longer parses."""
+    try:
+        template = registry.get_template(row.commercial_template)
+        return template.config_summary(template.parse_config(config))
+    except (UnknownTemplate, ValidationError):
+        return {}
 
 
 def read(session: Session, row: OfferingBlueprint) -> OfferingBlueprintRead:
     stored = json.loads(row.content_json)
-    summary = BlueprintSummary(drivers=_count(stored["config"], "drivers"), components=_count(stored["config"], "components"),
-                               activities=_count(stored["config"], "activities"), catalog=len(stored["catalog"]))
+    counts = _counts(row, stored["config"])
+    summary = BlueprintSummary(drivers=counts.get("drivers", 0), components=counts.get("components", 0),
+                               activities=counts.get("activities", 0), catalog=len(stored["catalog"]), counts=counts)
     return OfferingBlueprintRead(
         id=row.id, name=row.name, description=row.description, industry=row.industry, commercial_template=row.commercial_template,
         template_version=row.template_version, shared=row.shared, mine=_mine(session, row), status=row.status, summary=summary,

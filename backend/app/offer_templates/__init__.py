@@ -1,3 +1,3 @@
 """Commercial-template runtime. Pure: no database, settings or clock."""
 
-ENGINE_VERSION = "ot-2"
+ENGINE_VERSION = "ot-3"

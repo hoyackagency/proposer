@@ -1,6 +1,6 @@
 """Commercial-template (templated offering) tools: thin proxies over the offering-template routes.
 
-A templated offering is an offering with a commercial template (first: managed_services); the "engine offer" is
+A templated offering is an offering with a commercial template (managed_services, software_development); the "engine offer" is
 unrelated. Owner actions (publish, archive, template activation, cost versions, labor-role writes) have no tool. An
 offering blueprint (a saved starting point) is listed, read and imported here; saving, renaming, sharing and archiving
 one are owner actions too, and have no tool.
@@ -27,12 +27,15 @@ ImportKey = Annotated[str, Field(pattern=r"^[!-~]{1,255}$")]  # SampleImportRequ
 IsoDate = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]
 VersionNumber = Annotated[int, Field(ge=1)]
 Mode = Literal["firm", "indicative"]
+Choices = dict[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")], str]  # a template's named choices; Managed Services takes none
 
 
 def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
     def list_offering_templates() -> list:
         """List commercial templates (the pricing engine behind a templated offering) with `enabled` for this organization.
+
+        Templates: managed_services, software_development.
 
         A template nobody enabled is disabled: import, clone, publish and price previews answer 409 until an owner
         enables it through the Proposer API.
@@ -167,6 +170,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         discount_percent: float | str | None = None,
         term_months: int | None = None,
         complexity: list[str] | None = None,
+        choices: Choices | None = None,
         version: VersionNumber | None = None,
     ) -> dict:
         """Preview an offering's price; it saves nothing and is written to no proposal.
@@ -176,12 +180,14 @@ def register(mcp: Any, client: ProposerClient) -> None:
         unknown required quantity blocks the quote. `as_of` (YYYY-MM-DD) cannot be after today: a later date is
         refused (422). `discount_percent` takes a number or a string; a string such as `"7.5"` is exact. `complexity` lists
         the keys of the complexity factors that apply; a key the offering does not define is refused. Money comes
-        back as strings. An `approval_required` issue needs the owner. Costs and margins are internal, never client
+        back as strings. `choices` maps a template's named choices to a value; Software Development takes
+        `engagement_kind`, `tier` and `billing`, and Managed Services refuses any choice (`unknown_choice`). An
+        `approval_required` issue needs the owner. Costs and margins are internal, never client
         figures.
         """
         body = compact(
             quantities=quantities, selected_optional=selected_optional, mode=mode, as_of=as_of,
-            discount_percent=discount_percent, term_months=term_months, complexity=complexity, version=version,
+            discount_percent=discount_percent, term_months=term_months, complexity=complexity, choices=choices, version=version,
         )
         return client.post(f"/offerings/{key}/quote-preview", json=body)
 
@@ -196,6 +202,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         discount_percent: float | str | None = None,
         term_months: int | None = None,
         complexity: list[str] | None = None,
+        choices: Choices | None = None,
         version: VersionNumber | None = None,
     ) -> dict:
         """Compare margin scenarios for an offering; saves nothing.
@@ -203,11 +210,11 @@ def register(mcp: Any, client: ProposerClient) -> None:
         Leave `scenarios` out (or empty) to run the offering's default scenarios. A scenario is `{name,
         monthly_labor_hours, labor_hours_multiplier, quantities, discount_percent}`; `complexity` lists the complexity
         factor keys that apply to every scenario. Results are internal, never client figures; a caller not allowed internal pricing gets 403. Pass unknown
-        quantities as unknown, never as zero. `as_of` cannot be after today (422).
+        quantities as unknown, never as zero. `choices` is as in calculate_offering_price. `as_of` cannot be after today (422).
         """
         body = compact(
             quantities=quantities, selected_optional=selected_optional, mode=mode, as_of=as_of,
-            discount_percent=discount_percent, term_months=term_months, complexity=complexity, version=version,
+            discount_percent=discount_percent, term_months=term_months, complexity=complexity, choices=choices, version=version,
         )
         return client.post(f"/offerings/{key}/simulate", json={"scenarios": scenarios or [], **body})
 

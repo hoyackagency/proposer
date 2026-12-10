@@ -14,8 +14,8 @@ def empty_registry(monkeypatch):
 
 def test_unknown_key_fails_closed() -> None:
     with pytest.raises(UnknownTemplate) as caught:
-        get_template("software_development")
-    assert caught.value.key == "software_development" and isinstance(caught.value, LookupError)
+        get_template("no_such_template")
+    assert caught.value.key == "no_such_template" and isinstance(caught.value, LookupError)
     assert list_templates() == []
 
 

@@ -22,6 +22,7 @@ FULL = {"quantities": QTY, "selected_optional": ["voip"], "mode": "firm", "as_of
 IMPORT = {"sample_key": "managed_it", "offering_key": "acme_it", "import_key": "i-1"}
 MAPPED = {**IMPORT, "name": "Acme IT", "catalog_mapping": {"rmm": ITEM}, "dry_run": True}
 FROM_BLUEPRINT = {"blueprint_id": BLUEPRINT, "offering_key": "acme_lawn", "import_key": "i-2"}  # the id as a string
+CHOICES = {"engagement_kind": "brownfield", "tier": "poc", "billing": "actual_hours"}
 EDIT = {"config": CONFIG, "expected_revision": 3}  # the null inside config must survive
 CASES = [  # (tool, arguments, the one call it makes)
     ("list_offering_templates", {}, ("GET", "/offering-templates", None, None)),
@@ -61,6 +62,10 @@ CASES = [  # (tool, arguments, the one call it makes)
      ("POST", f"{K}/simulate", None, {"scenarios": []})),
     ("simulate_offering_margin", {"key": "acme_it", "scenarios": SCEN, "complexity": ["legacy"]},
      ("POST", f"{K}/simulate", None, {"scenarios": SCEN, "complexity": ["legacy"]})),
+    ("calculate_offering_price", {"key": "acme_it", "choices": CHOICES},
+     ("POST", "/offerings/acme_it/quote-preview", None, {"choices": CHOICES})),
+    ("simulate_offering_margin", {"key": "acme_it", "scenarios": SCEN, "choices": CHOICES, "version": 1},
+     ("POST", "/offerings/acme_it/simulate", None, {"scenarios": SCEN, "choices": CHOICES, "version": 1})),
     ("list_labor_roles", {}, ("GET", "/labor-roles", None, None)),
     ("list_catalog_cost_versions", {"item_id": ITEM}, ("GET", f"/catalog/items/{ITEM}/cost-versions", None, None)),
 ]
@@ -189,6 +194,9 @@ def test_docstrings_and_readme():
     for name in ("calculate_offering_price", "simulate_offering_margin"):
         assert "never as zero" in d[name] and "saves nothing" in d[name] and "cannot be after today" in d[name]
     assert "is exact" in d["calculate_offering_price"]
+    for name in ("list_offering_templates", "calculate_offering_price", "simulate_offering_margin"):
+        assert "software_development" in d[name] or "`choices`" in d[name], name
+    assert "Templates: managed_services, software_development" in d["list_offering_templates"]
     assert "internal" in d["simulate_offering_margin"] and "403" in d["simulate_offering_margin"]
     assert "internal" in d["list_labor_roles"] and "internal" in d["list_catalog_cost_versions"]
     assert not [n for n in TOOLS if "in the app" in d[n]]  # owner actions are API calls until Plan 2 (record 9.6)
