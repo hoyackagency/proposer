@@ -48,14 +48,16 @@ def _cost_snapshot_rules(out: list[Issue], config: SoftwareDevelopmentConfig, co
         if r.key in used:
             refs.setdefault(f"role:{r.labor_role}", f"roles/{i}/labor_role")
     block = config.policies.missing_cost == "block"
+    required = f"role:{config.rate_role().labor_role}"  # a cost only optional lines use is a warning until one is selected
     for key, path in refs.items():
+        severity = "error" if block and key == required else "warning"
         entry = costs.entries.get(key)
         if entry is None or entry.unit_cost is None:
             out.append(_issue(path, "cost_missing", "The labor role has no usable cost.",
-                              f"Add a current cost for it, or correct {path}.", "error" if block else "warning"))
+                              f"Add a current cost for it, or correct {path}.", severity))
         elif entry.stale:
             out.append(_issue(path, "cost_stale", "The labor role has a cost that is out of date.",
-                              "Record a current cost for it.", "error" if block else "warning"))
+                              "Record a current cost for it.", severity))
     for issue in costs.mixed_currency(config.currency):
         key = issue.path.removeprefix("cost_snapshot/entries/")
         if key in refs:
@@ -75,7 +77,8 @@ def validate_config(config: SoftwareDevelopmentConfig, costs: CostSnapshot) -> V
             if r.key == rate_role:
                 out.append(_issue(path, "planning_rate_not_set", "The planning rate role has no bill rate.", f"Set {path}."))
             elif any(t.role == r.key for t in config.time_and_materials):
-                out.append(_issue(path, "price_not_configured", "A time-and-materials role has no bill rate.", f"Set {path}."))
+                out.append(_issue(path, "price_not_configured", "A time-and-materials role has no bill rate.", f"Set {path}.",
+                                  "warning"))  # an error only when the line is selected (quote.py)
         else:
             _number(out, path, r.bill_rate, "price_not_configured", "The bill rate", positive=True)
 
@@ -98,7 +101,8 @@ def validate_config(config: SoftwareDevelopmentConfig, costs: CostSnapshot) -> V
     for i, b in enumerate(config.capacity_blocks):
         if b.block_price is None or b.included_hours is None:
             out.append(_issue(f"capacity_blocks/{i}", "price_not_configured", "The capacity block has no block price or no included hours.",
-                              f"Set capacity_blocks/{i}/block_price and capacity_blocks/{i}/included_hours."))
+                              f"Set capacity_blocks/{i}/block_price and capacity_blocks/{i}/included_hours.",
+                              "warning"))  # an error only when the block is selected (quote.py)
         for name in ("included_hours", "block_price", "overage_rate"):
             value = getattr(b, name)
             if value is not None and value < 0:

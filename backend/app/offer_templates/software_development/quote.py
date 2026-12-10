@@ -277,6 +277,27 @@ def _priced(key: str, name: str, category: str, billing: str, quantity: Decimal,
                       amount=amount, optional=optional, selected=True, included_in=included_in, cost=cost, margin=margin)
 
 
+def _selected_errors(request: QuoteRequest, config: SoftwareDevelopmentConfig, found: list[Issue]) -> list[Issue]:
+    """Validation reports a missing price or cost of an optional-only role or line as a warning; a selected line makes it an error."""
+    chosen = set(request.selected_optional)
+    paths: set[str] = set()
+    labor: set[str] = set()
+    index = {r.key: i for i, r in enumerate(config.roles)}
+    for i, b in enumerate(config.capacity_blocks):
+        if b.key in chosen:
+            paths.add(f"capacity_blocks/{i}")
+            labor.add(b.role)
+    for t in config.time_and_materials:
+        if t.key in chosen:
+            paths.add(f"roles/{index[t.role]}/bill_rate")
+            labor.add(t.role)
+    block = config.policies.missing_cost == "block"
+    if block:
+        paths.update(f"roles/{index[r]}/labor_role" for r in labor)
+    return [i.model_copy(update={"severity": "error"}) if i.severity == "warning" and i.path in paths
+            and i.code in ("price_not_configured", "cost_missing", "cost_stale") else i for i in found]
+
+
 def calculate_quote(request: QuoteRequest, config: SoftwareDevelopmentConfig, costs: CostSnapshot) -> QuoteResult:
     choices = resolve_choices(request, config)
     kind = choices.kind
@@ -287,7 +308,7 @@ def calculate_quote(request: QuoteRequest, config: SoftwareDevelopmentConfig, co
         return _result(config, costs, request, state="invalid", quantities=quantities, issues=found, assumptions=[note])
 
     # 1. The configuration, the choices and the request.
-    issues: list[Issue] = list(validate_config(config, costs).issues)
+    issues: list[Issue] = _selected_errors(request, config, list(validate_config(config, costs).issues))
     if size_issue(config) is not None:
         return closed(issues)
     issues += choices.issues

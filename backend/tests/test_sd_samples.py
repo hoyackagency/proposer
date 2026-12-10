@@ -7,10 +7,13 @@ import pytest
 
 from app.offer_templates.contracts import CostEntry, CostSnapshot, QuoteRequest
 from app.offer_templates.software_development import template as module
+from app.offer_templates.software_development.config import AssessmentPolicy
 from app.offer_templates.software_development.quote import calculate_quote
 from app.offer_templates.software_development.template import SoftwareDevelopmentTemplate
 from app.services.pricing import planning as legacy
-from tests.test_sd_quote import GREEN
+from app.schemas.planning import PlanningScopeInputs
+from app.services.pricing.planning import price_planning_scope
+from tests.test_sd_quote import GREEN, q
 from tests.sd_fixtures import AS_OF, hoyack_config, raw_config
 
 T = SoftwareDevelopmentTemplate()
@@ -44,6 +47,7 @@ def test_sample_shapes():
     g = T.parse_config(SAMPLES["greenfield_development"].config)
     assert [(t.key, t.role, t.hours_driver) for t in g.time_and_materials] == [("tm_engineering", "engineer", "tm_hours")] and not g.capacity_blocks
     b = T.parse_config(SAMPLES["brownfield_adoption"].config)
+    assert g.assessment == AssessmentPolicy()
     assert b.assessment.items == ["intake", "inventory", "inventory_loc"] and not b.time_and_materials
     block = b.capacity_blocks[0]
     assert (block.key, block.role, block.expected_hours_driver) == ("ongoing_engineering", "engineer", "expected_monthly_hours")
@@ -93,19 +97,50 @@ def test_package_data_ships_samples():
         Path(module.__file__).resolve().parents[3] / "pyproject.toml").read_text(encoding="utf-8")
 
 
+def _snapshot():
+    return CostSnapshot(as_of=AS_OF, entries={f"role:{k}": CostEntry(allocation_key=f"role:{k}", unit_cost=D("90"), currency="USD",
+                                                                      source="labor_role", ref_id=k) for k in ("delivery_lead", "engineer")})
+
+
+def _fee(result):
+    return next(l for l in result.lines if l.key == "planning_fee")
+
+
 def test_sample_copies_are_independent():
+    """Organizations A and B import the same sample: A's edits to an item's hours and the planning rate never reach B or samples()."""
+    before = T.samples()[1].config
     a = T.parse_config(SAMPLES["greenfield_development"].config).model_dump(mode="json")
     b = T.parse_config(SAMPLES["greenfield_development"].config).model_dump(mode="json")
-    a["planning"]["items"][0]["fixed_hours"] = "99"
+    a["planning"]["items"][0]["fixed_hours"] = "40"
     a["roles"][0]["bill_rate"] = "300"
-    assert b["planning"]["items"][0]["fixed_hours"] == "1" or b["planning"]["items"][0]["fixed_hours"] != "99"
-    assert b["roles"][0].get("bill_rate") is None
-    assert T.samples()[1].config["roles"][0].get("bill_rate") is None
-    costs = CostSnapshot(as_of=AS_OF, entries={f"role:{k}": CostEntry(allocation_key=f"role:{k}", unit_cost=D("90"), currency="USD",
-                                                                      source="labor_role", ref_id=k) for k in ("delivery_lead", "engineer")})
-    unset = calculate_quote(QuoteRequest(quantities=GREEN), T.parse_config(b), costs)
-    assert unset.state == "invalid" and "planning_rate_not_set" in {i.code for i in unset.issues}
-    b["roles"][0]["bill_rate"] = b["roles"][1]["bill_rate"] = "150"
-    expected = calculate_quote(QuoteRequest(quantities=GREEN), hoyack_config(("greenfield",)), costs)
-    mine = calculate_quote(QuoteRequest(quantities=GREEN), T.parse_config(b), costs)
-    assert mine.state == expected.state and mine.totals == expected.totals
+    assert a["planning"]["items"][0]["key"] == "intake" and b["planning"]["items"][0]["fixed_hours"] == "4"
+    assert "bill_rate" not in b["roles"][0] and T.samples()[1].config == before
+    assert T.samples()[1].config["planning"]["items"][0]["fixed_hours"] == "4" and "bill_rate" not in T.samples()[1].config["roles"][0]
+    costs = _snapshot()
+    request = QuoteRequest(quantities=GREEN)
+    assert calculate_quote(request, T.parse_config(b), costs).state == "invalid"   # B has no planning rate yet
+    b["roles"][0]["bill_rate"] = "150"
+    quote_a = calculate_quote(request, T.parse_config(a), costs)
+    quote_b = calculate_quote(request, T.parse_config(b), costs)
+    assert quote_a.state == quote_b.state == "calculated", (quote_a.issues, quote_b.issues)
+    assert _fee(quote_a).unit_price == D("300") and _fee(quote_b).unit_price == D("150")
+    assert _fee(quote_a).amount != _fee(quote_b).amount and _fee(quote_a).quantity > _fee(quote_b).quantity
+    legacy_b = price_planning_scope(PlanningScopeInputs(engagement_kind="greenfield", functional_areas=12, ux_views=14,
+                                                        external_integrations=4, research_items=2, has_ux=True, prototype=True,
+                                                        client_hard_specs=False, compliance_or_nfr=True), billing_rate=150)
+    assert _fee(quote_b).amount == D(str(legacy_b.fixed_fee)) and _fee(quote_b).quantity == D(int(legacy_b.billed_hours))
+
+
+def test_planning_only_quote_needs_only_the_planning_rate_and_cost():
+    raw = T.parse_config(SAMPLES["greenfield_development"].config).model_dump(mode="json")
+    raw["roles"][0]["bill_rate"] = "150"
+    config = T.parse_config(raw)
+    only_lead = CostSnapshot(as_of=AS_OF, entries={"role:delivery_lead": _snapshot().entries["role:delivery_lead"]})
+    planning = calculate_quote(QuoteRequest(quantities=GREEN), config, only_lead)
+    assert planning.state == "calculated", planning.issues
+    assert {i.code: i.severity for i in planning.issues if i.code in ("price_not_configured", "cost_missing")} == {
+        "price_not_configured": "warning", "cost_missing": "warning"}
+    selected = calculate_quote(QuoteRequest(quantities={**GREEN, "tm_hours": q(10)}, selected_optional=["tm_engineering"]), config, only_lead)
+    assert selected.state == "invalid"
+    assert {(i.code, i.path, i.severity) for i in selected.issues} >= {("price_not_configured", "roles/1/bill_rate", "error"),
+                                                                          ("cost_missing", "roles/1/labor_role", "error")}

@@ -412,13 +412,6 @@
         "hours_driver": "tm_hours"
       }
     ],
-    "assessment": {
-      "items": [
-        "intake",
-        "inventory",
-        "inventory_loc"
-      ]
-    },
     "terms": {
       "implementation_note": "Implementation is not priced here. The planning engagement produces the PRDs and story points from which implementation phases are priced. Implementation pricing is presented as phase/sprint pricing after planning is accepted.",
       "audit_note": "Remediation is not priced here. The audit produces findings ranked fix-now / fix-eventually / acceptable, with evidence your team can act on. Any remediation work is scoped and priced separately after the report."

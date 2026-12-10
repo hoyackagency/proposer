@@ -90,7 +90,6 @@ def test_assessment_drivers_are_required_only_for_existing_systems():
     raw = fx.raw_config(("greenfield",))
     raw["drivers"] = [d for d in raw["drivers"] if d["key"] not in ("repos_or_locations", "repository_access")]
     raw["planning"]["items"] = [i for i in raw["planning"]["items"] if i["quantity"].get("driver") != "repos_or_locations"]
-    raw["assessment"]["items"] = ["intake"]
     assert SoftwareDevelopmentConfig.model_validate(raw)
     raw = fx.raw_config(); raw["assessment"]["access_flag"] = "functional_areas"
     with pytest.raises(ValidationError, match="driver functional_areas must be a flag driver"):
@@ -129,13 +128,13 @@ def test_unset_rate_of_unused_role_is_not_an_issue():
 
 def test_time_and_materials_role_needs_a_rate():
     raw = fx.raw_config(("greenfield",)); raw["roles"][1]["bill_rate"] = None
-    assert codes(validate_config(SoftwareDevelopmentConfig.model_validate(raw), fx.costs())) == [("price_not_configured", "roles/1/bill_rate", "error")]
+    assert codes(validate_config(SoftwareDevelopmentConfig.model_validate(raw), fx.costs())) == [("price_not_configured", "roles/1/bill_rate", "warning")]
 
 
 def test_capacity_block_needs_price_and_hours():
     for field in ("block_price", "included_hours"):
         raw = fx.raw_config(("brownfield",)); raw["capacity_blocks"][0][field] = None
-        assert codes(validate_config(SoftwareDevelopmentConfig.model_validate(raw), fx.costs())) == [("price_not_configured", "capacity_blocks/0", "error")]
+        assert codes(validate_config(SoftwareDevelopmentConfig.model_validate(raw), fx.costs())) == [("price_not_configured", "capacity_blocks/0", "warning")]
 
 
 def test_negative_numbers_are_issues():
@@ -156,14 +155,17 @@ def test_negative_numbers_are_issues():
 
 @pytest.mark.parametrize("policy, severity", [("block", "error"), ("warn", "warning")])
 def test_missing_and_stale_costs_follow_the_policy(policy, severity):
+    """The planning rate role's cost follows the policy; a role only optional lines use is a warning until one is selected."""
     raw = fx.raw_config(("greenfield",)); raw["policies"] = {"missing_cost": policy}
     config = SoftwareDevelopmentConfig.model_validate(raw)
-    missing = validate_config(config, fx.costs(fx.role_cost("delivery_lead")))
-    assert codes(missing) == [("cost_missing", "roles/1/labor_role", severity)]
-    stale = fx.role_cost("engineer").model_copy(update={"stale": True})
-    assert codes(validate_config(config, fx.costs(fx.role_cost("delivery_lead"), stale))) == [("cost_stale", "roles/1/labor_role", severity)]
-    unset = fx.role_cost("engineer").model_copy(update={"unit_cost": None})
-    assert codes(validate_config(config, fx.costs(fx.role_cost("delivery_lead"), unset))) == [("cost_missing", "roles/1/labor_role", severity)]
+    engineer = fx.role_cost("engineer")
+    missing = validate_config(config, fx.costs(engineer))
+    assert codes(missing) == [("cost_missing", "roles/0/labor_role", severity)]
+    stale = fx.role_cost("delivery_lead").model_copy(update={"stale": True})
+    assert codes(validate_config(config, fx.costs(stale, engineer))) == [("cost_stale", "roles/0/labor_role", severity)]
+    unset = fx.role_cost("delivery_lead").model_copy(update={"unit_cost": None})
+    assert codes(validate_config(config, fx.costs(unset, engineer))) == [("cost_missing", "roles/0/labor_role", severity)]
+    assert codes(validate_config(config, fx.costs(fx.role_cost("delivery_lead")))) == [("cost_missing", "roles/1/labor_role", "warning")]
 
 
 def test_unused_role_costs_are_not_required():
@@ -202,7 +204,7 @@ def test_dump_omits_defaults_and_round_trips():
     config = SoftwareDevelopmentConfig.model_validate(raw)
     dump = config.model_dump(mode="json")
     assert "capacity_blocks" not in dump and "policies" not in dump and "currency" not in dump
-    assert "assessment" in dump and dump["assessment"] == {"items": ["intake", "inventory", "inventory_loc"]}
+    assert "assessment" not in dump  # the default assessment policy is omitted
     assert "bill_rate" not in dump["roles"][1] and dump["roles"][0]["bill_rate"] == "150"
     assert dump["planning"]["items"][0]["quantity"] == {"kind": "once"} and "when" not in dump["planning"]["items"][0]
     assert "kind" not in dump["drivers"][0] and dump["drivers"][6]["kind"] == "flag"

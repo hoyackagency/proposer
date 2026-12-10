@@ -92,7 +92,7 @@ def raw_config(kinds: tuple[str, ...] = ALL_KINDS) -> dict:
         "time_and_materials": [
             {"key": "tm_engineering", "name": "Engineering time and materials", "role": "engineer", "hours_driver": "tm_hours"}
         ] if "greenfield" in kinds else [],
-        "assessment": {"items": ["intake", "inventory", "inventory_loc"]},
+        **({"assessment": {"items": ["intake", "inventory", "inventory_loc"]}} if existing else {}),
         "terms": {"implementation_note": legacy.IMPLEMENTATION_PRICING_NOTE, "audit_note": legacy.AUDIT_PRICING_NOTE}}
 
 
