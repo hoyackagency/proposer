@@ -100,29 +100,53 @@ def _numbers(node):
         return []
 
 
+def fully_priced(client, draft, key):
+    """The planning rate, the engineer rate and the capacity block's prices, so selected optional lines can price."""
+    config = draft["config"]
+    for role in config["roles"]:
+        role["bill_rate"] = "150"
+    for block in config.get("capacity_blocks", []):
+        block.update(included_hours="40", block_price="6000", overage_rate="175")
+    saved = client.put(offering(key, "/commercial"), json={"config": config, "expected_revision": draft["revision"]})
+    assert saved.status_code == 200, saved.text
+
+
 def test_ac12_planning_quote_has_no_implementation_price(clients):
     owner, member = clients
-    for sample, quantities, choices in (("greenfield_development", GREEN, {}), ("brownfield_adoption", BROWN, {"engagement_kind": "brownfield"}),
-                                        ("brownfield_adoption", BROWN, {"engagement_kind": "audit", "tier": "poc", "billing": "actual_hours"})):
-        key = f"ac12_{len(choices)}_{sample[:5]}"
-        rated(owner, imported(member, sample, key), key)
-        answer = member.post(offering(key, "/quote-preview"), json=ask(quantities, choices=choices))
+    cases = (("greenfield_development", GREEN, {}, ["tm_engineering"], "tm:"),
+             ("brownfield_adoption", BROWN, {"engagement_kind": "brownfield"}, ["ongoing_engineering"], "block:"),
+             ("brownfield_adoption", BROWN, {"engagement_kind": "audit", "tier": "poc", "billing": "actual_hours"}, [], None))
+    for n, (sample, quantities, choices, selected, wanted) in enumerate(cases):
+        key = f"ac12_{n}"
+        fully_priced(owner, imported(member, sample, key), key)
+        extra = {"tm_hours": 10} if sample.startswith("green") else {}
+        answer = member.post(offering(key, "/quote-preview"),
+                             json=ask({**quantities, **extra}, choices=choices, selected_optional=selected))
         body = answer.json()
         assert answer.status_code == 200 and body["state"] == "calculated", body["issues"]
-        assert body["lines"] and all(line["key"].startswith(PREFIXES) for line in body["lines"]), [l["key"] for l in body["lines"]]
+        keys = [line["key"] for line in body["lines"]]
+        assert keys and all(k.startswith(PREFIXES) for k in keys), keys
+        if wanted:
+            assert any(k.startswith(wanted) for k in keys), keys
 
 
 def test_ac13_brownfield_without_evidence_is_assessment_first(clients):
     owner, member = clients
-    rated(owner, imported(member, "brownfield_adoption", "brown"), "brown")
+    fully_priced(owner, imported(member, "brownfield_adoption", "brown"), "brown")
+    choices = {"engagement_kind": "brownfield"}
+    select = ["ongoing_engineering"]
+    confirmed = member.post(offering("brown", "/quote-preview"),
+                            json=ask({**BROWN, "repos_or_locations": 4}, choices=choices, selected_optional=select)).json()
+    assert confirmed["state"] == "calculated", confirmed["issues"]
+    assert any(k.startswith("block:") for k in lines(confirmed)), list(lines(confirmed))      # priced once access is confirmed
     answer = member.post(offering("brown", "/quote-preview"),
-                         json=ask({**BROWN, "repository_access": 0}, choices={"engagement_kind": "brownfield"}, selected_optional=[]))
+                         json=ask({**BROWN, "repository_access": 0}, choices=choices, selected_optional=select))
     body = answer.json()
     assert answer.status_code == 200 and body["state"] == "calculated", body["issues"]
     codes = {(i["code"], i["severity"]) for i in body["issues"]}
     assert ("assessment_first", "warning") in codes and ("conditional_scope", "info") in codes
     assert "planning_fee" in lines(body)
-    assert not any(k.startswith(("block:", "overage:", "tm:")) for k in lines(body))
+    assert not any(k.startswith(("block:", "overage:", "tm:")) for k in lines(body))          # the selected block is dropped
     included = {k for k, v in lines(body).items() if v.get("included_in")}
     assert included == {"planning:intake", "planning:inventory", "planning:inventory_loc"}
     refused = member.post(offering("brown", "/quote-preview"), json=ask(BROWN, choices={"engagement_kind": "greenfield"}))
