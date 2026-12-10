@@ -4,11 +4,20 @@ from decimal import Decimal as D
 import pytest
 
 from app.core.config import get_settings
-from app.offer_templates.software_development.template import SoftwareDevelopmentTemplate
+from app.offer_templates.software_development.template import (
+    SoftwareDevelopmentTemplate,
+)
 from app.schemas.planning import PlanningScopeInputs
 from app.services.pricing.planning import price_planning_scope
 from tests.quote_fixtures import all_keys
-from tests.settings_fixtures import CLIENT_ORG, GLOBEX, http, person, signed_in, with_commercial  # noqa: F401  (fixtures)
+from tests.settings_fixtures import (  # noqa: F401  (fixtures)
+    CLIENT_ORG,
+    GLOBEX,
+    http,
+    person,
+    signed_in,
+    with_commercial,
+)
 
 API = "/api/v1"
 T = SoftwareDevelopmentTemplate()

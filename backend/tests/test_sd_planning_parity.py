@@ -7,7 +7,11 @@ import pytest
 from app.offer_templates.shared import RuleError
 from app.offer_templates.software_development.planning import price_planning
 from app.schemas.planning import PlanningScopeInputs
-from app.services.pricing.planning import PlanningPricingError, PlanningRules, price_planning_scope
+from app.services.pricing.planning import (
+    PlanningPricingError,
+    PlanningRules,
+    price_planning_scope,
+)
 from tests.sd_fixtures import hoyack_config
 
 KINDS = ("greenfield", "brownfield", "audit")

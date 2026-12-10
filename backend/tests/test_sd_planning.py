@@ -4,8 +4,18 @@ from decimal import Decimal as D
 import pytest
 
 from app.offer_templates.shared import RuleError
-from app.offer_templates.software_development.config import BlocksOver, Once, PerDriver, PlanningItem
-from app.offer_templates.software_development.planning import PlanningLine, PlanningPrice, item_quantity, price_planning
+from app.offer_templates.software_development.config import (
+    BlocksOver,
+    Once,
+    PerDriver,
+    PlanningItem,
+)
+from app.offer_templates.software_development.planning import (
+    PlanningLine,
+    PlanningPrice,
+    item_quantity,
+    price_planning,
+)
 from tests.sd_fixtures import hoyack_config
 
 

@@ -4,7 +4,12 @@ import pytest
 from pydantic import ValidationError
 
 from app.offer_templates.software_development import TEMPLATE_VERSION
-from app.offer_templates.software_development.config import BlocksOver, Once, PerDriver, SoftwareDevelopmentConfig
+from app.offer_templates.software_development.config import (
+    BlocksOver,
+    Once,
+    PerDriver,
+    SoftwareDevelopmentConfig,
+)
 from app.offer_templates.software_development.validation import validate_config
 from tests import sd_fixtures as fx
 

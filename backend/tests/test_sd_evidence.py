@@ -2,7 +2,10 @@ from decimal import Decimal as D
 
 from app.offer_templates.contracts import QuantityInput
 from app.offer_templates.software_development.config import SoftwareDevelopmentConfig
-from app.offer_templates.software_development.evidence import assessment_first, repository_evidence
+from app.offer_templates.software_development.evidence import (
+    assessment_first,
+    repository_evidence,
+)
 from tests.sd_fixtures import hoyack_config, raw_config
 
 

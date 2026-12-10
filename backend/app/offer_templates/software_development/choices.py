@@ -4,7 +4,10 @@ from typing import get_args
 
 from app.offer_templates.contracts import Issue, QuoteRequest
 from app.offer_templates.software_development.config import (
-    BillingMode, EngagementKind, PlanningTier, SoftwareDevelopmentConfig,
+    BillingMode,
+    EngagementKind,
+    PlanningTier,
+    SoftwareDevelopmentConfig,
 )
 
 _TIERS = get_args(PlanningTier)

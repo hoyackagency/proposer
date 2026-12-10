@@ -36,8 +36,8 @@ def _required(config: SoftwareDevelopmentConfig, selected_optional: list[str]) -
 
 def _property(driver) -> dict:
     base = {"title": driver.label, "x-unit": driver.unit, "x-kind": driver.kind}
-    if driver.kind == "flag":
-        return {"type": "integer", "enum": [0, 1], **base}
+    if driver.kind == "flag":  # same object shape as a count (a flag carries a source too); the value must be 0 or 1
+        base["x-values"] = [0, 1]
     return {"$ref": "#/$defs/QuantityInput", **base}
 
 

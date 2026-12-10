@@ -57,7 +57,7 @@ def test_planning_only_quote_equals_legacy_fee():
     assert result.state == "calculated", result.issues
     fee = line(result, "planning_fee")
     assert fee.amount == D(str(expected.fixed_fee)) and fee.quantity == D(int(expected.billed_hours))
-    assert fee.unit_price == D("150") and fee.billing == "one_time" and fee.category == "planning" and fee.unit == "hour"
+    assert fee.unit_price == D(150) and fee.billing == "one_time" and fee.category == "planning" and fee.unit == "hour"
     assert result.totals.one_time == fee.amount and result.totals.recurring_monthly == 0 and result.totals.usage_estimate_monthly == 0
     included = [l for l in result.lines if l.included_in == "planning_fee"]
     assert {l.key for l in included} == {f"planning:{i.key}" for i in expected.line_items if i.included}
@@ -65,7 +65,7 @@ def test_planning_only_quote_equals_legacy_fee():
     assert legacy.IMPLEMENTATION_PRICING_NOTE in result.assumptions
     assert f"Planning runs about {expected.timeline_weeks} weeks." in result.assumptions
     # planning cost = raw hours x the rate role's hourly cost
-    assert fee.cost == (D(str(expected.raw_hours)) * D("90")).quantize(D("0.01"))
+    assert fee.cost == (D(str(expected.raw_hours)) * D(90)).quantize(D("0.01"))
     assert result.internal.one_time_cost == fee.cost and result.internal.blended_margin is not None
     assert result.internal.break_even_monthly_labor_hours is None and result.internal.commitment_exposure == 0
 
@@ -125,18 +125,18 @@ def test_block_with_overage_estimate():
     result = calculate_quote(QuoteRequest(quantities=BROWN, selected_optional=["ongoing_engineering"]), config, costs())
     assert result.state == "calculated", result.issues
     block = line(result, "block:ongoing_engineering")
-    assert block.billing == "recurring_monthly" and block.quantity == 1 and block.amount == D("6000") and block.optional
+    assert block.billing == "recurring_monthly" and block.quantity == 1 and block.amount == D(6000) and block.optional
     assert block.cost == D("5400.00")  # 60 workload hours x 90
     overage = line(result, "overage:ongoing_engineering")
-    assert overage.billing == "usage" and overage.quantity == D("20") and overage.unit_price == D("175")
+    assert overage.billing == "usage" and overage.quantity == D(20) and overage.unit_price == D(175)
     assert overage.amount == D("3500.00")
-    assert result.totals.recurring_monthly == D("6000") and result.totals.usage_estimate_monthly == D("3500.00")
+    assert result.totals.recurring_monthly == D(6000) and result.totals.usage_estimate_monthly == D("3500.00")
     keys = [l.key for l in result.lines]
     assert keys.index("planning_fee") < keys.index("block:ongoing_engineering") < keys.index("overage:ongoing_engineering")
     # the role's bill rate when the block sets no overage rate
     no_rate = config_with(("brownfield",), capacity_blocks__0__overage_rate=None)
     fallback = calculate_quote(QuoteRequest(quantities=BROWN, selected_optional=["ongoing_engineering"]), no_rate, costs())
-    assert line(fallback, "overage:ongoing_engineering").unit_price == D("150")
+    assert line(fallback, "overage:ongoing_engineering").unit_price == D(150)
     # no overage line at or below the included hours; an unselected block lists nothing
     low = calculate_quote(QuoteRequest(quantities=dict(BROWN, expected_monthly_hours=q(30)), selected_optional=["ongoing_engineering"]), config, costs())
     assert [l.key for l in low.lines if l.key.startswith("overage:")] == []
@@ -154,7 +154,7 @@ def test_tm_line_needs_hours_when_selected():
     assert not any(l.key.startswith("tm:") for l in unselected.lines)
     priced = calculate_quote(QuoteRequest(quantities=dict(GREEN, tm_hours=q(10)), selected_optional=["tm_engineering"]), config, costs())
     tm = line(priced, "tm:tm_engineering")
-    assert tm.billing == "usage" and tm.quantity == D("10") and tm.unit_price == D("150") and tm.amount == D("1500.00")
+    assert tm.billing == "usage" and tm.quantity == D(10) and tm.unit_price == D(150) and tm.amount == D("1500.00")
     assert priced.totals.usage_estimate_monthly == D("1500.00")
 
 
@@ -381,3 +381,19 @@ def test_margin_floor_as_managed_services():
     # needs_input wins over needs_approval
     pending = calculate_quote(QuoteRequest(quantities=GREEN, selected_optional=["tm_engineering"]), below, costs())
     assert pending.state == "needs_input"
+
+
+def test_assessment_first_workload_agrees_with_priced_planning_lines():
+    """AC-13 main case: brownfield, repository count unknown. The workload covers the same items the quote priced."""
+    config = hoyack_config(("brownfield",))
+    result = calculate_quote(QuoteRequest(quantities=dict(BROWN, repos_or_locations=unknown())), config, costs())
+    assert result.state == "calculated" and result.workload.lines
+    fee = line(result, "planning_fee")
+    priced = {l.key.removeprefix("planning:"): l.quantity for l in result.lines if l.included_in}
+    planning = [w for w in result.workload.lines if w.activity_key.startswith("planning:")]
+    assert {w.activity_key.removeprefix("planning:") for w in planning if w.category != "review"} == set(priced)
+    hours = sum((w.hours for w in planning), D(0))
+    assert result.workload.one_time_hours == hours and hours > 0
+    # hours and cost agree with what the quote priced (every planning hour is the delivery lead's, at 90 an hour)
+    assert fee.cost == (hours * D(90)).quantize(D("0.01")) == result.internal.one_time_cost
+    assert sum((w.cost for w in planning), D(0)) == fee.cost

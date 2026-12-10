@@ -1,14 +1,23 @@
 """Software development workload estimate and cost keys: labor hours and labor cost per activity (design record 5.4)."""
 from decimal import Decimal, InvalidOperation, Overflow
 
-from app.offer_templates.contracts import CostRef, CostSnapshot, QuoteRequest, WorkloadLine, WorkloadResult
+from app.offer_templates.contracts import (
+    CostRef,
+    CostSnapshot,
+    QuoteRequest,
+    WorkloadLine,
+    WorkloadResult,
+)
 from app.offer_templates.shared import RuleError
 from app.offer_templates.shared.quantities import UnknownQuantity, resolve_quantity
 from app.offer_templates.shared.rounding import CALC_CONTEXT, round_money
 from app.offer_templates.software_development.choices import resolve_choices
 from app.offer_templates.software_development.config import SoftwareDevelopmentConfig
 from app.offer_templates.software_development.evidence import assessment_first
-from app.offer_templates.software_development.planning import price_planning
+from app.offer_templates.software_development.planning import (
+    assessment_plan,
+    price_planning,
+)
 from app.services.pricing.money import _plain
 
 # Planning hours do not depend on the rate; price_planning only needs a positive one to run. Only hours are read from
@@ -73,9 +82,11 @@ def estimate_workload(request: QuoteRequest, config: SoftwareDevelopmentConfig, 
     try:
         scope = _scope(request, config)
         first_only = assessment_first(config, choices.kind, request.quantities)
+        # the same items the quote priced: an assessment item whose driver is unknown is dropped from both
+        only_items = assessment_plan(config, scope, choices.kind)[0] if first_only else None
         price = price_planning(
             config.planning, scope, kind=choices.kind, tier=config.assessment.tier if first_only else choices.tier,
-            billing=choices.billing, rate=_HOURS_ONLY_RATE, only_items=list(config.assessment.items) if first_only else None)
+            billing=choices.billing, rate=_HOURS_ONLY_RATE, only_items=only_items)
         rate_role = labor[config.planning.rate_role]
         rows += [(f"planning:{line.key}", rate_role, line.group, "one_time", line.hours) for line in price.lines]
         if price.review_hours:

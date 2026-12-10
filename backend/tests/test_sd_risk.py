@@ -2,7 +2,10 @@ from decimal import Decimal as D
 
 from app.offer_templates.contracts import QuoteRequest, Scenario
 from app.offer_templates.software_development.quote import calculate_quote
-from app.offer_templates.software_development.risk import RISK_ISSUE_CODES, evaluate_risk
+from app.offer_templates.software_development.risk import (
+    RISK_ISSUE_CODES,
+    evaluate_risk,
+)
 from tests.sd_fixtures import costs, hoyack_config, role_cost
 from tests.test_sd_quote import BROWN, q
 
@@ -43,8 +46,8 @@ def test_scenario_quantities_reprice():
     res = evaluate_risk(quote, request, config, cost, [
         Scenario(name="more", quantities={"expected_monthly_hours": q(100)}),
         Scenario(name="disc", discount_percent=D(10))]).scenarios
-    assert res[0].recurring_monthly_revenue == D("6000") and res[0].recurring_monthly_cost == D(100) * D(90)
-    assert res[1].recurring_monthly_revenue == D("5400") and res[1].recurring_monthly_cost == quote.internal.recurring_monthly_cost
+    assert res[0].recurring_monthly_revenue == D(6000) and res[0].recurring_monthly_cost == D(100) * D(90)
+    assert res[1].recurring_monthly_revenue == D(5400) and res[1].recurring_monthly_cost == quote.internal.recurring_monthly_cost
     assert {i.code for r in res for i in r.issues} <= set(RISK_ISSUE_CODES) | {"discount_exceeds_maximum"}
     assert evaluate_risk(quote, request, config, cost, []).break_even_monthly_labor_hours is None
 

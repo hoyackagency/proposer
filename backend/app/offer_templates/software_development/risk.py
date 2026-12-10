@@ -18,7 +18,12 @@ from app.offer_templates.contracts import (
 from app.offer_templates.managed_services.validation import _issue
 from app.offer_templates.shared import RuleError
 from app.offer_templates.shared.margins import blended_margin
-from app.offer_templates.shared.rounding import CALC_CONTEXT, OUT_OF_RANGE, divide, round_money
+from app.offer_templates.shared.rounding import (
+    CALC_CONTEXT,
+    OUT_OF_RANGE,
+    divide,
+    round_money,
+)
 from app.offer_templates.software_development.config import SoftwareDevelopmentConfig
 from app.offer_templates.software_development.quote import calculate_quote
 from app.services.pricing.money import _plain

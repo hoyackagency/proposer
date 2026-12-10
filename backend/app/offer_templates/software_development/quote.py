@@ -39,7 +39,6 @@ from app.offer_templates.software_development import TEMPLATE_VERSION
 from app.offer_templates.software_development.choices import resolve_choices
 from app.offer_templates.software_development.config import (
     EngagementKind,
-    Once,
     PerDriver,
     PlanningItem,
     PlanningTier,
@@ -47,7 +46,11 @@ from app.offer_templates.software_development.config import (
     SoftwareDevelopmentConfig,
 )
 from app.offer_templates.software_development.evidence import assessment_first
-from app.offer_templates.software_development.planning import price_planning
+from app.offer_templates.software_development.planning import (
+    assessment_plan,
+    item_drivers,
+    price_planning,
+)
 from app.offer_templates.software_development.validation import (
     size_issue,
     validate_config,
@@ -209,22 +212,6 @@ def _known_values(request: QuoteRequest, config: SoftwareDevelopmentConfig) -> t
     return values, out
 
 
-def _item_drivers(item: PlanningItem, values: dict[str, Decimal], kind: EngagementKind,
-                  tier: PlanningTier | None) -> tuple[set[str], set[str]]:
-    """(drivers the item uses that are known, drivers it needs that are unknown). Not applicable: two empty sets.
-    With the tier left to the calculator, an item omitted at some tier is still treated as applicable."""
-    if kind not in item.kinds or (tier is not None and tier in item.omit_tiers):
-        return set(), set()
-    used = {f for f in item.when if f in values}
-    missing = {f for f in item.when if f not in values}
-    if any(values[f] != _ONE for f in used):
-        return used, set()  # a flag switched the item off: it needs nothing else
-    if missing or isinstance(item.quantity, Once):
-        return used, missing
-    driver = item.quantity.driver
-    return (used | {driver}, set()) if driver in values else (used, {driver})
-
-
 @dataclass
 class _Plan:
     items: list[str] | None  # only these items (assessment-first), or None for the catalog
@@ -240,18 +227,13 @@ def _plan(config: SoftwareDevelopmentConfig, values: dict[str, Decimal], kind: E
     if not first_only:
         plan = _Plan(items=None, tier=tier)
         for item in catalog:
-            used, missing = _item_drivers(item, values, kind, tier)
+            used, missing = item_drivers(item, values, kind, tier)
             plan.used |= used
             plan.missing |= missing
         return plan
     # Assessment-first: the assessment items at the assessment tier, dropping any item whose driver is unknown.
-    plan = _Plan(items=[], tier=config.assessment.tier)
-    for item in catalog:
-        if item.key in config.assessment.items:
-            used, missing = _item_drivers(item, values, kind, plan.tier)
-            if not missing:
-                plan.items.append(item.key)
-                plan.used |= used
+    keys, used = assessment_plan(config, values, kind)
+    plan = _Plan(items=keys, tier=config.assessment.tier, used=used)
     full_tier: PlanningTier = tier or "sprint"  # left to it, the calculator never picks poc outside an audit
     plan.unpriced = [i.label for i in catalog if i.key not in plan.items and _would_price(i, values, kind, full_tier)]
     return plan

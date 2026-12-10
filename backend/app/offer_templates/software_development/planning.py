@@ -9,7 +9,13 @@ from typing import Literal
 from app.offer_templates.shared import RuleError
 from app.offer_templates.shared.rounding import OUT_OF_RANGE, divide, round_money
 from app.offer_templates.software_development.config import (
-    BillingMode, BlocksOver, EngagementKind, Once, PerDriver, PlanningCatalog, PlanningItem, PlanningTier,
+    BillingMode,
+    EngagementKind,
+    Once,
+    PerDriver,
+    PlanningCatalog,
+    PlanningItem,
+    PlanningTier,
 )
 
 Scope = dict[str, Decimal]  # driver key -> known value; flags are 0 or 1
@@ -39,6 +45,36 @@ class PlanningPrice:
     sprints: Decimal
     timeline_weeks: int
     outside_historical_band: bool
+
+
+def item_drivers(item: PlanningItem, values: Scope, kind: EngagementKind,
+                 tier: PlanningTier | None) -> tuple[set[str], set[str]]:
+    """(drivers the item uses that are known, drivers it needs that are unknown). Not applicable: two empty sets.
+    With the tier left to the calculator, an item omitted at some tier is still treated as applicable."""
+    if kind not in item.kinds or (tier is not None and tier in item.omit_tiers):
+        return set(), set()
+    used = {f for f in item.when if f in values}
+    missing = {f for f in item.when if f not in values}
+    if any(values[f] != Decimal(1) for f in used):
+        return used, set()  # a flag switched the item off: it needs nothing else
+    if missing or isinstance(item.quantity, Once):
+        return used, missing
+    driver = item.quantity.driver
+    return (used | {driver}, set()) if driver in values else (used, {driver})
+
+
+def assessment_plan(config, values: Scope, kind: EngagementKind) -> tuple[list[str], set[str]]:
+    """The assessment items an assessment-first quote prices, and the drivers they use: the configured assessment items
+    at the assessment tier, dropping any whose driver is unknown. The quote and its workload both take this list."""
+    keys: list[str] = []
+    used: set[str] = set()
+    for item in config.planning.items:
+        if item.key in config.assessment.items:
+            item_used, missing = item_drivers(item, values, kind, config.assessment.tier)
+            if not missing:
+                keys.append(item.key)
+                used |= item_used
+    return keys, used
 
 
 def _round2(value: Decimal) -> Decimal:

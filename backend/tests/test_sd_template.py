@@ -5,9 +5,16 @@ from pathlib import Path
 import pytest
 
 from app.offer_templates.contracts import OfferTemplate
-from app.offer_templates.registry import BUILTIN_MODULES, UnknownTemplate, get_template, list_templates
+from app.offer_templates.registry import (
+    BUILTIN_MODULES,
+    UnknownTemplate,
+    get_template,
+    list_templates,
+)
 from app.offer_templates.software_development import TEMPLATE_VERSION
-from app.offer_templates.software_development.template import SoftwareDevelopmentTemplate
+from app.offer_templates.software_development.template import (
+    SoftwareDevelopmentTemplate,
+)
 from tests.sd_fixtures import hoyack_config
 
 T = SoftwareDevelopmentTemplate()

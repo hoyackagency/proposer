@@ -6,7 +6,10 @@ an extraction, an unknown or a missing driver never is.
 from decimal import Decimal
 
 from app.offer_templates.contracts import QuantityInput
-from app.offer_templates.software_development.config import EngagementKind, SoftwareDevelopmentConfig
+from app.offer_templates.software_development.config import (
+    EngagementKind,
+    SoftwareDevelopmentConfig,
+)
 
 
 def repository_evidence(config: SoftwareDevelopmentConfig, quantities: dict[str, QuantityInput]) -> bool:

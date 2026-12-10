@@ -24,8 +24,14 @@ from app.offer_templates.software_development.config import SoftwareDevelopmentC
 from app.offer_templates.software_development.discovery import discovery_schema
 from app.offer_templates.software_development.quote import calculate_quote
 from app.offer_templates.software_development.risk import evaluate_risk
-from app.offer_templates.software_development.validation import size_issue, validate_config
-from app.offer_templates.software_development.workload import cost_keys, estimate_workload
+from app.offer_templates.software_development.validation import (
+    size_issue,
+    validate_config,
+)
+from app.offer_templates.software_development.workload import (
+    cost_keys,
+    estimate_workload,
+)
 
 
 def _blank(node):

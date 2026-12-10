@@ -9,12 +9,14 @@ from app.offer_templates.contracts import CostEntry, CostSnapshot, QuoteRequest
 from app.offer_templates.software_development import template as module
 from app.offer_templates.software_development.config import AssessmentPolicy
 from app.offer_templates.software_development.quote import calculate_quote
-from app.offer_templates.software_development.template import SoftwareDevelopmentTemplate
-from app.services.pricing import planning as legacy
+from app.offer_templates.software_development.template import (
+    SoftwareDevelopmentTemplate,
+)
 from app.schemas.planning import PlanningScopeInputs
+from app.services.pricing import planning as legacy
 from app.services.pricing.planning import price_planning_scope
+from tests.sd_fixtures import AS_OF, hoyack_config
 from tests.test_sd_quote import GREEN, q
-from tests.sd_fixtures import AS_OF, hoyack_config, raw_config
 
 T = SoftwareDevelopmentTemplate()
 SAMPLES = {s.sample_key: s for s in T.samples()}
@@ -98,7 +100,7 @@ def test_package_data_ships_samples():
 
 
 def _snapshot():
-    return CostSnapshot(as_of=AS_OF, entries={f"role:{k}": CostEntry(allocation_key=f"role:{k}", unit_cost=D("90"), currency="USD",
+    return CostSnapshot(as_of=AS_OF, entries={f"role:{k}": CostEntry(allocation_key=f"role:{k}", unit_cost=D(90), currency="USD",
                                                                       source="labor_role", ref_id=k) for k in ("delivery_lead", "engineer")})
 
 
@@ -123,7 +125,7 @@ def test_sample_copies_are_independent():
     quote_a = calculate_quote(request, T.parse_config(a), costs)
     quote_b = calculate_quote(request, T.parse_config(b), costs)
     assert quote_a.state == quote_b.state == "calculated", (quote_a.issues, quote_b.issues)
-    assert _fee(quote_a).unit_price == D("300") and _fee(quote_b).unit_price == D("150")
+    assert _fee(quote_a).unit_price == D(300) and _fee(quote_b).unit_price == D(150)
     assert _fee(quote_a).amount != _fee(quote_b).amount and _fee(quote_a).quantity > _fee(quote_b).quantity
     legacy_b = price_planning_scope(PlanningScopeInputs(engagement_kind="greenfield", functional_areas=12, ux_views=14,
                                                         external_integrations=4, research_items=2, has_ux=True, prototype=True,
