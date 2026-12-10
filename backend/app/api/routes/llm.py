@@ -101,7 +101,7 @@ def _hermes_health(session, profile: str | None) -> dict:
     profile_url = pws._hermes_base_url(api_base, profile)
     root = profile_url[: -len("/v1")] if profile == "default" else profile_url.split("/p/")[0]
     result["profile_url"] = profile_url
-    status, _, error = _probe(f"{root}/health", None)
+    status, _, error = _probe(f"{root}/health", api_key if runtime_resolver.gateway_enabled() else None)
     result["gateway_health"] = status if status is not None else error
     status, body, error = _probe(f"{profile_url}/models", api_key)
     result["models_status"] = status if status is not None else error
@@ -255,8 +255,9 @@ def llm_usage_calls(
 
 
 @router.get("/status")
-def llm_status_route(session: SessionDep) -> dict:
+def llm_status_route(session: SessionDep, request: Request) -> dict:
     """Gateway health, manifest age, message cap, which writer/art-director/reviewer profiles are attested, which
     reviewer seats are quarantined (profiles.reviewers.quarantined), and roles: every model step's role, its profile and
     that profile's attestation. Cached for 60 s; no model is called."""
-    return llm_status.status(session)
+    with runtime_resolver.bind_caller(request):
+        return llm_status.status(session)

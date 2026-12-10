@@ -177,6 +177,8 @@ class Settings(BaseSettings):
 
     # Background writes (spec B1): the write worker runs queued writes, at most pipeline_concurrency at a time.
     # Of those, one at a time per member who queued them (write_jobs.claim_statement).
+    # Disable on overlapping deployments. Global recovery requires all previous writers to have stopped.
+    write_recovery_on_startup: bool = True
     write_worker_enabled: bool = True
     pipeline_concurrency: int = Field(default=1, ge=1)  # env PIPELINE_CONCURRENCY
 

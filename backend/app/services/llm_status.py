@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 
 from app.core.config import get_settings
 from app.schemas.adversarial import default_reviewers
-from app.services import hermes_client, llm_roles
+from app.services import hermes_client, llm_roles, runtime_resolver
 from app.services.adversarial import store as review_store
 from app.services.proposal_writer_service import default_hermes_profile
 from app.services.visuals.config import DEFAULT_SETTINGS as _VISUAL_DEFAULTS
@@ -22,7 +22,7 @@ from app.services.visuals.config import DEFAULT_SETTINGS as _VISUAL_DEFAULTS
 logger = logging.getLogger(__name__)
 CACHE_SECONDS = 60.0
 _lock = threading.Lock()
-_cache: tuple[float, dict] | None = None
+_cache: tuple[tuple, float, dict] | None = None
 
 
 def cache_clear() -> None:
@@ -45,6 +45,14 @@ def _gateway_health(api_base: str | None) -> int | str | None:
         return exc.code
     except Exception as exc:  # unreachable host, timeout, refused
         return type(exc).__name__
+
+
+def _runtime_health() -> int:
+    import httpx
+
+    target = runtime_resolver.current_target(wait=False)
+    return httpx.get(f"{target.base}/health", headers={"Authorization": f"Bearer {target.bearer()}"},
+                     timeout=5, follow_redirects=False).status_code
 
 
 def _profile(name: str) -> dict:
@@ -125,7 +133,8 @@ def _writer_profile_name(session, settings) -> str | None:
 
 def _build(session) -> dict:
     settings = get_settings()
-    health = _safely(lambda: _gateway_health(settings.hermes_api_base), None)
+    health = _safely(lambda: _runtime_health() if runtime_resolver.gateway_enabled()
+                     else _gateway_health(settings.hermes_api_base), None)
     cap, source = _safely(hermes_client.message_cap, (None, None))
     expected = [reviewer.profile for reviewer in default_reviewers()]
     missing = _safely(lambda: [name for name in expected if hermes_client.manifest_profile(name) is None], list(expected))
@@ -155,10 +164,12 @@ def _build(session) -> dict:
 
 def status(session) -> dict:
     global _cache
+    key = (runtime_resolver.current_binding(), session.info.get("organization_id"),
+           session.info.get("membership_id"), session.info.get("private_only"), runtime_resolver.gateway_enabled())
     with _lock:
-        if _cache and time.monotonic() - _cache[0] < CACHE_SECONDS:
-            return _cache[1]
+        if _cache and _cache[0] == key and time.monotonic() - _cache[1] < CACHE_SECONDS:
+            return _cache[2]
     result = _build(session)
     with _lock:
-        _cache = (time.monotonic(), result)
+        _cache = (key, time.monotonic(), result)
     return result
