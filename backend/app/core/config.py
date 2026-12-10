@@ -2,6 +2,7 @@ from decimal import Decimal
 from functools import lru_cache
 import logging
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Literal
@@ -194,6 +195,7 @@ class Settings(BaseSettings):
     # The runtime gateway (https://hermes.<host>): every Hermes call goes to the proposal owner's runtime under
     # <gateway>/r/<runtime id>/ with a short Ed25519 token (app/services/runtime_resolver.py, runtime_token.py).
     proposer_runtime_transport: Literal["direct", "litellm"] = "direct"
+    proposer_transport_gateway_origin: str | None = None  # reviewed origin from the environment inventory
     runtime_gateway_url: str | None = None
     runtime_signing_key: str | None = None  # Ed25519 private key, PEM (or RUNTIME_SIGNING_KEY_FILE)
     runtime_signing_kid: str | None = None
@@ -223,13 +225,18 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _gateway_needs_litellm_and_a_key(self):
         if self.proposer_runtime_transport == "litellm":
-            endpoint = urlsplit(self.runtime_gateway_url or "")
+            environment = os.environ.get("RAILWAY_ENVIRONMENT_NAME")
+            origin = self.runtime_gateway_url or ""
+            staging_origin = "https://hermes.northstar.staging.hoyack.ai"
+            approved = self.proposer_transport_gateway_origin or (staging_origin if environment == "staging" else None)
             if (
-                os.environ.get("RAILWAY_ENVIRONMENT_NAME") != "production"
-                or endpoint.scheme != "https" or not endpoint.hostname
-                or endpoint.username is not None or endpoint.query or endpoint.fragment
+                environment not in {"staging", "production"}
+                or origin != approved
+                or not re.fullmatch(r"https://(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]+", origin)
+                or (environment == "staging" and origin != staging_origin)
+                or (environment == "production" and "northstar.staging.hoyack.ai" in origin)
             ):
-                raise ValueError("PROPOSER_RUNTIME_TRANSPORT=litellm needs a production Railway runtime gateway over HTTPS")
+                raise ValueError("PROPOSER_RUNTIME_TRANSPORT=litellm requires the selected Railway environment's approved HTTPS gateway origin")
         if self.runtime_gateway_url:
             if self.northstar_llm_mode != "litellm":
                 raise ValueError("RUNTIME_GATEWAY_URL needs NORTHSTAR_LLM_MODE=litellm")

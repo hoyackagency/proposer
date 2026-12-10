@@ -6,7 +6,7 @@ from pydantic import ValidationError
 from app.core.config import Settings, get_settings
 
 STAGING_VARIABLES = (
-    "PROPOSER_RUNTIME_TRANSPORT", "RAILWAY_ENVIRONMENT_NAME", "NORTHSTAR_LLM_MODE", "PROPOSER_RUN_MIGRATIONS",
+    "PROPOSER_RUNTIME_TRANSPORT", "PROPOSER_TRANSPORT_GATEWAY_ORIGIN", "RAILWAY_ENVIRONMENT_NAME", "NORTHSTAR_LLM_MODE", "PROPOSER_RUN_MIGRATIONS",
     "RUNTIME_GATEWAY_URL", "RUNTIME_SIGNING_KEY",
     "RUNTIME_SIGNING_KEY_FILE", "RUNTIME_SIGNING_KID", "RUNTIME_WAIT_SECONDS", "STORAGE_REQUIRED", "AUTH_REQUIRED",
 )
@@ -83,21 +83,30 @@ def test_signing_key_file_is_read(monkeypatch, tmp_path):
     assert get_settings().runtime_signing_key == "PEM"
 
 
-def test_proposer_transport_is_opt_in_and_requires_a_bound_production_gateway(monkeypatch):
-    assert Settings().proposer_runtime_transport == "direct"
+@pytest.mark.parametrize(("environment", "origin", "approved", "enabled"), [
+    ("staging", "https://hermes.northstar.staging.hoyack.ai", None, True),
+    ("staging", "https://hermes.northstar.staging.hoyack.ai", "https://agents.example.org", False),
+    ("staging", "https://agents.example.org", "https://agents.example.org", False),
+    ("production", "https://agents.example.org", "https://agents.example.org", True),
+    ("production", "https://agents.example.org", None, False),
+    ("production", "https://other.example.org", "https://agents.example.org", False),
+    ("production", "https://hermes.northstar.staging.hoyack.ai", "https://hermes.northstar.staging.hoyack.ai", False),
+    ("production", "http://agents.example.org", "http://agents.example.org", False),
+    ("production", "https://agents.example.org/path", "https://agents.example.org/path", False),
+    ("preview", "https://agents.example.org", "https://agents.example.org", False),
+])
+def test_proposer_transport_requires_a_matching_environment_origin(monkeypatch, environment, origin, approved, enabled):
     for name, value in {
-        "PROPOSER_RUNTIME_TRANSPORT": "litellm", "NORTHSTAR_LLM_MODE": "litellm",
+        "RAILWAY_ENVIRONMENT_NAME": environment, "NORTHSTAR_LLM_MODE": "litellm", "RUNTIME_GATEWAY_URL": origin,
         "RUNTIME_SIGNING_KEY": "pem", "RUNTIME_SIGNING_KID": "k1", "AUTH_REQUIRED": "true",
     }.items():
         monkeypatch.setenv(name, value)
-    with pytest.raises(ValidationError, match="production Railway runtime gateway"):
-        Settings()
-    monkeypatch.setenv("RUNTIME_GATEWAY_URL", "https://hermes.test/")
-    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "staging")
-    with pytest.raises(ValidationError, match="production Railway runtime gateway"):
-        Settings()
-    monkeypatch.setenv("RAILWAY_ENVIRONMENT_NAME", "production")
-    assert Settings().proposer_runtime_transport == "litellm"
-    monkeypatch.setenv("RUNTIME_GATEWAY_URL", "http://hermes.test/")
-    with pytest.raises(ValidationError, match="HTTPS"):
-        Settings()
+    if approved is not None:
+        monkeypatch.setenv("PROPOSER_TRANSPORT_GATEWAY_ORIGIN", approved)
+    assert Settings().proposer_runtime_transport == "direct"
+    monkeypatch.setenv("PROPOSER_RUNTIME_TRANSPORT", "litellm")
+    if enabled:
+        assert Settings().proposer_runtime_transport == "litellm"
+    else:
+        with pytest.raises(ValidationError, match="approved HTTPS gateway origin"):
+            Settings()
