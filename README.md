@@ -361,8 +361,9 @@ placement lines) is not compared.
 
 ## Commercial templates
 
-A commercial template is a priced structure an offering can follow. The first is `managed_services`; `software_development`
-and `consulting` are named for later plans and are not registered. A templated offering is an existing offering (a
+A commercial template is a priced structure an offering can follow. Two are registered: `managed_services` and
+`software_development` (samples `greenfield_development` and `brownfield_adoption`; its quote previews take `choices` `engagement_kind`,
+`tier` and `billing`). `consulting` is named for a later plan and is not registered. A templated offering is an existing offering (a
 `campaign` row of kind `offering`, addressed by `offering_key`) plus one `offering_commercial` row that holds its
 commercial configuration. Offerings without that row are legacy offerings and behave exactly as before. In this
 repository "offer" alone means the engine offer (`proposal.engine_offer_json`); code, routes and tools say

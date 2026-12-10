@@ -131,7 +131,7 @@ earlier successful drafts; inspect its linked planning_documents agent run for p
 paid successes blindly.
 Commercial templates (templated offerings): an "offering" is the offer a proposal sells; there is no separate offer
 object and no offer tool. "Engine offer" is something else: the engine price row chosen with set_engine_offer. A
-commercial template (list_offering_templates; managed_services is the first) is the pricing engine behind a templated
+commercial template (list_offering_templates; managed_services and software_development) is the pricing engine behind a templated
 offering. It works only once an owner has enabled it for the organization; until then import, clone and price calls
 answer 409: report that and stop. Start an offering with import_sample_offering (always pass an import_key; the same
 key returns the same draft), which makes an inactive draft with no prices, or with clone_offering, which makes an
