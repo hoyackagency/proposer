@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, select
 
 from app.core.config import get_settings
-from app.models import Client, GeneratedDocument, Proposal, SalesFunnelHandoff, WriteJob
+from app.models import Campaign, Client, GeneratedDocument, Proposal, SalesFunnelHandoff, WriteJob
 from app.services import sales_funnel
 from tests.settings_fixtures import OWNERS, PEOPLE
 
@@ -53,13 +53,14 @@ def api(engine):
 
 
 def brief(*, name="Acme Homes", revision=1, source_id=SOURCE_ID, organization_id=ORGANIZATION_ID,
-          handed_off_by=None) -> bytes:
+          handed_off_by=None, offering_id=None) -> bytes:
     value = {
         "briefVersion": 1 if handed_off_by is None else 2,
         "sourceSystem": "sales-funnel-hub",
         "sourceId": str(source_id),
         "organizationId": str(organization_id),
         **({} if handed_off_by is None else {"handedOffBy": str(handed_off_by)}),
+        **({} if offering_id is None else {"offeringId": str(offering_id)}),
         "presentationVersionId": str(uuid.uuid4()),
         "presentationVersion": "1",
         "submissionRevision": revision,
@@ -126,6 +127,27 @@ def receive(api, body: bytes, **kwargs):
         content=body,
         headers=headers(body, **kwargs),
     )
+
+
+def test_handoff_binds_an_active_offering_in_the_signed_workspace(api, engine):
+    with Session(engine) as session:
+        own = Campaign(name="Consulting", kind="offering", offering_key="consulting", organization_id=ORGANIZATION_ID)
+        other = Campaign(name="Another workspace", kind="offering", offering_key="consulting", organization_id=uuid.uuid4())
+        session.add_all([own, other])
+        session.flush()
+        own_id, other_id = own.id, other.id
+        session.commit()
+    base = "/api/v1/integrations/sales-funnel-hub/handoffs/offerings"
+    for identifier, status in ((own_id, 200), (other_id, 404)):
+        path = f"{base}/{identifier}"
+        assert api.get(path, headers=headers(b"", method="GET", path=path, idempotency=False)).status_code == status
+    assert receive(api, brief(offering_id=other_id)).status_code == 404
+    accepted = receive(api, brief(offering_id=own_id))
+    assert accepted.status_code == 202
+    with Session(engine) as session:
+        proposal = session.get(Proposal, uuid.UUID(accepted.json()["proposalId"]))
+        assert proposal.offering_id == own_id
+        assert json.loads(proposal.campaign_ids_json) == [str(own_id)]
 
 
 def status(api, handoff_id: str):

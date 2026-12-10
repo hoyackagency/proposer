@@ -15,8 +15,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.core.config import get_settings
-from app.models import Client, GeneratedDocument, Proposal, SalesFunnelHandoff, WriteJob
-from app.services import defaults_snapshot, generation_usage, owners, write_jobs
+from app.models import Campaign, Client, GeneratedDocument, Proposal, SalesFunnelHandoff, WriteJob
+from app.services import defaults_snapshot, generation_usage, offering_binding, offerings, owners, write_jobs
 from app.services.commercial import apply_support_default
 from app.services.creation_defaults import apply_creation_defaults
 from app.services.adversarial.service import IN_PROGRESS, delivery_guard
@@ -66,6 +66,7 @@ class DiscoveryBrief(IntegrationModel):
     # The core.people id of whoever made the Sales-Funnel-Hub link (briefVersion 2, staging plan 4); their membership
     # owns the proposal. Absent from older briefs.
     handed_off_by: UUID | None = None
+    offering_id: UUID | None = None
     submission_revision: int = Field(ge=1)
     status: Literal["submitted"]
     prospect_name: str | None = None
@@ -149,6 +150,18 @@ def status_path(handoff: SalesFunnelHandoff) -> str:
     return f"{get_settings().api_v1_prefix}/integrations/sales-funnel-hub/handoffs/{handoff.id}"
 
 
+def active_offering(session: Session, organization_id: UUID, offering_id: UUID) -> Campaign:
+    offering = session.exec(select(Campaign).where(
+        Campaign.id == offering_id,
+        Campaign.organization_id == organization_id,
+        Campaign.kind == offerings.OFFERING_KIND,
+        Campaign.is_active.is_(True),
+    )).first()
+    if offering is None:
+        raise SalesFunnelRejected(404, "Offering not available in this workspace")
+    return offering
+
+
 def receipt(handoff: SalesFunnelHandoff) -> dict:
     return {
         "handoffId": str(handoff.id),
@@ -178,6 +191,7 @@ def receive(session: Session, raw: bytes, idempotency_key: str, brief: Discovery
     ).first()
     if duplicate is not None:
         raise SalesFunnelRejected(409, "This discovery revision was already received")
+    offering = active_offering(session, brief.organization_id, brief.offering_id) if brief.offering_id else None
     # Before anything is made: a handoff is a new proposal, and one the organization's plan has no room for creates no
     # client, no proposal and no job, and Sales-Funnel-Hub is told why (402).
     try:
@@ -243,6 +257,8 @@ def receive(session: Session, raw: bytes, idempotency_key: str, brief: Discovery
     )
     apply_creation_defaults(session, proposal, sent=set())
     apply_support_default(session, proposal, sent=False)
+    if offering is not None:
+        offering_binding.apply_new_offering(session, proposal, offering)
     defaults_snapshot.stamp_new_proposal(session, proposal)
     session.add(proposal)
     session.flush()

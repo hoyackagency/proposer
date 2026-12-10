@@ -34,18 +34,38 @@ def bind_offering(session: Session, proposal: Proposal, key: str, *, explicit: s
     offering planning leaves the settings alone.
     """
     campaign = resolve_offering(session, key)
-    planning_profile = offerings.offering_profile(campaign).planning
-
-    proposal.offering_id = campaign.id
-    ids = json.loads(proposal.campaign_ids_json or "[]")
-    ids = [str(campaign.id)] + [item for item in ids if str(item) != str(campaign.id)]
-    proposal.campaign_ids_json = json.dumps(ids)
+    _set_campaign(proposal, campaign)
     session.add(proposal)
     session.commit()
     session.refresh(proposal)
 
-    if not planning_profile.enabled:
+    options = _planning_options(session, proposal, campaign, explicit)
+    if not options:
         return proposal
+    return planning.update_settings(session, proposal.id, **options)
+
+
+def apply_new_offering(session: Session, proposal: Proposal, campaign: Campaign) -> None:
+    """Apply an already tenant-validated offering before the proposal's first write."""
+    _set_campaign(proposal, campaign)
+    options = _planning_options(session, proposal, campaign, set())
+    if options:
+        proposal.document_profile = options["profile"]
+        proposal.planning_document_kinds_json = json.dumps(options["kinds"])
+        proposal.bidding_methodology = options["methodology"]
+        proposal.max_block_hours = options["max_block_hours"]
+
+
+def _set_campaign(proposal: Proposal, campaign: Campaign) -> None:
+    proposal.offering_id = campaign.id
+    ids = json.loads(proposal.campaign_ids_json or "[]")
+    proposal.campaign_ids_json = json.dumps([str(campaign.id), *[item for item in ids if str(item) != str(campaign.id)]])
+
+
+def _planning_options(session: Session, proposal: Proposal, campaign: Campaign, explicit: set[str]) -> dict:
+    planning_profile = offerings.offering_profile(campaign).planning
+    if not planning_profile.enabled:
+        return {}
 
     # "Still default" is judged on the fields the caller did not send: those were just set by the request itself. A
     # field holding the organization's document default (what an omitted field is created with) is still default.
@@ -58,17 +78,14 @@ def bind_offering(session: Session, proposal: Proposal, key: str, *, explicit: s
     }
     open_fields = [field for field in PLANNING_FIELDS if field not in explicit]
     if not all(defaults[field] for field in open_fields):
-        return proposal
+        return {}
     wanted = {
         "document_profile": ("profile", planning_profile.document_profile),
         "planning_document_kinds": ("kinds", list(planning_profile.kinds)),
         "bidding_methodology": ("methodology", planning_profile.methodology),
         "max_block_hours": ("max_block_hours", planning_profile.max_block_hours),
     }
-    options = dict(wanted[field] for field in open_fields)
-    if not options:
-        return proposal
-    return planning.update_settings(session, proposal.id, **options)
+    return dict(wanted[field] for field in open_fields)
 
 
 def _offering(session: Session, proposal: Proposal, preloaded: Mapping[UUID, Campaign] | None) -> Campaign | None:
