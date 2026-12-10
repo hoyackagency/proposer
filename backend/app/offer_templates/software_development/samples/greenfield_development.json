@@ -1,0 +1,427 @@
+{
+  "sample_key": "greenfield_development",
+  "commercial_template": "software_development",
+  "template_version": "1.0.0",
+  "name": "Greenfield Development",
+  "description": "New product or application build. Discovery covers business outcomes, users, workflows, requirements, integrations, data, UI, security, nonfunctional needs, hosting, acceptance criteria, deadlines and budget. Planning comes first, with an implementation quote after scope validation. Defaults favor phased delivery with explicit uncertainty and change control.",
+  "offering": {
+    "name": "Greenfield Development",
+    "description": "New product or application build. Discovery covers business outcomes, users, workflows, requirements, integrations, data, UI, security, nonfunctional needs, hosting, acceptance criteria, deadlines and budget. Planning comes first, with an implementation quote after scope validation. Defaults favor phased delivery with explicit uncertainty and change control.",
+    "deliverables": [
+      "Discovery and specification (only as selected)",
+      "Architecture (only as selected)",
+      "Implementation (only as selected)",
+      "Testing (only as selected)",
+      "Release and handover (only as selected)"
+    ],
+    "exclusions": [
+      "Unknown scope",
+      "Ongoing operations",
+      "Unapproved third-party costs"
+    ]
+  },
+  "catalog": [],
+  "config": {
+    "commercial_template": "software_development",
+    "engagement_kinds": [
+      "greenfield"
+    ],
+    "default_engagement_kind": "greenfield",
+    "drivers": [
+      {
+        "key": "functional_areas",
+        "label": "Functional areas",
+        "unit": "area"
+      },
+      {
+        "key": "ux_views",
+        "label": "UX views",
+        "unit": "view"
+      },
+      {
+        "key": "external_integrations",
+        "label": "External integrations",
+        "unit": "integration"
+      },
+      {
+        "key": "research_items",
+        "label": "Research items",
+        "unit": "item"
+      },
+      {
+        "key": "repos_or_locations",
+        "label": "Repositories or locations",
+        "unit": "repo or location"
+      },
+      {
+        "key": "approx_loc_k",
+        "label": "Approximate code volume",
+        "unit": "thousand lines"
+      },
+      {
+        "key": "has_ux",
+        "label": "Has a user interface",
+        "unit": "flag",
+        "kind": "flag"
+      },
+      {
+        "key": "prototype",
+        "label": "Wants a prototype",
+        "unit": "flag",
+        "kind": "flag"
+      },
+      {
+        "key": "client_hard_specs",
+        "label": "Client supplies hard specs",
+        "unit": "flag",
+        "kind": "flag"
+      },
+      {
+        "key": "compliance_or_nfr",
+        "label": "Compliance or non-functional requirements",
+        "unit": "flag",
+        "kind": "flag"
+      },
+      {
+        "key": "repository_access",
+        "label": "Repository access confirmed",
+        "unit": "flag",
+        "kind": "flag"
+      },
+      {
+        "key": "tm_hours",
+        "label": "Time-and-materials hours",
+        "unit": "hour"
+      }
+    ],
+    "planning": {
+      "rate_role": "delivery_lead",
+      "rules": {
+        "calibration_efficiency_factor": "5",
+        "efficiency_factor": "5",
+        "review_iteration_pct": "0.15",
+        "day_hours": 8,
+        "sprint_hours": 100,
+        "poc_floor_hours": 16,
+        "max_hours": 1000,
+        "program_threshold_hours": 150,
+        "audit_sprint_threshold_hours": 50,
+        "catalog_version": "2026-10-09.1"
+      },
+      "items": [
+        {
+          "key": "intake",
+          "label": "Specification meeting, whiteboarding, research kickoff",
+          "group": "discovery",
+          "fixed_hours": "4",
+          "unit_hours": "0",
+          "unit": "fixed",
+          "kinds": [
+            "greenfield",
+            "brownfield",
+            "audit"
+          ],
+          "quantity": {
+            "kind": "once"
+          }
+        },
+        {
+          "key": "frd",
+          "label": "Functional requirements document",
+          "group": "discovery",
+          "fixed_hours": "4",
+          "unit_hours": "1",
+          "unit": "block of 5 functional areas beyond the first 5",
+          "kinds": [
+            "greenfield",
+            "brownfield",
+            "audit"
+          ],
+          "quantity": {
+            "kind": "blocks_over",
+            "driver": "functional_areas",
+            "threshold": "5",
+            "block_size": "5"
+          }
+        },
+        {
+          "key": "client_spec_alignment",
+          "label": "Spec against client-supplied hard specs",
+          "group": "discovery",
+          "fixed_hours": "2",
+          "unit_hours": "0",
+          "unit": "fixed",
+          "kinds": [
+            "greenfield",
+            "brownfield",
+            "audit"
+          ],
+          "quantity": {
+            "kind": "once"
+          },
+          "when": [
+            "client_hard_specs"
+          ]
+        },
+        {
+          "key": "nfr",
+          "label": "Non-functional requirements document",
+          "group": "discovery",
+          "fixed_hours": "2",
+          "unit_hours": "0",
+          "unit": "fixed",
+          "kinds": [
+            "greenfield",
+            "brownfield",
+            "audit"
+          ],
+          "quantity": {
+            "kind": "once"
+          },
+          "when": [
+            "compliance_or_nfr"
+          ]
+        },
+        {
+          "key": "ux_spec",
+          "label": "UX specification",
+          "group": "design_specs",
+          "fixed_hours": "3",
+          "unit_hours": "0",
+          "unit": "fixed",
+          "kinds": [
+            "greenfield",
+            "brownfield"
+          ],
+          "quantity": {
+            "kind": "once"
+          },
+          "when": [
+            "has_ux"
+          ]
+        },
+        {
+          "key": "ux_views",
+          "label": "UX view mockups",
+          "group": "design_specs",
+          "fixed_hours": "0",
+          "unit_hours": "0.5",
+          "unit": "view",
+          "kinds": [
+            "greenfield",
+            "brownfield"
+          ],
+          "quantity": {
+            "kind": "per_driver",
+            "driver": "ux_views"
+          }
+        },
+        {
+          "key": "prototype",
+          "label": "Non-functional prototype (all views, code-complete)",
+          "group": "design_specs",
+          "fixed_hours": "2",
+          "unit_hours": "0.5",
+          "unit": "view",
+          "kinds": [
+            "greenfield",
+            "brownfield"
+          ],
+          "quantity": {
+            "kind": "per_driver",
+            "driver": "ux_views"
+          },
+          "when": [
+            "prototype"
+          ]
+        },
+        {
+          "key": "backend_spec",
+          "label": "Backend / API specification",
+          "group": "design_specs",
+          "fixed_hours": "2",
+          "unit_hours": "0.5",
+          "unit": "integration",
+          "kinds": [
+            "greenfield",
+            "brownfield"
+          ],
+          "quantity": {
+            "kind": "per_driver",
+            "driver": "external_integrations",
+            "omit_when_zero": false
+          }
+        },
+        {
+          "key": "db_spec",
+          "label": "Database specification",
+          "group": "design_specs",
+          "fixed_hours": "2",
+          "unit_hours": "0",
+          "unit": "fixed",
+          "kinds": [
+            "greenfield",
+            "brownfield"
+          ],
+          "quantity": {
+            "kind": "once"
+          }
+        },
+        {
+          "key": "research",
+          "label": "Framework, external API and algorithm research",
+          "group": "design_specs",
+          "fixed_hours": "0",
+          "unit_hours": "1",
+          "unit": "research item",
+          "kinds": [
+            "greenfield",
+            "brownfield",
+            "audit"
+          ],
+          "quantity": {
+            "kind": "per_driver",
+            "driver": "research_items"
+          }
+        },
+        {
+          "key": "inventory",
+          "label": "Existing-system inventory",
+          "group": "discovery",
+          "fixed_hours": "0",
+          "unit_hours": "8",
+          "unit": "repo or location",
+          "kinds": [
+            "brownfield",
+            "audit"
+          ],
+          "quantity": {
+            "kind": "per_driver",
+            "driver": "repos_or_locations"
+          }
+        },
+        {
+          "key": "inventory_loc",
+          "label": "Existing-system inventory, code volume",
+          "group": "discovery",
+          "fixed_hours": "0",
+          "unit_hours": "4",
+          "unit": "100k lines of code",
+          "kinds": [
+            "brownfield",
+            "audit"
+          ],
+          "quantity": {
+            "kind": "per_driver",
+            "driver": "approx_loc_k",
+            "divisor": "100"
+          }
+        },
+        {
+          "key": "audit_findings",
+          "label": "Findings report (severity-ranked, evidence-cited)",
+          "group": "design_specs",
+          "fixed_hours": "8",
+          "unit_hours": "4",
+          "unit": "repo or location",
+          "kinds": [
+            "audit"
+          ],
+          "quantity": {
+            "kind": "per_driver",
+            "driver": "repos_or_locations",
+            "omit_when_zero": false
+          }
+        },
+        {
+          "key": "code_planning",
+          "label": "Code-level implementation planning",
+          "group": "code_planning",
+          "fixed_hours": "16",
+          "unit_hours": "0",
+          "unit": "fixed",
+          "kinds": [
+            "greenfield",
+            "brownfield",
+            "audit"
+          ],
+          "quantity": {
+            "kind": "once"
+          },
+          "omit_tiers": [
+            "poc"
+          ]
+        },
+        {
+          "key": "prds",
+          "label": "PRD collection and second planning loop",
+          "group": "code_planning",
+          "fixed_hours": "16",
+          "unit_hours": "0",
+          "unit": "fixed",
+          "kinds": [
+            "greenfield",
+            "brownfield",
+            "audit"
+          ],
+          "quantity": {
+            "kind": "once"
+          },
+          "omit_tiers": [
+            "poc"
+          ]
+        },
+        {
+          "key": "story_points",
+          "label": "Story-point extrapolation and phase pricing table",
+          "group": "estimation",
+          "fixed_hours": "4",
+          "unit_hours": "0",
+          "unit": "fixed",
+          "kinds": [
+            "greenfield",
+            "brownfield",
+            "audit"
+          ],
+          "quantity": {
+            "kind": "once"
+          },
+          "omit_tiers": [
+            "poc"
+          ]
+        }
+      ]
+    },
+    "roles": [
+      {
+        "key": "delivery_lead",
+        "name": "Delivery lead",
+        "labor_role": "delivery_lead"
+      },
+      {
+        "key": "engineer",
+        "name": "Engineer",
+        "labor_role": "engineer"
+      }
+    ],
+    "time_and_materials": [
+      {
+        "key": "tm_engineering",
+        "name": "Engineering time and materials",
+        "role": "engineer",
+        "hours_driver": "tm_hours"
+      }
+    ],
+    "assessment": {
+      "items": [
+        "intake",
+        "inventory",
+        "inventory_loc"
+      ]
+    },
+    "terms": {
+      "implementation_note": "Implementation is not priced here. The planning engagement produces the PRDs and story points from which implementation phases are priced. Implementation pricing is presented as phase/sprint pricing after planning is accepted.",
+      "audit_note": "Remediation is not priced here. The audit produces findings ranked fix-now / fix-eventually / acceptable, with evidence your team can act on. Any remediation work is scoped and priced separately after the report."
+    }
+  }
+}

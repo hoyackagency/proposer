@@ -3,7 +3,10 @@ import importlib
 
 from app.offer_templates.contracts import OfferTemplate
 
-BUILTIN_MODULES: tuple[str, ...] = ("app.offer_templates.managed_services.template",)
+BUILTIN_MODULES: tuple[str, ...] = (
+    "app.offer_templates.managed_services.template",
+    "app.offer_templates.software_development.template",
+)
 _TEMPLATES: dict[str, OfferTemplate] = {}
 
 

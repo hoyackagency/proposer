@@ -15,7 +15,8 @@ from tests import managed_services_fixtures as fx
 
 
 def test_registered_on_first_lookup():
-    assert BUILTIN_MODULES == ("app.offer_templates.managed_services.template",)
+    assert BUILTIN_MODULES == (
+        "app.offer_templates.managed_services.template", "app.offer_templates.software_development.template")
     t = get_template("managed_services")
     assert isinstance(t, OfferTemplate) and get_template("managed_services", "1.0.0") is t
     assert (t.key, t.version, t.name) == ("managed_services", "1.0.0", "Managed and recurring services")
