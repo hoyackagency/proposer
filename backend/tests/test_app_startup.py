@@ -116,3 +116,13 @@ def test_the_review_worker_starts_the_layout_worker_beside_it(monkeypatch) -> No
     finally:
         gate.set()
     assert sorted(names) == ["adversarial-worker", "layout-worker"]
+
+
+def test_rolling_deploy_preserves_jobs_owned_by_other_processes(monkeypatch):
+    from app.services import write_jobs
+
+    called = []
+    monkeypatch.setattr(main.settings, "write_recovery_on_startup", False)
+    monkeypatch.setattr(write_jobs, "recover_at_startup", lambda _: called.append(True))
+    with TestClient(main.app):
+        assert called == []

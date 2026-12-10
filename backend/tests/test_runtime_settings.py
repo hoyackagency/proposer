@@ -6,7 +6,8 @@ from pydantic import ValidationError
 from app.core.config import Settings, get_settings
 
 STAGING_VARIABLES = (
-    "NORTHSTAR_LLM_MODE", "PROPOSER_RUN_MIGRATIONS", "RUNTIME_GATEWAY_URL", "RUNTIME_SIGNING_KEY",
+    "PROPOSER_RUNTIME_TRANSPORT", "PROPOSER_TRANSPORT_GATEWAY_ORIGIN", "RAILWAY_ENVIRONMENT_NAME", "NORTHSTAR_LLM_MODE", "PROPOSER_RUN_MIGRATIONS",
+    "RUNTIME_GATEWAY_URL", "RUNTIME_SIGNING_KEY",
     "RUNTIME_SIGNING_KEY_FILE", "RUNTIME_SIGNING_KID", "RUNTIME_WAIT_SECONDS", "STORAGE_REQUIRED", "AUTH_REQUIRED",
 )
 
@@ -80,3 +81,32 @@ def test_signing_key_file_is_read(monkeypatch, tmp_path):
     (tmp_path / "k").write_text("PEM\n")
     monkeypatch.setenv("RUNTIME_SIGNING_KEY_FILE", str(tmp_path / "k"))
     assert get_settings().runtime_signing_key == "PEM"
+
+
+@pytest.mark.parametrize(("environment", "origin", "approved", "enabled"), [
+    ("staging", "https://hermes.northstar.staging.hoyack.ai", None, True),
+    ("staging", "https://hermes.northstar.staging.hoyack.ai", "https://agents.example.org", False),
+    ("staging", "https://agents.example.org", "https://agents.example.org", False),
+    ("production", "https://agents.example.org", "https://agents.example.org", True),
+    ("production", "https://agents.example.org", None, False),
+    ("production", "https://other.example.org", "https://agents.example.org", False),
+    ("production", "https://hermes.northstar.staging.hoyack.ai", "https://hermes.northstar.staging.hoyack.ai", False),
+    ("production", "http://agents.example.org", "http://agents.example.org", False),
+    ("production", "https://agents.example.org/path", "https://agents.example.org/path", False),
+    ("preview", "https://agents.example.org", "https://agents.example.org", False),
+])
+def test_proposer_transport_requires_a_matching_environment_origin(monkeypatch, environment, origin, approved, enabled):
+    for name, value in {
+        "RAILWAY_ENVIRONMENT_NAME": environment, "NORTHSTAR_LLM_MODE": "litellm", "RUNTIME_GATEWAY_URL": origin,
+        "RUNTIME_SIGNING_KEY": "pem", "RUNTIME_SIGNING_KID": "k1", "AUTH_REQUIRED": "true",
+    }.items():
+        monkeypatch.setenv(name, value)
+    if approved is not None:
+        monkeypatch.setenv("PROPOSER_TRANSPORT_GATEWAY_ORIGIN", approved)
+    assert Settings().proposer_runtime_transport == "direct"
+    monkeypatch.setenv("PROPOSER_RUNTIME_TRANSPORT", "litellm")
+    if enabled:
+        assert Settings().proposer_runtime_transport == "litellm"
+    else:
+        with pytest.raises(ValidationError, match="approved HTTPS gateway origin"):
+            Settings()

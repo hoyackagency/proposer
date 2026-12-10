@@ -192,3 +192,13 @@ def test_status_survives_a_database_failure_in_the_writer_profile(client, tmp_pa
     assert body["profiles"]["writer"] == {"name": None, "attested": False, "model": None, "reasoning_effort": None}
     assert body["gateway"] == {"ok": True, "health_status": 200}
     assert body["manifest"]["present"] is True and body["profiles"]["reviewers"]["attested"] == 16
+
+
+def test_status_cache_is_scoped_to_the_bound_member(db_session, monkeypatch):
+    from app.services import runtime_resolver
+
+    monkeypatch.setattr(llm_status, "_build", lambda _: {"member": runtime_resolver.current_binding().membership_id})
+    organization = uuid4()
+    for member in (uuid4(), uuid4()):
+        with runtime_resolver.bind_membership(organization, member):
+            assert llm_status.status(db_session)["member"] == member

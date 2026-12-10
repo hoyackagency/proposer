@@ -2,6 +2,7 @@ from decimal import Decimal
 from functools import lru_cache
 import logging
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Literal
@@ -30,6 +31,7 @@ class Settings(BaseSettings):
     # Shared with the Sales-Funnel-Hub workspace whose signed handoffs this instance accepts.
     # Unset leaves the integration routes closed; no proposal is created without a valid signature.
     sales_funnel_hub_signing_secret: str | None = None
+    sales_proposer_master_key: str | None = None
     legacy_msa_organization_id: UUID | None = None
     sales_funnel_hub_organization_id: UUID | None = None
     sales_funnel_hub_signers_dir: Path | None = None
@@ -177,6 +179,8 @@ class Settings(BaseSettings):
 
     # Background writes (spec B1): the write worker runs queued writes, at most pipeline_concurrency at a time.
     # Of those, one at a time per member who queued them (write_jobs.claim_statement).
+    # Disable on overlapping deployments. Global recovery requires all previous writers to have stopped.
+    write_recovery_on_startup: bool = True
     write_worker_enabled: bool = True
     pipeline_concurrency: int = Field(default=1, ge=1)  # env PIPELINE_CONCURRENCY
 
@@ -190,6 +194,8 @@ class Settings(BaseSettings):
     proposer_run_migrations: bool = True
     # The runtime gateway (https://hermes.<host>): every Hermes call goes to the proposal owner's runtime under
     # <gateway>/r/<runtime id>/ with a short Ed25519 token (app/services/runtime_resolver.py, runtime_token.py).
+    proposer_runtime_transport: Literal["direct", "litellm"] = "direct"
+    proposer_transport_gateway_origin: str | None = None  # reviewed origin from the environment inventory
     runtime_gateway_url: str | None = None
     runtime_signing_key: str | None = None  # Ed25519 private key, PEM (or RUNTIME_SIGNING_KEY_FILE)
     runtime_signing_kid: str | None = None
@@ -218,6 +224,19 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _gateway_needs_litellm_and_a_key(self):
+        if self.proposer_runtime_transport == "litellm":
+            environment = os.environ.get("RAILWAY_ENVIRONMENT_NAME")
+            origin = self.runtime_gateway_url or ""
+            staging_origin = "https://hermes.northstar.staging.hoyack.ai"
+            approved = self.proposer_transport_gateway_origin or (staging_origin if environment == "staging" else None)
+            if (
+                environment not in {"staging", "production"}
+                or origin != approved
+                or not re.fullmatch(r"https://(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]+", origin)
+                or (environment == "staging" and origin != staging_origin)
+                or (environment == "production" and "northstar.staging.hoyack.ai" in origin)
+            ):
+                raise ValueError("PROPOSER_RUNTIME_TRANSPORT=litellm requires the selected Railway environment's approved HTTPS gateway origin")
         if self.runtime_gateway_url:
             if self.northstar_llm_mode != "litellm":
                 raise ValueError("RUNTIME_GATEWAY_URL needs NORTHSTAR_LLM_MODE=litellm")
@@ -235,7 +254,7 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     mounted = {}
     for field in (
-        "database_url", "fireflies_api_key", "sales_funnel_hub_signing_secret",
+        "database_url", "fireflies_api_key", "sales_funnel_hub_signing_secret", "sales_proposer_master_key",
         "comfyui_api_key", "conch_api_token", "conch_callback_secret",
         "supabase_jwt_secret", "storage_s3_access_key_id", "storage_s3_secret_access_key",
         "storage_supabase_secret_key", "runtime_signing_key",

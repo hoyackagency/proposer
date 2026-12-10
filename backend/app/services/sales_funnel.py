@@ -74,6 +74,11 @@ class DiscoveryBrief(IntegrationModel):
     content_hash: str
 
 
+def handoff_signing_key(master: str, organization_id: UUID) -> str:
+    context = f"sfh-proposer:v1:{organization_id}".encode("ascii")
+    return hmac.new(master.encode("utf-8"), context, hashlib.sha256).hexdigest()
+
+
 def verify_signature(
     raw: bytes,
     timestamp: str,

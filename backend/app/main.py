@@ -54,7 +54,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     if pulled:
         LOGGER.info("storage.pull msa_templates=%d", pulled)
     init_db()
-    threading.Thread(target=_log_llm_status, daemon=True, name="llm-status-log").start()
+    if not runtime_resolver.gateway_enabled():
+        threading.Thread(target=_log_llm_status, daemon=True, name="llm-status-log").start()
     from app.core.db import engine
     from app.services.adversarial.worker import run_worker
     stop = threading.Event()
@@ -73,11 +74,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         # `docker compose logs backend` (the spec's ops check that the worker started).
         logging.getLogger("uvicorn.error").info("%s thread started", visuals.name)
     from app.services import write_jobs
-    try:
-        # Before the worker starts, and whether or not it does: a write the last process was running can't finish.
-        write_jobs.recover_at_startup(engine)
-    except Exception:
-        LOGGER.exception("write job recovery failed")
+    if settings.write_recovery_on_startup:
+        try:
+            write_jobs.recover_at_startup(engine)
+        except Exception:
+            LOGGER.exception("write job recovery failed")
     if settings.write_worker_enabled:
         writes = threading.Thread(target=write_jobs.run_write_worker, args=(engine, stop), daemon=True,
                                   name="write-worker")

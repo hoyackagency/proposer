@@ -567,3 +567,37 @@ def test_another_organizations_capped_proposal_is_not_found_and_tells_nothing_of
                      client.get(f"/api/v1/proposals/{proposal_id}/usage", headers=ana)):
         assert response.status_code == 404, response.text
         assert response.json() == {"detail": "Proposal not found"}
+
+
+def test_managed_signed_sfh_handoff_isolated_per_entitled_org(client, world, monkeypatch):
+    from app.core.config import get_settings
+    from app.services.sales_funnel import handoff_signing_key
+    from tests import test_sales_funnel as sfh
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "sales_proposer_master_key", "test-handoff-master")
+    acme = world.organization("acme-handoff", apps=("sales-funnel-hub", "proposer"))
+    beta = world.organization("beta-handoff", apps=("sales-funnel-hub",))
+    first_key, second_key = [handoff_signing_key("test-handoff-master", org) for org in (acme, beta)]
+    endpoint = "/api/v1/integrations/sales-funnel-hub/handoffs"
+
+    def send(org, secret):
+        body = sfh.brief(organization_id=org)
+        return client.post(endpoint, content=body, headers=sfh.headers(body, organization_id=org, secret=secret))
+
+    first = send(acme, first_key)
+    assert first.status_code == 202, first.text
+    assert send(beta, first_key).status_code == 401
+    assert send(beta, second_key).status_code == 403
+    world.set_app(beta, "proposer")
+    assert send(beta, second_key).status_code == 202
+    status_path = first.json()["statusPath"]
+
+    def status(org, secret):
+        return client.get(status_path, headers=sfh.headers(b"", method="GET", path=status_path,
+                                                          organization_id=org, idempotency=False, secret=secret))
+
+    assert status(beta, second_key).status_code == 404
+    assert status(acme, first_key).status_code == 200
+    world.run("select core.unset_organization_app(:admin,:org,'sales-funnel-hub')", admin=world._admin, org=acme)
+    assert status(acme, first_key).status_code == 403

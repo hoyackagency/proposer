@@ -445,3 +445,10 @@ def test_handoff_proposal_is_not_private(api, engine):
     assert receive(api, brief()).status_code == 202
     proposal = _proposal(engine)
     assert proposal.membership_id is None and proposal.owner_membership_id == SALES_OWNER
+
+
+def test_managed_handoff_signing_vector():
+    organization_id = uuid.UUID("3260c669-684a-49c0-ab94-ac1ce33e0174")
+    assert sales_funnel.handoff_signing_key("test-handoff-master", organization_id) == (
+        "7a5cdd69bd8902239ce0802e3ffef314ca9b6889a6597464ace39c733ee5f95d"
+    )

@@ -1,16 +1,15 @@
 """The signed server-to-server Sales-Funnel-Hub integration.
 
 Auth policy: these routes are a separate, signed auth mode (northstar-spine docs/unified-frontend/CONTRACTS.md, section 3).
-They take no ``Caller`` and so do NOT check that an organization has the ``proposer`` app: the HMAC signature, its
-replay window, the idempotency key and the organization id inside the signature are the check. Turning the app off
-does not stop a new signed handoff. test_auth_postgres.py::test_the_signed_sfh_integration_route_does_not_check_the_app
-pins that; change both together if the policy changes.
+Manually configured signers retain their independent integration grants. Managed handoffs require
+a derived organization key and current entitlements to both Sales and Proposer on every request.
 """
 
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
+from northstar_auth import apps_for
 from sqlmodel import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -37,35 +36,40 @@ def _organization_id(request: Request) -> UUID:
         raise HTTPException(status_code=400, detail="Invalid organization id") from None
 
 
-def _signer_for(organization_id: UUID) -> str | None:
+def _signer_for(organization_id: UUID) -> tuple[str | None, bool]:
     settings = get_settings()
     if settings.sales_funnel_hub_signers_dir is not None:
         try:
             # The validated UUID has a canonical spelling and cannot escape the private mount.
             key = (settings.sales_funnel_hub_signers_dir / str(organization_id)).read_text().strip()
         except FileNotFoundError:
-            raise HTTPException(status_code=401, detail="Invalid handoff signature") from None
+            if not settings.sales_proposer_master_key:
+                raise HTTPException(status_code=401, detail="Invalid handoff signature") from None
         except (OSError, UnicodeError):
             raise HTTPException(status_code=503, detail="Signer unavailable") from None
-        return key
-    if settings.sales_funnel_hub_organization_id is None:
-        return None
-    if organization_id != settings.sales_funnel_hub_organization_id:
+        else:
+            return key, False
+    if organization_id == settings.sales_funnel_hub_organization_id:
+        return settings.sales_funnel_hub_signing_secret, False
+    if master := settings.sales_proposer_master_key:
+        return sales_funnel.handoff_signing_key(master, organization_id), True
+    if settings.sales_funnel_hub_organization_id is not None:
         raise HTTPException(status_code=401, detail="Invalid handoff signature")
-    return settings.sales_funnel_hub_signing_secret
+    return None, False
 
 
-def _verify(request: Request, raw: bytes, *, idempotency_key: str = "") -> UUID:
+def _verify(request: Request, raw: bytes, session: Session, *, idempotency_key: str = "") -> UUID:
     organization_id = _organization_id(request)
     raw_path = request.scope.get("raw_path", request.url.path.encode()).decode("ascii")
     query = request.scope.get("query_string", b"").decode("ascii")
     target = raw_path + (f"?{query}" if query else "")
+    signer, managed = _signer_for(organization_id)
     try:
         sales_funnel.verify_signature(
             raw,
             _single_header(request, "X-Sales-Funnel-Timestamp"),
             _single_header(request, "X-Sales-Funnel-Signature"),
-            _signer_for(organization_id),
+            signer,
             method=request.method,
             target=target,
             organization_id=organization_id,
@@ -73,6 +77,10 @@ def _verify(request: Request, raw: bytes, *, idempotency_key: str = "") -> UUID:
         )
     except sales_funnel.SalesFunnelRejected as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message) from None
+    if managed:
+        apps = {app.key for app in apps_for(session.connection(), organization_id, "owner")}
+        if not {"sales-funnel-hub", "proposer"} <= apps:
+            raise HTTPException(status_code=403, detail="Handoff requires both Sales and Proposer")
     return organization_id
 
 
@@ -100,7 +108,7 @@ def _handoff(session: Session, organization_id: UUID, handoff_id: UUID) -> Sales
 async def receive_handoff(request: Request, session: Session = Depends(get_session)) -> JSONResponse:
     raw = await _body(request)
     idempotency_key = _single_header(request, "Idempotency-Key")
-    organization_id = _verify(request, raw, idempotency_key=idempotency_key)
+    organization_id = await run_in_threadpool(_verify, request, raw, session, idempotency_key=idempotency_key)
     try:
         sales_funnel.validate_idempotency_key(idempotency_key)
         brief = sales_funnel.parse_brief(raw)
@@ -114,7 +122,7 @@ async def receive_handoff(request: Request, session: Session = Depends(get_sessi
 
 @router.get("/handoffs/{handoff_id}")
 def handoff_status(handoff_id: UUID, request: Request, session: Session = Depends(get_session)) -> dict:
-    organization_id = _verify(request, b"")
+    organization_id = _verify(request, b"", session)
     try:
         return sales_funnel.generation_status(session, _handoff(session, organization_id, handoff_id))
     except sales_funnel.SalesFunnelRejected as exc:
@@ -125,7 +133,7 @@ def handoff_status(handoff_id: UUID, request: Request, session: Session = Depend
 def handoff_document(
     handoff_id: UUID, document_id: UUID, request: Request, session: Session = Depends(get_session)
 ) -> FileResponse:
-    organization_id = _verify(request, b"")
+    organization_id = _verify(request, b"", session)
     handoff = _handoff(session, organization_id, handoff_id)
     document = session.get(GeneratedDocument, document_id)
     if document is None or document.proposal_id != handoff.proposal_id or document.superseded_by is not None:
