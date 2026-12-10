@@ -153,7 +153,7 @@ def _build(session) -> dict:
 
 
 def status(session) -> dict:
-    binding = runtime_resolver.current_binding() if runtime_resolver.gateway_enabled() else None
+    binding = runtime_resolver.current_binding()
     key = (runtime_resolver.gateway_enabled(), binding, session.info.get("organization_id"),
            session.info.get("membership_id"), session.info.get("private_only"))
     with _lock:
