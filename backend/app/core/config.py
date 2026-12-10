@@ -193,6 +193,7 @@ class Settings(BaseSettings):
     proposer_run_migrations: bool = True
     # The runtime gateway (https://hermes.<host>): every Hermes call goes to the proposal owner's runtime under
     # <gateway>/r/<runtime id>/ with a short Ed25519 token (app/services/runtime_resolver.py, runtime_token.py).
+    proposer_runtime_transport: Literal["direct", "litellm"] = "direct"
     runtime_gateway_url: str | None = None
     runtime_signing_key: str | None = None  # Ed25519 private key, PEM (or RUNTIME_SIGNING_KEY_FILE)
     runtime_signing_kid: str | None = None
@@ -221,6 +222,14 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _gateway_needs_litellm_and_a_key(self):
+        if self.proposer_runtime_transport == "litellm":
+            endpoint = urlsplit(self.runtime_gateway_url or "")
+            if (
+                os.environ.get("RAILWAY_ENVIRONMENT_NAME") != "production"
+                or endpoint.scheme != "https" or not endpoint.hostname
+                or endpoint.username is not None or endpoint.query or endpoint.fragment
+            ):
+                raise ValueError("PROPOSER_RUNTIME_TRANSPORT=litellm needs a production Railway runtime gateway over HTTPS")
         if self.runtime_gateway_url:
             if self.northstar_llm_mode != "litellm":
                 raise ValueError("RUNTIME_GATEWAY_URL needs NORTHSTAR_LLM_MODE=litellm")
