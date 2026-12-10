@@ -21,12 +21,13 @@ from tests.test_sd_quote import GREEN, q
 T = SoftwareDevelopmentTemplate()
 SAMPLES = {s.sample_key: s for s in T.samples()}
 FILES = sorted((Path(module.__file__).parent / "samples").glob("*.json"))
-KINDS = {"greenfield_development": ("greenfield",), "brownfield_adoption": ("brownfield", "audit")}
+KINDS = {"brownfield_development": ("brownfield",), "greenfield_development": ("greenfield",),
+         "orphan_adoption": ("audit", "brownfield")}
 
 
-def test_two_samples_in_file_order():
-    assert [f.name for f in FILES] == ["brownfield_adoption.json", "greenfield_development.json"]
-    assert sorted(SAMPLES) == ["brownfield_adoption", "greenfield_development"]
+def test_three_samples_in_file_order():
+    assert [f.name for f in FILES] == ["brownfield_development.json", "greenfield_development.json", "orphan_adoption.json"]
+    assert sorted(SAMPLES) == ["brownfield_development", "greenfield_development", "orphan_adoption"]
 
 
 @pytest.mark.parametrize("key", sorted(KINDS))
@@ -48,14 +49,27 @@ def test_samples_parse_and_equal_blank_config(key):
 def test_sample_shapes():
     g = T.parse_config(SAMPLES["greenfield_development"].config)
     assert [(t.key, t.role, t.hours_driver) for t in g.time_and_materials] == [("tm_engineering", "engineer", "tm_hours")] and not g.capacity_blocks
-    b = T.parse_config(SAMPLES["brownfield_adoption"].config)
     assert g.assessment == AssessmentPolicy()
-    assert b.assessment.items == ["intake", "inventory", "inventory_loc"] and not b.time_and_materials
-    block = b.capacity_blocks[0]
-    assert (block.key, block.role, block.expected_hours_driver) == ("ongoing_engineering", "engineer", "expected_monthly_hours")
-    assert block.included_hours is None and block.block_price is None and block.overage_rate is None
-    assert "ongoing infrastructure operations unless explicitly scoped as project work" in " ".join(SAMPLES["brownfield_adoption"].offering["exclusions"]).lower()
+    for key in ("brownfield_development", "orphan_adoption"):
+        b = T.parse_config(SAMPLES[key].config)
+        assert b.assessment.items == ["intake", "inventory", "inventory_loc"] and not b.time_and_materials
+        block = b.capacity_blocks[0]
+        assert (block.key, block.role, block.expected_hours_driver) == ("ongoing_engineering", "engineer", "expected_monthly_hours")
+        assert block.included_hours is None and block.block_price is None and block.overage_rate is None
+        assert "ongoing infrastructure operations unless explicitly scoped as project work" in " ".join(SAMPLES[key].offering["exclusions"]).lower()
     assert len(SAMPLES["greenfield_development"].offering["exclusions"]) == 3
+
+
+def test_brownfield_and_orphan_adoption_are_separate_offers():
+    """Owner decision 2026-12-09: an active system (brownfield) and an abandoned one (orphan) are different offers.
+    Orphan adoption opens with an audit and a keep-or-retire decision; brownfield development goes straight to planned change."""
+    brown, orphan = SAMPLES["brownfield_development"], SAMPLES["orphan_adoption"]
+    assert (brown.name, orphan.name) == ("Brownfield Development", "Orphaned Application Adoption")
+    assert T.parse_config(brown.config).default_engagement_kind == "brownfield"
+    assert T.parse_config(orphan.config).default_engagement_kind == "audit"
+    assert "Keep-or-retire recommendation" in orphan.offering["deliverables"]
+    assert not any("retire" in d.lower() for d in brown.offering["deliverables"])
+    assert "orphan" not in brown.description.lower() and "active existing system" in brown.description
 
 
 def test_sample_catalog_matches_legacy():
@@ -86,14 +100,14 @@ def test_samples_are_files_not_state():
     first[0].offering["deliverables"].append("x")
     first.pop()
     again = T.samples()
-    assert len(again) == 2 and again[0].config["planning"]["rules"]["max_hours"] == 1000
+    assert len(again) == 3 and again[0].config["planning"]["rules"]["max_hours"] == 1000
     assert json.loads(FILES[0].read_text(encoding="utf-8"))["config"]["planning"]["rules"]["max_hours"] == 1000
     assert "x" not in again[0].offering["deliverables"]
 
 
 def test_package_data_ships_samples():
     base = resources.files("app.offer_templates.software_development") / "samples"
-    for name in ("greenfield_development.json", "brownfield_adoption.json"):
+    for name in ("brownfield_development.json", "greenfield_development.json", "orphan_adoption.json"):
         assert json.loads((base / name).read_text(encoding="utf-8"))["sample_key"] == name.removesuffix(".json")
     assert '"app.offer_templates.software_development" = ["samples/*.json"]' in (
         Path(module.__file__).resolve().parents[3] / "pyproject.toml").read_text(encoding="utf-8")

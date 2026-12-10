@@ -1,28 +1,28 @@
 {
-  "sample_key": "brownfield_adoption",
+  "sample_key": "brownfield_development",
   "commercial_template": "software_development",
   "template_version": "1.0.0",
-  "name": "Brownfield and Orphan Adoption",
-  "description": "Takeover of an existing codebase, modernization, maintenance and delivery enablement. Discovery covers repositories, stack, ownership and access, documentation, deployment environments, dependencies, tests, CI/CD, data, defects, security posture, technical debt, prior vendor handoff and operational risks. Assessment is quoted independently from unknown remediation; lack of access or unverified deployment keeps the scope planning-only or conditional.",
+  "name": "Brownfield Development",
+  "description": "Building onto, upgrading or integrating with an active existing system that has live users, stakeholders and business rules. Discovery covers the system's owners and users, repositories, stack, access, architecture constraints, technical debt, deployment environments, tests, CI/CD, data, integrations and the business rules that must keep working. Work is planned as incremental feature delivery, modernization or targeted refactoring. Without confirmed repository access or evidence the quote stays assessment-first.",
   "offering": {
-    "name": "Brownfield and Orphan Adoption",
-    "description": "Takeover of an existing codebase, modernization, maintenance and delivery enablement. Discovery covers repositories, stack, ownership and access, documentation, deployment environments, dependencies, tests, CI/CD, data, defects, security posture, technical debt, prior vendor handoff and operational risks. Assessment is quoted independently from unknown remediation; lack of access or unverified deployment keeps the scope planning-only or conditional.",
+    "name": "Brownfield Development",
+    "description": "Building onto, upgrading or integrating with an active existing system that has live users, stakeholders and business rules. Discovery covers the system's owners and users, repositories, stack, access, architecture constraints, technical debt, deployment environments, tests, CI/CD, data, integrations and the business rules that must keep working. Work is planned as incremental feature delivery, modernization or targeted refactoring. Without confirmed repository access or evidence the quote stays assessment-first.",
     "deliverables": [
-      "Codebase intake and assessment",
-      "Stabilization plan",
-      "Prioritized remediation and adoption (only as selected)",
-      "Delivery or handover (only as selected)"
+      "Existing-system review",
+      "Change plan for features, modernization or integration",
+      "Incremental delivery (only as selected)",
+      "Release and handover (only as selected)"
     ],
     "exclusions": [
-      "Ongoing infrastructure operations unless explicitly scoped as project work"
+      "Ongoing infrastructure operations unless explicitly scoped as project work",
+      "Rebuilding the system from scratch"
     ]
   },
   "catalog": [],
   "config": {
     "commercial_template": "software_development",
     "engagement_kinds": [
-      "brownfield",
-      "audit"
+      "brownfield"
     ],
     "default_engagement_kind": "brownfield",
     "drivers": [

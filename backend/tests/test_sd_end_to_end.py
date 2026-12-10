@@ -76,7 +76,7 @@ def test_sd_activation_import_preview(clients):
     listed = owner.get(f"{API}/offering-templates").json()
     assert {t["key"]: t["enabled"] for t in listed}[KEY] is True
     assert sorted(s["sample_key"] for s in owner.get(f"{API}/offering-templates/{KEY}/samples").json()) == [
-        "brownfield_adoption", "greenfield_development"]
+        "brownfield_development", "greenfield_development", "orphan_adoption"]
     draft = imported(member, "greenfield_development", "green_dev")
     assert (draft["commercial_template"], draft["status"], draft["is_active"]) == (KEY, "draft", False)
     assert draft["config"]["roles"][0].get("bill_rate") is None
@@ -123,8 +123,9 @@ def fully_priced(client, draft, key):
 def test_ac12_planning_quote_has_no_implementation_price(clients):
     owner, member = clients
     cases = (("greenfield_development", GREEN, {}, ["tm_engineering"], "tm:"),
-             ("brownfield_adoption", BROWN, {"engagement_kind": "brownfield"}, ["ongoing_engineering"], "block:"),
-             ("brownfield_adoption", BROWN, {"engagement_kind": "audit", "tier": "poc", "billing": "actual_hours"}, [], None))
+             ("brownfield_development", BROWN, {"engagement_kind": "brownfield"}, ["ongoing_engineering"], "block:"),
+             ("orphan_adoption", BROWN, {"engagement_kind": "brownfield"}, ["ongoing_engineering"], "block:"),
+             ("orphan_adoption", BROWN, {"engagement_kind": "audit", "tier": "poc", "billing": "actual_hours"}, [], None))
     for n, (sample, quantities, choices, selected, wanted) in enumerate(cases):
         key = f"ac12_{n}"
         fully_priced(owner, imported(member, sample, key), key)
@@ -141,7 +142,7 @@ def test_ac12_planning_quote_has_no_implementation_price(clients):
 
 def test_ac13_brownfield_without_evidence_is_assessment_first(clients):
     owner, member = clients
-    fully_priced(owner, imported(member, "brownfield_adoption", "brown"), "brown")
+    fully_priced(owner, imported(member, "brownfield_development", "brown"), "brown")
     choices = {"engagement_kind": "brownfield"}
     select = ["ongoing_engineering"]
     confirmed = member.post(offering("brown", "/quote-preview"),
@@ -207,7 +208,7 @@ def test_publish_and_version_replay(clients):
 
 def test_blueprint_from_sd_offering(clients):
     owner, member = clients
-    rated(owner, imported(member, "brownfield_adoption", "bp_source"), "bp_source")
+    rated(owner, imported(member, "orphan_adoption", "bp_source"), "bp_source")
     captured = owner.post(f"{API}/offering-blueprints", json={"offering_key": "bp_source", "name": "SD blueprint"})
     assert captured.status_code == 201, captured.text
     blueprint = captured.json()

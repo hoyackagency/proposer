@@ -55,7 +55,7 @@ elif [ "$TEMPLATE" = software_development ]; then
   want registered "$(jq -r 'any(.[]; .key == "software_development")' "$OUT")" true
   want activate "$(api -X PUT -d '{"enabled": true}' "$B/offering-templates/$SD/activation")" 200
   want samples "$(api "$B/offering-templates/$SD/samples")" 200
-  want sample-keys "$(jq -c '[.[].sample_key] | sort' "$OUT")" '["brownfield_adoption","greenfield_development"]'
+  want sample-keys "$(jq -c '[.[].sample_key] | sort' "$OUT")" '["brownfield_development","greenfield_development","orphan_adoption"]'
   GREEN='{"functional_areas": {"value": 12, "source": "confirmed"}, "ux_views": {"value": 14, "source": "confirmed"},
     "external_integrations": {"value": 4, "source": "confirmed"}, "research_items": {"value": 2, "source": "confirmed"},
     "has_ux": {"value": 1, "source": "confirmed"}, "prototype": {"value": 1, "source": "confirmed"},
@@ -66,7 +66,7 @@ elif [ "$TEMPLATE" = software_development ]; then
     "compliance_or_nfr": {"value": 0, "source": "confirmed"}, "has_ux": {"value": 0, "source": "confirmed"},
     "ux_views": {"value": 0, "source": "confirmed"}, "prototype": {"value": 0, "source": "confirmed"},
     "research_items": {"value": 0, "source": "confirmed"}, "external_integrations": {"value": 1, "source": "confirmed"}}'
-  for pair in "greenfield_development:$GKEY:smoke-sd-greenfield" "brownfield_adoption:$BKEY:smoke-sd-brownfield"; do
+  for pair in "greenfield_development:$GKEY:smoke-sd-greenfield" "brownfield_development:$BKEY:smoke-sd-brownfield"; do
     IFS=: read -r SAMPLE KEYN IMPORTN <<<"$pair"
     BODY="\"sample_key\": \"$SAMPLE\", \"offering_key\": \"$KEYN\", \"import_key\": \"$IMPORTN\""
     if [ "$(api "$B/offerings/$KEYN/commercial")" = 200 ]; then
