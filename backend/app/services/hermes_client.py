@@ -152,8 +152,8 @@ def read_manifest_text() -> str:
     if cached is not None and time.monotonic() - cached[0] < MANIFEST_CACHE_SECONDS:
         return cached[1]
     try:
-        response = httpx.get(target.base + "/.northstar/review-manifest",
-                             headers={"Authorization": f"Bearer {target.bearer()}"},
+        url = target.base + "/.northstar/review-manifest"
+        response = httpx.get(url, headers={"Authorization": f"Bearer {target.bearer()}", **transport_headers(url)},
                              timeout=httpx.Timeout(10.0, read=RUNTIME_PREFLIGHT_READ_SECONDS))
     except httpx.HTTPError as exc:
         raise OSError(f"The runtime's review manifest is unreachable ({type(exc).__name__}).") from exc
@@ -169,6 +169,23 @@ def read_manifest_text() -> str:
 def forget_manifests() -> None:
     with _manifest_lock:
         _manifests.clear()
+
+
+def transport_headers(url: str) -> dict[str, str]:
+    """Select the edge transport only for a bound RPC on the configured runtime gateway."""
+    from app.services import runtime_resolver
+
+    settings = get_settings()
+    gateway = settings.runtime_gateway_url
+    if (
+        settings.proposer_runtime_transport == "litellm"
+        and gateway
+        and runtime_resolver.current_binding() is not None
+        and url.startswith(gateway + "/")
+        and _RUNTIME_PATH.match(url[len(gateway):])
+    ):
+        return {"X-Northstar-Transport": "proposer-v1"}
+    return {}
 
 
 def hermes_route() -> tuple[str | None, str]:
@@ -383,7 +400,7 @@ def preflight(profile: str, *, timeout: float | None = None, transport: httpx.Ba
         return "membership-ollama"
     api_base, key = hermes_route()
     base = profile_url(profile, api_base)[: -len("/chat/completions")]
-    headers = {"Authorization": f"Bearer {key}"}
+    headers = {"Authorization": f"Bearer {key}", **transport_headers(base)}
     bearer = _runtime_bearer()
     preflight_timeout = timeout if timeout is not None else httpx.Timeout(
         10.0, read=RUNTIME_PREFLIGHT_READ_SECONDS if bearer else 10.0
@@ -691,7 +708,7 @@ def _post_and_record(http: httpx.Client, url: str, key: str, messages: list[dict
     outcome, error = OUTCOME_ERROR, None
     try:
         check_message_sizes(messages)
-        headers = {"Authorization": f"Bearer {key}", "X-Hermes-Session-Id": session_id}
+        headers = {"Authorization": f"Bearer {key}", "X-Hermes-Session-Id": session_id, **transport_headers(url)}
         body = {"model": requested, "messages": messages, "tools": [], "tool_choice": "none"}
         if reasoning_effort:
             body["model_options"] = {"reasoning": {"enabled": True, "effort": reasoning_effort}}

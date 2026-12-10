@@ -116,11 +116,14 @@ class HermesTransport:
             url,
             data=canonical(body).encode() if body is not None else None,
             headers={
-                "Authorization": "Bearer " + key,
                 "Content-Type": "application/json",
                 **(headers or {}),
             },
         )
+        request.add_unredirected_header("Authorization", "Bearer " + key)
+        with runtime_resolver.bound(self.binding):
+            for name, value in hermes_client.transport_headers(url).items():
+                request.add_unredirected_header(name, value)
         try:
             with urllib.request.urlopen(
                 request,

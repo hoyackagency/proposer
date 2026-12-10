@@ -27,8 +27,11 @@ NOT_A_WRITER = "This profile is not an allowed writer profile (HERMES_WRITER_PRO
 
 def _probe(url: str, api_key: str | None, timeout: float = 10.0) -> tuple[int | None, object, str | None]:
     """GET url; return (status, parsed json or None, error class name)."""
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    request = urllib.request.Request(url, headers=headers)
+    request = urllib.request.Request(url)
+    if api_key:
+        request.add_unredirected_header("Authorization", f"Bearer {api_key}")
+        for name, value in hermes_client.transport_headers(url).items():
+            request.add_unredirected_header(name, value)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = response.read()
