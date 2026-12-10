@@ -56,15 +56,14 @@ def _scenario(index: int, scenario: Scenario, quote: QuoteResult, request: Quote
         issues += [i for i in used.issues if i.severity == "approval_required" and i.code != "margin_below_floor"]
     priced = [line for line in used.lines if line.included_in is None]
     blocks = [line for line in priced if line.key.startswith("block:")]
-    monthly = [line for line in priced if line.key.startswith(("block:", "tm:"))]
-    monthly_hours = _plain(sum((w.hours for w in used.workload.lines if w.cadence == "monthly"), _ZERO))
+    block_hours = _plain(sum((w.hours for w in used.workload.lines if w.activity_key.startswith("block:")), _ZERO))
     hours_in, multiplier = scenario.monthly_labor_hours, scenario.labor_hours_multiplier
     problem = ""
     if hours_in is not None and multiplier is not None:
         problem = "Set either monthly_labor_hours or labor_hours_multiplier, not both."
     elif (hours_in is not None and hours_in < 0) or (multiplier is not None and multiplier < 0):
         problem = "A labor change cannot be negative."
-    elif hours_in is not None and (monthly_hours == 0 or any(line.cost is None for line in monthly)):
+    elif hours_in is not None and (block_hours == 0 or any(line.cost is None for line in blocks)):
         problem = "The quote has no known monthly labor cost to scale to these hours."
     elif multiplier is not None and any(line.cost is None for line in priced):
         problem = "The quote has no known labor cost to scale."
@@ -72,28 +71,31 @@ def _scenario(index: int, scenario: Scenario, quote: QuoteResult, request: Quote
         issues.append(_issue(path, "invalid_scenario", problem, "Correct the scenario's labor inputs."))
 
     revenue = _plain(sum((line.amount for line in blocks), _ZERO))
+    if any(line.cost is None for line in priced):  # a cost is not known: the quote's own figures, never a zero, and no margin test
+        return ScenarioResult(name=scenario.name, recurring_monthly_revenue=revenue,
+                              recurring_monthly_cost=used.internal.recurring_monthly_cost, blended_margin=None, issues=issues)
     pairs: list[tuple[Decimal, Decimal | None]] = []
-    block_cost: Decimal | None = _ZERO
+    block_cost = _ZERO
     for line in priced:
         cost = line.cost
         if not problem and cost is not None:
             if multiplier is not None:
                 cost = _scaled(cost, multiplier)
-            elif hours_in is not None and line in monthly:
-                cost = round_money(divide(_plain(CALC_CONTEXT.multiply(hours_in, cost)), monthly_hours))
+            elif hours_in is not None and line in blocks:
+                cost = round_money(divide(_plain(CALC_CONTEXT.multiply(hours_in, cost)), block_hours))
         pairs.append((line.amount, cost))
         if line in blocks:
-            block_cost = None if cost is None or block_cost is None else _plain(CALC_CONTEXT.add(block_cost, cost))
+            block_cost = _plain(CALC_CONTEXT.add(block_cost, cost))  # type: ignore[arg-type]
     margin = blended_margin(pairs)
     floor = config.policies.margin_floor
     if margin is not None and floor is not None and margin < floor:
         issues.append(_issue(path, "margin_below_floor", "The blended margin in this scenario is below the offering's margin floor.",
                              "Lower the labor, raise the price, or have the scenario approved.", "approval_required"))
-    if block_cost is not None and block_cost > revenue:
+    if block_cost > revenue:
         issues.append(_issue(path, "scenario_loss", "This scenario costs more than it earns each month.",
                              "Raise the price or reduce the labor.", "warning"))
     return ScenarioResult(name=scenario.name, recurring_monthly_revenue=revenue,
-                          recurring_monthly_cost=_ZERO if block_cost is None else block_cost, blended_margin=margin, issues=issues)
+                          recurring_monthly_cost=block_cost, blended_margin=margin, issues=issues)
 
 
 def evaluate_risk(quote: QuoteResult, request: QuoteRequest, config: SoftwareDevelopmentConfig, costs: CostSnapshot,
