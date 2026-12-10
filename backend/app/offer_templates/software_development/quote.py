@@ -40,6 +40,7 @@ from app.offer_templates.software_development.choices import resolve_choices
 from app.offer_templates.software_development.config import (
     EngagementKind,
     Once,
+    PerDriver,
     PlanningItem,
     PlanningTier,
     ScopeDriver,
@@ -68,7 +69,7 @@ ISSUE_CODES = (
     "unknown_component", "unknown_complexity_factor", "term_invalid", "as_of_mismatch", "discount_exceeds_maximum",
     "quantity_unknown", "quantity_range_invalid", "quantity_not_confirmed", "flag_not_boolean", "number_out_of_range",
     "scope_incoherent", "planning_over_ceiling", "assessment_first", "conditional_scope",
-    "planning_fee_outside_historical_band",
+    "planning_fee_outside_historical_band", "margin_below_floor", "margin_unverifiable",
 )
 
 _ZERO = Decimal(0)
@@ -251,8 +252,22 @@ def _plan(config: SoftwareDevelopmentConfig, values: dict[str, Decimal], kind: E
             if not missing:
                 plan.items.append(item.key)
                 plan.used |= used
-    plan.unpriced = [i.label for i in catalog if kind in i.kinds and i.key not in plan.items]
+    full_tier: PlanningTier = tier or "sprint"  # left to it, the calculator never picks poc outside an audit
+    plan.unpriced = [i.label for i in catalog if i.key not in plan.items and _would_price(i, values, kind, full_tier)]
     return plan
+
+
+def _would_price(item: PlanningItem, values: dict[str, Decimal], kind: EngagementKind, tier: PlanningTier) -> bool:
+    """Whether the full catalog would price the item: a known flag that is off, a tier omission or a per-driver count
+    of zero leaves it out; an unknown flag or driver may still bring it in."""
+    if kind not in item.kinds or tier in item.omit_tiers:
+        return False
+    if any(f in values and values[f] != _ONE for f in item.when):
+        return False
+    rule = item.quantity
+    if isinstance(rule, PerDriver) and rule.omit_when_zero and values.get(rule.driver) == _ZERO:
+        return False
+    return True
 
 
 def _priced(key: str, name: str, category: str, billing: str, quantity: Decimal, unit: str, unit_price: Decimal,
@@ -430,7 +445,22 @@ def calculate_quote(request: QuoteRequest, config: SoftwareDevelopmentConfig, co
                              "The planning fee is outside this offering's historical fee band.",
                              "Check the scope quantities against past engagements.", "info"))
 
-    state = "needs_input" if any(i.code == "quantity_unknown" for i in issues) else "calculated"
+    floor = config.policies.margin_floor  # as Managed Services: over every priced line, the one-time fee included
+    if blended is not None and floor is not None and blended < floor:
+        issues.append(_issue("policies/margin_floor", "margin_below_floor",
+                             "The blended margin after discount is below this offering's margin floor.",
+                             "Lower the discount, raise the price, or have it approved.", "approval_required"))
+    elif blended is None and floor is not None and discount > 0:
+        issues.append(_issue("policies/margin_floor", "margin_unverifiable",
+                             "The blended margin after discount cannot be worked out, so this offering's margin floor cannot be checked.",
+                             "Enter the missing costs, or have the discount approved.", "approval_required"))
+
+    if any(i.code == "quantity_unknown" for i in issues):
+        state = "needs_input"
+    elif any(i.severity == "approval_required" for i in issues):
+        state = "needs_approval"
+    else:
+        state = "calculated"
     return _result(
         config, costs, request, state=state, quantities=quantities, issues=issues, assumptions=assumptions,
         workload=estimate_workload(request, config, costs), lines=lines,

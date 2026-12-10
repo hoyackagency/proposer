@@ -305,14 +305,26 @@ def test_every_emitted_code_is_listed():
     ]
     banded = config_with(planning__rules__historical_fee_band_low="1", planning__rules__historical_fee_band_high="2",
                          roles__0__bill_rate=None)
-    for config_used in (config, banded, hoyack_config()):
-        for request in requests:
-            result = calculate_quote(request, config_used, costs(role_cost("engineer")))
-            assert set(codes(result)) <= set(ISSUE_CODES), set(codes(result)) - set(ISSUE_CODES)
+    floored = config_with(planning__rules__historical_fee_band_low="1", planning__rules__historical_fee_band_high="2",
+                          policies={"margin_floor": "0.99", "missing_cost": "warn"})
+    requests.append(QuoteRequest(quantities=dict(BROWN, repos_or_locations=q(3, "estimated")), mode="firm",
+                                 choices={"engagement_kind": "brownfield"}, selected_optional=["ongoing_engineering"]))
+    requests.append(QuoteRequest(quantities=dict(GREEN, functional_areas=q(12, "estimated")), mode="firm"))
+    requests.append(QuoteRequest(quantities=GREEN, discount_percent=D(5)))
+    emitted: set[str] = set()
+    for config_used in (config, banded, floored):
+        for snapshot in (costs(role_cost("engineer")), costs()):
+            for request in requests:
+                result = calculate_quote(request, config_used, snapshot)
+                emitted |= set(codes(result))
+                assert set(codes(result)) <= set(ISSUE_CODES), set(codes(result)) - set(ISSUE_CODES)
+    assert {"assessment_first", "conditional_scope", "quantity_not_confirmed", "planning_fee_outside_historical_band",
+            "margin_below_floor", "margin_unverifiable"} <= emitted
     for code in ("planning_rate_not_set", "price_not_configured", "percent_out_of_range", "cost_missing", "cost_stale",
                  "mixed_currency", "unknown_choice", "choice_not_allowed", "assessment_first", "conditional_scope",
                  "flag_not_boolean", "quantity_not_confirmed", "planning_fee_outside_historical_band", "unknown_component",
-                 "scope_incoherent", "planning_over_ceiling", "discount_exceeds_maximum", "quantity_unknown"):
+                 "scope_incoherent", "planning_over_ceiling", "discount_exceeds_maximum", "quantity_unknown",
+                 "margin_below_floor", "margin_unverifiable"):
         assert code in ISSUE_CODES
     assert len(ISSUE_CODES) == len(set(ISSUE_CODES))
 
@@ -324,3 +336,36 @@ def test_messages_name_no_figures():
     for issue in result.issues:
         for figure in ("150", "6000", "175", "90", "7", "5"):
             assert figure not in issue.message and figure not in issue.remediation, issue
+
+
+def test_conditional_scope_names_only_scope_the_full_catalog_would_price():
+    config = hoyack_config(("brownfield",))
+    result = calculate_quote(QuoteRequest(quantities=dict(BROWN, repos_or_locations=q(3, "estimated"))), config, costs())
+    message = next(i for i in result.issues if i.code == "conditional_scope").message
+    labels = {i.key: i.label for i in config.planning.items}
+    assert labels["frd"] in message
+    for key in ("client_spec_alignment", "nfr", "ux_spec", "ux_views", "prototype", "research"):
+        assert labels[key] not in message, key
+    for key in ("intake", "inventory", "inventory_loc"):  # priced by the assessment
+        assert labels[key] not in message, key
+    confirmed = calculate_quote(QuoteRequest(quantities=BROWN), config, costs())
+    full = {l.name for l in confirmed.lines if l.included_in} - {labels[k] for k in ("intake", "inventory", "inventory_loc")}
+    assert all(name in message for name in full)
+
+
+def test_margin_floor_as_managed_services():
+    below = config_with(("greenfield",), policies={"margin_floor": "0.9"})
+    result = calculate_quote(QuoteRequest(quantities=GREEN), below, costs())
+    assert result.state == "needs_approval"
+    issue = next(i for i in result.issues if i.code == "margin_below_floor")
+    assert issue.severity == "approval_required" and issue.path == "policies/margin_floor"
+    at_or_above = config_with(("greenfield",), policies={"margin_floor": "0.4"})  # cost 90 against rate 150: margin 0.4
+    ok = calculate_quote(QuoteRequest(quantities=GREEN), at_or_above, costs())
+    assert ok.state == "calculated" and not {"margin_below_floor", "margin_unverifiable"} & set(codes(ok))
+    warn = config_with(("greenfield",), policies={"margin_floor": "0.4", "missing_cost": "warn"})
+    unverifiable = calculate_quote(QuoteRequest(quantities=GREEN, discount_percent=D(5)), warn, costs(role_cost("engineer")))
+    assert unverifiable.state == "needs_approval" and "cost_missing" in codes(unverifiable, "warning")
+    assert [i.severity for i in unverifiable.issues if i.code == "margin_unverifiable"] == ["approval_required"]
+    # needs_input wins over needs_approval
+    pending = calculate_quote(QuoteRequest(quantities=GREEN, selected_optional=["tm_engineering"]), below, costs())
+    assert pending.state == "needs_input"
