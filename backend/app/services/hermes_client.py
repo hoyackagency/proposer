@@ -96,6 +96,8 @@ def message_text_length(content) -> int:
 
 
 MANIFEST_CACHE_SECONDS = 300
+# The authenticated KEDA interceptor can wait up to 90 seconds for a cold pod.
+RUNTIME_PREFLIGHT_READ_SECONDS = 100.0
 _manifests: dict[object, tuple[float, str]] = {}
 _manifest_lock = threading.Lock()
 
@@ -118,7 +120,8 @@ def read_manifest_text() -> str:
         return cached[1]
     try:
         response = httpx.get(target.base + "/.northstar/review-manifest",
-                             headers={"Authorization": f"Bearer {target.bearer()}"}, timeout=10.0)
+                             headers={"Authorization": f"Bearer {target.bearer()}"},
+                             timeout=httpx.Timeout(10.0, read=RUNTIME_PREFLIGHT_READ_SECONDS))
     except httpx.HTTPError as exc:
         raise OSError(f"The runtime's review manifest is unreachable ({type(exc).__name__}).") from exc
     if response.status_code == 404:
@@ -335,7 +338,7 @@ def enabled_toolsets(body: object) -> list[str]:
     return [str(t.get("name") or "<unnamed>") for t in data if t.get("enabled")]
 
 
-def preflight(profile: str, *, timeout: float = 10.0, transport: httpx.BaseTransport | None = None) -> str:
+def preflight(profile: str, *, timeout: float | None = None, transport: httpx.BaseTransport | None = None) -> str:
     """Confirm the profile is served and tool-less before the first model call; return its advertised model alias.
 
     Two GETs on the profile route: /models must list a model, /toolsets must list no enabled toolset (an entry that
@@ -348,11 +351,18 @@ def preflight(profile: str, *, timeout: float = 10.0, transport: httpx.BaseTrans
     api_base, key = hermes_route()
     base = profile_url(profile, api_base)[: -len("/chat/completions")]
     headers = {"Authorization": f"Bearer {key}"}
-    with httpx.Client(timeout=timeout, transport=transport) as http:
+    bearer = _runtime_bearer()
+    preflight_timeout = timeout if timeout is not None else httpx.Timeout(
+        10.0, read=RUNTIME_PREFLIGHT_READ_SECONDS if bearer else 10.0
+    )
+    with httpx.Client(timeout=preflight_timeout, transport=transport) as http:
         models = _get(http, base + "/models", headers, profile)
         aliases = advertised_models(models)
         if not aliases:
             raise HermesError(f"Hermes profile '{profile}' advertises no model.")
+        if bearer:
+            # A cold models request may outlast the first token.
+            headers["Authorization"] = f"Bearer {bearer()}"
         toolsets = _get(http, base + "/toolsets", headers, profile)
         listed = toolsets.get("data")
         if not isinstance(listed, list):

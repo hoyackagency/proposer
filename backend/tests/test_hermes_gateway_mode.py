@@ -127,6 +127,7 @@ def test_review_transport_carries_binding_into_pool_threads(gateway, running, sh
 
     def urlopen(request, timeout):
         seen["url"], seen["auth"] = request.full_url, request.get_header("Authorization")
+        assert timeout == min(100, PanelConfig().job_timeout_seconds)
         return Response()
 
     monkeypatch.setattr(t.urllib.request, "urlopen", urlopen)
@@ -150,6 +151,7 @@ def test_manifest_comes_from_the_runtime(gateway, running, shared_proposal, monk
     asked = []
 
     def get(url, headers, timeout):
+        assert timeout.read == 100 and timeout.connect == 10
         asked.append((url, headers["Authorization"]))
         return httpx.Response(404)
 
@@ -216,3 +218,13 @@ def test_a_429_retry_takes_a_fresh_runtime_token(gateway, running, shared_propos
     with runtime_resolver.bind_proposal(shared_proposal.id):
         chat_text("proposal-writer", MSGS, timeout=5, transport=mock)
     assert [c.headers["Authorization"] for c in calls] == ["Bearer first", "Bearer second"]
+
+
+def test_profile_preflight_refreshes_token_after_a_cold_start(monkeypatch):
+    tokens = iter(["before-wake", "after-wake"])
+    monkeypatch.setattr(hermes_client, "hermes_route", lambda: ("http://member.test", next(tokens)))
+    monkeypatch.setattr(runtime_resolver, "gateway_enabled", lambda: True)
+    transport, calls = recorder([{"data": [{"id": "alias"}]}, {"data": []}])
+    assert hermes_client.preflight("ceo", transport=transport) == "alias"
+    assert [r.headers["authorization"] for r in calls] == ["Bearer before-wake", "Bearer after-wake"]
+    assert all(r.extensions["timeout"]["read"] == 100 for r in calls)
