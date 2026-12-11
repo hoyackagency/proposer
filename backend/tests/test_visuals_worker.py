@@ -77,6 +77,23 @@ def test_each_candidate_is_submitted_exactly_once(world) -> None:
     assert all(c.status == "submitted" for c in rows(db.engine, Candidate))
 
 
+def test_competing_worker_cannot_submit_an_already_claimed_candidate(world, monkeypatch) -> None:
+    db, comfy, clock, deps = world
+    service.start_generation(db.session, db.proposal)
+    original_submit = comfy.submit
+
+    def submit(prompt, **job):
+        claimed = rows(db.engine, Candidate, status="submitting")
+        assert len(claimed) == 1
+        assert worker._submit_one(db.engine, deps, comfy, claimed[0].id)
+        return original_submit(prompt, **job)
+
+    monkeypatch.setattr(comfy, "submit", submit)
+    worker.tick(db.engine, deps)
+    assert len(comfy.submitted) == 2
+    assert all(c.status == "submitted" for c in rows(db.engine, Candidate))
+
+
 def test_submission_is_retried_then_fails(world) -> None:
     db, comfy, clock, deps = world
     comfy.fail_submit = 10_000
