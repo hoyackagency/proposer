@@ -50,7 +50,8 @@ def _cap(text: str | None, limit: int) -> str:
     return value if len(value) <= limit else value[: limit - 1].rstrip() + "…"
 
 
-def build_user_message(client, draft, requested: list[str], approved: dict[str, str]) -> str:
+def build_user_message(client, draft, requested: list[str], approved: dict[str, str], *,
+                       section_cap: int = SECTION_CAP) -> str:
     lines = ["Client context (no names):"]
     for label, value in (("Industry", getattr(client, "industry", None)), ("Location", getattr(client, "location", None)),
                          ("Known context", getattr(client, "known_context", None))):
@@ -59,7 +60,7 @@ def build_user_message(client, draft, requested: list[str], approved: dict[str, 
     lines += ["", "Draft sections:"]
     for heading, text in (("Executive Summary", draft.executive_summary), ("Overview & Objectives", draft.overview_objectives),
                           ("Issues You Face", draft.issues_you_face), ("Solutions That Define Success", draft.solutions_that_define_success)):
-        lines += [f"## {heading}", _cap(text, SECTION_CAP), ""]
+        lines += [f"## {heading}", _cap(text, section_cap), ""]
     lines.append("Requested slots:")
     for key in requested:
         slot = slots.get(key)
@@ -99,7 +100,19 @@ def write_scenes(client, draft, requested: list[str], approved: dict[str, str], 
                  ask: Ask = hermes_client.chat_json) -> dict[str, tuple[str, str | None]]:
     """Scenes (and concept captions) for the requested slots. Guard failures get one retry."""
     user = build_user_message(client, draft, requested, approved)
-    scenes, problems = validate(ask(cfg.hermes_profile, SYSTEM, user, ArtDirection, timeout=timeout), requested, client)
+    try:
+        result = ask(cfg.hermes_profile, SYSTEM, user, ArtDirection, timeout=timeout)
+    except hermes_client.HermesInvalidReply:
+        # The JSON client's correction shares a session with the malformed reply.
+        # Give the art profile a fresh session with less draft prose to interpret.
+        brief = build_user_message(client, draft, requested, approved, section_cap=450)
+        result = ask(
+            cfg.hermes_profile, SYSTEM,
+            brief + "\n\nReturn the requested slots in the JSON object specified above.",
+            ArtDirection, timeout=timeout,
+        )
+        user = brief
+    scenes, problems = validate(result, requested, client)
     if not problems:
         return scenes
     retry = (user + "\n\nYour previous answer had these problems:\n" + "\n".join(f"- {p}" for p in problems)

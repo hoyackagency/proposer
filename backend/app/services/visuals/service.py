@@ -24,7 +24,7 @@ from app.services.visuals.config import VisualConfig, load_config
 
 LOG = logging.getLogger(__name__)
 ACTIVE = ("queued", "writing")
-IN_FLIGHT = ("queued", "submitted")
+IN_FLIGHT = ("queued", "submitting", "submitted")
 UNSET = object()
 
 

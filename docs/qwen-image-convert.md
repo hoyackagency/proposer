@@ -112,3 +112,11 @@ The original banner experiment exported PNGs and used an additional hard-edge ch
 - About 120 s per image on the RTX 3080 Ti 12 GB (`--lowvram`). The model streams from system RAM. Should be much faster at 24 GB; re-check with `bench.py`.
 - The images lean slightly towards a 3D render compared with flat editorial art. Tiny unreadable marks sometimes appear on panels. Re-roll the seed if one shows up.
 - This has not been compared side by side with a real Nano Banana output yet.
+
+## Automatic covers and rollback
+
+Set `VISUALS_AUTO_COVER_SINCE` to an ISO 8601 UTC timestamp to turn on automatic covers for standard proposals created at or after that time. Leave it empty to keep cover generation manual. Automatic covers require a running visuals worker and an enabled cover judge. A PDF or DOCX export waits until a cover is applied or an operator explicitly skips the slot. Existing proposals before the cutoff keep their current behavior.
+
+Run one visuals worker per database. Set `VISUALS_WORKER_ENABLED=false` on other deployments connected to the same database and verify their workers are stopped before enabling the new one.
+
+To switch from Qwen Image to Cloud Gemini (Nano Banana), let active visual requests and image jobs settle, then set `COMFYUI_SERVER=https://cloud.comfy.org` with a Cloud credential and clear `COMFYUI_MODEL`. The art director's `image_model` defaults to `gemini-3-pro-image-preview`. Recreate the backend so it reads the environment changes. To switch back, drain visual jobs, restore `COMFYUI_SERVER=spartacus:8288` and clear `COMFYUI_API_KEY` and `COMFYUI_API_KEY_FILE`. Keep the Cloud credential available through `COMFY_CLOUD_API_KEY_FILE` so switching renderers does not require replacing it. The automatic cover setting works with either renderer.
