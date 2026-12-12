@@ -76,6 +76,32 @@ def test_default_profile_uses_the_root_route(gateway) -> None:
     assert str(calls[0].url) == "http://hermes.test:8642/v1/chat/completions"
 
 
+def test_single_surplus_brace_is_repaired_before_schema_and_business_checks(gateway):
+    serve, calls = gateway
+    seen = []
+    result = chat_json("proposal-writer", "s", "u", Reply, timeout=5, retries=0,
+                       repair=lambda data: data, check=lambda model: seen.append(model.answer),
+                       transport=serve([completion('{"answer":"a } inside a string"} }')]))
+    assert seen == [result.answer] == ["a } inside a string"]
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("raw", ['{"answer":"ok"} {"answer":"other"}', '{"answer":"ok"}}}',
+                                 '{"wrong":"value"} }', '{"answer":"ok", }', '{"answer":"ok" "extra":1}'])
+def test_json_repair_does_not_accept_ambiguity_invalid_syntax_or_missing_fields(gateway, raw):
+    serve, _ = gateway
+    with pytest.raises(HermesError, match="invalid JSON"):
+        chat_json("proposal-writer", "s", "u", Reply, timeout=5, retries=0,
+                  repair=lambda data: data, transport=serve([completion(raw)]))
+
+
+def test_no_surplus_brace_recovery_without_repair_option(gateway):
+    serve, _ = gateway
+    with pytest.raises(HermesError, match="invalid JSON"):
+        chat_json("proposal-writer", "s", "u", Reply, timeout=5, retries=0,
+                  transport=serve([completion('{"answer":"ok"} }')]))
+
+
 def test_invalid_json_is_retried_once_with_the_problem(gateway) -> None:
     serve, calls = gateway
     result = chat_json("art-director", "s", "u", Reply, timeout=5,
