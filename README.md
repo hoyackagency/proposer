@@ -1289,3 +1289,15 @@ organization. Organization owners write these settings. New organization
 profiles start without historical experience. Add `--agent-configs` to the
 legacy ownership command to assign the existing profile and agent settings
 during cutover.
+
+## License
+
+Copyright (C) 2026 Hoyack LLC.
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU Affero General Public License as published by the Free Software Foundation, either version 3
+of the License, or (at your option) any later version.
+It is distributed WITHOUT ANY WARRANTY. See [LICENSE](LICENSE) for the full text.
+
+If you run a modified version of this software as a network service, the AGPL requires you to
+offer its users the corresponding source code.

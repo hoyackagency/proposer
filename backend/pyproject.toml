@@ -2,6 +2,7 @@
 name = "hoyack-proposer-backend"
 version = "0.1.0"
 description = "FastAPI backend for the Hoyack proposal writing system"
+license = { text = "AGPL-3.0-or-later" }
 requires-python = ">=3.12"  # northstar-auth needs 3.12; the image has run 3.12 all along
 dependencies = [
   # Exact pins: the set the merge gate tests (scripts/check.sh) is the set that runs. The schema's timestamp columns
