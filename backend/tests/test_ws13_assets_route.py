@@ -30,6 +30,16 @@ def test_every_whitelisted_font_is_served(http) -> None:
         assert http.get(f"/api/v1/assets/fonts/{file}").status_code == 200
 
 
+def test_preview_frame_can_load_only_public_fonts(http) -> None:
+    # A sandboxed srcDoc has an opaque origin even when the parent serves /api.
+    headers = {"Origin": "null"}
+    for file in design_tokens.FONT_FILES.values():
+        response = http.get(f"/api/v1/assets/fonts/{file}", headers=headers)
+        assert response.headers.get("access-control-allow-origin") == "*"
+    missing = http.get("/api/v1/assets/fonts/missing.ttf", headers=headers)
+    assert missing.status_code == 404 and "access-control-allow-origin" not in missing.headers
+
+
 def test_preview_stays_under_the_gateway_cap(visual_db) -> None:
     place_all(visual_db.session, visual_db.proposal)
     assert len(render_preview_html(visual_db.session, visual_db.proposal.id)) < 900_000

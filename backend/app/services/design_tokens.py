@@ -174,7 +174,8 @@ def font_face_css(mode: Literal["data", "url"], url_prefix: str = "/api/v1/asset
     """The @font-face rules: base64 data URIs for the print HTML, route URLs for the preview."""
     rules = []
     for (family, weight, style), file in FONT_FILES.items():
-        source = _font_data_uri(file) if mode == "data" else f"{url_prefix}{file}"
+        # The original preview URLs may be cached for a year without the font CORS header.
+        source = _font_data_uri(file) if mode == "data" else f"{url_prefix}{file}?v=2"
         rules.append(
             f'@font-face {{ font-family: "{family}"; font-style: {style}; font-weight: {weight}; '
             f'src: url("{source}") format("truetype"); }}'
@@ -600,6 +601,9 @@ hr {{
   padding: {SPACE_PT[0]}pt {SPACE_PT[1]}pt;
   text-align: center;
 }}
+/* glance_tiles always puts Total price first. Reserve the whole currency string plus
+   padding, including while the browser is using a wider fallback font. */
+.tiles > .tile:first-child {{ min-width: max-content; }}
 .tile .tile-value {{
   color: {c["blue"]};
   font-family: {font_stack("display")};
@@ -822,6 +826,13 @@ body {{
 }}
 .cover-band {{ margin: -{PAGE.top_in}in -{PAGE.side_in}in 0.3in; }}
 .cover-body, .cover-foot {{ margin-left: 0; margin-right: 0; }}
+/* The preview iframe can be narrower than a printed sheet. */
+@media screen and (max-width: 759px) {{
+  .tiles {{ display: grid; grid-template-columns: repeat(2, 1fr); }}
+}}
+@media screen and (max-width: 539px) {{
+  .tiles {{ grid-template-columns: 1fr; }}
+}}
 .preview-band {{
   border-bottom: 0.75pt solid {COLORS["navy"]};
   color: {COLORS["grey"]};
