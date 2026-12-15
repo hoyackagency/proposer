@@ -177,8 +177,7 @@ profiles:
     stale_timeout_seconds: 3900  # batch class: 3600 s queue bound + generation
     soul: souls/cover-judge.md
     extra_env: []
-  # The adversarial review panel: four lenses across four distinct local Ollama models (qwen4, gpt-oss,
-  # gemma4, nemotron); the panel requires four distinct models.
+  # The adversarial review panel: four lenses across four local Ollama models.
   adversary-ceo-sol:
     kind: reviewer
     roles: []
@@ -202,7 +201,7 @@ profiles:
   adversary-ceo-deepseek:
     kind: reviewer
     roles: []
-    model: gemma4:26b-a4b-it-q8_0
+    model: gpt-oss:20b
     provider: ollama
     base_url: http://host.docker.internal:11435/p/adversary-ceo-deepseek/v1
     reasoning_effort: high
@@ -242,7 +241,7 @@ profiles:
   adversary-cfo-deepseek:
     kind: reviewer
     roles: []
-    model: gemma4:26b-a4b-it-q8_0
+    model: gpt-oss:20b
     provider: ollama
     base_url: http://host.docker.internal:11435/p/adversary-cfo-deepseek/v1
     reasoning_effort: high
@@ -282,7 +281,7 @@ profiles:
   adversary-coo-deepseek:
     kind: reviewer
     roles: []
-    model: gemma4:26b-a4b-it-q8_0
+    model: gpt-oss:20b
     provider: ollama
     base_url: http://host.docker.internal:11435/p/adversary-coo-deepseek/v1
     reasoning_effort: high
@@ -322,7 +321,7 @@ profiles:
   adversary-cto-deepseek:
     kind: reviewer
     roles: []
-    model: gemma4:26b-a4b-it-q8_0
+    model: gpt-oss:20b
     provider: ollama
     base_url: http://host.docker.internal:11435/p/adversary-cto-deepseek/v1
     reasoning_effort: high
