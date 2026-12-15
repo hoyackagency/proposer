@@ -300,6 +300,23 @@ def test_review_packet_client_section_omits_deal_source(offered) -> None:
     assert "source" not in text and "~021234567890" not in text
 
 
+def test_engine_fixed_terms_describe_each_milestone_advance(offered):
+    s, proposal, _, _ = offered
+    proposal.pricing_method = "fixed_price"
+    proposal.proposal_template = "default"
+    proposal.upwork_safe = False
+    proposal.payment_terms_json = json.dumps({"type": "net", "advance_percent": 20, "net_days": 30})
+    text = engine_pricing.payment_terms_text(s, proposal)
+    assert "20% of each milestone at its start and the balance on acceptance" in text
+    assert "due within 30 days" in text and "project deposit" not in text
+    proposal.payment_terms_json = json.dumps({"type": "net", "advance_percent": 100, "net_days": 14, "review_days": 3})
+    text = engine_pricing.payment_terms_text(s, proposal)
+    assert "100% of each milestone" in text and "balance" not in text
+    assert "within 14 days" in text and "3 business days" in text
+    proposal.payment_terms_json = json.dumps({"type": "deposit_monthly", "advance_percent": 20})
+    assert "invoice monthly" in engine_pricing.payment_terms_text(s, proposal)
+
+
 def test_explicit_advance_change_preserves_engine_stale_offer_guard(offered, writer_stubs):
     from app.schemas.payment_terms import PaymentTerms
     from app.services.document_service import generate_markdown

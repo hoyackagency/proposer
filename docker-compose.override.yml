@@ -24,6 +24,15 @@ services:
       CONCH_INBOX_WORKER_ENABLED: ${CONCH_INBOX_WORKER_ENABLED}
       DATABASE_URL_FILE: /run/secrets/proposer/proposer_database_url
       FIREFLIES_API_KEY_FILE: /run/secrets/proposer/fireflies_api_key
+      VISUALS_WORKER_ENABLED: ${VISUALS_WORKER_ENABLED:-true}
+      VISUALS_AUTO_COVER_SINCE: ${VISUALS_AUTO_COVER_SINCE-2026-12-11T23:19:04Z}
+      # Local ComfyUI on spartacus (RTX 3080 Ti), owner decision 2026-12-14.
+      COMFYUI_SERVER: 192.168.0.30:8288
+      COMFYUI_API_KEY: ${COMFYUI_API_KEY:-}
+      COMFYUI_API_KEY_FILE: ${COMFYUI_API_KEY_FILE:-}
+      COMFYUI_MODEL: ${COMFYUI_MODEL:-}
+      COMFYUI_TEXT_ENCODER: ${COMFYUI_TEXT_ENCODER:-qwen3vl_8b_w4a8.safetensors}
+      COMFYUI_VAE: ${COMFYUI_VAE:-qwen_image_2.1_vae_bf16.safetensors}
       COMFY_CLOUD_API_KEY_FILE: /run/secrets/proposer/comfy_cloud_api_key
       CONCH_CALLBACK_SECRET_FILE: /run/secrets/proposer/conch_callback_secret
       SALES_FUNNEL_HUB_ORGANIZATION_ID: ${SALES_FUNNEL_HUB_ORGANIZATION_ID:-d0d811e8-e598-436c-853f-ceae72e698b3}
@@ -43,6 +52,7 @@ services:
     - ./backend/generated_documents:/app/generated_documents
     - ./backend/client_assets:/app/client_assets
     - ./backend/conch_spool:/app/conch_spool
+    - ./backend/alembic/versions/0029_write_job_membership.py:/app/alembic/versions/0029_write_job_membership.py:ro
     - proposer-backend-credentials:/run/secrets/proposer:ro
   mcp:
     environment: !override

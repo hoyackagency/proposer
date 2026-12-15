@@ -27,10 +27,10 @@ UNKNOWN_GATEWAY = {"api_server_max_normalized_text_length": None, "api_server_so
 
 
 def isolated_config(model: str) -> dict:
-    """What the bootstrap writes: no API-server tools, memory off, X Search disabled, no fallback."""
+    """What the bootstrap writes: no API-server tools, memory off, optional toolsets disabled, no fallback."""
     return {
-        "model": {"default": model, "provider": "openai-codex"},
-        "agent": {"reasoning_effort": "high", "max_turns": 4, "disabled_toolsets": ["x_search"]},
+        "model": {"default": model, "provider": "ollama"},
+        "agent": {"reasoning_effort": "high", "max_turns": 4, "disabled_toolsets": ["x_search", "mobile_device"]},
         "platform_toolsets": {"cli": [], "api_server": []},
         "memory": {"memory_enabled": False, "user_profile_enabled": False},
     }
@@ -105,7 +105,7 @@ def test_every_declared_profile_is_attested_with_the_reviewer_record_shape(herme
     assert writer["model"] == SPEC.profiles["proposal-writer"].model
     # Context comes from verified_models in the declaration, never from --context-tokens; null for a model not listed.
     assert writer["context_tokens"] == SPEC.verified_models.get(writer["model"])
-    assert {manifest["profiles"][name]["context_tokens"] for name in REVIEWERS} == {262144}
+    assert {manifest["profiles"][name]["context_tokens"] for name in REVIEWERS} == {131072, 262144}
     assert writer["tools_enabled"] is False and writer["memory_enabled"] is False and writer["fallback_enabled"] is False
     assert writer["reasoning_effort"] == "high" and writer["max_turns"] == 4
     assert len(writer["config_sha256"]) == 64 and len(writer["persona_sha256"]) == 64
@@ -207,7 +207,7 @@ def test_hermes_client_reads_the_new_manifest(hermes_root, monkeypatch):
     assert code == 0
     monkeypatch.setattr(get_settings(), "hermes_review_manifest_file", str(hermes_root / "manifest.json"))
     record = hermes_client.manifest_profile("proposal-estimator")
-    assert record == manifest["profiles"]["proposal-estimator"] and record["model"] == "gpt-6-astra"
+    assert record == manifest["profiles"]["proposal-estimator"] and record["model"] == "qwen4:35b-a3b-q4_K_M"
 
 
 @pytest.mark.parametrize(
@@ -334,15 +334,18 @@ def test_every_pending_reviewer_is_named_in_one_message(hermes_root, tmp_path_fa
     assert "pending overrides in hermes/state/profile-overrides.yaml" in message
 
 
-def test_the_seeded_verified_models_cover_the_reviewer_models_at_262144():
-    assert {m: SPEC.verified_models.get(m) for m in set(REVIEWERS.values())} == {m: 262144 for m in set(REVIEWERS.values())}
+def test_the_seeded_verified_models_cover_the_reviewer_models_at_their_declared_windows():
+    assert {m: SPEC.verified_models.get(m) for m in set(REVIEWERS.values())} == {
+        "qwen4:35b-a3b-q4_K_M": 262144,
+        "gpt-oss:20b": 131072,
+        "nemotron-cascade-2:30b-a3b-q4_K_M": 262144,
+    }
 
 
 def test_context_tokens_come_from_verified_models_not_the_command_line(hermes_root, tmp_path, monkeypatch):
     spec_path = tmp_path / "spec" / "profiles.yaml"
     spec_path.parent.mkdir()
     data = yaml.safe_load(vap.harness.DEFAULT.read_text())
-    data["verified_models"] = {**data["verified_models"], "gpt-6-astra": 131072}
     for name, entry in data["profiles"].items():
         entry["soul"] = str(vap.harness.DEFAULT.parent / entry["soul"])
     spec_path.write_text(yaml.safe_dump(data))

@@ -546,8 +546,11 @@ at `HERMES_API_KEY_FILE`.
 
 - **Roles.** Each model step belongs to a role, and each role runs on its own profile
   (`backend/app/services/llm_roles.py`): estimator, pricing, writer, sizer, gov, revision, auditor, layout, art and
-  judge. The 16 reviewers are `adversary-{role}-{family}`. As declared, the eight specialists run `gpt-6-astra` and
-  `art-director` and `cover-judge` run `gpt-5.6-sol`; the table is in [hermes/README.md](hermes/README.md).
+  judge. The 16 reviewers are `adversary-{role}-{family}`. As declared, all specialists run
+  `qwen4:35b-a3b-q4_K_M`, `art-director` uses `gpt-oss:20b`, and `cover-judge` uses the vision-capable
+  `gemma4:26b-a4b-it-q8_0`, through local Ollama; the table is in
+  [hermes/README.md](hermes/README.md). Hermes uses `provider: ollama` with base URL
+  `http://host.docker.internal:11434/v1`, so these calls do not use a hosted model provider.
 - **Per request.** A write request may name `hermes_profile`. `llm_provider` accepts only `"hermes"`; anything else
   is refused. The active `proposal_writer` agent config can set `hermes_profile` and `role_profiles`. Runs record
   `model_used` as `hermes/<profile>`.
@@ -565,8 +568,8 @@ at `HERMES_API_KEY_FILE`.
   moves chosen profiles to another model. Both queue a request that a host watcher applies, restarting the gateway;
   they are refused with 409 while writes, reviews or other model work are in flight
   (`GET /api/v1/llm/in-flight`). The live binding can therefore differ from the declaration: read
-  `GET /api/v1/llm/model-bindings` or `/llm/model-presets`. A timer on the host switches to the Codex outage preset
-  while the Codex account is spent and switches back afterwards.
+  `GET /api/v1/llm/model-bindings` or `/llm/model-presets`. The low-cost preset swaps local Qwen slots for
+  local nemotron-3.5-lightning. No cloud preset or rotation endpoint is declared (local Ollama only).
 
 ```bash
 curl -s 'http://localhost:8000/api/v1/llm/hermes/health?profile=proposal-writer'   # ok: true when gateway and profile answer
@@ -607,8 +610,9 @@ Gateway topology and history: [docs/hermes-single-gateway-operations.md](docs/he
 ## Adversarial review (one pass)
 
 Every fresh draft gets **one** adversarial review by 16 Hermes reviewers: CEO, CFO, COO and CTO lenses
-across `gpt-5.6-sol`, `gpt-6-astra`, `deepseek-v4.1-flash` and `grok-4.6` as declared, one profile each
-(`adversary-{role}-{family}`). The consolidated findings go back to the **writer**, which makes **one
+across local `qwen4:35b-a3b-q4_K_M`, `gpt-oss:20b` (two seats) and
+`nemotron-cascade-2:30b-a3b-q4_K_M` as declared, one profile each (`adversary-{role}-{family}`).
+The consolidated findings go back to the **writer**, which makes **one
 master revision** within what Hoyack offers. It applies each finding, declines it as outside the offer
 (citing the basis), or marks it `owner_needed`. The revision becomes the finalized draft. Nothing is
 re-reviewed.
@@ -1028,7 +1032,7 @@ Other backend settings (`backend/app/core/config.py`, set as env vars; `backend/
 | `PLANNING_HOURS_PER_STORY_POINT` | `4`: the owner's hours per story point for story-point proposals; generation states it in the Jira plan prompt and overwrites the model's `hours_per_story_point` on every task (empty or `0` keeps the model's rate) |
 | `PLANNING_EFFICIENCY_FACTOR`, `PLANNING_SPRINT_HOURS`, `PLANNING_POC_FLOOR_HOURS`, `PLANNING_MAX_HOURS` | `5.0`, `100`, `16`, `1000` |
 | `PLANNING_HISTORICAL_FEE_BAND_LOW`, `PLANNING_HISTORICAL_FEE_BAND_HIGH`, `PLANNING_CATALOG_VERSION` | `1000`, `100000`, `2026-10-09.1` |
-| `COMFYUI_SERVER` | Compose defaults to `spartacus:8288`. An empty value uses the legacy Cloud settings. |
+| `COMFYUI_SERVER` | Compose defaults to `host.docker.internal:18888`, the WSL relay to `192.168.0.30:8288`, so ComfyUI does not share the Ollama GPU. An empty value uses the legacy Cloud settings. |
 | `COMFYUI_API_KEY`, `COMFYUI_MODEL`, `COMFYUI_TEXT_ENCODER`, `COMFYUI_VAE` | See [local and Cloud setup](docs/qwen-image-convert.md). |
 | `COMFY_CLOUD_API_KEY`, `COMFY_CLOUD_BASE_URL` | Legacy Cloud key and base URL. Defaults to an unset key and `https://cloud.comfy.org`. |
 | `VISUALS_JOB_TIMEOUT_MINUTES`, `VISUALS_ART_DIRECTION_TIMEOUT_SECONDS` | `30`, `240` |

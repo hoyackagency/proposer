@@ -25,6 +25,19 @@ sys.path.insert(0, str(REPO))
 
 from hermes import rotate_request, rotation  # noqa: E402
 
+# The real declaration lists no cloud endpoint (local Ollama only, 2026-12-14). These tests exercise the generic
+# rotation machinery, so the copy under test declares the synthetic remote endpoints they rotate onto.
+SYNTHETIC_ENDPOINTS = [{"provider": "openai-codex", "base_url": "https://chatgpt.com/backend-api/codex"},
+                       {"provider": "ollama-cloud", "base_url": "https://ollama.com/v1"},
+                       {"provider": "xai-oauth", "base_url": "https://api.x.ai/v1"}]
+
+
+def _with_synthetic_endpoints(path):
+    data = yaml.safe_load(path.read_text())
+    data["rotation_endpoints"] = SYNTHETIC_ENDPOINTS
+    path.write_text(yaml.safe_dump(data, sort_keys=False))
+
+
 GROK = {"model": "grok-4.6", "provider": "xai-oauth", "base_url": "https://api.x.ai/v1", "reasoning_effort": "high"}
 
 
@@ -34,6 +47,7 @@ def repo(tmp_path):
     (repo / "hermes").mkdir(parents=True)
     shutil.copy(REPO / "hermes" / "profiles.yaml", repo / "hermes" / "profiles.yaml")
     shutil.copy(REPO / "hermes" / "presets.yaml", repo / "hermes" / "presets.yaml")
+    _with_synthetic_endpoints(repo / "hermes" / "profiles.yaml")
     return repo
 
 
@@ -178,7 +192,7 @@ def test_a_rotation_writes_only_the_selected_profiles_and_applies_them(state, ro
     assert written == {"proposal-writer": GROK, "adversary-cto-deepseek": GROK}
     merged = rotation.load_spec(repo)
     assert merged.profiles["proposal-writer"].model == "grok-4.6"
-    assert merged.profiles["proposal-estimator"].model == "gpt-6-astra"
+    assert merged.profiles["proposal-estimator"].model == "qwen4:35b-a3b-q4_K_M"
     assert rotation.status(state, request_id) == result
     assert _requests(state) == []
 
@@ -189,8 +203,8 @@ def test_rotating_back_to_the_declaration_drops_that_override(state, root, repo)
     root_auth = json.loads((root / "auth.json").read_text())
     root_auth["credential_pool"]["openai-codex"] = [{"access_token": "fake-token"}]
     (root / "auth.json").write_text(json.dumps(root_auth))
-    rotation.submit(state, {"profiles": ["proposal-writer"], "model": "gpt-6-astra", "provider": "openai-codex",
-                            "base_url": "https://chatgpt.com/backend-api/codex", "reasoning_effort": "max"})
+    rotation.submit(state, {"profiles": ["proposal-writer"], "model": "qwen4:35b-a3b-q4_K_M", "provider": "ollama",
+                            "base_url": queue_url("proposal-writer"), "reasoning_effort": "max"})
     assert _process(state, root, repo)["ok"] is True
     assert not (state / "profile-overrides.yaml").exists()
 
@@ -923,7 +937,7 @@ def test_the_host_refuses_an_http_url_that_is_not_local(state, root, repo):
     apply = Recorder()
     result = _process(state, root, repo, apply=apply)
     assert result["status"] == 422
-    assert result["message"] == "base_url http://api.x.ai/v1 must be https://, or http://localhost or http://127.0.0.1"
+    assert result["message"] == "base_url http://api.x.ai/v1 must be https:// or an allowed local HTTP address"
     assert apply.calls == []
 
 
@@ -945,11 +959,18 @@ def test_the_host_applies_a_declared_endpoint(state, root, repo):
 
 # --- presets: one rotation over every profile the preset changes (Task 3) -------------------------------------------
 
-ASTRA = ["proposal-estimator", "proposal-pricing", "proposal-writer", "planning-sizer", "gov-writer",
-         "revision-editor", "commitment-auditor", "layout-editor", "adversary-ceo-astra", "adversary-cfo-astra",
-         "adversary-coo-astra", "adversary-cto-astra"]
-LUNA = {"model": "gpt-6-luna", "provider": "openai-codex", "base_url": "https://chatgpt.com/backend-api/codex",
-        "reasoning_effort": "high"}
+QWEN_PROFILES = ["proposal-estimator", "proposal-pricing", "proposal-writer", "planning-sizer", "gov-writer",
+                 "revision-editor", "commitment-auditor", "layout-editor",
+                 "adversary-ceo-sol", "adversary-cfo-sol", "adversary-coo-sol", "adversary-cto-sol"]
+def queue_url(name):
+    """A profile's declared base_url: its own ollama-mq queue path in front of local Ollama."""
+    return f"http://host.docker.internal:11435/p/{name}/v1"
+
+
+def low_cost(name):
+    """The Low-cost binding for `name`: the preset changes model and effort and keeps the declared base_url."""
+    return {"model": "nemotron-3.5-lightning:30b-a3b-q8_0", "provider": "ollama", "base_url": queue_url(name),
+            "reasoning_effort": "high"}
 
 
 @pytest.fixture
@@ -962,7 +983,7 @@ def codex_root(root):
 
 
 def _low_cost_overrides():
-    return {name: dict(LUNA) for name in ASTRA}
+    return {name: low_cost(name) for name in QWEN_PROFILES}
 
 
 def test_preset_request_applies_all_with_one_bootstrap(state, codex_root, repo):
@@ -973,7 +994,7 @@ def test_preset_request_applies_all_with_one_bootstrap(state, codex_root, repo):
 
     assert result["ok"] is True and result["status"] == 200
     assert result["message"] == "Low-cost bidding applied: 12 profiles changed"
-    assert len(apply.calls) == 1 and sorted(apply.calls[0][0]) == sorted(ASTRA)
+    assert len(apply.calls) == 1 and sorted(apply.calls[0][0]) == sorted(QWEN_PROFILES)
     assert yaml.safe_load((state / "profile-overrides.yaml").read_text()) == _low_cost_overrides()
     assert rotation.status(state, request_id) == result
     assert _requests(state) == []
@@ -1036,7 +1057,7 @@ def test_standard_preset_drops_every_override(state, codex_root, repo):
     result = _process(state, codex_root, repo, apply=apply)
 
     assert result["message"] == "Standard applied: 13 profiles changed; removed custom binding on cover-judge"
-    assert sorted(apply.calls[0][0]) == sorted([*ASTRA, "cover-judge"])
+    assert sorted(apply.calls[0][0]) == sorted([*QWEN_PROFILES, "cover-judge"])
     assert not (state / "profile-overrides.yaml").exists()
 
 
@@ -1075,7 +1096,7 @@ def test_preset_refused_when_window_does_not_fit(state, codex_root, repo):
 
     assert (result["ok"], result["status"]) == (False, 422)
     assert result["message"] == ("proposal-writer: largest prompt 250000 tokens needs 312500 with headroom, "
-                                 "but gpt-6-luna is verified at 262144")
+                                 "but nemotron-3.5-lightning:30b-a3b-q8_0 is verified at 262144")
     assert apply.calls == [] and not (state / "profile-overrides.yaml").exists()
 
 
@@ -1090,13 +1111,13 @@ def test_preset_window_check_never_follows_a_symlinked_size_file(state, codex_ro
     assert apply.calls == [] and not (state / "profile-overrides.yaml").exists()
 
 
-def test_preset_needs_the_credentials_of_every_provider_it_moves_to(state, root, repo):
+def test_local_preset_needs_no_hosted_provider_credentials(state, root, repo):
     rotation.submit(state, {"preset": "low-cost"})
     apply = Recorder()
     result = _process(state, root, repo, apply=apply)
-    assert result == {"state": "done", "ok": False, "status": 422,
-                      "message": "Credentials are not saved for openai-codex."}
-    assert apply.calls == []
+    assert result == {"state": "done", "ok": True, "status": 200,
+                      "message": "Low-cost bidding applied: 12 profiles changed"}
+    assert len(apply.calls) == 1
 
 
 def test_preset_waits_for_work_in_flight(state, codex_root, repo):
@@ -1111,16 +1132,16 @@ def test_preset_waits_for_work_in_flight(state, codex_root, repo):
 def test_write_overrides_many_reports_what_changed(state, repo):
     declaration = rotation.load_spec(repo, apply_overrides=False)
     (state / "profile-overrides.yaml").write_text(yaml.safe_dump({"cover-judge": dict(GROK),
-                                                                  "proposal-writer": dict(LUNA)}))
+                                                                  "proposal-writer": low_cost("proposal-writer")}))
     changed = rotation.write_overrides_many(state, declaration, {
-        "proposal-writer": dict(LUNA),  # unchanged
-        "layout-editor": dict(LUNA),  # added
+        "proposal-writer": low_cost("proposal-writer"),  # unchanged
+        "layout-editor": low_cost("layout-editor"),  # added
         "cover-judge": {f: getattr(declaration.profiles["cover-judge"], f) for f in rotation.FIELDS},  # removed
         "gov-writer": {f: getattr(declaration.profiles["gov-writer"], f) for f in rotation.FIELDS},  # no entry
     })
     assert sorted(changed) == ["cover-judge", "layout-editor"]
     assert yaml.safe_load((state / "profile-overrides.yaml").read_text()) == {
-        "proposal-writer": LUNA, "layout-editor": LUNA}
+        "proposal-writer": low_cost("proposal-writer"), "layout-editor": low_cost("layout-editor")}
 
 
 @pytest.mark.parametrize("low_cost_on", [False, True])
@@ -1136,14 +1157,14 @@ def test_standard_never_refused_by_window_check(state, codex_root, repo, low_cos
     result = _process(state, codex_root, repo, apply=apply)
 
     assert (result["ok"], result["status"]) == (True, 200), result
-    assert sorted(apply.calls[0][0]) == sorted([*(ASTRA if low_cost_on else []), "cover-judge"])
+    assert sorted(apply.calls[0][0]) == sorted([*(QWEN_PROFILES if low_cost_on else []), "cover-judge"])
     assert not (state / "profile-overrides.yaml").exists()
 
 
 def test_window_check_covers_only_the_profiles_a_preset_changes(state, codex_root, repo):
-    # proposal-writer is already on Luna (a custom start); its oversize ledger figure does not block the profiles
+    # proposal-writer already uses nemotron-3.5-lightning (a custom start); its oversize ledger figure does not block the profiles
     # Low-cost still has to move.
-    (state / "profile-overrides.yaml").write_text(yaml.safe_dump({"proposal-writer": dict(LUNA)}))
+    (state / "profile-overrides.yaml").write_text(yaml.safe_dump({"proposal-writer": low_cost("proposal-writer")}))
     (state / "role-prompt-sizes.json").write_text(json.dumps({"proposal-writer": 250000}))
     rotation.submit(state, {"preset": "low-cost"})
     apply = Recorder()
@@ -1159,3 +1180,84 @@ def test_in_flight_check_sends_the_host_key(fake_api, monkeypatch):
     monkeypatch.setenv("PROPOSER_API_KEY", key)
     assert rotation.api_in_flight(fake_api.base) == []
     assert fake_api.auth[-1] == f"Bearer {key}"
+
+
+# --- ollama-mq queue paths: a rotation keeps each profile on its own /p/<profile>/v1 (2026-12-15) --------------------
+
+SOL_REVIEWERS = ["adversary-ceo-sol", "adversary-cfo-sol", "adversary-coo-sol", "adversary-cto-sol"]
+
+
+def _local(repo, base_url):
+    """A local-Ollama rotation onto a verified model (the astra seats' declared one) at `base_url`."""
+    model = rotation.load_spec(repo, apply_overrides=False).profiles["adversary-ceo-astra"].model
+    return {"model": model, "provider": "ollama", "base_url": base_url, "reasoning_effort": "high"}
+
+
+def test_a_multi_profile_rotation_keeps_each_profile_on_its_own_queue_url(state, root, repo):
+    # One base_url (the first reviewer's queue path) for all four, as the Models form sends it.
+    fields = _local(repo, queue_url("adversary-ceo-sol"))
+    rotation.submit(state, {"profiles": SOL_REVIEWERS, **fields})
+
+    result = _process(state, root, repo)
+
+    assert result["ok"] is True, result
+    written = yaml.safe_load((state / "profile-overrides.yaml").read_text())
+    assert written == {name: {**fields, "base_url": queue_url(name)} for name in SOL_REVIEWERS}
+    merged = rotation.load_spec(repo)
+    assert {name: merged.profiles[name].base_url for name in SOL_REVIEWERS} == {n: queue_url(n) for n in SOL_REVIEWERS}
+
+
+def test_a_single_profile_rotation_onto_another_profiles_queue_path_lands_on_its_own(state, root, repo):
+    fields = _local(repo, queue_url("adversary-cto-sol"))
+    rotation.submit(state, {"profiles": ["proposal-writer"], **fields})
+
+    assert _process(state, root, repo)["ok"] is True
+    written = yaml.safe_load((state / "profile-overrides.yaml").read_text())
+    assert written == {"proposal-writer": {**fields, "base_url": queue_url("proposal-writer")}}
+
+
+def test_a_single_profile_rotation_on_its_own_queue_url_is_unchanged(state, root, repo):
+    fields = _local(repo, queue_url("proposal-writer"))
+    rotation.submit(state, {"profiles": ["proposal-writer"], **fields})
+
+    assert _process(state, root, repo)["ok"] is True
+    assert yaml.safe_load((state / "profile-overrides.yaml").read_text()) == {"proposal-writer": fields}
+
+
+def test_a_profile_without_its_own_queue_is_refused_another_profiles_queue_path(state, root, repo):
+    path = repo / "hermes" / "profiles.yaml"
+    data = yaml.safe_load(path.read_text())
+    data["profiles"]["layout-editor"]["base_url"] = "http://host.docker.internal:11434/v1"
+    data["rotation_endpoints"].append({"provider": "ollama", "base_url": "http://host.docker.internal:11434/v1"})
+    path.write_text(yaml.safe_dump(data, sort_keys=False))
+    declaration = rotation.load_spec(repo, apply_overrides=False)
+    harness = rotation.harness()
+
+    refused = harness.rotation_refusal(declaration, ["proposal-writer", "layout-editor"], "ollama",
+                                       queue_url("proposal-writer"), _local(repo, "")["model"])
+
+    assert refused == harness.QUEUE_MESSAGE.format("layout-editor", queue_url("proposal-writer"), "proposal-writer")
+    rotation.submit(state, {"profiles": ["layout-editor"], **_local(repo, queue_url("proposal-writer"))})
+    result = _process(state, root, repo)
+    assert result["ok"] is False and result["status"] == 422 and "queue path" in result["message"]
+    assert not (state / "profile-overrides.yaml").exists()
+
+
+def test_queue_mapping_keeps_the_endpoint_checks(repo):
+    declaration = rotation.load_spec(repo, apply_overrides=False)
+    harness = rotation.harness()
+    model = _local(repo, "")["model"]
+    names = ["proposal-writer"]
+    # The provider must still be the one the profile's own queue URL declares.
+    assert harness.rotation_refusal(declaration, names, "xai-oauth", queue_url("x"), model) == \
+        harness.ENDPOINT_MESSAGE.format("xai-oauth", queue_url("proposal-writer"))
+    # A non-local host is not a queue URL and stays refused by the scheme allowlist.
+    assert harness.rotation_refusal(declaration, names, "ollama", "http://evil.example:11435/p/proposal-writer/v1",
+                                    model).startswith("base_url ")
+    # A reviewer still needs a verified model.
+    assert harness.rotation_refusal(declaration, ["adversary-ceo-sol"], "ollama", queue_url("adversary-ceo-sol"),
+                                    "unverified:1b") == harness.UNVERIFIED_MESSAGE.format("unverified:1b")
+    assert harness.profile_base_urls(declaration, ["proposal-writer"], "https://api.x.ai/v1") == \
+        {"proposal-writer": "https://api.x.ai/v1"}
+    assert harness.queue_profile("http://localhost:11435/p/gov-writer/v1/") == "gov-writer"
+    assert harness.queue_profile("http://host.docker.internal:11434/v1") is None

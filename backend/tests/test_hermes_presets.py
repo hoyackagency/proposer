@@ -34,17 +34,17 @@ def test_standard_resolves_to_declaration(decl, presets):
     assert presets_mod.resolve(presets["standard"], decl) == declared(decl)
 
 
-def test_low_cost_changes_exactly_the_twelve_astra_profiles(decl, presets):
+def test_low_cost_changes_exactly_the_twelve_local_qwen_profiles(decl, presets):
     base = declared(decl)
     got = presets_mod.resolve(presets["low-cost"], decl)
     assert set(got) == set(base)
     changed = {n for n in got if got[n] != base[n]}
-    astra = {n for n, f in base.items() if f["model"] == "gpt-6-astra"}
-    assert changed == astra and len(changed) == 12
-    assert sum(1 for n in changed if n.startswith("adversary-") and n.endswith("-astra")) == 4
+    qwen = {n for n, f in base.items() if f["model"] == "qwen4:35b-a3b-q4_K_M"}
+    assert changed == qwen and len(changed) == 12
+    assert sum(1 for n in changed if n.startswith("adversary-") and n.endswith("-sol")) == 4
     for n in changed:
-        assert got[n]["model"] == "gpt-6-luna" and got[n]["reasoning_effort"] == "high"
-        assert got[n]["provider"] == base[n]["provider"] and got[n]["base_url"] == base[n]["base_url"]
+        assert got[n]["model"] == "nemotron-3.5-lightning:30b-a3b-q8_0" and got[n]["reasoning_effort"] == "high"
+        assert got[n]["provider"] == "ollama" and got[n]["base_url"] == base[n]["base_url"]
 
 
 def test_active_exact_custom_and_closest(decl, presets):

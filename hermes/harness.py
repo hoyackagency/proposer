@@ -13,6 +13,7 @@ is refused so an override is never silently ignored.
 import copy
 import functools
 import importlib.util
+import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -29,12 +30,18 @@ KINDS = ("specialist", "reviewer", "art")
 FIELDS = ("kind", "roles", "model", "provider", "base_url", "reasoning_effort", "max_turns", "soul", "extra_env")
 OVERRIDE_FIELDS = ("model", "provider", "base_url", "reasoning_effort")
 ENDPOINT_MESSAGE = "provider {} at {} is not an endpoint declared in profiles.yaml"
-SCHEME_MESSAGE = "base_url {} must be https://, or http://localhost or http://127.0.0.1"
+SCHEME_MESSAGE = "base_url {} must be https:// or an allowed local HTTP address"
 UNVERIFIED_MESSAGE = ("model {} has no verified context window for the reviewers; "
                       "add it to verified_models in profiles.yaml first")
-DIVERSITY_WARNING = "the review panel would use fewer than four distinct models"
-PANEL_MODELS = 4
-LOCAL_HOSTS = ("localhost", "127.0.0.1")
+# The declared panel uses three local models since the astra seats moved from deepseek-r1:32b to gpt-oss:20b
+# (owner's choice, 2026-12-14); a rotation that drops below that is warned about.
+DIVERSITY_WARNING = "the review panel would use fewer than three distinct models"
+PANEL_MODELS = 3
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "host.docker.internal", "172.25.0.1")
+# The ollama-mq queue reads the caller's priority class from the path: http://<local host>:<port>/p/<profile>/v1.
+QUEUE_PATH = re.compile(r"^/p/([A-Za-z0-9._-]+)/v1/?$")
+QUEUE_MESSAGE = ("profile {} has no queue URL of its own in profiles.yaml, so {} would put it on profile {}'s "
+                 "queue path")
 PENDING_OVERRIDE_MESSAGE = ("profile {} has a pending override in hermes/state/profile-overrides.yaml that is not "
                             "applied; apply it or remove the entry")
 
@@ -128,12 +135,51 @@ def allowed_endpoints(declared: HarnessSpec) -> set[tuple[str, str]]:
     return pairs | set(declared.rotation_endpoints)
 
 
+def queue_profile(url: str) -> str | None:
+    """The <profile> of a local ollama-mq queue URL (http(s)://<local host>:<port>/p/<profile>/v1), else None."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or host not in LOCAL_HOSTS or parts.query or parts.fragment:
+        return None
+    match = QUEUE_PATH.match(parts.path)
+    return match.group(1) if match else None
+
+
+def profile_base_urls(declared: HarnessSpec, names, base_url: str) -> dict[str, str]:
+    """Each named profile's base_url for a rotation request carrying the one `base_url`.
+
+    A queue URL (see queue_profile) means "each profile's own queue": a profile whose declared base_url is its own
+    queue URL (/p/<that profile>/v1) gets that URL, whichever profile's path the request named. Any other base_url,
+    and a profile without a queue URL of its own, keeps the request's base_url (rotation_refusal then refuses a
+    profile left on another profile's queue path). `declared` is the bare declaration."""
+    if queue_profile(base_url) is None:
+        return {name: base_url for name in names}
+    urls = {}
+    for name in names:
+        profile = declared.profiles.get(name)
+        own = profile.base_url if profile is not None else None
+        urls[name] = own if own and queue_profile(own) == name else base_url
+    return urls
+
+
 def rotation_refusal(declared: HarnessSpec, names, provider: str, base_url: str, model: str) -> str | None:
-    """Why rotating the profiles `names` onto (provider, base_url, model) is refused, or None. A reviewer may only
-    move to a model whose context window is listed in verified_models."""
+    """Why rotating the profiles `names` onto (provider, base_url, model) is refused, or None. A queue base_url is
+    mapped to each profile's own queue URL first (profile_base_urls); a profile that would still land on another
+    profile's queue path is refused, and every resulting (provider, base_url) must be an allowed endpoint. A reviewer
+    may only move to a model whose context window is listed in verified_models."""
     refused = endpoint_refusal(declared, provider, base_url)
-    if refused:
+    if refused and (queue_profile(base_url) is None or not names):
         return refused
+    for name, url in profile_base_urls(declared, names, base_url).items():
+        owner = queue_profile(url)
+        if owner is not None and owner != name:
+            return QUEUE_MESSAGE.format(name, _shown(url), owner)
+        refused = endpoint_refusal(declared, provider, url)
+        if refused:
+            return refused
     reviewers = [name for name in names if name in declared.profiles and declared.profiles[name].kind == "reviewer"]
     if reviewers and model not in declared.verified_models:
         return UNVERIFIED_MESSAGE.format(model)
@@ -141,7 +187,7 @@ def rotation_refusal(declared: HarnessSpec, names, provider: str, base_url: str,
 
 
 def rotation_warnings(merged: HarnessSpec, names, model: str) -> list[str]:
-    """Warnings for rotating `names` onto `model` in the merged spec: today, a review panel of fewer than four
+    """Warnings for rotating `names` onto `model` in the merged spec: today, a review panel of fewer than three
     distinct models."""
     models = {model if name in names else profile.model
               for name, profile in merged.profiles.items() if profile.kind == "reviewer"}
@@ -340,8 +386,9 @@ def render_config(spec: ProfileSpec, existing: dict | None) -> dict:
     agent["max_turns"] = spec.max_turns
     agent["reasoning_effort"] = spec.reasoning_effort
     disabled = list(agent.get("disabled_toolsets") or [])
-    if "x_search" not in disabled:
-        disabled.append("x_search")
+    for toolset in ("x_search", "mobile_device"):
+        if toolset not in disabled:
+            disabled.append(toolset)
     agent["disabled_toolsets"] = disabled
     cfg["platform_toolsets"] = {**(cfg.get("platform_toolsets") or {}), "cli": [], "api_server": []}
     cfg["memory"] = {**(cfg.get("memory") or {}), "memory_enabled": False, "user_profile_enabled": False}

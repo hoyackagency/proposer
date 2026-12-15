@@ -77,6 +77,23 @@ def test_each_candidate_is_submitted_exactly_once(world) -> None:
     assert all(c.status == "submitted" for c in rows(db.engine, Candidate))
 
 
+def test_competing_worker_cannot_submit_an_already_claimed_candidate(world, monkeypatch) -> None:
+    db, comfy, clock, deps = world
+    service.start_generation(db.session, db.proposal)
+    original_submit = comfy.submit
+
+    def submit(prompt, **job):
+        claimed = rows(db.engine, Candidate, status="submitting")
+        assert len(claimed) == 1
+        assert worker._submit_one(db.engine, deps, comfy, claimed[0].id)
+        return original_submit(prompt, **job)
+
+    monkeypatch.setattr(comfy, "submit", submit)
+    worker.tick(db.engine, deps)
+    assert len(comfy.submitted) == 2
+    assert all(c.status == "submitted" for c in rows(db.engine, Candidate))
+
+
 def test_submission_is_retried_then_fails(world) -> None:
     db, comfy, clock, deps = world
     comfy.fail_submit = 10_000
@@ -98,14 +115,14 @@ def test_comfy_failure_marks_the_candidate_failed(world) -> None:
     assert all(c.status == "failed" and "non_retryable_error" in c.error for c in rows(db.engine, Candidate))
 
 
-def test_jobs_time_out_after_thirty_minutes(world) -> None:
+def test_jobs_time_out_after_ninety_minutes(world) -> None:
     db, comfy, clock, deps = world
     comfy.default = "executing"
     service.regenerate(db.session, db.proposal, "cover", SCENE)
     worker.tick(db.engine, deps)
-    clock.advance(minutes=31)
+    clock.advance(minutes=91)
     worker.tick(db.engine, deps)
-    assert all(c.status == "failed" and c.error == "Timed out after 30 minutes" for c in rows(db.engine, Candidate))
+    assert all(c.status == "failed" and c.error == "Timed out after 90 minutes" for c in rows(db.engine, Candidate))
 
 
 def test_missing_comfy_key_fails_candidates_with_a_clear_message(world) -> None:
@@ -116,7 +133,7 @@ def test_missing_comfy_key_fails_candidates_with_a_clear_message(world) -> None:
     assert all(c.status == "failed" and c.error == worker.NO_KEY for c in rows(db.engine, Candidate))
 
 
-def test_art_direction_failure_fails_the_request_without_candidates(world) -> None:
+def test_art_direction_failure_retries_once_before_failing_without_candidates(world) -> None:
     db, comfy, clock, deps = world
 
     def down(*args, **kwargs):
@@ -126,7 +143,13 @@ def test_art_direction_failure_fails_the_request_without_candidates(world) -> No
     service.start_generation(db.session, db.proposal)
     worker.tick(db.engine, deps)
     request = rows(db.engine, Request)[0]
-    assert request.status == "failed" and "unreachable" in request.error and rows(db.engine, Candidate) == []
+    assert request.status == "queued" and request.attempts == 1 and request.error is None
+    assert request.started_at is None and request.finished_at is None and rows(db.engine, Candidate) == []
+    worker.tick(db.engine, deps)
+    db.session.expire_all()
+    request = rows(db.engine, Request)[0]
+    assert request.status == "failed" and request.attempts == 2 and "unreachable" in request.error
+    assert rows(db.engine, Candidate) == []
 
 
 def test_recover_requeues_writing_once_and_never_resubmits(world) -> None:
@@ -293,9 +316,9 @@ def test_comfy_outage_while_collecting_keeps_polling_until_the_timeout(world) ->
     clock.advance(seconds=11)
     worker.tick(db.engine, deps)
     assert all(c.status == "submitted" for c in rows(db.engine, Candidate))  # an outage does not fail a paid job
-    clock.advance(minutes=31)
+    clock.advance(minutes=91)
     worker.tick(db.engine, deps)
-    assert all(c.status == "failed" and c.error == "Timed out after 30 minutes" for c in rows(db.engine, Candidate))
+    assert all(c.status == "failed" and c.error == "Timed out after 90 minutes" for c in rows(db.engine, Candidate))
 
 
 # --- Ruling R17: an unexpected error while submitting fails that one candidate; it must not stall the worker ---

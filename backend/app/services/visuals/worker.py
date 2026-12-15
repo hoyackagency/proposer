@@ -1,10 +1,9 @@
 """The visuals worker: art direction, then Comfy submission and polling.
 
-Restart-safe: a request interrupted while writing is re-queued (at most twice), and a candidate that has a
-comfy_prompt_id is only ever polled, never resubmitted. A failed submit is retried (3 attempts, with backoff) only
+Restart-safe: a request interrupted while writing, or an art-direction call that fails, is re-queued (at most twice).
+A candidate that has a comfy_prompt_id is only ever polled, never resubmitted. A failed submit is retried (3 attempts, with backoff) only
 when the job surely never reached Comfy; an unconfirmed one fails the candidate at once, and the owner can
-regenerate it. Known limitation: if the process dies in the milliseconds between Comfy accepting a job and the
-prompt id commit, that one job is submitted again; apart from that crash window an unconfirmed submit is never retried.
+regenerate it. An atomic claim reserves each submission. An expired claim without a receipt fails for inspection.
 After that, a tick judges at most one newest settled cover batch (of one judge-eligible proposal; the next tick takes
 the next), so a vision call never holds Comfy polling up for more than one call (design 2026-11-01-cover-judge §4): a
 claim with an expiring lease, the Hermes call outside any session, then a save that re-reads the slot under a row lock,
@@ -40,7 +39,7 @@ from app.models.visual import (ProposalVisualCandidate as Candidate, ProposalVis
                                ProposalVisualRequest as Request, ProposalVisualSlot as Slot)
 from app.services import llm_ledger
 from app.services.hermes_client import HermesError
-from app.services.visuals import art_direction, guard, images, service, slots, storage
+from app.services.visuals import art_direction, automatic, guard, images, service, slots, storage
 from app.services.visuals import judge as judge_module
 from app.services.visuals.comfy import ComfyClient, ComfyCreditsExhausted, ComfyError, ComfySubmitFailed
 from app.services.visuals.config import load_config
@@ -50,12 +49,13 @@ TICK_SECONDS = 3
 POLL_SECONDS = 10
 MAX_IN_FLIGHT = 12
 MAX_SUBMIT_ATTEMPTS = 3
+SUBMIT_LEASE = timedelta(minutes=2)
 MAX_REQUEST_ATTEMPTS = 2
 NO_KEY = "Comfy Cloud needs COMFYUI_API_KEY or COMFY_CLOUD_API_KEY"
 UNEXPECTED = "The visuals request failed unexpectedly"
 CREDITS_MESSAGE = service.CREDITS_MESSAGE  # the literal lives in service.py: a service -> worker import would be circular
-JUDGE_TIMEOUT_SECONDS = 240.0  # one short vision call, well under the gateway's 600 s stale wall
-JUDGE_LEASE_SECONDS = 360  # longer than the call, so a live judge keeps its claim; a crashed one's expires
+JUDGE_TIMEOUT_SECONDS = 900.0  # allow local vision calls to finish behind a batch of image and writer jobs
+JUDGE_LEASE_SECONDS = 960  # longer than the call, so a live judge keeps its claim; a crashed one's expires
 JUDGE_UNEXPECTED = "The cover judge call failed unexpectedly"
 NO_READY = "no ready candidates"
 OPEN_JUDGEMENT = ("pending", "running")
@@ -130,6 +130,7 @@ def tick(engine, deps: Deps) -> None:
 
 
 def _tick(engine, deps: Deps) -> None:
+    automatic.queue_one(engine)
     _process_request(engine, deps)
     with Session(engine) as session:
         busy = session.exec(select(Candidate.id).where(Candidate.status.in_(service.IN_FLIGHT)).limit(1)).first()
@@ -160,12 +161,15 @@ def run_worker(engine, stop: threading.Event, deps: Deps | None = None) -> None:
 
 # --- art direction ---------------------------------------------------------------------------------------------
 
-def _finish_request(engine, request_id, error: str | None, now: datetime) -> None:
+def _finish_request(engine, request_id, error: str | None, now: datetime, *, retry: bool = False) -> None:
     with Session(engine) as session:
         request = session.get(Request, request_id)
         if request is None:
             return
-        request.status, request.error, request.finished_at = ("failed" if error else "done"), error, now
+        if retry and error and request.attempts < MAX_REQUEST_ATTEMPTS:
+            request.status, request.error, request.started_at, request.finished_at = "queued", None, None, None
+        else:
+            request.status, request.error, request.finished_at = ("failed" if error else "done"), error, now
         session.add(request)
         session.commit()
 
@@ -227,7 +231,7 @@ def _write_scenes(engine, deps: Deps, request_id, proposal_id, requested) -> Non
             scenes = deps.write_scenes(client_view, draft, requested, approved, cfg,
                                        timeout=get_settings().visuals_art_direction_timeout_seconds)
     except (HermesError, art_direction.ArtDirectionError) as exc:
-        _finish_request(engine, request_id, str(exc), deps.now())
+        _finish_request(engine, request_id, str(exc), deps.now(), retry=True)
         return
     except Exception:
         LOG.exception("art direction failed for visual request %s", request_id)
@@ -268,7 +272,13 @@ def _fail(candidate: Candidate, message: str, now: datetime) -> None:
 def _submit_queued(engine, deps: Deps, comfy) -> None:
     now = deps.now()
     with Session(engine) as session:
-        in_flight = session.exec(select(func.count()).select_from(Candidate).where(Candidate.status == "submitted")).one()
+        session.execute(update(Candidate).where(
+            Candidate.status == "submitting", Candidate.next_poll_at <= now,
+        ).values(status="failed", error="Interrupted before Comfy submission could be confirmed", completed_at=now))
+        session.commit()
+        in_flight = session.exec(select(func.count()).select_from(Candidate).where(
+            Candidate.status.in_(("submitting", "submitted")),
+        )).one()
         room = MAX_IN_FLIGHT - in_flight
         if room <= 0:
             return
@@ -303,19 +313,20 @@ def _stop_for_credits(engine, deps: Deps) -> None:
     service.mark_credits_exhausted()
 
 
-def _record_failed_submit(engine, deps: Deps, candidate_id, exc: Exception, *, retry: bool) -> None:
+def _record_failed_submit(engine, deps: Deps, candidate_id, exc: Exception | str, *, retry: bool) -> None:
     """Count a failed submit on a candidate that is still queued. With retry, back off until the attempts run out;
     without it, fail the candidate now."""
     with Session(engine) as session:
         candidate = session.get(Candidate, candidate_id)
-        if candidate is None or candidate.status != "queued":
+        if candidate is None or candidate.status != "submitting":
             return
         now = deps.now()
         candidate.attempts += 1
         if retry and candidate.attempts < MAX_SUBMIT_ATTEMPTS:
+            candidate.status = "queued"
             candidate.next_poll_at = now + timedelta(seconds=POLL_SECONDS * candidate.attempts)
         else:
-            _fail(candidate, f"Submission failed: {exc}", now)
+            _fail(candidate, exc if isinstance(exc, str) else f"Submission failed: {exc}", now)
         session.add(candidate)
         session.commit()
 
@@ -323,22 +334,27 @@ def _record_failed_submit(engine, deps: Deps, candidate_id, exc: Exception, *, r
 def _submit_one(engine, deps: Deps, comfy, candidate_id) -> bool:
     """Submit one queued candidate. False when Comfy refused it for credits: the caller stops submitting."""
     with Session(engine) as session:
-        candidate = session.get(Candidate, candidate_id)
-        if candidate is None or candidate.status != "queued" or candidate.comfy_prompt_id:
+        now = deps.now()
+        claim = session.execute(update(Candidate).where(
+            Candidate.id == candidate_id, Candidate.status == "queued", Candidate.comfy_prompt_id.is_(None),
+        ).values(status="submitting", next_poll_at=now + SUBMIT_LEASE))
+        if claim.rowcount != 1:
             return True
+        candidate = session.get(Candidate, candidate_id)
         if comfy is None:
-            _fail(candidate, NO_KEY, deps.now())
-            session.add(candidate)
+            _fail(candidate, NO_KEY, now)
             session.commit()
             return True
         prompt = candidate.prompt
         job = {"model": candidate.model, "seed": candidate.seed, "aspect_ratio": candidate.aspect_ratio,
                "resolution": candidate.resolution}
+        session.commit()
     try:
         prompt_id = comfy.submit(prompt, **job)
     except ComfyCreditsExhausted as exc:
         # No job was queued, and every other submit would be refused the same way: stop, rather than retry or go on.
         LOG.warning("Comfy Cloud refused visual candidate %s (%s); submissions stop", candidate_id, exc)
+        _record_failed_submit(engine, deps, candidate_id, CREDITS_MESSAGE, retry=False)
         _stop_for_credits(engine, deps)
         return False
     except ComfySubmitFailed as exc:
@@ -358,8 +374,8 @@ def _submit_one(engine, deps: Deps, comfy, candidate_id) -> bool:
         return True
     with Session(engine) as session:
         candidate = session.get(Candidate, candidate_id)
-        if candidate is None:
-            return True  # the proposal was deleted; the paid job finishes unclaimed
+        if candidate is None or candidate.status != "submitting":
+            return True
         now = deps.now()
         candidate.comfy_prompt_id, candidate.status, candidate.error = prompt_id, "submitted", None
         candidate.submitted_at, candidate.next_poll_at = now, now + timedelta(seconds=POLL_SECONDS)
@@ -673,8 +689,17 @@ def _apply_verdict(engine, deps: Deps, judgement_id, owner: str, proposal_id, ba
                     _settle(session, judgement, now, status="failed", reason=verdict.reason,
                             error="The judge's revised scene was refused: " + "; ".join(problems))
                 else:
-                    _settle(session, judgement, now, status="rejected", reason=verdict.reason,
-                            revised_scene=" ".join(verdict.revised_scene.split()))
+                    scene = " ".join(verdict.revised_scene.split())
+                    _settle(session, judgement, now, status="rejected", reason=verdict.reason, revised_scene=scene)
+                    if row is not None and automatic.enabled(proposal):
+                        try:
+                            cfg = load_config(session, proposal.organization_id)
+                            service._require_budget(session, proposal_id, service.JUDGE_SLOT)
+                        except (ValueError, RuntimeError):
+                            pass
+                        else:
+                            row.scene, row.updated_at = scene, now
+                            service.queue_candidates(session, proposal_id, service.JUDGE_SLOT, scene, cfg)
                 session.commit()
                 return
             index = verdict.index

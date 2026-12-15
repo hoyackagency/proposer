@@ -1,4 +1,4 @@
-"""The Proposer machine key the host jobs (codex_failover.py, rotation.py) call the API with.
+"""The Proposer machine key the host jobs (rotation.py) call the API with.
 
 Sign-in is on, so every API call needs `Authorization: Bearer prop_...`. Standard library only, like its callers.
 The key comes from PROPOSER_API_KEY, else from the file PROPOSER_API_KEY_FILE names, else from

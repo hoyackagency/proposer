@@ -22,6 +22,8 @@ def refusal(provider: str, profiles: list[str], root: Path) -> str | None:
     root = Path(root)
     if not root.is_dir():
         return "Hermes home was not found, so saved credentials could not be checked."
+    if provider == "ollama":
+        return None
     keys = SECRET_KEYS.get(provider)
     if keys:
         return _secret_refusal(provider, keys, profiles, root)

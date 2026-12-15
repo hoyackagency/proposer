@@ -23,6 +23,26 @@ BODY = {"profiles": ["proposal-writer"], "model": "grok-4.6", "provider": "xai-o
         "base_url": "https://api.x.ai/v1", "reasoning_effort": "high"}
 
 
+# The real declaration lists no cloud endpoint (local Ollama only, 2026-12-14). These tests exercise the generic
+# rotation machinery, so the copy under test declares the synthetic remote endpoints they rotate onto.
+SYNTHETIC_ENDPOINTS = [{"provider": "openai-codex", "base_url": "https://chatgpt.com/backend-api/codex"},
+                       {"provider": "ollama-cloud", "base_url": "https://ollama.com/v1"},
+                       {"provider": "xai-oauth", "base_url": "https://api.x.ai/v1"}]
+
+
+def _with_synthetic_endpoints(path):
+    data = yaml.safe_load(path.read_text())
+    data["rotation_endpoints"] = SYNTHETIC_ENDPOINTS
+    path.write_text(yaml.safe_dump(data, sort_keys=False))
+
+
+def test_the_real_declaration_lists_no_cloud_endpoint():
+    data = yaml.safe_load((REPO / "hermes" / "profiles.yaml").read_text())
+    assert data["rotation_endpoints"] == []
+    assert all(entry["provider"] == "ollama" for entry in data["profiles"].values())
+    assert "deepseek-r1:32b" not in data["verified_models"]  # banned by the owner, 2026-12-14
+
+
 @pytest.fixture
 def declaration(tmp_path):
     """A repo's hermes/ folder in a temporary checkout: <tmp>/repo/hermes/profiles.yaml."""
@@ -30,6 +50,7 @@ def declaration(tmp_path):
     hermes.mkdir(parents=True)
     shutil.copy(REPO / "hermes" / "profiles.yaml", hermes / "profiles.yaml")
     shutil.copy(REPO / "hermes" / "presets.yaml", hermes / "presets.yaml")
+    _with_synthetic_endpoints(hermes / "profiles.yaml")
     # The state folders as the host bootstrap creates them.
     for folder in (hermes / "state", hermes / "state" / "requests", hermes / "state" / "results"):
         folder.mkdir(mode=0o700)
@@ -85,6 +106,10 @@ def test_a_saved_pool_credential_counts_as_saved(tmp_path):
 
 def test_missing_credentials_are_refused_by_name(tmp_path):
     assert refusal("xai-oauth", ["proposal-writer"], _root(tmp_path)) == "Credentials are not saved for xai-oauth."
+
+
+def test_local_ollama_needs_no_saved_provider_credential(tmp_path):
+    assert refusal("ollama", ["proposal-writer"], _root(tmp_path)) is None
 
 
 def test_an_ollama_key_on_the_profile_allows_that_profile_only(tmp_path):
@@ -262,7 +287,7 @@ def test_a_declared_url_under_another_provider_is_refused(declaration):
 
 def test_an_http_url_that_is_not_local_is_refused(declaration):
     for url in ("http://api.x.ai/v1", "http://localhost.evil.example/v1", "ftp://api.x.ai/v1"):
-        with pytest.raises(BindingsError, match="must be https://, or http://localhost or http://127.0.0.1"):
+        with pytest.raises(BindingsError, match="must be https:// or an allowed local HTTP address"):
             submit_rotation(_binding("proposal-writer", base_url=url), directory=declaration)
     assert _queued(declaration) == []
 
@@ -304,9 +329,16 @@ def test_a_reviewer_onto_an_unverified_model_is_refused(declaration):
 
 
 def test_the_panel_diversity_warning(declaration):
-    _id, warnings = submit_rotation(_binding("adversary-ceo-sol", "adversary-cfo-sol", "adversary-coo-sol",
-                                             "adversary-cto-sol"), directory=declaration)
-    assert warnings == ["the review panel would use fewer than four distinct models"]
+    # Each profile keeps its own ollama-mq queue URL, so the other three sol seats are already on nemotron-cascade
+    # (overrides at their own URLs); moving the last one leaves the panel with two distinct models.
+    nemotron = "nemotron-cascade-2:30b-a3b-q4_K_M"
+    (declaration / "state" / "profile-overrides.yaml").write_text(yaml.safe_dump({
+        name: {"model": nemotron, "provider": "ollama", "base_url": queue_url(name), "reasoning_effort": "high"}
+        for name in ("adversary-cfo-sol", "adversary-coo-sol", "adversary-cto-sol")}))
+    _id, warnings = submit_rotation(_binding(
+        "adversary-ceo-sol", model=nemotron, provider="ollama",
+        base_url=queue_url("adversary-ceo-sol")), directory=declaration)
+    assert warnings == ["the review panel would use fewer than three distinct models"]
 
 
 def test_no_warning_while_the_panel_keeps_four_models(declaration):
@@ -356,8 +388,15 @@ def test_a_clean_refused_url_is_echoed_without_the_marker(declaration):
 
 # --- presets (Task 3) -----------------------------------------------------------------------------------------------
 
-LUNA = {"model": "gpt-6-luna", "provider": "openai-codex", "base_url": "https://chatgpt.com/backend-api/codex",
-        "reasoning_effort": "high"}
+def queue_url(name):
+    """A profile's declared base_url: its own ollama-mq queue path in front of local Ollama."""
+    return f"http://host.docker.internal:11435/p/{name}/v1"
+
+
+def low_cost(name):
+    """The Low-cost binding for `name`: the preset changes model and effort and keeps the declared base_url."""
+    return {"model": "nemotron-3.5-lightning:30b-a3b-q8_0", "provider": "ollama", "base_url": queue_url(name),
+            "reasoning_effort": "high"}
 
 
 def test_apply_preset_202(client, declaration, tmp_path):
@@ -408,18 +447,15 @@ def test_list_presets_active_and_changes(client, declaration):
     body = client.get("/api/v1/llm/model-presets").json()
     assert body["active"] == "standard" and body["closest"] == "standard"
     by_name = {preset["name"]: preset for preset in body["presets"]}
-    assert set(by_name) == {"standard", "low-cost", "codex-outage"}
-    outage = by_name["codex-outage"]["changes"]
-    assert outage and all(change["from"]["provider"] == "openai-codex" for change in outage)
-    assert all(change["to"]["model"] == "grok-4.7" and change["to"]["provider"] == "xai-oauth" for change in outage)
+    assert set(by_name) == {"standard", "low-cost"}  # no cloud preset: local Ollama only
     assert by_name["standard"]["label"] == "Standard" and by_name["standard"]["changes"] == []
     low = by_name["low-cost"]
     assert low["label"] == "Low-cost bidding" and low["description"]
     assert len(low["changes"]) == 12
     writer = next(change for change in low["changes"] if change["profile"] == "proposal-writer")
-    assert writer["to"] == LUNA and writer["from"]["model"] == "gpt-6-astra"
+    assert writer["to"] == low_cost("proposal-writer") and writer["from"]["model"] == "qwen4:35b-a3b-q4_K_M"
 
-    overrides = {change["profile"]: LUNA for change in low["changes"]}
+    overrides = {change["profile"]: low_cost(change["profile"]) for change in low["changes"]}
     overrides["cover-judge"] = {"model": "grok-4.6", "provider": "xai-oauth", "base_url": "https://api.x.ai/v1",
                                 "reasoning_effort": "high"}
     (declaration / "state" / "profile-overrides.yaml").write_text(yaml.safe_dump(overrides))
@@ -428,5 +464,18 @@ def test_list_presets_active_and_changes(client, declaration):
     by_name = {preset["name"]: preset for preset in body["presets"]}
     assert [change["profile"] for change in by_name["low-cost"]["changes"]] == ["cover-judge"]
     assert by_name["low-cost"]["changes"][0]["from"]["model"] == "grok-4.6"
-    assert by_name["low-cost"]["changes"][0]["to"]["model"] == "gpt-5.6-sol"
+    assert by_name["low-cost"]["changes"][0]["to"]["model"] == "gemma4:26b-a4b-it-q8_0"
     assert len(by_name["standard"]["changes"]) == 13
+
+
+def test_one_queue_url_for_many_profiles_is_accepted_and_mapped_per_profile(declaration):
+    """The Models form sends one base_url for every selected profile; the backend accepts it and the host maps it."""
+    from hermes import harness, rotation
+    spec = rotation.load_spec(declaration.parent, apply_overrides=False)
+    names = ["adversary-ceo-sol", "adversary-cto-sol"]
+    queue = "http://host.docker.internal:11435/p/{}/v1"
+    payload = SaveBindings(profiles=names, model=spec.profiles["adversary-ceo-astra"].model, provider="ollama",
+                           base_url=queue.format("adversary-ceo-sol"), reasoning_effort="high")
+    request_id, _warnings = submit_rotation(payload, directory=declaration)
+    assert request_id
+    assert harness.profile_base_urls(spec, names, payload.base_url) == {name: queue.format(name) for name in names}

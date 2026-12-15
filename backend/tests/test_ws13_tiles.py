@@ -13,6 +13,7 @@ import pytest
 import app.services.document_service as docs
 from app.models import Client
 from app.services import engagement, engagement_binding
+from app.services.charts import render
 from app.services.engagement import GLANCE_HEADING, glance_tiles
 from app.services.engine_pricing import bind_standard
 from tests.test_charts_binding import fake_render  # noqa: F401
@@ -104,6 +105,33 @@ def test_tiles_are_escaped_and_upwork_safe(standard_bound) -> None:
     html = docs._markdown_text_to_print_html(f"# Proposal\n\n# {GLANCE_HEADING}\n\ntext\n", tmp_path, "t", header=HEADER,
                                              tiles=[("A<b>", "x & y")])
     assert '<div class="tile-value">x &amp; y</div><div class="tile-label">A&lt;b&gt;</div>' in html
+
+
+@pytest.mark.skipif(render.find_chromium() is None, reason="no Chromium")
+@pytest.mark.parametrize("width", [816, 640, 390])
+def test_preview_prices_fit_even_without_web_fonts(tmp_path, width) -> None:
+    css = docs.design_tokens.print_css(preview=True, charts=False, visuals=False, header_left="", header_right="",
+                                       footer_left="", fonts="")
+    rows = "".join(docs._tiles_html([("Total price", price), ("Duration", "8 weeks"),
+                                    ("Team", "1 specialist at 30 hours/week"), ("Estimated completion", "February 5, 2027")])
+                   for price in ("$7,785.00", "$35,415.00", "$19,830.00", "$123,456.78"))
+    # Measure the actual glyph run. An overflowing div can still have the same width as its parent.
+    probe = """<script>
+    for (const strip of document.querySelectorAll('.tiles')) {
+      const tile = strip.firstElementChild, rect = tile.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(tile.firstElementChild);
+      const price = range.getBoundingClientRect();
+      const pad = parseFloat(getComputedStyle(tile).paddingLeft);
+      if (range.getClientRects().length === 1 && price.left >= rect.left + pad && price.right <= rect.right - pad
+          && rect.right <= strip.getBoundingClientRect().right + 1)
+        tile.dataset.fits = 'yes';
+    }
+    </script>"""
+    page = tmp_path / "glance.html"
+    page.write_text(f"<!doctype html><style>{css}</style><body>{rows}{probe}</body>", encoding="utf-8")
+    dom = render._chromium([f"--window-size={width},900", "--dump-dom", page.as_uri()]).stdout.decode()
+    assert dom.count('data-fits="yes"') == 4
 
 
 def test_no_schedule_no_tiles(standard_bound) -> None:
