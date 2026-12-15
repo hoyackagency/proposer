@@ -19,6 +19,7 @@ from app.services.document_service import DraftUnavailable, generate_docx, gener
 from app.services import document_storage
 from app.services.adversarial.service import delivery_guard
 from app.services.export_check import gate
+from app.services.visuals.automatic import export_hold
 from app.services.export_check.model import ExportBlocked
 
 LOGGER = logging.getLogger(__name__)
@@ -39,12 +40,15 @@ GENERATORS = {"markdown": generate_markdown, "docx": generate_docx, "pdf": gener
 
 
 def _export(proposal_id: UUID, session, kind: str, force: bool):
-    if session.get(Proposal, proposal_id) is None:
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     started, timing = time.perf_counter(), []
     token = gate.check_timing.set(timing)
     try:
         review_settled(session, proposal_id)
+        if kind in {"pdf", "docx"} and (hold := export_hold(session, proposal)):
+            raise HTTPException(status_code=409, detail=hold)
         return GENERATORS[kind](session, proposal_id, force=force)
     except ExportBlocked as blocked:
         return JSONResponse(status_code=422, content={"detail": "export blocked", "check_report": blocked.report.model_dump(mode="json")})

@@ -15,12 +15,23 @@ sys.path.insert(0, str(REPO))
 
 from hermes import harness  # noqa: E402
 
-CODEX = ("openai-codex", "https://chatgpt.com/backend-api/codex")
+PROVIDER = "ollama"
+
+
+def queue_url(name):
+    """Each profile reaches local Ollama through its own ollama-mq queue path, so the queue knows the caller's class."""
+    return f"http://host.docker.internal:11435/p/{name}/v1"
+
+
+QWEN = "qwen4:35b-a3b-q4_K_M"
+# Per-attempt stale budgets: queue bound plus generation (pipeline 1200 s + 1200 s; batch 3600 s + 300 s).
+SPECIALIST_BUDGET = 2400
+COVER_JUDGE_BUDGET = 3900
 FAMILIES = {
-    "sol": ("gpt-5.6-sol", *CODEX),
-    "astra": ("gpt-6-astra", *CODEX),
-    "deepseek": ("deepseek-v4.1-flash", "ollama-cloud", "https://ollama.com/v1"),
-    "grok": ("grok-4.6", "xai-oauth", "https://api.x.ai/v1"),
+    "sol": QWEN,
+    "astra": "gpt-oss:20b",
+    "deepseek": "gpt-oss:20b",
+    "grok": "nemotron-cascade-2:30b-a3b-q4_K_M",
 }
 ROLES = {
     "estimator": "proposal-estimator",
@@ -36,10 +47,11 @@ ROLES = {
 }
 REVIEWERS = {f"adversary-{lens}-{family}" for lens in ("ceo", "cfo", "coo", "cto") for family in FAMILIES}
 
-# A reviewer config.yaml as captured from the live machine (adversary-ceo-deepseek, 2026-10-20).
+# A reviewer config.yaml as captured from the live machine (adversary-ceo-deepseek, 2026-10-20), with the base_url of
+# the ollama-mq cutover (2026-12-15).
 LIVE_REVIEWER = {
-    "model": {"default": "deepseek-v4.1-flash", "provider": "ollama-cloud", "base_url": "https://ollama.com/v1"},
-    "agent": {"max_turns": 4, "reasoning_effort": "high", "disabled_toolsets": ["x_search"]},
+    "model": {"default": "gpt-oss:20b", "provider": "ollama", "base_url": queue_url("adversary-ceo-deepseek")},
+    "agent": {"max_turns": 4, "reasoning_effort": "high", "disabled_toolsets": ["x_search", "mobile_device"]},
     "platform_toolsets": {"cli": [], "api_server": []},
     "memory": {"memory_enabled": False, "user_profile_enabled": False},
     "terminal": {"cwd": "/home/hoyack/adversarial-proposals"},
@@ -75,16 +87,18 @@ def test_spec_declares_every_profile_and_role(spec):
         if name in REVIEWERS:
             family = name.rsplit("-", 1)[1]
             assert profile.kind == "reviewer" and profile.roles == ()
-            assert (profile.model, profile.provider, profile.base_url) == FAMILIES[family]
+            assert (profile.model, profile.provider, profile.base_url) == (FAMILIES[family], PROVIDER, queue_url(name))
             assert profile.reasoning_effort == "high"
-            assert profile.extra_env == (("OLLAMA_API_KEY",) if family == "deepseek" else ())
+            assert profile.extra_env == ()
         elif name in ("art-director", "cover-judge"):
             assert profile.kind == "art"
-            assert (profile.model, profile.provider, profile.base_url) == ("gpt-5.6-sol", *CODEX)
-            assert profile.reasoning_effort == "medium" and profile.extra_env == ()
+            expected_model = "gpt-oss:20b" if name == "art-director" else "gemma4:26b-a4b-it-q8_0"
+            expected_effort = "medium" if name == "art-director" else "low"
+            assert (profile.model, profile.provider, profile.base_url) == (expected_model, PROVIDER, queue_url(name))
+            assert profile.reasoning_effort == expected_effort and profile.extra_env == ()
         else:
             assert profile.kind == "specialist"
-            assert (profile.model, profile.provider, profile.base_url) == ("gpt-6-astra", *CODEX)
+            assert (profile.model, profile.provider, profile.base_url) == (QWEN, PROVIDER, queue_url(name))
             assert profile.reasoning_effort == "max" and profile.extra_env == ()
 
 
@@ -103,17 +117,17 @@ def test_render_keeps_unknown_keys_and_hardens(spec):
 
     assert existing == before  # the input is not mutated
     assert cfg["model"] == {
-        "default": "gpt-6-astra", "provider": "openai-codex",
-        "base_url": "https://chatgpt.com/backend-api/codex", "context_length": 262144,
+        "default": QWEN, "provider": PROVIDER, "base_url": queue_url("proposal-pricing"), "context_length": 262144,
     }
     assert cfg["agent"] == {
-        "max_turns": 4, "reasoning_effort": "max", "disabled_toolsets": ["web", "x_search"], "personality": "terse",
+        "max_turns": 4, "reasoning_effort": "max", "disabled_toolsets": ["web", "x_search", "mobile_device"],
+        "personality": "terse",
     }
     assert cfg["platform_toolsets"] == {"cli": [], "api_server": [], "telegram": ["web"]}
     assert cfg["memory"] == {"memory_enabled": False, "user_profile_enabled": False, "provider": "builtin"}
     assert cfg["terminal"] == {"cwd": "/somewhere"}
     assert cfg["custom"] == {"kept": True}
-    assert cfg["providers"] == {"openai-codex": {"models": {"gpt-6-astra": {"stale_timeout_seconds": 1500}}}}
+    assert cfg["providers"] == {"ollama": {"models": {QWEN: {"stale_timeout_seconds": SPECIALIST_BUDGET}}}}
     # Key order follows the existing file; the budget appends providers, then the explicit empty fallback chain.
     assert list(cfg) == [*existing, "providers", "fallback_providers"]
 
@@ -121,12 +135,12 @@ def test_render_keeps_unknown_keys_and_hardens(spec):
 def test_render_without_existing_builds_a_hardened_minimal_config(spec):
     cfg = harness.render_config(spec.profiles["planning-sizer"], None)
     assert cfg == {
-        "model": {"default": "gpt-6-astra", "provider": "openai-codex", "base_url": "https://chatgpt.com/backend-api/codex"},
-        "agent": {"max_turns": 4, "reasoning_effort": "max", "disabled_toolsets": ["x_search"]},
+        "model": {"default": QWEN, "provider": PROVIDER, "base_url": queue_url("planning-sizer")},
+        "agent": {"max_turns": 4, "reasoning_effort": "max", "disabled_toolsets": ["x_search", "mobile_device"]},
         "platform_toolsets": {"cli": [], "api_server": []},
         "memory": {"memory_enabled": False, "user_profile_enabled": False},
         "display": {"interface": "cli"},
-        "providers": {"openai-codex": {"models": {"gpt-6-astra": {"stale_timeout_seconds": 1500}}}},
+        "providers": {"ollama": {"models": {QWEN: {"stale_timeout_seconds": SPECIALIST_BUDGET}}}},
         "fallback_providers": [],
     }
 
@@ -183,17 +197,17 @@ def test_overrides_replace_only_the_named_profiles(tmp_path):
     )
     seat = merged.profiles["adversary-ceo-grok"]
     assert seat.model == "grok-4.5"
-    assert seat.provider == "xai-oauth" and seat.reasoning_effort == "high"
-    assert merged.profiles["proposal-estimator"].model == "gpt-6-astra"
-    assert merged.profiles["adversary-cfo-grok"].model == "grok-4.6"
+    assert seat.provider == "ollama" and seat.reasoning_effort == "high"
+    assert merged.profiles["proposal-estimator"].model == "qwen4:35b-a3b-q4_K_M"
+    assert merged.profiles["adversary-cfo-grok"].model == "nemotron-cascade-2:30b-a3b-q4_K_M"
     bare = harness.load(target, apply_overrides=False)
-    assert bare.profiles["proposal-writer"].model == "gpt-6-astra"
+    assert bare.profiles["proposal-writer"].model == "qwen4:35b-a3b-q4_K_M"
 
 
 def test_a_missing_override_file_leaves_the_declaration(tmp_path):
     target = tmp_path / "profiles.yaml"
     target.write_text((REPO / "hermes" / "profiles.yaml").read_text())
-    assert harness.load(target).profiles["proposal-writer"].model == "gpt-6-astra"
+    assert harness.load(target).profiles["proposal-writer"].model == "qwen4:35b-a3b-q4_K_M"
 
 
 @pytest.mark.parametrize(
@@ -227,7 +241,7 @@ def test_a_legacy_override_file_beside_the_declaration_is_refused(tmp_path):
         harness.load(target)
     assert str(raised.value) == "move hermes/profile-overrides.yaml to hermes/state/"
     # The bare declaration (the role map) still loads, so the backend keeps routing while the file is moved.
-    assert harness.load(target, apply_overrides=False).profiles["proposal-writer"].model == "gpt-6-astra"
+    assert harness.load(target, apply_overrides=False).profiles["proposal-writer"].model == "qwen4:35b-a3b-q4_K_M"
 
 
 def test_load_refuses_a_role_claimed_twice(tmp_path):
@@ -341,12 +355,12 @@ def _one_profile_declaration(tmp_path, extra=""):
 
 def test_render_emits_the_per_model_stale_budget_for_a_profile_that_declares_one(spec):
     profile = spec.profiles["gov-writer"]
-    existing = {"providers": {"openai-codex": {"models": {"other": {"x": 1}}}}, "custom": {"kept": True}}
+    existing = {"providers": {"ollama": {"models": {"other": {"x": 1}}}}, "custom": {"kept": True}}
     before = copy.deepcopy(existing)
     cfg = harness.render_config(profile, existing)
     assert existing == before  # the input is not mutated
     assert cfg["providers"] == {
-        "openai-codex": {"models": {"other": {"x": 1}, "gpt-6-astra": {"stale_timeout_seconds": 1500}}},
+        "ollama": {"models": {"other": {"x": 1}, "qwen4:35b-a3b-q4_K_M": {"stale_timeout_seconds": SPECIALIST_BUDGET}}},
     }
     assert cfg["custom"] == {"kept": True}
 
@@ -354,18 +368,18 @@ def test_render_emits_the_per_model_stale_budget_for_a_profile_that_declares_one
 def test_render_merges_the_budget_over_the_providers_tree_and_the_declared_value_wins(spec):
     existing = {
         "providers": {
-            "openai-codex": {
+            "ollama": {
                 "request_timeout_seconds": 120,
-                "models": {"gpt-6-astra": {"timeout_seconds": 90, "stale_timeout_seconds": 600}},
+                "models": {"qwen4:35b-a3b-q4_K_M": {"timeout_seconds": 90, "stale_timeout_seconds": 600}},
             },
             "ollama-cloud": {"models": {"deepseek-v4.1-flash": {"stale_timeout_seconds": 300}}},
         },
     }
     cfg = harness.render_config(spec.profiles["gov-writer"], existing)
     assert cfg["providers"] == {
-        "openai-codex": {
+        "ollama": {
             "request_timeout_seconds": 120,
-            "models": {"gpt-6-astra": {"timeout_seconds": 90, "stale_timeout_seconds": 1500}},
+            "models": {"qwen4:35b-a3b-q4_K_M": {"timeout_seconds": 90, "stale_timeout_seconds": SPECIALIST_BUDGET}},
         },
         "ollama-cloud": {"models": {"deepseek-v4.1-flash": {"stale_timeout_seconds": 300}}},
     }
@@ -374,13 +388,13 @@ def test_render_merges_the_budget_over_the_providers_tree_and_the_declared_value
 @pytest.mark.parametrize("providers", [
     None,
     {},
-    {"openai-codex": None},
-    {"openai-codex": {"models": None}},
-    {"openai-codex": {"models": {"gpt-6-astra": None}}},
+    {"ollama": None},
+    {"ollama": {"models": None}},
+    {"ollama": {"models": {"qwen4:35b-a3b-q4_K_M": None}}},
 ], ids=["null", "empty", "null-provider", "null-models", "null-model"])
 def test_render_treats_an_empty_level_of_the_providers_tree_as_absent(spec, providers):
     cfg = harness.render_config(spec.profiles["gov-writer"], {"providers": providers})
-    assert cfg["providers"] == {"openai-codex": {"models": {"gpt-6-astra": {"stale_timeout_seconds": 1500}}}}
+    assert cfg["providers"] == {"ollama": {"models": {QWEN: {"stale_timeout_seconds": SPECIALIST_BUDGET}}}}
 
 
 def test_render_keys_the_budget_by_the_profiles_own_provider_and_model(spec):
@@ -398,10 +412,12 @@ def test_render_leaves_providers_alone_without_a_declared_budget(spec):
     assert harness.render_config(reviewer, existing)["providers"] == {"p": {"stale_timeout_seconds": 7}}
 
 
-def test_the_real_declaration_gives_every_specialist_a_1500s_budget_and_nobody_else(spec):
-    # The cover judge is the one non-specialist with a budget: one vision call, 300 s.
+def test_the_real_declaration_gives_every_specialist_a_2400s_budget_and_nobody_else(spec):
+    # The cover judge is the one non-specialist with a budget: one vision call in the batch class, 3900 s
+    # (3600 s queue bound + generation).
     for name, profile in spec.profiles.items():
-        expected = 1500 if profile.kind == "specialist" else 300 if name == "cover-judge" else None
+        expected = (SPECIALIST_BUDGET if profile.kind == "specialist"
+                    else COVER_JUDGE_BUDGET if name == "cover-judge" else None)
         assert profile.stale_timeout_seconds == expected, name
 
 
@@ -435,16 +451,17 @@ def test_rendering_a_specialists_own_rendered_config_again_changes_nothing(spec,
     profile = spec.profiles[name]
     once = harness.render_config(profile, None)
     assert harness.render_config(profile, copy.deepcopy(once)) == once
-    assert once["providers"][profile.provider]["models"][profile.model] == {"stale_timeout_seconds": 1500}
+    assert once["providers"][profile.provider]["models"][profile.model] == {"stale_timeout_seconds": SPECIALIST_BUDGET}
 
 
-def test_profile_declared_specialist_max_1500(spec):
-    """The layout editor is a specialist like the seven before it: gpt-6-astra, declared max (called at high), 1500 s."""
+def test_profile_declared_specialist_max_2400(spec):
+    """The layout editor is a specialist like the seven before it: qwen4:35b-a3b-q4_K_M, declared max (called at high), 2400 s."""
     profile = spec.profiles["layout-editor"]
     assert profile.kind == "specialist" and profile.roles == ("layout",)
-    assert (profile.model, profile.provider, profile.base_url) == ("gpt-6-astra", *CODEX)
+    assert (profile.model, profile.provider, profile.base_url) == ("qwen4:35b-a3b-q4_K_M", PROVIDER,
+                                                                   queue_url("layout-editor"))
     assert profile.reasoning_effort == "max" and profile.max_turns == 4 and profile.extra_env == ()
-    assert profile.stale_timeout_seconds == 1500
+    assert profile.stale_timeout_seconds == SPECIALIST_BUDGET
     assert profile.soul == harness.ROOT / "souls" / "layout-editor.md"
 
 

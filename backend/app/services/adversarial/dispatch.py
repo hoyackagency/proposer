@@ -18,6 +18,21 @@ log = logging.getLogger(__name__)
 DISABLED_NOTE = "Automatic review was off when this draft was written."
 
 
+
+def automatic_review_applies(proposal, cfg) -> bool:
+    """Whether a fresh draft gets the automatic panel review.
+
+    Membership (tenant) proposals never do. Updraft marketplace drafts (``upwork_safe``) skip it
+    for now: owner decision 2026-12-14, because the mixed panel models thrash the local GPUs.
+    Manual review stays available for both owner-run kinds.
+    """
+    return bool(
+        proposal.membership_id is None
+        and not proposal.upwork_safe
+        and cfg.enabled
+        and cfg.auto_review_on_draft
+    )
+
 def settle_disabled(session):
     """Settle queued dispatches as 'disabled' (terminal) while automatic review is off.
 
@@ -62,7 +77,7 @@ def dispatch_pending(engine):
             if proposal is None:
                 continue
             cfg = store.config(s, proposal.organization_id)
-            if proposal.membership_id is not None or not cfg.enabled or not cfg.auto_review_on_draft:
+            if not automatic_review_applies(proposal, cfg):
                 item.status = "disabled"
                 item.error = DISABLED_NOTE
                 s.add(item)
@@ -249,7 +264,7 @@ def automatic_result(session, proposal_id, run_id=None):
         not panel
         and dispatch
         and dispatch.status == "queued"
-        and not (cfg.enabled and cfg.auto_review_on_draft)
+        and not automatic_review_applies(proposal, cfg)
     ):
         status = "disabled"
     terminal = status in TERMINAL_STATUSES
@@ -283,7 +298,7 @@ def automatic_result(session, proposal_id, run_id=None):
 
     return dict(
         manual_review_enabled=proposal.membership_id is None and cfg.enabled,
-        automatic_enabled=proposal.membership_id is None and cfg.enabled and cfg.auto_review_on_draft,
+        automatic_enabled=automatic_review_applies(proposal, cfg),
         writer_run_id=str(run.id) if run else None,
         status=status,
         terminal=terminal,

@@ -46,7 +46,7 @@ def _isolation_accepted(cfg, root_config):
     )
     return (
         cfg.get("platform_toolsets", {}).get("api_server") == []
-        and "x_search" in cfg.get("agent", {}).get("disabled_toolsets", [])
+        and {"x_search", "mobile_device"} <= set(cfg.get("agent", {}).get("disabled_toolsets", []))
         and memory.get("memory_enabled") is False
         and memory.get("user_profile_enabled") is False
         and not fallback

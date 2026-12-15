@@ -1,0 +1,57 @@
+{
+  "services": {
+    "ollama-mq": {
+      "environment": {
+        "OLLAMA_UPSTREAM_FILE": "/run/secrets/ollama-mq/ollama_upstream",
+        "OLLAMA_MQ_UPSTREAM_FILE": "/run/secrets/ollama-mq/ollama_upstream"
+      },
+      "entrypoint": [
+        "/bin/sh",
+        "/opt/fleet/wait-for-secrets.sh",
+        "/run/secrets/ollama-mq/ollama_upstream",
+        "--",
+        "/usr/local/bin/uvicorn",
+        "ollama_mq.app:create_app",
+        "--factory",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "11435",
+        "--workers",
+        "1",
+        "--timeout-keep-alive",
+        "75",
+        "--no-access-log"
+      ],
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "secrets-ollama-mq",
+          "target": "/run/secrets/ollama-mq",
+          "read_only": true,
+          "volume": {
+            "nocopy": true
+          }
+        },
+        {
+          "type": "bind",
+          "source": "/etc/infisical/desktop/backends/local/generated/wait-for-secrets.sh",
+          "target": "/opt/fleet/wait-for-secrets.sh",
+          "read_only": true,
+          "bind": {
+            "create_host_path": false
+          }
+        }
+      ],
+      "ulimits": {
+        "core": 0
+      }
+    }
+  },
+  "volumes": {
+    "secrets-ollama-mq": {
+      "name": "fleet-desktop-local-ollama-mq",
+      "external": true
+    }
+  }
+}

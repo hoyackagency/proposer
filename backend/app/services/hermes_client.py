@@ -510,6 +510,18 @@ def chat_json_raw(profile: str, system: str, user: str | list[dict], *, timeout:
     return value
 
 
+def _decode_for_repair(text: str) -> dict:
+    """Allow one surplus closing brace after a complete object on repair-enabled calls."""
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        # Extra data gives the first non-whitespace offset after a complete JSON
+        # value. Never splice a broken document or choose between two objects.
+        if exc.msg != "Extra data" or text[exc.pos:] != "}" or not text.startswith("{"):
+            raise
+        return json.loads(text[:exc.pos])
+
+
 def chat_json(profile: str, system: str, user: str | list[dict], model_cls: type[M], *, timeout: float,
               transport: httpx.BaseTransport | None = None, retries: int = 1,
               reasoning_effort: str | None = None,
@@ -544,7 +556,7 @@ def chat_json(profile: str, system: str, user: str | list[dict], model_cls: type
             try:
                 text = extract_json(raw)
                 if repair is not None:
-                    text = json.dumps(repair(json.loads(text)))
+                    text = json.dumps(repair(_decode_for_repair(text)))
                 model = model_cls.model_validate_json(text)
                 if check is not None:
                     check(model)

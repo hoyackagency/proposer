@@ -527,10 +527,13 @@ def read_overrides(state: Path) -> dict:
 
 
 def write_overrides(state: Path, declaration, request: dict) -> None:
-    """Set the binding on the request's profiles only. A binding equal to the declaration drops that entry; an empty
-    mapping removes the file."""
+    """Set the binding on the request's profiles only. A queue base_url becomes each profile's own queue URL
+    (harness.profile_base_urls), so profiles rotated together never share one profile's /p/<profile> path. A binding
+    equal to the declaration drops that entry; an empty mapping removes the file."""
     binding = {field: request[field] for field in FIELDS}
-    write_overrides_many(state, declaration, {name: binding for name in request["profiles"]})
+    urls = harness().profile_base_urls(declaration, request["profiles"], request["base_url"])
+    write_overrides_many(state, declaration,
+                         {name: {**binding, "base_url": urls[name]} for name in request["profiles"]})
 
 
 def write_overrides_many(state: Path, declaration, bindings: dict[str, dict]) -> list[str]:

@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from decimal import Decimal
 from functools import lru_cache
 import logging
@@ -121,8 +123,14 @@ class Settings(BaseSettings):
     comfy_cloud_api_key: str | None = None
     comfy_cloud_base_url: str = "https://cloud.comfy.org"
     visuals_worker_enabled: bool = True
-    visuals_job_timeout_minutes: int = 30
-    visuals_art_direction_timeout_seconds: float = 240.0
+    visuals_auto_cover_since: datetime | None = None
+
+    @field_validator("visuals_auto_cover_since", mode="before")
+    @classmethod
+    def optional_visuals_cutoff(cls, value):
+        return None if value == "" else value
+    visuals_job_timeout_minutes: int = 90
+    visuals_art_direction_timeout_seconds: float = 900.0
 
     @property
     def comfyui_url(self) -> str:

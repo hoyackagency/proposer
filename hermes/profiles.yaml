@@ -1,14 +1,15 @@
 # Proposer's Hermes harness, declared. hermes/bootstrap.py builds or checks a Hermes root from this file.
 #
 # Every profile gets the same hardening from hermes/harness.py render_config: memory and user profile off,
-# platform_toolsets cli and api_server empty, x_search disabled, no mcp_servers and no fallback_* keys.
+# platform_toolsets cli and api_server empty, x_search and mobile_device disabled, no mcp_servers or fallback_* keys.
 # Rendering merges over a profile's existing config.yaml, so keys this file does not model are kept.
 #
 # Secrets never live here. extra_env lists key NAMES only; the bootstrap reads their values from the
 # operator's secret files. API_SERVER_KEY is written to every profile and is not listed.
 #
-# Reviewer and art-director values are captured from the live machine (2026-10-20). Specialists default to
-# gpt-6-astra / openai-codex / reasoning max; change a model by editing its lines and re-running the bootstrap.
+# Specialists and reviewers use local Ollama models through the ollama-mq queue (mq/, docs/mq-plan.md): each
+# base_url is http://host.docker.internal:11435/p/<profile>/v1, so the queue knows the caller's class. Change a model
+# by editing its lines and re-running the bootstrap. Model overrides under state/ take precedence when present.
 
 hermes_version: "0.21.6"  # gateway_state.json code_version on the machine the reviewers were captured from
 
@@ -41,113 +42,125 @@ verified_models:
   # 2026-11-07: live probe (`hermes -z` on gpt-6-luna via openai-codex), endpoint-learned 272000 in Hermes
   # context_length_cache; declared at 262144 like gpt-6-astra
   gpt-6-luna: 262144
+  # Local Ollama context windows checked through /api/show on 2026-12-13. Larger advertised windows are
+  # conservatively capped at 262144 for reviewer rotation.
+  qwen4:35b-a3b-q4_K_M: 262144
+  gpt-oss:20b: 131072
+  nemotron-cascade-2:30b-a3b-q4_K_M: 262144
+  gemma4:26b-a4b-it-q8_0: 262144
+  glm-4.7-flash:q8_0: 202752
+  nemotron-3.5-lightning:30b-a3b-q8_0: 262144
+  devstral-small-2:24b-instruct-2512-q8_0: 262144
 
 # A rotation may only use a (provider, base_url) pair a profile below declares, or one listed here, e.g.
 #   rotation_endpoints:
-#     - {provider: ollama-cloud, base_url: https://ollama.com/v1}
-# base_url must be https://, or http://localhost or http://127.0.0.1.
+#     - {provider: ollama, base_url: http://host.docker.internal:11434/v1}
+# base_url must be https://, or an explicitly allowed local HTTP address. The owner directive is local Ollama only
+# (2026-12-14): no cloud endpoint is listed, so no rotation can move a profile off the local Ollama.
+rotation_endpoints: []
 
 profiles:
   # Specialists: one per Proposer job. Each declares stale_timeout_seconds, the gateway's per-attempt budget for one
   # model call; harness.py renders it as providers.<provider>.models.<model>.stale_timeout_seconds. Left out, the
   # gpt-6 floor (600 s) applies: an attempt not finished by then is killed and restarted, however healthy it is.
-  # 1500 s is the hard cap (the HERMES_CODEX_HARD_TIMEOUT_SECONDS default), the most the gateway gives a Codex
-  # call. Only the specialists declare it; the reviewers and the art director keep the gateway's own default.
+  # Time queued in ollama-mq counts against it, so each budget is the class's queue bound plus generation
+  # (pipeline: 1200 s + 1200 s = 2400 s). The 1500 s HERMES_CODEX_HARD_TIMEOUT_SECONDS cap applies to Codex only.
+  # Only the specialists and cover-judge declare it; the reviewers and the art director keep the gateway's default.
   proposal-estimator:
     kind: specialist
     roles: [estimator]
-    model: gpt-6-astra
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
+    model: qwen4:35b-a3b-q4_K_M
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/proposal-estimator/v1
     reasoning_effort: max
     max_turns: 4
     soul: souls/proposal-estimator.md
     extra_env: []
-    stale_timeout_seconds: 1500
+    stale_timeout_seconds: 2400
   proposal-pricing:
     kind: specialist
     roles: [pricing]
-    model: gpt-6-astra
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
+    model: qwen4:35b-a3b-q4_K_M
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/proposal-pricing/v1
     reasoning_effort: max
     max_turns: 4
     soul: souls/proposal-pricing.md
     extra_env: []
-    stale_timeout_seconds: 1500
+    stale_timeout_seconds: 2400
   proposal-writer:
     kind: specialist
     roles: [writer]
-    model: gpt-6-astra
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
+    model: qwen4:35b-a3b-q4_K_M
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/proposal-writer/v1
     reasoning_effort: max
     max_turns: 4
     soul: souls/proposal-writer.md
     extra_env: []
-    stale_timeout_seconds: 1500
+    stale_timeout_seconds: 2400
   planning-sizer:
     kind: specialist
     roles: [sizer]
-    model: gpt-6-astra
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
+    model: qwen4:35b-a3b-q4_K_M
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/planning-sizer/v1
     reasoning_effort: max
     max_turns: 4
     soul: souls/planning-sizer.md
     extra_env: []
-    stale_timeout_seconds: 1500
+    stale_timeout_seconds: 2400
   gov-writer:
     kind: specialist
     roles: [gov]
-    model: gpt-6-astra
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
+    model: qwen4:35b-a3b-q4_K_M
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/gov-writer/v1
     reasoning_effort: max
     max_turns: 4
     soul: souls/gov-writer.md
     extra_env: []
-    stale_timeout_seconds: 1500
+    stale_timeout_seconds: 2400
   revision-editor:
     kind: specialist
     roles: [revision]
-    model: gpt-6-astra
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
+    model: qwen4:35b-a3b-q4_K_M
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/revision-editor/v1
     reasoning_effort: max
     max_turns: 4
     soul: souls/revision-editor.md
     extra_env: []
-    stale_timeout_seconds: 1500
+    stale_timeout_seconds: 2400
   commitment-auditor:
     kind: specialist
     roles: [auditor]
-    model: gpt-6-astra
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
+    model: qwen4:35b-a3b-q4_K_M
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/commitment-auditor/v1
     reasoning_effort: max
     max_turns: 4
     soul: souls/commitment-auditor.md
     extra_env: []
-    stale_timeout_seconds: 1500
+    stale_timeout_seconds: 2400
   layout-editor:
     kind: specialist
     roles: [layout]
-    model: gpt-6-astra
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
+    model: qwen4:35b-a3b-q4_K_M
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/layout-editor/v1
     reasoning_effort: max
     max_turns: 4
     soul: souls/layout-editor.md
     extra_env: []
-    stale_timeout_seconds: 1500
+    stale_timeout_seconds: 2400
   # Visual scenes (as live).
   art-director:
     kind: art
     roles: [art]
-    model: gpt-5.6-sol
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
+    model: gpt-oss:20b
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/art-director/v1
     reasoning_effort: medium
     max_turns: 4
     soul: souls/art-director.md
@@ -156,21 +169,21 @@ profiles:
   cover-judge:
     kind: art
     roles: [judge]
-    model: gpt-5.6-sol
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
-    reasoning_effort: medium
+    model: gemma4:26b-a4b-it-q8_0
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/cover-judge/v1
+    reasoning_effort: low
     max_turns: 4
-    stale_timeout_seconds: 300
+    stale_timeout_seconds: 3900  # batch class: 3600 s queue bound + generation
     soul: souls/cover-judge.md
     extra_env: []
-  # The adversarial review panel: four lenses across four models (as live).
+  # The adversarial review panel: four lenses across four local Ollama models.
   adversary-ceo-sol:
     kind: reviewer
     roles: []
-    model: gpt-5.6-sol
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
+    model: qwen4:35b-a3b-q4_K_M
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/adversary-ceo-sol/v1
     reasoning_effort: high
     max_turns: 4
     soul: souls/adversary-ceo-sol.md
@@ -178,9 +191,9 @@ profiles:
   adversary-ceo-astra:
     kind: reviewer
     roles: []
-    model: gpt-6-astra
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
+    model: gpt-oss:20b
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/adversary-ceo-astra/v1
     reasoning_effort: high
     max_turns: 4
     soul: souls/adversary-ceo-astra.md
@@ -188,19 +201,19 @@ profiles:
   adversary-ceo-deepseek:
     kind: reviewer
     roles: []
-    model: deepseek-v4.1-flash
-    provider: ollama-cloud
-    base_url: https://ollama.com/v1
+    model: gpt-oss:20b
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/adversary-ceo-deepseek/v1
     reasoning_effort: high
     max_turns: 4
     soul: souls/adversary-ceo-deepseek.md
-    extra_env: [OLLAMA_API_KEY]
+    extra_env: []
   adversary-ceo-grok:
     kind: reviewer
     roles: []
-    model: grok-4.6
-    provider: xai-oauth
-    base_url: https://api.x.ai/v1
+    model: nemotron-cascade-2:30b-a3b-q4_K_M
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/adversary-ceo-grok/v1
     reasoning_effort: high
     max_turns: 4
     soul: souls/adversary-ceo-grok.md
@@ -208,9 +221,9 @@ profiles:
   adversary-cfo-sol:
     kind: reviewer
     roles: []
-    model: gpt-5.6-sol
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
+    model: qwen4:35b-a3b-q4_K_M
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/adversary-cfo-sol/v1
     reasoning_effort: high
     max_turns: 4
     soul: souls/adversary-cfo-sol.md
@@ -218,9 +231,9 @@ profiles:
   adversary-cfo-astra:
     kind: reviewer
     roles: []
-    model: gpt-6-astra
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
+    model: gpt-oss:20b
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/adversary-cfo-astra/v1
     reasoning_effort: high
     max_turns: 4
     soul: souls/adversary-cfo-astra.md
@@ -228,19 +241,19 @@ profiles:
   adversary-cfo-deepseek:
     kind: reviewer
     roles: []
-    model: deepseek-v4.1-flash
-    provider: ollama-cloud
-    base_url: https://ollama.com/v1
+    model: gpt-oss:20b
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/adversary-cfo-deepseek/v1
     reasoning_effort: high
     max_turns: 4
     soul: souls/adversary-cfo-deepseek.md
-    extra_env: [OLLAMA_API_KEY]
+    extra_env: []
   adversary-cfo-grok:
     kind: reviewer
     roles: []
-    model: grok-4.6
-    provider: xai-oauth
-    base_url: https://api.x.ai/v1
+    model: nemotron-cascade-2:30b-a3b-q4_K_M
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/adversary-cfo-grok/v1
     reasoning_effort: high
     max_turns: 4
     soul: souls/adversary-cfo-grok.md
@@ -248,9 +261,9 @@ profiles:
   adversary-coo-sol:
     kind: reviewer
     roles: []
-    model: gpt-5.6-sol
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
+    model: qwen4:35b-a3b-q4_K_M
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/adversary-coo-sol/v1
     reasoning_effort: high
     max_turns: 4
     soul: souls/adversary-coo-sol.md
@@ -258,9 +271,9 @@ profiles:
   adversary-coo-astra:
     kind: reviewer
     roles: []
-    model: gpt-6-astra
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
+    model: gpt-oss:20b
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/adversary-coo-astra/v1
     reasoning_effort: high
     max_turns: 4
     soul: souls/adversary-coo-astra.md
@@ -268,19 +281,19 @@ profiles:
   adversary-coo-deepseek:
     kind: reviewer
     roles: []
-    model: deepseek-v4.1-flash
-    provider: ollama-cloud
-    base_url: https://ollama.com/v1
+    model: gpt-oss:20b
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/adversary-coo-deepseek/v1
     reasoning_effort: high
     max_turns: 4
     soul: souls/adversary-coo-deepseek.md
-    extra_env: [OLLAMA_API_KEY]
+    extra_env: []
   adversary-coo-grok:
     kind: reviewer
     roles: []
-    model: grok-4.6
-    provider: xai-oauth
-    base_url: https://api.x.ai/v1
+    model: nemotron-cascade-2:30b-a3b-q4_K_M
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/adversary-coo-grok/v1
     reasoning_effort: high
     max_turns: 4
     soul: souls/adversary-coo-grok.md
@@ -288,9 +301,9 @@ profiles:
   adversary-cto-sol:
     kind: reviewer
     roles: []
-    model: gpt-5.6-sol
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
+    model: qwen4:35b-a3b-q4_K_M
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/adversary-cto-sol/v1
     reasoning_effort: high
     max_turns: 4
     soul: souls/adversary-cto-sol.md
@@ -298,9 +311,9 @@ profiles:
   adversary-cto-astra:
     kind: reviewer
     roles: []
-    model: gpt-6-astra
-    provider: openai-codex
-    base_url: https://chatgpt.com/backend-api/codex
+    model: gpt-oss:20b
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/adversary-cto-astra/v1
     reasoning_effort: high
     max_turns: 4
     soul: souls/adversary-cto-astra.md
@@ -308,19 +321,19 @@ profiles:
   adversary-cto-deepseek:
     kind: reviewer
     roles: []
-    model: deepseek-v4.1-flash
-    provider: ollama-cloud
-    base_url: https://ollama.com/v1
+    model: gpt-oss:20b
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/adversary-cto-deepseek/v1
     reasoning_effort: high
     max_turns: 4
     soul: souls/adversary-cto-deepseek.md
-    extra_env: [OLLAMA_API_KEY]
+    extra_env: []
   adversary-cto-grok:
     kind: reviewer
     roles: []
-    model: grok-4.6
-    provider: xai-oauth
-    base_url: https://api.x.ai/v1
+    model: nemotron-cascade-2:30b-a3b-q4_K_M
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/adversary-cto-grok/v1
     reasoning_effort: high
     max_turns: 4
     soul: souls/adversary-cto-grok.md

@@ -498,7 +498,9 @@ def review_in_progress(session, proposal_id):
         if proposal is None:
             return False
         cfg = store.config(session, proposal.organization_id)
-        return bool(cfg.enabled and cfg.auto_review_on_draft)
+        from app.services.adversarial.dispatch import automatic_review_applies
+
+        return automatic_review_applies(proposal, cfg)
     return False
 
 

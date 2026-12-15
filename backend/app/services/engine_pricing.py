@@ -193,9 +193,22 @@ def payment_terms_text(session, proposal) -> str:
     from app.schemas.org_settings import recorded_payment_terms
     from app.services.company_profile import get_profile
     from app.services.export_check.facts import resolve_terms
+    from app.services.identity import in_export_voice
     from app.services.proposal_writer_service import _structured_payment_terms
 
-    return _structured_payment_terms(recorded_payment_terms(resolve_terms(proposal, get_profile(session, proposal.organization_id))))
+    terms = recorded_payment_terms(resolve_terms(proposal, get_profile(session, proposal.organization_id)))
+    # The engine schedules an advance at EACH milestone start. Only a
+    # non-engine fixed-price schedule credits a single deposit at kickoff.
+    if (terms.type == "net" and terms.advance_percent and proposal.proposal_template == "default"
+            and proposal.pricing_method == "fixed_price"):
+        advance = terms.advance_percent
+        balance = " and the balance on acceptance" if advance < 100 else ""
+        review = f" The client has {terms.review_days} business days to review each delivery." if terms.review_days else ""
+        return in_export_voice(
+            f"Payment terms: Hoyack will invoice {advance:g}% of each milestone at its start{balance}. "
+            f"Invoices are due within {terms.net_days or 30} days.{review}"
+        )
+    return _structured_payment_terms(terms)
 
 
 def _resolve_charts(session, proposal, draft, view, mask=None):
