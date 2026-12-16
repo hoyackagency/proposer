@@ -833,11 +833,12 @@ def test_usage_route_shape(api, engine, plans):
         app.dependency_overrides.pop(auth.require_caller, None)
     resets_at = generation_usage.month_bounds()[1].isoformat().replace("+00:00", "Z")
     assert body == {
-        "plan": "free", "plan_name": "Free", "plan_required": False, "resets_at": resets_at,
+        "plan": "free", "plan_name": "Free", "plan_required": False, "payment_required": False,
+        "resets_at": resets_at,
         "proposals": {"used": 1, "in_progress": 0, "limit": 3, "reached": False},
         "revisions_per_proposal": 3,
         "proposal_generations": {"used": 1, "in_progress": 0, "limit": None, "plan": "free", "plan_name": "Free",
-                                 "reached": False, "resets_at": resets_at},
+                                 "reached": False, "resets_at": resets_at, "window": "calendar_month"},
     }
 
 
@@ -1407,12 +1408,12 @@ def test_openapi_carries_the_usage_shapes_and_the_402():
     spec = app.openapi()
     usage = _schema(spec, spec["paths"]["/api/v1/usage"]["get"]["responses"]["200"]["content"]["application/json"]
                     ["schema"])
-    assert set(usage["properties"]) == {"plan", "plan_name", "plan_required", "resets_at", "proposals",
-                                        "revisions_per_proposal", "proposal_generations"}
+    assert set(usage["properties"]) == {"plan", "plan_name", "plan_required", "payment_required", "resets_at",
+                                        "proposals", "revisions_per_proposal", "proposal_generations"}
     assert set(_schema(spec, usage["properties"]["proposals"])["properties"]) == {"used", "in_progress", "limit",
                                                                                  "reached"}
     assert set(_schema(spec, usage["properties"]["proposal_generations"])["properties"]) == {
-        "used", "in_progress", "limit", "reached", "resets_at", "plan", "plan_name"}
+        "used", "in_progress", "limit", "reached", "resets_at", "plan", "plan_name", "window"}
     proposal = _schema(spec, spec["paths"]["/api/v1/proposals/{proposal_id}/usage"]["get"]["responses"]["200"]
                        ["content"]["application/json"]["schema"])
     assert set(proposal["properties"]) == {"revisions", "written"}
