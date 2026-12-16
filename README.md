@@ -601,6 +601,16 @@ Gateway topology and history: [docs/hermes-single-gateway-operations.md](docs/he
   another proposal) is accepted and stays `queued` until their first has settled, while other members' writes are
   started past it. A write queued by no member (sign-in off, an organization's machine key, a Sales-Funnel-Hub
   handoff) is limited by `PIPELINE_CONCURRENCY` alone.
+- One generation runs at a time per workspace on the Sales Rep (`starter`) and Founder (`founder`) plans (the plan's
+  `concurrent_generations`, stamped on the job as `write_job.org_concurrency` when it is queued): a workspace's second
+  background write stays `queued` until its first has settled, and other workspaces' writes are started past it. A
+  synchronous write (no `?background=true`) for a workspace that already has a generation running, or one in flight
+  in a request, answers 409 with `detail.code` `generation_in_progress` and creates nothing; a section regeneration is
+  not a full generation and is never refused for it. A job queued before migration 0037, and a job of a plan with no
+  such limit, has no per-workspace limit.
+- Founder jobs go first: a queued job with a higher `write_job.priority` (the plan's `queue_priority`, Founder 1, every
+  other plan 0) is started before a lower one that is waiting; equal priorities start in arrival order. Priority only
+  reorders waiting jobs, and each workspace's own limits bound how long another plan's jobs are passed over.
 - A write the previous process was running is failed at startup, so it can be submitted again.
 - A fixed-price write the model will not price fails terminally for that input, so do not retry it unchanged. The
   failed run's `error_message` **starts with** `pricing_zero_scope:`. A synchronous write answers HTTP 502, and a
@@ -1205,10 +1215,11 @@ is a Playwright UI smoke test of that draft against an isolated test server (`GO
 
 ## Migrations
 
-Alembic owns the Postgres schema (revisions `0001` to `0036` in `backend/alembic/versions/`; `0033` is the
+Alembic owns the Postgres schema (revisions `0001` to `0037` in `backend/alembic/versions/`; `0033` is the
 data-only Thunderstaff retirement, whose downgrade restores nothing, `0034` adds the five commercial-template
-tables, which its downgrade drops, `0035` adds `offering_blueprint`, which its downgrade drops, and `0036` adds
-`catalog_item.target_margin`, which its downgrade drops); `docs/schema.md` (local, not committed) describes the
+tables, which its downgrade drops, `0035` adds `offering_blueprint`, which its downgrade drops, `0036` adds
+`catalog_item.target_margin`, which its downgrade drops, and `0037` adds `write_job.priority` and
+`write_job.org_concurrency`, which its downgrade drops); `docs/schema.md` (local, not committed) describes the
 tables, delete semantics and the workflow. From the repository root, with
 `DATABASE_URL` naming a Postgres:
 

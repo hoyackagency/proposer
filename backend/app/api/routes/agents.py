@@ -93,7 +93,8 @@ def _job_read(job: WriteJob) -> WriteJobRead:
 
 def _refuse_sync_write(session: SessionDep, proposal_id: UUID, kind: str) -> UUID | None:
     """409 while a background write for the proposal is queued or running: one writer at a time per proposal. Then
-    the plan's limits (``_refuse_over_limit``); returns the write's reservation."""
+    the plan's limits and its one running generation per workspace (``_refuse_over_limit``: 402, or 409
+    ``generation_in_progress``); returns the write's reservation."""
     try:
         write_jobs.refuse_sync_write(session, proposal_id)
     except write_jobs.WriteBusy as exc:
@@ -112,10 +113,16 @@ def _refuse_over_limit(session: SessionDep, proposal_id: UUID, kind: str) -> UUI
     if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     try:
-        limited = generation_usage.check(session, proposal_id, kind)
+        # A synchronous full write is also refused while the workspace's plan has it at its concurrency limit (one
+        # generation at a time); a section regeneration is not a full generation and is never refused for that.
+        limited = generation_usage.check(session, proposal_id, kind,
+                                         refuse_busy=kind != generation_usage.SECTION_KIND)
     except generation_usage.GenerationLimitReached as exc:
         session.rollback()
         raise HTTPException(status_code=402, detail=exc.detail()) from exc
+    except generation_usage.GenerationInProgress as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=exc.detail()) from exc
     if not limited:
         session.rollback()  # the check's read ends here; the generation starts its own transaction
         return None

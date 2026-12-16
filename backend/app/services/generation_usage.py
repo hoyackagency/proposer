@@ -80,7 +80,7 @@ from sqlmodel import Session
 
 from app.models import AgentRun, Proposal
 from app.models.generation_usage import GenerationUsage
-from app.models.write_job import ACTIVE, RESERVATION_TTL, RESERVED, WriteJob
+from app.models.write_job import ACTIVE, RESERVATION_TTL, RESERVED, WriteJob, occupies_a_slot
 
 LOG = logging.getLogger(__name__)
 
@@ -90,7 +90,8 @@ LIMIT = "proposal_generations_per_month"  # Sales Rep, in the billing period
 DAILY = "proposal_generations_per_day"  # Founder, in any rolling 24 hours
 CONCURRENT = "concurrent_generations"  # generations of the workspace running at once; stamped on the job at enqueue
 PRIORITY = "queue_priority"  # a rank, not an allowance: the write worker claims a higher one first (Founder 1)
-GENERATION_LIMITS = (PROPOSALS, REVISIONS, LIMIT, DAILY)  # a plan that sets none of them does not limit (Pitfall 3)
+BUSY = "generation_in_progress"  # the code of the 409 for a synchronous write while the workspace is at its concurrency limit
+GENERATION_LIMITS = (PROPOSALS, REVISIONS, LIMIT, DAILY, CONCURRENT)  # a plan that sets none of them does not limit (Pitfall 3)
 COUNTED_KINDS = ("write_proposal", "write_from_input")
 SECTION_KIND = "regenerate_section"  # the kind ``check`` is given for a section regeneration
 CODE = "generation_limit_reached"
@@ -244,6 +245,24 @@ class GenerationLimitReached(Exception):
         }
 
 
+class GenerationInProgress(Exception):
+    """The workspace already has as many generations running as its plan allows at once, and a synchronous write was
+    asked for (HTTP 409, code ``generation_in_progress``). A background write is never refused for this: it is queued
+    and the worker starts it when the workspace is free."""
+
+    def __init__(self, usage: Usage, running: int, limit: int) -> None:
+        self.usage, self.running, self.limit = usage, running, limit
+        plan = f"the {usage.plan_name} plan" if usage.plan_name else "its plan"
+        at_a_time = "One generation runs" if limit == 1 else f"{limit} generations run"
+        super().__init__(f"{at_a_time} at a time per workspace on {plan}, and this workspace has {running} running. "
+                         "Try again when it finishes, or queue the write to run next.")
+
+    def detail(self) -> dict:
+        """The body of the 409: a code a client can act on, the message, and the numbers."""
+        return {"code": BUSY, "message": str(self), "limit_kind": CONCURRENT, "in_progress": self.running,
+                "limit": self.limit, "plan": self.usage.plan_key, "plan_name": self.usage.plan_name}
+
+
 def _clock() -> datetime:
     """Now, in UTC. Every window is read from here, so a test sets the instant (a monkeypatch of this name) instead of
     sleeping."""
@@ -317,6 +336,16 @@ def _active_writes(organization_id: UUID, *, sections: bool = False):
     """How many generations of the organization hold a place (``_holding``)."""
     return (select(func.count()).select_from(_job.join(_proposal, _proposal.c.id == _job.c.proposal_id))
             .where(_proposal.c.organization_id == organization_id, _holding(sections=sections)))
+
+
+def running_generations(session: Session, organization_id: UUID) -> int:
+    """How many full generations are running for the workspace now: its running background writes and the reservations of
+    its synchronous full writes (models.write_job.occupies_a_slot). Queued jobs wait and are not counted. The write
+    worker's claim counts the same rows."""
+    return session.connection().execute(
+        select(func.count()).select_from(_job.join(_proposal, _proposal.c.id == _job.c.proposal_id))
+        .where(_proposal.c.organization_id == organization_id, occupies_a_slot(_job, datetime.now(timezone.utc)))
+    ).scalar_one()
 
 
 def _has_row(proposal_id):
@@ -431,7 +460,8 @@ def _refuse(organization_id: UUID, usage: Usage, limit_kind: str, meter: Meter) 
         raise GenerationLimitReached(usage, limit_kind, meter)
 
 
-def _check(session: Session, organization_id: UUID | None, proposal_id: UUID | None, kind: str) -> bool:
+def _check(session: Session, organization_id: UUID | None, proposal_id: UUID | None, kind: str, *,
+           refuse_busy: bool = False) -> bool:
     if organization_id is None:  # sign-in off, or a proposal from before it: never limited
         return False
     plan = _plan(organization_id)
@@ -451,6 +481,13 @@ def _check(session: Session, organization_id: UUID | None, proposal_id: UUID | N
         _refuse(organization_id, usage, PROPOSALS, usage.proposals)
     if kind != SECTION_KIND:  # the generation limit counts full writes only
         _refuse(organization_id, usage, usage.limit_kind, Meter(usage.used, usage.in_progress, usage.limit))
+        concurrent = plan.limit(CONCURRENT)
+        if refuse_busy and concurrent is not None:  # under the lock: two requests cannot both find the workspace idle
+            running = running_generations(session, organization_id)
+            if running >= concurrent:
+                LOG.info("generation_usage.busy organization=%s running=%d limit=%d", organization_id, running,
+                         concurrent)
+                raise GenerationInProgress(usage, running, concurrent)
     return True
 
 
@@ -460,15 +497,20 @@ def check_organization(session: Session, organization_id: UUID | None) -> None:
     _check(session, organization_id, None, COUNTED_KINDS[0])
 
 
-def check(session: Session, proposal_id: UUID, kind: str) -> bool:
+def check(session: Session, proposal_id: UUID, kind: str, *, refuse_busy: bool = False) -> bool:
     """Raise GenerationLimitReached when a generation of ``kind`` (a COUNTED_KINDS value or SECTION_KIND) for the
     proposal would go past a limit of its organization's plan. Any other kind is never refused.
+
+    ``refuse_busy`` is the synchronous write's: a full write (never a section regeneration) is also refused with
+    GenerationInProgress while the workspace has as many generations running as ``concurrent_generations`` allows, after
+    the limits above, under the same lock. A queued write passes no ``refuse_busy``: it waits its turn in the queue.
 
     True when the plan limits it: then the organization's lock is held (Postgres) to the end of the caller's
     transaction, and the caller makes the generation count before that ends, by queueing it (write_jobs.enqueue) or
     reserving its place (write_jobs.reserve). False when nothing limits it."""
     if kind in COUNTED_KINDS or kind == SECTION_KIND:
-        return _check(session, organization_of_proposal(session, proposal_id), proposal_id, kind)
+        return _check(session, organization_of_proposal(session, proposal_id), proposal_id, kind,
+                      refuse_busy=refuse_busy)
     return False
 
 

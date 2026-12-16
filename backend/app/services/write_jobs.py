@@ -6,6 +6,15 @@ Proposal writes and planning-document generation queue a WriteJob and answer 202
 per member (the signed-in member who queued it, WriteJob.membership_id): a member's second write stays queued until
 their first has settled, and the other members' jobs are claimed past it.
 
+The plan adds two terms, stamped on the job when it is queued (alembic 0037; generation_usage.queue_terms). ``priority``
+(Founder 1, every other plan 0) orders the claim: highest first, then oldest, then lowest id, so priority only reorders
+jobs that are waiting. ``org_concurrency`` (Sales Rep and Founder 1) is how many generations of the job's workspace may
+run at once: a job whose workspace is at its limit stays queued and the claim goes past it, so one workspace's backlog
+never holds up another's. A synchronous write counts against the workspace as a running one (its reservation) and is
+itself refused, 409 ``generation_in_progress``, while the workspace is at its limit
+(generation_usage.check with ``refuse_busy``). The running count is derived from the rows, so a failed, recovered or
+reaped job, or a reservation past RESERVATION_TTL, frees the workspace without any bookkeeping.
+
 The synchronous routes and the job run the same body: ``prepare`` (the kind-specific request and immutable snapshot,
 saving write-from-input notes only for that legacy kind, then, on the background path only, running the offering's
 unattended planning chain, see app.services.offering_planning_chain) then ``call_writer``; ``run_write`` is the two
@@ -35,7 +44,7 @@ from sqlmodel import Session, select
 
 from app.models import AgentRun, Proposal, QARecord
 from app.models.proposal_source import ProposalDefinitionSnapshot
-from app.models.write_job import ACTIVE, RESERVATION_TTL, RESERVED, WRITE_KINDS, WriteJob
+from app.models.write_job import ACTIVE, RESERVATION_TTL, RESERVED, WRITE_KINDS, WriteJob, occupies_a_slot
 from app.schemas.planning_document import PlanningGenerateRequest
 from app.schemas.proposal_writer import ProposalWriterInputRequest, ProposalWriterRequest
 from app.services import defaults_snapshot, generation_usage, llm_ledger, proposal_writer_service
@@ -445,39 +454,57 @@ def enqueue(
 
 
 def claim_statement(cap: int, now: datetime, *, postgres: bool):
-    """UPDATE the oldest claimable queued job to running, only while fewer than ``cap`` are running; RETURNING its id.
+    """UPDATE the next claimable queued job to running, only while fewer than ``cap`` are running; RETURNING its id.
 
-    Claimable: no job queued by the same member is running. So each member has one write running at a time and their
-    next one waits its turn behind the other members' older jobs. A job with no member (WriteJob.membership_id) is
-    limited by the cap alone."""
-    table = WriteJob.__table__
+    The next job is the first by ``priority`` (highest first: Founder 1, every other plan 0), then ``created_at``, then
+    ``id``, so jobs of one priority run in arrival order and the order is stable.
+
+    Claimable: no job queued by the same member is running (each member has one write running at a time), and the
+    job's workspace has fewer generations running than the job's ``org_concurrency``, its plan's one at a time. A
+    generation running for the workspace is a running job of a proposal of the workspace or a synchronous full write's
+    reservation (models.write_job.occupies_a_slot). A job that is not claimable is passed over, never waited for: a busy
+    workspace's second job does not hold up the jobs of other workspaces behind it. A job with no member
+    (WriteJob.membership_id) is limited by the cap and its workspace's limit alone, and a job with no
+    ``org_concurrency`` (queued before 0037, or on a plan that sets none) by the cap and the member rule alone."""
+    table, proposals = WriteJob.__table__, Proposal.__table__
     waiting, busy = table.alias("waiting"), table.alias("busy")
+    waiting_proposal, busy_proposal = proposals.alias("waiting_proposal"), proposals.alias("busy_proposal")
     member_running = (sql_select(busy.c.id)
                       .where(busy.c.status == "running", busy.c.membership_id == waiting.c.membership_id)
                       .exists())
-    oldest = (sql_select(waiting.c.id)
-              .where(waiting.c.status == "queued", or_(waiting.c.membership_id.is_(None), ~member_running))
-              .order_by(waiting.c.created_at, waiting.c.id).limit(1))
+    workspace_running = (sql_select(func.count())
+                         .select_from(busy.join(busy_proposal, busy_proposal.c.id == busy.c.proposal_id))
+                         .where(busy_proposal.c.organization_id == waiting_proposal.c.organization_id,
+                                occupies_a_slot(busy, now))
+                         .scalar_subquery())
+    workspace_free = or_(waiting.c.org_concurrency.is_(None), waiting_proposal.c.organization_id.is_(None),
+                         workspace_running < waiting.c.org_concurrency)
+    next_job = (sql_select(waiting.c.id)
+                .select_from(waiting.outerjoin(waiting_proposal, waiting_proposal.c.id == waiting.c.proposal_id))
+                .where(waiting.c.status == "queued", or_(waiting.c.membership_id.is_(None), ~member_running),
+                       workspace_free)
+                .order_by(waiting.c.priority.desc(), waiting.c.created_at, waiting.c.id).limit(1))
     if postgres:
-        oldest = oldest.with_for_update(skip_locked=True, of=waiting)
+        next_job = next_job.with_for_update(skip_locked=True, of=waiting)
     running = sql_select(func.count()).select_from(table).where(table.c.status == "running").scalar_subquery()
     return (update(table)
-            .where(table.c.id == oldest.scalar_subquery(), running < cap)
+            .where(table.c.id == next_job.scalar_subquery(), running < cap)
             .values(status="running", started_at=now)
             .returning(table.c.id))
 
 
 def claim_next(engine, cap: int) -> UUID | None:
-    """Atomically flip the oldest claimable queued job (claim_statement: its member has none running) to running
-    while fewer than ``cap`` run. None when nothing is claimed.
+    """Atomically flip the next claimable queued job (claim_statement: highest priority, then oldest; its member has
+    none running and its workspace is below its concurrency limit) to running while fewer than ``cap`` run. None when
+    nothing is claimed.
 
     Nothing is claimed while a model rotation request waits for the host (spec B5): the host checks in-flight work once
     and then restarts the gateway, so a write claimed after that check would start on one model and finish on the next.
     enqueue still accepts the job; it stays queued and is claimed once the host has taken the request.
 
     One statement; on Postgres the transaction first takes an advisory lock, so two processes claiming at once can't
-    both read a running count below the cap, and the oldest-queued row is taken FOR UPDATE SKIP LOCKED. SQLite runs
-    one writer at a time, so the single UPDATE is atomic there as it is.
+    both read a running count below the cap or the workspace's limit, and the next row is taken FOR UPDATE SKIP LOCKED.
+    SQLite runs one writer at a time, so the single UPDATE is atomic there as it is.
     """
     if cap < 1:
         return None

@@ -21,7 +21,7 @@ and is deleted at a backend start after that; a start leaves live ones alone (an
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
-from sqlalchemy import Index, SmallInteger, Text, text
+from sqlalchemy import Index, SmallInteger, Text, and_, or_, text
 from sqlmodel import Column, Field, SQLModel
 
 WRITE_KINDS = ("write_from_input", "write_proposal", "planning_documents")
@@ -33,6 +33,17 @@ _ACTIVE_SQL = text("status IN ('queued', 'running')")
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def occupies_a_slot(job, now: datetime):
+    """The SQL condition (``job`` is the write_job table or an alias of it) that a row is a generation running for its
+    workspace: a background write that is running, or the reservation of a synchronous full write made within
+    RESERVATION_TTL. Queued rows are waiting, not running; a section regeneration's reservation is not a full
+    generation; a settled job and an expired reservation (a request whose process died) hold nothing. The count of
+    these rows per workspace is what ``org_concurrency`` limits, for the claim and for a synchronous write alike."""
+    return or_(
+        and_(job.c.status == "running", job.c.kind.in_(WRITE_KINDS)),
+        and_(job.c.status == RESERVED, job.c.kind.in_(WRITE_KINDS), job.c.created_at >= now - RESERVATION_TTL))
 
 
 class WriteJob(SQLModel, table=True):
