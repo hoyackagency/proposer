@@ -13,7 +13,10 @@ viewer gets 403 insufficient_role, and a machine key is never an owner (403 mach
 settings and cannot change them. With sign-in off every caller passes.
 
 An organization also needs the ``proposer`` app (a platform admin turns it on in ``core.organization_apps``): a
-caller of one that lacks it, a key included, gets 403 ``app_not_enabled``. Open routes (/health, /openapi.json) and the
+caller of one that lacks it, a key included, gets 403 ``app_not_enabled``. A key is further admitted only while its
+workspace's plan includes MCP access (``mcp_access``: Founder Edition yes, Sales Rep no): 403 ``feature_not_in_plan``, or
+402 ``payment_required`` when a failed payment is why, on every request, so a downgrade stops the key at once and it
+works again when the plan returns. An internal workspace's keys are exempt. Open routes (/health, /openapi.json) and the
 signed integration routes (Sales-Funnel-Hub, Conch) are separate auth modes and do not make this check; see
 app/api/routes/sales_funnel.py.
 """
@@ -212,6 +215,16 @@ def require_caller(request: Request) -> Principal | None:
     # The organization must have the `proposer` app, for a person and for a machine key alike (AppNotEnabled, 403).
     # The lookup is live, so turning the app off applies to the next request.
     northstar.check_app(principal, APP_KEY)
+    if principal.via == "api_key":
+        # MCP access is a plan feature, judged on every request (not once at issue time): the plan is read live, so a
+        # downgrade, a failed payment or a cancellation stops the key now and a return of the entitlement restores it
+        # with no new key. An internal workspace's keys (operator and service keys) are exempt (plan_features).
+        from app.core import plan_features
+
+        try:
+            plan_features.require(principal.organization_id, plan_features.MCP)
+        except plan_features.FeatureNotInPlan as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail()) from exc
     route = request.url.path.removeprefix(get_settings().api_v1_prefix).rstrip("/")
     operator_routes = ("/agent-configs", "/adversarial/config", "/adversarial/preflight",
                        "/integrations/fireflies", "/llm")

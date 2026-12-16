@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 from northstar_auth import Principal
 from sqlmodel import Session, select
@@ -171,6 +172,7 @@ def test_the_creating_membership_is_passed_as_created_by_and_never_as_membership
     caller("owner")
     seen = {}
     real = api_credentials.create
+    monkeypatch.setattr(api_credentials, "resolve_membership", lambda *a, **k: object())  # the unit suite has no core
 
     def create(session, organization_id, name, role="member", expires_at=None, *, membership_id=None, created_by=None):
         seen.update(membership_id=membership_id, created_by=created_by)
@@ -181,8 +183,6 @@ def test_the_creating_membership_is_passed_as_created_by_and_never_as_membership
     mine = uuid4()
     monkeypatch.setattr(auth, "get_auth", lambda: _Auth(Principal(
         person=None, organization_id=CLIENT_ORG, organization_slug="shop", role="owner", via="user")))
-    from fastapi import Request
-
     original = auth.require_caller
 
     def with_membership(request: Request):

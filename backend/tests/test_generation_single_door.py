@@ -59,17 +59,22 @@ DOORS = ("app", "api_key", "handoff")
 WRITE_FROM_INPUT = "/api/v1/proposals/{}/agents/write-from-input?background=true"
 
 
-def _workspace(client, world, superuser, app_engine, monkeypatch, *, plan="starter", status="active",
+def _workspace(client, world, superuser, app_engine, monkeypatch, *, plan="founder", status="active",
                counted: int = 4):
     """A subscribed client workspace with ``counted`` generations already made, and a way in by each door: a member
-    signed in to the app, a machine key bound to the workspace, and a signed Sales-Funnel-Hub handoff."""
+    signed in to the app, a machine key bound to the workspace, and a signed Sales-Funnel-Hub handoff.
+
+    The plan is Founder Edition by default, because only it includes MCP access (phase 3, plan 09): a machine key of a
+    Sales Rep workspace is refused on every request, so the machine-key door has a counter to share only on Founder
+    (five generations in any rolling 24 hours). ``status`` is applied after the proposals are made: a workspace whose
+    payment failed cannot make them through the key."""
     from app.core.config import get_settings
     from app.services import api_credentials
 
     organization, member = _client_workspace(world, "doorco")
     world.member(organization, "olive@doorco.test", "owner")
     now = datetime.now(timezone.utc)
-    _subscribe(superuser, organization, plan, status, now - timedelta(days=10), now + timedelta(days=20))
+    _subscribe(superuser, organization, plan, "active", now - timedelta(days=10), now + timedelta(days=20))
     for hours in range(counted):
         _row(app_engine, now - timedelta(hours=hours + 1), organization=organization)
     with Session(app_engine) as session:
@@ -79,6 +84,12 @@ def _workspace(client, world, superuser, app_engine, monkeypatch, *, plan="start
     monkeypatch.setattr(get_settings(), "sales_funnel_hub_signing_secret", hub.SECRET)
     monkeypatch.setattr(get_settings(), "sales_funnel_hub_organization_id", organization)
     proposals = {"app": _work(client, member, "App")[1], "api_key": _work(client, machine, "Key")[1]}
+    if status != "active":
+        from sqlalchemy import text
+
+        with superuser.begin() as conn:
+            conn.execute(text("UPDATE core.organization_billing SET status = :status WHERE organization_id = :org"),
+                         {"status": status, "org": organization})
 
     def knock(door):
         if door == "handoff":
@@ -96,7 +107,7 @@ def _refused_with_the_limit(door, response) -> None:
         assert isinstance(body, str) and "proposal generations" in body, body
     else:
         assert (body["code"], body["limit_kind"], body["limit"]) == (
-            "generation_limit_reached", "proposal_generations_per_month", 5), body
+            "generation_limit_reached", "proposal_generations_per_day", 5), body
 
 
 @spine
@@ -144,7 +155,7 @@ def test_a_member_with_the_lowest_writing_role_writes_under_the_plan_the_owner_s
 
     assert admitted.status_code == 202, admitted.text  # `member` owns no subscription of its own: the workspace's plan
     usage = client.get("/api/v1/usage", headers=member).json()
-    assert (usage["plan"], usage["plan_required"], usage["payment_required"]) == ("starter", False, False)
+    assert (usage["plan"], usage["plan_required"], usage["payment_required"]) == ("founder", False, False)
     assert usage["proposal_generations"]["in_progress"] == 1  # the workspace's counter, held by this member's write
     other = client.get("/api/v1/usage", headers=viewer).json()["proposal_generations"]
     assert (other["limit"], other["in_progress"]) == (5, 1)  # every member reads the same counter
