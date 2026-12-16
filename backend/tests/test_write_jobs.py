@@ -1035,3 +1035,136 @@ def test_the_write_job_list_is_per_proposal_and_404_for_an_unknown_proposal(api,
     api.post(f"/api/v1/proposals/{proposal.id}/agents/write-proposal?background=true")
     assert api.get(f"/api/v1/proposals/{other.id}/agents/write-jobs").json() == []
     assert api.get(f"/api/v1/proposals/{uuid4()}/agents/write-jobs").status_code == 404
+
+
+# ---- the plan's queue terms, stamped on the job at enqueue (phase 3, plan 08: D-20, BILL-10, BILL-11) ----------------
+
+WORKSPACE = uuid4()
+
+
+def _on_plan(monkeypatch, key: str | None, **limits):
+    """Every workspace is on this plan (None: nothing sets a plan, as with sign-in off). generation_usage._plan is the
+    one reader the usage check and the queue terms share."""
+    from northstar_auth.testing import make_plan
+
+    from app.services import generation_usage
+
+    plan = None if key is None else make_plan(key, **limits)
+    monkeypatch.setattr(generation_usage, "_plan", lambda organization_id: plan)
+
+
+def _workspace_proposal(engine, organization=WORKSPACE, title="Workspace proposal"):
+    with Session(engine, expire_on_commit=False) as session:
+        client = Client(company_name=title, organization_id=organization)
+        session.add(client)
+        session.commit()
+        item = Proposal(client_id=client.id, title=title, organization_id=organization)
+        session.add(item)
+        session.commit()
+        return item
+
+
+def _stamped(engine, proposal, payload=None, **kwargs):
+    from app.models.write_job import WriteJob
+    from app.services import write_jobs
+
+    with Session(engine) as session:
+        job_id = write_jobs.enqueue(session, proposal.id, "write_proposal", payload or {}, **kwargs).id
+        session.commit()
+    with Session(engine) as session:
+        job = session.get(WriteJob, job_id)
+        return job.priority, job.org_concurrency
+
+
+def test_a_job_that_names_neither_term_has_priority_0_and_no_concurrency_limit(engine, proposal):
+    from app.models.write_job import WriteJob
+
+    with Session(engine) as session:
+        job = WriteJob(proposal_id=proposal.id, kind="write_proposal")
+        session.add(job)
+        session.commit()
+        session.refresh(job)
+        assert (job.priority, job.org_concurrency) == (0, None)
+
+
+def test_a_founder_job_is_stamped_with_priority_1_and_one_running_generation(engine, monkeypatch):
+    _on_plan(monkeypatch, "founder", proposal_generations_per_day=5, concurrent_generations=1, queue_priority=1)
+    assert _stamped(engine, _workspace_proposal(engine)) == (1, 1)
+
+
+def test_a_sales_rep_job_is_stamped_with_priority_0_and_one_running_generation(engine, monkeypatch):
+    _on_plan(monkeypatch, "starter", proposal_generations_per_month=5, concurrent_generations=1)
+    assert _stamped(engine, _workspace_proposal(engine)) == (0, 1)
+
+
+def test_a_plan_without_the_keys_stamps_priority_0_and_no_limit(engine, monkeypatch):
+    _on_plan(monkeypatch, "founders", proposal_generations_per_month=50)  # a legacy plan: no queue keys
+    assert _stamped(engine, _workspace_proposal(engine)) == (0, None)
+
+
+def test_a_workspace_with_no_plan_stamps_priority_0_and_no_limit(engine, monkeypatch):
+    _on_plan(monkeypatch, None)
+    assert _stamped(engine, _workspace_proposal(engine)) == (0, None)
+    assert _stamped(engine, _workspace_proposal(engine, organization=None, title="No workspace")) == (0, None)
+
+
+def test_the_terms_in_the_job_parameters_are_ignored(engine, monkeypatch):
+    _on_plan(monkeypatch, "starter", proposal_generations_per_month=5, concurrent_generations=1)
+    assert _stamped(engine, _workspace_proposal(engine), {"priority": 9, "org_concurrency": 7, "queue_priority": 9}) \
+        == (0, 1)
+
+
+def test_the_terms_in_the_request_body_are_ignored(api, engine, monkeypatch, fake_writer):
+    from app.models.write_job import WriteJob
+
+    _on_plan(monkeypatch, "starter", proposal_generations_per_month=5, concurrent_generations=1)
+    proposal = _workspace_proposal(engine)
+
+    answered = api.post(f"/api/v1/proposals/{proposal.id}/agents/write-from-input?background=true",
+                        json={"input_text": "Notes.", "priority": 9, "org_concurrency": 7, "queue_priority": 9,
+                              "concurrent_generations": 9})
+
+    assert answered.status_code == 202, answered.text
+    assert not {"priority", "org_concurrency"} & set(answered.json())  # the job read model does not carry them
+    with Session(engine) as session:
+        [job] = session.exec(select(WriteJob)).all()
+    assert (job.priority, job.org_concurrency) == (0, 1)
+
+
+def test_a_change_of_plan_applies_to_the_next_job_and_not_to_the_one_already_queued(engine, monkeypatch):
+    _on_plan(monkeypatch, "starter", proposal_generations_per_month=5, concurrent_generations=1)
+    first = _workspace_proposal(engine, title="First")
+    assert _stamped(engine, first) == (0, 1)
+    _on_plan(monkeypatch, "founder", proposal_generations_per_day=5, concurrent_generations=1, queue_priority=1)
+    assert _stamped(engine, _workspace_proposal(engine, title="Second")) == (1, 1)
+
+
+def test_migration_0037_adds_the_two_columns_with_their_defaults_and_removes_them_again():
+    import importlib.util
+    from pathlib import Path
+
+    from alembic.operations import Operations
+    from alembic.runtime.migration import MigrationContext
+    from sqlalchemy import create_engine, inspect, text
+    from sqlalchemy.pool import StaticPool
+
+    path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "0037_write_job_priority.py"
+    spec = importlib.util.spec_from_file_location("rev0037", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    assert (migration.revision, migration.down_revision) == ("0037", "0036")
+
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    with engine.begin() as connection:  # a write_job table as it was at 0036, with a job already in it
+        connection.execute(text("CREATE TABLE write_job (id VARCHAR PRIMARY KEY, status VARCHAR NOT NULL)"))
+        connection.execute(text("INSERT INTO write_job VALUES ('old', 'queued')"))
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+        columns = {c["name"]: c for c in inspect(connection).get_columns("write_job")}
+        assert {"priority", "org_concurrency"} <= set(columns)
+        assert columns["priority"]["nullable"] is False and columns["org_concurrency"]["nullable"] is True
+        assert connection.execute(text("SELECT priority, org_concurrency FROM write_job")).one() == (0, None)
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.downgrade()
+        assert not {"priority", "org_concurrency"} & {c["name"] for c in inspect(connection).get_columns("write_job")}
+        assert connection.execute(text("SELECT id FROM write_job")).scalar_one() == "old"

@@ -521,3 +521,31 @@ def test_the_same_handoff_is_accepted_when_the_payment_is_confirmed(api, engine,
     assert accepted.status_code == 202, accepted.text
     with Session(engine) as session:
         assert len(session.exec(select(WriteJob)).all()) == 1
+
+
+# --- the queue terms of the handoff's job (phase 3, plan 08: D-20) -----------------------------------------------------
+
+def test_a_handoff_job_is_stamped_with_the_same_queue_terms_as_the_app_path(api, engine, monkeypatch):
+    """The handoff queues through write_jobs.enqueue, as the app route does: a Founder workspace's handoff goes ahead of
+    a Sales Rep's, and a workspace on a plan with no queue keys keeps today's order."""
+    from northstar_auth.testing import make_plan
+
+    from app.services import generation_usage
+
+    def on(plan):
+        monkeypatch.setattr(generation_usage, "_plan", lambda organization_id: plan)
+
+    def handoff():
+        source = uuid.uuid4()
+        return receive(api, brief(source_id=source), idempotency_key=f"sales-funnel-hub:{source}:1:abc")
+
+    on(make_plan("founder", proposal_generations_per_day=5, concurrent_generations=1, queue_priority=1))
+    assert handoff().status_code == 202
+    on(make_plan("starter", proposal_generations_per_month=5, concurrent_generations=1))
+    assert handoff().status_code == 202
+    on(make_plan("founders", proposal_generations_per_month=50))
+    assert handoff().status_code == 202
+
+    with Session(engine) as session:
+        jobs = session.exec(select(WriteJob).order_by(WriteJob.created_at)).all()
+    assert [(job.priority, job.org_concurrency) for job in jobs] == [(1, 1), (0, 1), (0, None)]
