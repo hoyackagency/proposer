@@ -601,11 +601,45 @@ Gateway topology and history: [docs/hermes-single-gateway-operations.md](docs/he
   another proposal) is accepted and stays `queued` until their first has settled, while other members' writes are
   started past it. A write queued by no member (sign-in off, an organization's machine key, a Sales-Funnel-Hub
   handoff) is limited by `PIPELINE_CONCURRENCY` alone.
+- One generation runs at a time per workspace on the Sales Rep (`starter`) and Founder (`founder`) plans (the plan's
+  `concurrent_generations`, stamped on the job as `write_job.org_concurrency` when it is queued): a workspace's second
+  background write stays `queued` until its first has settled, and other workspaces' writes are started past it. A
+  synchronous write (no `?background=true`) for a workspace that already has a generation running, or one in flight
+  in a request, answers 409 with `detail.code` `generation_in_progress` and creates nothing; a section regeneration is
+  not a full generation and is never refused for it. A job queued before migration 0037, and a job of a plan with no
+  such limit, has no per-workspace limit.
+- Founder jobs go first: a queued job with a higher `write_job.priority` (the plan's `queue_priority`, Founder 1, every
+  other plan 0) is started before a lower one that is waiting; equal priorities start in arrival order. Priority only
+  reorders waiting jobs, and each workspace's own limits bound how long another plan's jobs are passed over.
 - A write the previous process was running is failed at startup, so it can be submitted again.
 - A fixed-price write the model will not price fails terminally for that input, so do not retry it unchanged. The
   failed run's `error_message` **starts with** `pricing_zero_scope:`. A synchronous write answers HTTP 502, and a
   background write job's `error` reads `Proposal writer failed: pricing_zero_scope: ...` (it contains the code but
   does not start with it).
+
+## Plan features and workspace MCP keys
+
+Three features are by plan (`app/core/plan_features.py`, read from the plan in force on every request, never from the
+request): adversarial AI review (`adversarial_reviews`), graphical covers (`graphical_covers`) and MCP access
+(`mcp_access`). Founder Edition (`founder`) has all three; Sales Rep (`starter`) has each at 0. A plan with no such
+key keeps the feature (internal, enterprise, the older `free` and `founders`); plan `none` refuses it. Editing and
+exporting proposals are for both plans and check nothing. A refusal is HTTP 403 `feature_not_in_plan`, or HTTP 402
+`payment_required` when the plan is `none` because a payment failed, with `detail.feature` naming the feature.
+
+- **Review.** The plan comes first, then the workspace's review configuration (its own stored one, or the platform
+  default of `ADVERSARIAL_DEFAULT_PLANS`, empty by default). A manual start on a plan without review is refused; a
+  new draft of such a workspace is settled as `disabled` and never reviewed. A review already running when the plan
+  changes finishes.
+- **Covers.** Generate, regenerate and retry are refused; nothing is queued. A workspace without covers gets no
+  automatic cover and no export is held waiting for one.
+- **MCP.** A request authenticated by an API key is admitted only while its workspace's plan includes MCP access; a
+  downgrade, a failed payment or a cancellation stops the key at once and the same key works again when the plan
+  returns. Keys of an internal workspace are exempt.
+- **Keys.** An owner of a workspace with MCP access lists, makes and revokes the workspace's keys with
+  `GET /api-keys` (`listApiKeys`), `POST /api-keys` (`createApiKey`, body `name` and optional `role` of `member` or
+  `viewer`; the key is in this response only) and `DELETE /api-keys/{key_id}` (`revokeApiKey`). A member, a viewer
+  or a key is refused. Listing and revoking stay open after a downgrade. A key made there is an organization key (no
+  `membership_id`; the owner is its creator).
 
 ## Adversarial review (one pass)
 
@@ -1019,6 +1053,7 @@ Other backend settings (`backend/app/core/config.py`, set as env vars; `backend/
 | `STORAGE_BUCKET`, `STORAGE_S3_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY` | unset (`us-east-1` for the region): [File storage](#file-storage) |
 | `HERMES_API_KEY_FILE`, `HERMES_MODEL_ALIAS`, `HERMES_TIMEOUT_SECONDS` | `/run/secrets/hermes.env`, `hermes-agent`, `1800` |
 | `HERMES_WRITER_PROFILES` | `proposal-writer`: extra profiles a write may name, comma-separated; the role profiles are always allowed |
+| `ADVERSARIAL_DEFAULT_PLANS` | empty (unset): comma-separated plan keys whose customer workspaces get automatic adversarial review enabled when they have no review configuration of their own, matched on the exact plan key (`founder` never matches the legacy `founders`); never for plan `none`, an internal workspace, or a plan whose `adversarial_reviews` limit is 0. A workspace's own stored configuration always wins and a draft settled as disabled before the setting was set is never reviewed later. Empty means no workspace gets review by default; the value for staging and production is the owner's decision |
 | `HERMES_REQUIRE_ATTESTATION` | `false` in code; compose sets `true` |
 | `HERMES_MAX_MESSAGE_CHARS` | unset; it can only lower the message cap the manifest attests |
 | `HERMES_REVIEW_MANIFEST_FILE` | `/run/hermes-manifest/review-profiles.json` |
@@ -1205,10 +1240,11 @@ is a Playwright UI smoke test of that draft against an isolated test server (`GO
 
 ## Migrations
 
-Alembic owns the Postgres schema (revisions `0001` to `0036` in `backend/alembic/versions/`; `0033` is the
+Alembic owns the Postgres schema (revisions `0001` to `0037` in `backend/alembic/versions/`; `0033` is the
 data-only Thunderstaff retirement, whose downgrade restores nothing, `0034` adds the five commercial-template
-tables, which its downgrade drops, `0035` adds `offering_blueprint`, which its downgrade drops, and `0036` adds
-`catalog_item.target_margin`, which its downgrade drops); `docs/schema.md` (local, not committed) describes the
+tables, which its downgrade drops, `0035` adds `offering_blueprint`, which its downgrade drops, `0036` adds
+`catalog_item.target_margin`, which its downgrade drops, and `0037` adds `write_job.priority` and
+`write_job.org_concurrency`, which its downgrade drops); `docs/schema.md` (local, not committed) describes the
 tables, delete semantics and the workflow. From the repository root, with
 `DATABASE_URL` naming a Postgres:
 

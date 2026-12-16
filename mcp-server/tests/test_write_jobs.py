@@ -95,6 +95,40 @@ def test_instructions_say_what_a_402_means() -> None:
     assert "402" in flat and "plan_required" in flat and "Settings → Billing" in flat
 
 
+def test_instructions_state_the_plan_limits_an_agent_will_meet() -> None:
+    """D-04, plan 09: the limits of Founder Edition and what each refusal means, in words an agent can act on."""
+    from proposer_mcp.server import INSTRUCTIONS
+
+    flat = " ".join(INSTRUCTIONS.split())
+    assert "five generations in any rolling 24 hours" in flat
+    assert "one generation at a time per workspace" in flat
+    assert "generation_limit_reached" in flat and "do not retry before resets_at" in flat
+    assert "payment_required" in flat and "plan_required" in flat
+    assert "409 with the code generation_in_progress" in flat and "wait for it to finish" in flat
+    assert "feature_not_in_plan" in flat and "MCP access" in flat
+
+
+def test_a_feature_refusal_is_shown_as_its_message_and_code() -> None:
+    """A key whose plan has no MCP access (403 feature_not_in_plan) reads as the backend's message and code."""
+    import httpx
+    import pytest
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from .test_review_tools import http_client
+
+    message = "MCP access is not included in the Sales Rep plan. Upgrade the plan in Billing to use it."
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"detail": {"code": "feature_not_in_plan", "message": message,
+                                                    "feature": "mcp_access", "plan": "starter",
+                                                    "plan_name": "Sales Rep"}})
+
+    with pytest.raises(ToolError) as excinfo:
+        call(build_server(http_client(handler)), "write_proposal", {"proposal_id": "p1"})
+    text = str(excinfo.value)
+    assert "403" in text and f"{message} (feature_not_in_plan)" in text and "{" not in text
+
+
 def test_another_structured_detail_keeps_everything_it_says() -> None:
     """Only the limit shape (a dict with a code) is reduced to message and code: a 422 for bad exhibits keeps which
     exhibits to fix."""

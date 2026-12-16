@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 from sqlmodel import select
 from app.api.deps import SessionDep
+from app.core.plan_features import FeatureNotInPlan
 from app.models import AgentConfig, Proposal
 from app.models.adversarial import (
     ReviewPanel,
@@ -104,6 +105,8 @@ def start_review(proposal_id: UUID, payload: StartReview, session: SessionDep):
     """Manual start: one review round plus one master revision, for a draft never reviewed."""
     try:
         return service.detail(session, service.start(session, proposal_id, payload))
+    except FeatureNotInPlan as exc:  # review is a Founder Edition feature: 403, or 402 for a failed payment
+        raise HTTPException(exc.status_code, exc.detail()) from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 

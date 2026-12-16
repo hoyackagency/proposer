@@ -50,8 +50,17 @@ Drive the Hoyack proposal-writing app. Typical authoring flow:
    completed or failed (a second write for the same proposal returns 409 while one is running). If status is failed,
    report error to the owner, do not poll get_review_status, and submit the write again only after fixing the cause.
    If held is set, a model switch is pending; tell the owner, and do not resubmit.
-   A write or regenerate_section answered 402 has gone past the organization's plan; with the code plan_required
-   the organization has no plan, so tell the owner to choose one in Settings → Billing, and do not retry.
+   Plan limits you will meet. Founder Edition allows five generations in any rolling 24 hours and one generation
+   at a time per workspace. A write or regenerate_section answered 402 has gone past the plan, and the code says how:
+   generation_limit_reached means the allowance is used (the message and resets_at say when the next one opens; do
+   not retry before resets_at), plan_required means the workspace has no plan, and payment_required means a
+   payment failed; for the last two tell the owner to fix it in Settings → Billing, and do not retry until it is
+   fixed. A write answered 409 with the code generation_in_progress means another write of the workspace is still
+   running: wait for it to finish (get_write_job) and then ask again. This key works only while the workspace's
+   plan includes MCP access: a 403 feature_not_in_plan (or a 402 payment_required) on every call means the plan
+   changed, so tell the owner and stop. Adversarial review and graphical covers are Founder Edition features too;
+   where the plan lacks them generate_visuals and the review calls answer 403 feature_not_in_plan, and a draft is
+   settled with no review.
    Every new draft gets one
    automatic adversarial review (16 reviewers: CEO, CFO, COO and CTO lenses across four models).
    The writer then makes one master revision within what Hoyack offers, and that revision

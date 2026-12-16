@@ -6,6 +6,7 @@ draft. finalized_run_id tells callers which draft to use once the review is term
 import json
 import logging
 from sqlmodel import Session, select
+from app.core import plan_features
 from app.models import AgentRun, Proposal
 from app.models.adversarial import ReviewDispatch, ReviewFinding, ReviewPanel
 from app.schemas.adversarial import StartReview
@@ -59,6 +60,18 @@ def settle_disabled(session):
     return count
 
 
+def _settle_not_dispatched(s, item, proposal):
+    """A queued draft that gets no review (review is off for its workspace, or its plan has none): settled 'disabled',
+    terminal, never reviewed later. Commits."""
+    item.status = "disabled"
+    item.error = DISABLED_NOTE
+    s.add(item)
+    from app.services.layout import editor
+
+    editor.try_enqueue(s, proposal.id, reason="review_disabled")
+    s.commit()
+
+
 def dispatch_pending(engine):
     with Session(engine) as s:
         ids = list(
@@ -76,15 +89,15 @@ def dispatch_pending(engine):
             proposal = s.get(Proposal, item.proposal_id)
             if proposal is None:
                 continue
+            # The plan first: a workspace whose plan has no review (a Sales Rep workspace, or one that was downgraded after
+            # the draft was queued) is settled like a disabled one and its configuration is not consulted. A review
+            # already running is not touched here: it finishes.
+            if not plan_features.allows(proposal.organization_id, plan_features.REVIEW):
+                _settle_not_dispatched(s, item, proposal)
+                continue
             cfg = store.config(s, proposal.organization_id)
             if not automatic_review_applies(proposal, cfg):
-                item.status = "disabled"
-                item.error = DISABLED_NOTE
-                s.add(item)
-                from app.services.layout import editor
-
-                editor.try_enqueue(s, proposal.id, reason="review_disabled")
-                s.commit()
+                _settle_not_dispatched(s, item, proposal)
                 continue
             latest = _latest_writer_run(s, item.proposal_id)
             if not latest or latest.id != run_id:
@@ -109,6 +122,9 @@ def dispatch_pending(engine):
                     ),
                     expected_run_id=run_id,
                 )
+            except plan_features.FeatureNotInPlan:
+                s.rollback()  # the plan changed between the check above and the start: settled like the check
+                _settle_not_dispatched(s, s.get(ReviewDispatch, run_id), proposal)
             except ValueError as exc:
                 # A concurrent start is transient. Capacity/invalid draft errors need attention.
                 if str(exc) in {
@@ -256,6 +272,8 @@ def automatic_result(session, proposal_id, run_id=None):
     ):
         raise LookupError("Draft not found")
     cfg = store.config(session, proposal.organization_id)
+    entitled = plan_features.allows(proposal.organization_id, plan_features.REVIEW)  # the plan's, then the configuration's
+    automatic = entitled and automatic_review_applies(proposal, cfg)
     panel, dispatch = service.panel_for_run(session, run)
     status = panel.status if panel else dispatch.status if dispatch else "not_requested"
     if not panel and not dispatch and run and run.status in {"running", "failed"}:
@@ -264,7 +282,7 @@ def automatic_result(session, proposal_id, run_id=None):
         not panel
         and dispatch
         and dispatch.status == "queued"
-        and not automatic_review_applies(proposal, cfg)
+        and not automatic
     ):
         status = "disabled"
     terminal = status in TERMINAL_STATUSES
@@ -297,8 +315,8 @@ def automatic_result(session, proposal_id, run_id=None):
     from app.services import model_rotation
 
     return dict(
-        manual_review_enabled=proposal.membership_id is None and cfg.enabled,
-        automatic_enabled=automatic_review_applies(proposal, cfg),
+        manual_review_enabled=proposal.membership_id is None and entitled and cfg.enabled,
+        automatic_enabled=automatic,
         writer_run_id=str(run.id) if run else None,
         status=status,
         terminal=terminal,

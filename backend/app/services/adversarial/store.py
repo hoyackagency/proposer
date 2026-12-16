@@ -1,3 +1,4 @@
+import logging
 import time
 from datetime import timezone
 from sqlalchemy import delete, func, update
@@ -7,6 +8,10 @@ from app.core.tenancy import organization_of
 from app.models import AgentConfig
 from app.models.adversarial import ReviewAttempt, ReviewJob, ReviewLease
 from app.schemas.adversarial import PanelConfig
+
+LOG = logging.getLogger(__name__)
+_default_failure_logged = False  # a failed plan read is said once per process: the worker asks every few seconds
+NO_PLAN = "none"  # the plan key of a workspace with no plan in force (no subscription, or a failed payment)
 
 QUARANTINED = 1e19  # a quarantined lease never expires: its expires_at is at least this
 
@@ -34,8 +39,47 @@ def refresh_expected_models(cfg: PanelConfig) -> PanelConfig:
     return cfg.model_copy(update={"reviewers": reviewers})
 
 
-def config(session, organization_id=None):
-    record = session.exec(
+def platform_default(organization_id) -> PanelConfig:
+    """The review configuration a workspace gets when it has none of its own (phase 3, plan 08: D-04, BILL-12).
+
+    Today's default, review disabled, except when the platform setting ``adversarial_default_plans`` (environment
+    variable ADVERSARIAL_DEFAULT_PLANS, empty by default) names the workspace's plan key: then review is enabled, with
+    automatic review of each draft. All of these must hold, else the answer is today's disabled default:
+
+    * the setting is not empty (the default, and the staging value until the owner decides);
+    * the call names a workspace (the operator routes ask without one and are internal);
+    * the workspace is not internal (an internal workspace configures its own panel);
+    * its plan in force, read through app.core.auth.organization_entitlement, is not ``none`` and its key is in the
+      setting by exact equality (the legacy lifetime plan ``founders`` is not ``founder``), and the plan's
+      ``adversarial_reviews`` limit is not 0 (an absent key means the feature is included, as for every plan limit).
+
+    A plan that cannot be read (a database error, a limit that is not a whole number) never enables review: it is
+    answered as disabled and logged once at warning level, without the workspace's id or the error's text."""
+    global _default_failure_logged
+    from app.core import auth
+    from app.core.config import adversarial_default_plans
+
+    keys = adversarial_default_plans()
+    if organization_id is None or not keys:
+        return PanelConfig()
+    try:
+        if auth.is_internal(organization_id):
+            return PanelConfig()
+        plan = auth.organization_entitlement(organization_id)
+        if plan is None or plan.key == NO_PLAN or plan.key not in keys or plan.limit("adversarial_reviews") == 0:
+            return PanelConfig()
+    except Exception as exc:
+        if not _default_failure_logged:
+            _default_failure_logged = True
+            LOG.warning("adversarial.default_unavailable: the plan of a workspace could not be read (%s); review "
+                        "stays disabled for workspaces without a configuration of their own", type(exc).__name__)
+        return PanelConfig()
+    return PanelConfig(enabled=True)
+
+
+def _stored(session, organization_id=None):
+    """The workspace's stored review configuration row, or None."""
+    return session.exec(
         select(AgentConfig)
         .where(
             AgentConfig.organization_id == (organization_id or organization_of(session)), AgentConfig.agent_key == "proposal_adversarial_panel",
@@ -43,10 +87,23 @@ def config(session, organization_id=None):
         )
         .order_by(AgentConfig.updated_at.desc())
     ).first()
+
+
+def has_stored_config(session, organization_id=None) -> bool:
+    """Whether the workspace has a review configuration of its own (a stored row). Without one it has the platform
+    default (``platform_default``), which follows the workspace's plan and the platform setting, not an operator's
+    decision about this workspace."""
+    return _stored(session, organization_id) is not None
+
+
+def config(session, organization_id=None):
+    """The workspace's review configuration: its stored row, else the platform default (``platform_default``). A stored
+    row always wins, in both directions, and the default is never stored."""
+    record = _stored(session, organization_id)
     cfg = (
         PanelConfig.model_validate_json(record.settings_json)
         if record
-        else PanelConfig()
+        else platform_default(organization_id)
     )
 
     if cfg.schema_version == "1.0":
