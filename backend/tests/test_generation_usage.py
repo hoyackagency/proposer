@@ -537,11 +537,12 @@ def test_usage_for_a_signed_in_caller(api, engine, monthly, monkeypatch):
         app.dependency_overrides.pop(auth.require_caller, None)
     resets_at = generation_usage.month_bounds()[1].isoformat().replace("+00:00", "Z")
     assert body == {
-        "plan": "monthly", "plan_name": "Monthly", "plan_required": False, "resets_at": resets_at,
+        "plan": "monthly", "plan_name": "Monthly", "plan_required": False, "payment_required": False,
+        "resets_at": resets_at,
         "proposals": {"used": 4, "in_progress": 1, "limit": None, "reached": False},
         "revisions_per_proposal": None,
         "proposal_generations": {"used": 4, "in_progress": 1, "limit": 5, "plan": "monthly", "plan_name": "Monthly",
-                                 "reached": True, "resets_at": resets_at},
+                                 "reached": True, "resets_at": resets_at, "window": "calendar_month"},
     }
 
 

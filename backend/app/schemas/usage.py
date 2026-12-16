@@ -15,22 +15,30 @@ class MeterRead(BaseModel):
 
 
 class ProposalGenerationsRead(MeterRead):
-    """The older monthly limit on every full write (``proposal_generations_per_month``)."""
+    """The plan's limit on every full write: ``proposal_generations_per_month`` in the Stripe billing period (Sales Rep),
+    or ``proposal_generations_per_day`` in any rolling 24 hours (Founder). ``window`` says which."""
 
-    resets_at: str = Field(description="The first instant of next month, UTC (ISO 8601, ending in Z).")
+    resets_at: str = Field(description="When the next place frees by time, UTC (ISO 8601, ending in Z): the end of the "
+                                       "billing period or of the month, or, for the rolling 24 hours, the oldest "
+                                       "counted generation plus 24 hours (a day from now when none is counted).")
     plan: str | None
     plan_name: str | None
+    window: str = Field(description="billing_period (the subscription's Stripe period), rolling_24h or calendar_month "
+                                    "(a plan with no billing period).")
 
 
 class UsageRead(BaseModel):
-    """The caller's organization this month (GET /usage)."""
+    """The caller's organization in its plan's window (GET /usage)."""
 
     plan: str | None = Field(description="The plan in force; null with sign-in off.")
     plan_name: str | None
     plan_required: bool = Field(description="True when the plan allows no proposals (the plan `none` or one whose "
                                             "proposals_per_month is 0): every generation is refused until a plan is "
                                             "chosen.")
-    resets_at: str = Field(description="The first instant of next month, UTC (ISO 8601, ending in Z).")
+    payment_required: bool = Field(description="True when the plan is `none` because the subscription's payment failed "
+                                               "(past_due or unpaid): generation is paused until it is paid, and "
+                                               "existing proposals stay readable, editable and exportable.")
+    resets_at: str = Field(description="The same instant as proposal_generations.resets_at.")
     proposals: MeterRead = Field(description="New proposals this month. A proposal is started by its first counted "
                                              "generation of either kind, a full write or a section regeneration, and "
                                              "counts in that month.")
@@ -52,11 +60,12 @@ class ProposalUsageRead(BaseModel):
 class GenerationLimitDetail(BaseModel):
     """The detail of a 402: the generation would go past a limit of the organization's plan."""
 
-    code: str = Field(description="plan_required when the plan allows no proposals (choose a plan in Settings, "
-                                  "Billing), else generation_limit_reached.")
+    code: str = Field(description="payment_required when the subscription's payment failed (update it in Settings, "
+                                  "Billing), plan_required when the plan allows no proposals (choose a plan there), "
+                                  "else generation_limit_reached.")
     message: str
-    limit_kind: str = Field(description="proposals_per_month, revisions_per_proposal or "
-                                        "proposal_generations_per_month.")
+    limit_kind: str = Field(description="proposals_per_month, revisions_per_proposal, "
+                                        "proposal_generations_per_month or proposal_generations_per_day.")
     used: int
     in_progress: int
     limit: int | None

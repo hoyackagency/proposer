@@ -650,6 +650,65 @@ def test_the_usage_read_model_says_when_payment_is_what_is_missing(api, engine, 
     assert (body["plan"], body["plan_required"], body["payment_required"]) == ("none", True, True)
 
 
+# --- Founder and failed payment, against the real `core` --------------------------------------------------------------
+
+@spine
+def test_a_founder_workspace_in_the_real_core_is_refused_its_sixth_generation_in_24_hours(
+        client, world, superuser, app_engine):
+    shop, sam = _client_workspace(world, "founderco")
+    _, proposal_id = _work(client, sam, "Portal")
+    now = datetime.now(timezone.utc)
+    _subscribe(superuser, shop, "founder", "trialing", now - timedelta(days=3), now + timedelta(days=27))
+    stamps = [now - timedelta(hours=hours) for hours in (20, 16, 12, 8, 4)]
+    for moment in stamps:
+        _row(app_engine, moment, organization=shop)
+    ask = {"url": f"/api/v1/proposals/{proposal_id}/agents/write-from-input?background=true", "headers": sam,
+           "json": {"input_text": "Notes."}}
+
+    refused = client.post(**ask)
+
+    assert refused.status_code == 402, refused.text
+    detail = refused.json()["detail"]
+    assert (detail["code"], detail["limit_kind"], detail["limit"], detail["used"]) == (
+        "generation_limit_reached", DAILY, 5, 5)
+    assert detail["resets_at"] == _iso(stamps[0] + DAY)
+    usage = client.get("/api/v1/usage", headers=sam).json()["proposal_generations"]
+    assert (usage["window"], usage["limit"], usage["used"], usage["resets_at"]) == (
+        "rolling_24h", 5, 5, _iso(stamps[0] + DAY))
+
+    with Session(app_engine) as session:  # the oldest generation is now a day old: its place is free again
+        oldest = session.exec(select(GenerationUsage).where(GenerationUsage.created_at == stamps[0])).one()
+        oldest.created_at = now - DAY - timedelta(seconds=1)
+        session.add(oldest)
+        session.commit()
+    assert client.post(**ask).status_code == 202
+
+
+@spine
+def test_a_workspace_whose_payment_failed_in_the_real_core_is_refused_and_restored_when_it_is_paid(
+        client, world, superuser, app_engine):
+    shop, sam = _client_workspace(world, "lapsedco")
+    _, proposal_id = _work(client, sam, "Portal")
+    now = datetime.now(timezone.utc)
+    _subscribe(superuser, shop, "starter", "past_due", now - timedelta(days=10), now + timedelta(days=20))
+    ask = {"url": f"/api/v1/proposals/{proposal_id}/agents/write-from-input?background=true", "headers": sam,
+           "json": {"input_text": "Notes."}}
+
+    refused = client.post(**ask)
+
+    assert refused.status_code == 402, refused.text
+    assert refused.json()["detail"]["code"] == "payment_required"
+    usage = client.get("/api/v1/usage", headers=sam).json()
+    assert (usage["plan"], usage["plan_required"], usage["payment_required"]) == ("none", True, True)
+    assert client.get(f"/api/v1/proposals/{proposal_id}", headers=sam).status_code == 200  # still readable
+    assert client.patch(f"/api/v1/proposals/{proposal_id}", headers=sam, json={"title": "Edited"}).status_code == 200
+
+    with superuser.begin() as conn:  # the payment is confirmed (invoice.paid -> active)
+        conn.execute(text("UPDATE core.organization_billing SET status = 'active' WHERE organization_id = :org"),
+                     {"org": shop})
+    assert client.post(**ask).status_code == 202
+
+
 # --- concurrency, against Postgres ------------------------------------------------------------------------------------
 
 needs_postgres = pytest.mark.skipif(

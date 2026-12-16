@@ -19,12 +19,14 @@ router = APIRouter(tags=["usage"])
 @router.get("/usage", response_model=UsageRead)
 def read_usage(session: SessionDep, principal: Principal | None = Caller) -> dict:
     """``plan`` is the plan in force and ``plan_required`` true when it is `none` (no proposals until the organization
-    chooses a plan). ``proposals`` are the new proposals of the month (a proposal counts in the month of its first
-    counted generation, a full write or a section regeneration); ``revisions_per_proposal`` what the plan allows each
-    proposal after that. ``proposal_generations`` is the older monthly limit on every full write. A ``limit`` is null
-    when nothing sets it: the plan has no such limit, or sign-in is off (then there is no organization and nothing is
-    used). ``in_progress`` are the generations running or queued, background and synchronous, which hold a place until
-    they finish. ``resets_at`` is the first instant of next month, UTC."""
+    chooses a plan); ``payment_required`` is true when it is `none` because the subscription's payment failed. ``proposals``
+    are the new proposals of the month (a proposal counts in the month of its first counted generation, a full write or
+    a section regeneration); ``revisions_per_proposal`` what the plan allows each proposal after that.
+    ``proposal_generations`` is the plan's limit on every full write, with its ``window`` (billing_period, rolling_24h
+    or calendar_month) and ``resets_at``. A ``limit`` is null when nothing sets it: the plan has no such limit, or
+    sign-in is off (then there is no organization and nothing is used). ``in_progress`` are the generations running or
+    queued, background and synchronous, which hold a place until they finish. Every member of the organization reads
+    the same numbers: they are the organization's."""
     if principal is None:
         _, following = generation_usage.month_bounds()
         usage = generation_usage.Usage(used=0, in_progress=0, limit=None, resets_at=following)
@@ -35,6 +37,7 @@ def read_usage(session: SessionDep, principal: Principal | None = Caller) -> dic
         "plan": usage.plan_key,
         "plan_name": usage.plan_name,
         "plan_required": usage.plan_required,
+        "payment_required": usage.payment_required,
         "resets_at": resets_at,
         "proposals": usage.proposals.as_dict(),
         "revisions_per_proposal": usage.revisions_limit,
