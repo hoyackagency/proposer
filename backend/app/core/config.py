@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     # gateway's /toolsets lists built-in toolsets only, never a profile's MCP servers, so the live preflight cannot prove
     # a profile tool-less.
     hermes_writer_profiles: str = "proposal-writer"
+    # Plan keys (comma-separated, exact match; see adversarial_default_plans()) whose customer workspaces get adversarial
+    # review enabled by default when they have no review configuration of their own (phase 3, plan 08: D-04, BILL-12).
+    # EMPTY by default and until the owner decides: with it empty no workspace gets review by default.
+    adversarial_default_plans: str = ""
     hermes_model_alias: str = "hermes-agent"
     hermes_timeout_seconds: float = 1800.0
     # The unattended offering planning chain a write-from-input runs before writing: checked between its steps.
@@ -285,6 +289,13 @@ def _read_secret(path: str, variable: str) -> str:
     if not value.strip():
         raise RuntimeError(f"{variable} is empty")
     return value
+
+
+def adversarial_default_plans() -> frozenset[str]:
+    """The plan keys that get adversarial review enabled by default: ADVERSARIAL_DEFAULT_PLANS split on commas, stripped,
+    blanks dropped. Keys are matched exactly (no case folding, no prefix), and a key no plan has is harmless. Empty by
+    default: review is then enabled by no default at all (app.services.adversarial.store.config)."""
+    return frozenset(key.strip() for key in (get_settings().adversarial_default_plans or "").split(",") if key.strip())
 
 
 def writer_profiles() -> frozenset[str]:

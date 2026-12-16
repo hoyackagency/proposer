@@ -1029,6 +1029,7 @@ Other backend settings (`backend/app/core/config.py`, set as env vars; `backend/
 | `STORAGE_BUCKET`, `STORAGE_S3_ENDPOINT`, `STORAGE_S3_REGION`, `STORAGE_S3_ACCESS_KEY_ID`, `STORAGE_S3_SECRET_ACCESS_KEY` | unset (`us-east-1` for the region): [File storage](#file-storage) |
 | `HERMES_API_KEY_FILE`, `HERMES_MODEL_ALIAS`, `HERMES_TIMEOUT_SECONDS` | `/run/secrets/hermes.env`, `hermes-agent`, `1800` |
 | `HERMES_WRITER_PROFILES` | `proposal-writer`: extra profiles a write may name, comma-separated; the role profiles are always allowed |
+| `ADVERSARIAL_DEFAULT_PLANS` | empty (unset): comma-separated plan keys whose customer workspaces get automatic adversarial review enabled when they have no review configuration of their own, matched on the exact plan key (`founder` never matches the legacy `founders`); never for plan `none`, an internal workspace, or a plan whose `adversarial_reviews` limit is 0. A workspace's own stored configuration always wins and a draft settled as disabled before the setting was set is never reviewed later. Empty means no workspace gets review by default; the value for staging and production is the owner's decision |
 | `HERMES_REQUIRE_ATTESTATION` | `false` in code; compose sets `true` |
 | `HERMES_MAX_MESSAGE_CHARS` | unset; it can only lower the message cap the manifest attests |
 | `HERMES_REVIEW_MANIFEST_FILE` | `/run/hermes-manifest/review-profiles.json` |

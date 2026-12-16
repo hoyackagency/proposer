@@ -372,8 +372,9 @@ def test_the_operator_routes_are_still_the_only_way_to_write_a_configuration(ses
     default_plans("founder")
     from app.main import app
 
-    paths = {(route.path, tuple(sorted(route.methods or ()))) for route in app.routes if "adversarial" in route.path}
-    assert ("/api/v1/adversarial/config", ("GET",)) in paths and ("/api/v1/adversarial/config", ("PUT",)) in paths
-    assert not any("default" in path for path, _ in paths)  # no customer-facing route for it
+    paths = {path: set(methods) for path, methods in ((path, item.keys()) for path, item in app.openapi()["paths"].items())
+             if "adversarial" in path}
+    assert {"get", "put"} <= paths["/api/v1/adversarial/config"]
+    assert not any("default" in path for path in paths)  # no customer-facing route for it
     store.config(session, CLIENT_ORG)
     assert session.exec(select(AgentConfig)).all() == []
