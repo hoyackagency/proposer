@@ -617,6 +617,30 @@ Gateway topology and history: [docs/hermes-single-gateway-operations.md](docs/he
   background write job's `error` reads `Proposal writer failed: pricing_zero_scope: ...` (it contains the code but
   does not start with it).
 
+## Plan features and workspace MCP keys
+
+Three features are by plan (`app/core/plan_features.py`, read from the plan in force on every request, never from the
+request): adversarial AI review (`adversarial_reviews`), graphical covers (`graphical_covers`) and MCP access
+(`mcp_access`). Founder Edition (`founder`) has all three; Sales Rep (`starter`) has each at 0. A plan with no such
+key keeps the feature (internal, enterprise, the older `free` and `founders`); plan `none` refuses it. Editing and
+exporting proposals are for both plans and check nothing. A refusal is HTTP 403 `feature_not_in_plan`, or HTTP 402
+`payment_required` when the plan is `none` because a payment failed, with `detail.feature` naming the feature.
+
+- **Review.** The plan comes first, then the workspace's review configuration (its own stored one, or the platform
+  default of `ADVERSARIAL_DEFAULT_PLANS`, empty by default). A manual start on a plan without review is refused; a
+  new draft of such a workspace is settled as `disabled` and never reviewed. A review already running when the plan
+  changes finishes.
+- **Covers.** Generate, regenerate and retry are refused; nothing is queued. A workspace without covers gets no
+  automatic cover and no export is held waiting for one.
+- **MCP.** A request authenticated by an API key is admitted only while its workspace's plan includes MCP access; a
+  downgrade, a failed payment or a cancellation stops the key at once and the same key works again when the plan
+  returns. Keys of an internal workspace are exempt.
+- **Keys.** An owner of a workspace with MCP access lists, makes and revokes the workspace's keys with
+  `GET /api-keys` (`listApiKeys`), `POST /api-keys` (`createApiKey`, body `name` and optional `role` of `member` or
+  `viewer`; the key is in this response only) and `DELETE /api-keys/{key_id}` (`revokeApiKey`). A member, a viewer
+  or a key is refused. Listing and revoking stay open after a downgrade. A key made there is an organization key (no
+  `membership_id`; the owner is its creator).
+
 ## Adversarial review (one pass)
 
 Every fresh draft gets **one** adversarial review by 16 Hermes reviewers: CEO, CFO, COO and CTO lenses
