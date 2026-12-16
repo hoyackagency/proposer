@@ -77,10 +77,9 @@ def platform_default(organization_id) -> PanelConfig:
     return PanelConfig(enabled=True)
 
 
-def config(session, organization_id=None):
-    """The workspace's review configuration: its stored row, else the platform default (``platform_default``). A stored
-    row always wins, in both directions, and the default is never stored."""
-    record = session.exec(
+def _stored(session, organization_id=None):
+    """The workspace's stored review configuration row, or None."""
+    return session.exec(
         select(AgentConfig)
         .where(
             AgentConfig.organization_id == (organization_id or organization_of(session)), AgentConfig.agent_key == "proposal_adversarial_panel",
@@ -88,6 +87,19 @@ def config(session, organization_id=None):
         )
         .order_by(AgentConfig.updated_at.desc())
     ).first()
+
+
+def has_stored_config(session, organization_id=None) -> bool:
+    """Whether the workspace has a review configuration of its own (a stored row). Without one it has the platform
+    default (``platform_default``), which follows the workspace's plan and the platform setting, not an operator's
+    decision about this workspace."""
+    return _stored(session, organization_id) is not None
+
+
+def config(session, organization_id=None):
+    """The workspace's review configuration: its stored row, else the platform default (``platform_default``). A stored
+    row always wins, in both directions, and the default is never stored."""
+    record = _stored(session, organization_id)
     cfg = (
         PanelConfig.model_validate_json(record.settings_json)
         if record

@@ -558,7 +558,15 @@ def test_cover_generation_on_a_founder_workspace_is_admitted(covers, plan_of):
     plan_of(**FOUNDER)
     base = f"/api/v1/proposals/{covers.proposal.id}/visuals"
     assert covers.http.post(base + "/generate").status_code == 200
+
+
+def test_cover_regeneration_on_a_founder_workspace_is_admitted_under_the_existing_rules(covers, plan_of):
+    plan_of(**FOUNDER)
+    base = f"/api/v1/proposals/{covers.proposal.id}/visuals"
     assert covers.http.post(base + "/cover/regenerate", json={"scene": SCENE}).status_code == 200
+    assert covers.session.exec(select(ProposalVisualCandidate)).all()
+    retried = covers.http.post(base + "/cover/retry", json={"scene": SCENE})
+    assert retried.status_code == 409 and isinstance(retried.json()["detail"], str)  # the batch in flight, not the plan
 
 
 def test_a_payment_failure_refuses_cover_generation_with_payment_required(covers, plan_of):

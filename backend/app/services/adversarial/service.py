@@ -7,6 +7,7 @@ import json
 from collections import defaultdict
 from uuid import uuid4
 from sqlmodel import select
+from app.core import plan_features
 from app.models import Proposal
 from app.models.adversarial import (
     ReviewPanel,
@@ -111,6 +112,9 @@ def start(session, proposal_id, request, expected_run_id=None):
         raise ValueError("Proposal not found")
     if proposal.membership_id is not None:
         raise ValueError("Independent reviewer families are unavailable for private drafts")
+    # The plan first: a workspace whose plan has no review is told so, and its configuration is not consulted. Then the
+    # review configuration (its own, or the platform default by plan), which stays a condition of its own.
+    plan_features.require(proposal.organization_id, plan_features.REVIEW)
     cfg = store.config(session, proposal.organization_id)
     if not cfg.enabled:
         raise ValueError(

@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from app.api.deps import SessionDep
+from app.core.plan_features import FeatureNotInPlan
 from app.models.proposal import Proposal
 from app.services.visuals import service
 
@@ -60,6 +61,8 @@ def _call(fn, *args, **kwargs):
         return fn(*args, **kwargs)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except FeatureNotInPlan as exc:  # graphical covers are a Founder Edition feature: 403, or 402 for a failed payment
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail()) from exc
     except service.VisualConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except service.VisualRejected as exc:

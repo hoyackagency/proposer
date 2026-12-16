@@ -15,6 +15,7 @@ from uuid import uuid4
 from sqlalchemy import func
 from sqlmodel import select
 
+from app.core import plan_features
 from app.core.config import COMFYUI_LOCAL_MODEL, get_settings
 from app.models import Client, Proposal
 from app.models.visual import (CoverJudgeState, ProposalVisualCandidate, ProposalVisualJudgement, ProposalVisualRequest,
@@ -249,6 +250,14 @@ def _require_no_review(session, proposal) -> None:
         raise VisualConflict("Wait for the automatic review to finish; its master revision may change the text the scenes come from")
 
 
+def _require_covers(proposal) -> None:
+    """The plan includes graphical covers (Founder Edition), else FeatureNotInPlan (HTTP 403, or 402 when a failed
+    payment is why). Paid image generation starts only at start_generation, regenerate and retry_cover, which call this
+    first, before anything is written or queued; queue_candidates itself also runs for work already admitted (the art
+    director's scenes, the judge's retry), which finishes when the plan changes."""
+    plan_features.require(proposal.organization_id, plan_features.COVERS)
+
+
 def _require_active(key: str) -> slots.Slot:
     """The slot for a key that takes new work. An unknown key stays a LookupError (404); a retired one is a 409."""
     slot = slots.get(key)
@@ -308,6 +317,7 @@ def start_generation(session, proposal, actor: str = "agent") -> ProposalVisualR
 
     if proposal.membership_id is not None:
         raise VisualConflict("Cover generation is unavailable for private drafts")
+    _require_covers(proposal)
     _require_standard(session, proposal)
     _require_no_review(session, proposal)
     lock_proposal_drafts(session, proposal.id)  # simultaneous Generates queue here; the second then sees the first's request
@@ -370,6 +380,7 @@ def regenerate(session, proposal, key: str, scene: str | None = None, actor: str
     """New candidates for a slot. The owner's regenerate starts a new retry budget; an agent's counts against it and is
     refused (409) once 1 + cover_judge_max_retries batches are used."""
     _require_active(key)
+    _require_covers(proposal)
     _require_standard(session, proposal)
     _require_no_review(session, proposal)
     if _covered(session, proposal.id, key):
@@ -404,6 +415,7 @@ def retry_cover(session, proposal, *, scene: str | None = None) -> list[Proposal
     action in the UI does. Refused (409) with no scene, a batch in flight, a review running, an owner or agent pick,
     a skipped cover or a used budget."""
     key = JUDGE_SLOT
+    _require_covers(proposal)
     _require_standard(session, proposal)
     _require_no_review(session, proposal)
     if _covered(session, proposal.id, key) or _in_flight(session, proposal.id, key):
