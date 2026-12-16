@@ -5,7 +5,16 @@ set three limits. A limit the plan does not set does not limit, and an installat
 
     proposals_per_month            new proposals a calendar month (UTC)
     revisions_per_proposal         generations of one proposal after the one that started it
-    proposal_generations_per_month the older limit: every proposal write of the month, first draft and rewrite alike
+    proposal_generations_per_month every proposal write of the window, first draft and rewrite alike
+
+The window of proposal_generations_per_month
+    The workspace's Stripe billing period, ``[current_period_start, current_period_end)`` of its subscription
+    (core.organization_entitlement, read by app.core.auth.organization_entitlement): a generation stamped at the start
+    counts in it, one stamped at the end belongs to the next period, and the count starts again at the end. A workspace
+    with no billing period (a plan without a subscription, a `core` older than migration 0024, or a stored period that
+    does not contain now, as when the renewal's webhook is late) is counted in the UTC calendar month. The window is
+    ``Window``: its bounds are UTC timestamps compared at the precision of the database, never rounded to a day or an
+    hour.
 
 What counts
     Each generation is a row of `generation_usage`, written by ``record`` once the writer has returned a run that left
@@ -74,6 +83,7 @@ PLAN_REQUIRED = "plan_required"  # the code when the plan in force is `none`
 NO_PLAN = "none"
 KIND_WRITE, KIND_SECTION = "write", "section"  # generation_usage.kind
 UNCOUNTED_STATUSES = ("failed", "running", "fallback")  # no draft, or the deterministic one written without the LLM
+WINDOW_BILLING_PERIOD, WINDOW_CALENDAR_MONTH = "billing_period", "calendar_month"  # Usage.window
 
 _usage, _job, _proposal = GenerationUsage.__table__, WriteJob.__table__, Proposal.__table__
 _LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
@@ -97,10 +107,22 @@ class Meter:
 
 
 @dataclass(frozen=True)
+class Window:
+    """The stretch of time a plan's generations are counted in: ``start`` inclusive, ``end`` exclusive, both UTC. A
+    generation stamped at ``start`` is in it; one stamped at ``end`` is in the next. ``kind`` says what bounds it
+    (WINDOW_BILLING_PERIOD or WINDOW_CALENDAR_MONTH)."""
+
+    kind: str
+    start: datetime
+    end: datetime
+
+
+@dataclass(frozen=True)
 class Usage:
-    """An organization's usage this month. ``used``, ``in_progress`` and ``limit`` are its proposal generations
-    (``proposal_generations_per_month``); ``proposals`` its new proposals; ``revisions_limit`` what its plan allows
-    each proposal. A limit is None when nothing sets it."""
+    """An organization's usage in its generation window. ``used``, ``in_progress`` and ``limit`` are its proposal
+    generations (``proposal_generations_per_month``); ``proposals`` its new proposals this calendar month;
+    ``revisions_limit`` what its plan allows each proposal. A limit is None when nothing sets it. ``window`` is the kind
+    of window the generations are counted in and ``resets_at`` its end."""
 
     used: int
     in_progress: int
@@ -110,6 +132,7 @@ class Usage:
     plan_name: str | None = None
     proposals: Meter = field(default_factory=lambda: Meter(0, 0, None))
     revisions_limit: int | None = None
+    window: str = WINDOW_CALENDAR_MONTH
 
     @property
     def plan_required(self) -> bool:
@@ -126,7 +149,7 @@ class Usage:
             "used": self.used,
             "in_progress": self.in_progress,
             "limit": self.limit,
-            "resets_at": self.resets_at.isoformat().replace("+00:00", "Z"),
+            "resets_at": _iso(self.resets_at),
             "plan": self.plan_key,
             "plan_name": self.plan_name,
         }
@@ -152,6 +175,9 @@ class GenerationLimitReached(Exception):
             if usage.plan_required:
                 return "This organization has no plan that includes proposals. Choose a plan to write one."
             return f"This organization has started all {meter.limit} proposals {plan} allows this month{waiting}. {again}"
+        if usage.window == WINDOW_BILLING_PERIOD:
+            return (f"This organization has used all {meter.limit} proposal generations {plan} allows in a billing "
+                    f"period{waiting}. {again}")
         return f"This organization has used all {meter.limit} proposal generations {plan} allows this month{waiting}. {again}"
 
     def detail(self) -> dict:
@@ -163,10 +189,22 @@ class GenerationLimitReached(Exception):
             "used": self.meter.used,
             "in_progress": self.meter.in_progress,
             "limit": self.meter.limit,
-            "resets_at": self.usage.resets_at.isoformat().replace("+00:00", "Z"),
+            "resets_at": _iso(self.usage.resets_at),
             "plan": self.usage.plan_key,
             "plan_name": self.usage.plan_name,
         }
+
+
+def _iso(moment: datetime) -> str:
+    """A UTC instant as the API writes it (ISO 8601, ending in Z), with the microseconds it has."""
+    return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _utc(moment: datetime | None) -> datetime | None:
+    """``moment`` as an aware UTC datetime; a naive one (a driver that drops the zone) is read as UTC."""
+    if moment is None:
+        return None
+    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment.astimezone(timezone.utc)
 
 
 def month_bounds(now: datetime | None = None) -> tuple[datetime, datetime]:
@@ -177,10 +215,26 @@ def month_bounds(now: datetime | None = None) -> tuple[datetime, datetime]:
     return start, following
 
 
+def window_for(plan, now: datetime | None = None) -> Window:
+    """Where the plan's generations are counted: the subscription's billing period when the plan sets
+    ``proposal_generations_per_month`` and the workspace has a period that contains ``now``, else the UTC calendar month
+    (a plan without a subscription, or a period that is stale or not known). The period's bounds are used exactly."""
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    start, end = _utc(getattr(plan, "current_period_start", None)), _utc(getattr(plan, "current_period_end", None))
+    if plan is not None and plan.limit(LIMIT) is not None and start is not None and end is not None:
+        if start <= now < end:
+            return Window(WINDOW_BILLING_PERIOD, start, end)
+        LOG.warning("generation_usage.billing_period_stale plan=%s period_start=%s period_end=%s; counting in the "
+                    "calendar month until the subscription's period is renewed", plan.key, start, end)
+    return Window(WINDOW_CALENDAR_MONTH, *month_bounds(now))
+
+
 def _plan(organization_id: UUID):
+    """The plan in force and its subscription's billing period (app.core.auth.organization_entitlement), or None when
+    nothing sets a plan."""
     from app.core import auth
 
-    return auth.organization_plan(organization_id)
+    return auth.organization_entitlement(organization_id)
 
 
 def _holding(*, sections: bool):
@@ -207,11 +261,15 @@ def _has_row(proposal_id):
 
 
 def usage_for(session: Session, organization_id: UUID, *, now: datetime | None = None, plan=...) -> Usage:
-    """The organization's full writes and new proposals this month, its generations in progress, and its plan's
-    limits."""
+    """The organization's full writes in the plan's generation window (the billing period, else the calendar month),
+    its new proposals this calendar month, its generations in progress, and its plan's limits."""
+    plan = _plan(organization_id) if plan is ... else plan
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    window = window_for(plan, now)
     start, following = month_bounds(now)
     connection = session.connection()
     in_month = (_usage.c.created_at >= start, _usage.c.created_at < following)
+    in_window = (_usage.c.created_at >= window.start, _usage.c.created_at < window.end)
     # In progress first, then used: ``record`` commits a row and frees its job or reservation without the lock, so a
     # generation finishing between the reads is then counted twice, never zero times (read the other way, it is in
     # neither read).
@@ -220,7 +278,7 @@ def usage_for(session: Session, organization_id: UUID, *, now: datetime | None =
         _active_writes(organization_id, sections=True).where(~_has_row(_job.c.proposal_id))).scalar_one()
     used = connection.execute(
         select(func.count()).select_from(_usage)
-        .where(_usage.c.organization_id == organization_id, _usage.c.kind == KIND_WRITE, *in_month)
+        .where(_usage.c.organization_id == organization_id, _usage.c.kind == KIND_WRITE, *in_window)
     ).scalar_one()
     # A proposal is started by its earliest row of either kind: a row this month with none of the proposal before it.
     earlier = _usage.alias("earlier")
@@ -231,11 +289,10 @@ def usage_for(session: Session, organization_id: UUID, *, now: datetime | None =
                                            earlier.c.organization_id == organization_id,
                                            earlier.c.created_at < start).exists())
     ).scalar_one()
-    plan = _plan(organization_id) if plan is ... else plan
-    return Usage(used=used, in_progress=in_progress, limit=plan.limit(LIMIT) if plan else None, resets_at=following,
-                 plan_key=plan.key if plan else None, plan_name=plan.name if plan else None,
+    return Usage(used=used, in_progress=in_progress, limit=plan.limit(LIMIT) if plan else None,
+                 resets_at=window.end, plan_key=plan.key if plan else None, plan_name=plan.name if plan else None,
                  proposals=Meter(proposals_used, proposals_in_progress, plan.limit(PROPOSALS) if plan else None),
-                 revisions_limit=plan.limit(REVISIONS) if plan else None)
+                 revisions_limit=plan.limit(REVISIONS) if plan else None, window=window.kind)
 
 
 def _revisions(session: Session, proposal_id: UUID, limit: int | None) -> Meter:

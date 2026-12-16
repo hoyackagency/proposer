@@ -19,6 +19,8 @@ app/api/routes/sales_funnel.py.
 """
 
 import logging
+from dataclasses import dataclass
+from datetime import datetime
 from functools import lru_cache
 from uuid import UUID
 
@@ -96,7 +98,7 @@ def is_internal(organization_id: UUID | None) -> bool:
     return organization_id is None or not enabled() or organization_kind(organization_id) == "internal"
 
 
-_UNDEFINED_FUNCTION = "42883"  # Postgres: core.organization_plan is not there
+_UNDEFINED_FUNCTION = "42883"  # Postgres: the core function (organization_plan, organization_entitlement) is not there
 _plans_missing_logged = False
 
 
@@ -119,6 +121,62 @@ def organization_plan(organization_id: UUID) -> Plan | None:
                            "no plan limit is applied")
             _plans_missing_logged = True
         return None
+
+
+@dataclass(frozen=True)
+class EntitledPlan(Plan):
+    """The plan in force, with the subscription behind it (`core.organization_entitlement`, spine migration 0024).
+
+    A `Plan` and everything that takes one: ``key``, ``name``, ``limits`` and ``limit(name)``, ``status`` and
+    ``current_period_end``. The rest is the subscription's own: the start of the Stripe billing period that ends at
+    ``current_period_end``, its trial, and when a payment last failed. All of them are None for a workspace that has
+    never subscribed, and for a `core` older than the migration (the plan reader answers then)."""
+
+    subscription_status: str | None = None
+    current_period_start: datetime | None = None
+    trial_end: datetime | None = None
+    trial_used_at: datetime | None = None
+    cancel_at_period_end: bool | None = None
+    payment_failed_at: datetime | None = None
+
+
+_ENTITLEMENT = text(
+    "select e.plan_key, e.plan_name, e.limits, e.status, e.current_period_end, e.subscription_status, "
+    "e.current_period_start, e.trial_end, e.trial_used_at, e.cancel_at_period_end, e.payment_failed_at "
+    "from core.organization_entitlement(:organization_id) e"
+)
+_entitlement_missing_logged = False
+
+
+def organization_entitlement(organization_id: UUID) -> EntitledPlan | None:
+    """The plan in force for the organization and its subscription's billing period: one call to
+    `core.organization_entitlement`, so the plan and the status it was read with come from one snapshot. None when
+    nothing sets a plan: sign-in is off, or `core` is older than migration 0015. A `core` that has plans but not the
+    entitlement function (older than 0024, SQLSTATE 42883) answers with the plan reader's plan and no subscription
+    fields, and says so once; Proposer then still starts and counts in the calendar month. Asked on every call, like
+    ``organization_plan``; any other database error propagates."""
+    global _entitlement_missing_logged
+    if not enabled():
+        return None
+    try:
+        with _connect() as connection:
+            row = connection.execute(_ENTITLEMENT, {"organization_id": organization_id}).one()
+    except ProgrammingError as exc:
+        if getattr(exc.orig, "sqlstate", None) != _UNDEFINED_FUNCTION:
+            raise
+        if not _entitlement_missing_logged:
+            LOGGER.warning("auth.entitlement_unavailable: core has no organization_entitlement (older than revision "
+                           "0024); the plan is read without its billing period")
+            _entitlement_missing_logged = True
+        plan = organization_plan(organization_id)
+        return None if plan is None else EntitledPlan(
+            key=plan.key, name=plan.name, limits=plan.limits, status=plan.status,
+            current_period_end=plan.current_period_end)
+    return EntitledPlan(
+        key=row.plan_key, name=row.plan_name, limits=row.limits, status=row.status,
+        current_period_end=row.current_period_end, subscription_status=row.subscription_status,
+        current_period_start=row.current_period_start, trial_end=row.trial_end, trial_used_at=row.trial_used_at,
+        cancel_at_period_end=row.cancel_at_period_end, payment_failed_at=row.payment_failed_at)
 
 
 @lru_cache
