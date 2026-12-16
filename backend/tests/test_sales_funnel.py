@@ -477,3 +477,47 @@ def test_managed_handoff_signing_vector():
     assert sales_funnel.handoff_signing_key("test-handoff-master", organization_id) == (
         "7a5cdd69bd8902239ce0802e3ffef314ca9b6889a6597464ace39c733ee5f95d"
     )
+
+
+# --- a workspace whose payment failed (NRST-117 phase 3, plan 07) ------------------------------------------------------
+
+def _plan_of_the_workspace(monkeypatch, key: str, status: str | None) -> None:
+    """The plan core.organization_entitlement answers for the handoff's workspace: `none` with the subscription's
+    failed status when its payment failed, else the plan the subscription is on."""
+    from app.core.auth import EntitledPlan
+    from app.services import generation_usage
+
+    limits = {"proposal_generations_per_month": 5} if key == "starter" else {}
+    plan = EntitledPlan(key=key, name="Sales Rep" if key == "starter" else "No plan", limits=limits, status=status,
+                        current_period_end=None, subscription_status=status)
+    monkeypatch.setattr(generation_usage, "_plan", lambda organization_id: plan)
+
+
+@pytest.mark.parametrize("status", ["past_due", "unpaid"])
+def test_a_handoff_for_a_workspace_whose_payment_failed_is_refused_and_queues_nothing(api, engine, monkeypatch, caplog,
+                                                                                    status):
+    _plan_of_the_workspace(monkeypatch, "none", status)
+
+    response = receive(api, brief())
+
+    # Sales-Funnel-Hub reads a plain string detail (SalesFunnelRejected(402, message)) and retries a 402 a few times.
+    assert response.status_code == 402, response.text
+    detail = response.json()["detail"]
+    assert isinstance(detail, str) and "payment" in detail.lower() and "billing" in detail.lower()
+    assert "sales_funnel.handoff_refused" in caplog.text and "reason=payment_required" in caplog.text
+    with Session(engine) as session:
+        for model in (Proposal, Client, WriteJob, SalesFunnelHandoff):
+            assert session.exec(select(model)).first() is None, model.__name__
+
+
+def test_the_same_handoff_is_accepted_when_the_payment_is_confirmed(api, engine, monkeypatch):
+    _plan_of_the_workspace(monkeypatch, "none", "past_due")
+    body = brief()
+    assert receive(api, body).status_code == 402
+
+    _plan_of_the_workspace(monkeypatch, "starter", "active")  # invoice.paid: the subscription is active again
+    accepted = receive(api, body)
+
+    assert accepted.status_code == 202, accepted.text
+    with Session(engine) as session:
+        assert len(session.exec(select(WriteJob)).all()) == 1
