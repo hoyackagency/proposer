@@ -696,7 +696,7 @@ def test_migration_0013_up_down():
             migration.upgrade()
         inspector = inspect(connection)
         assert {c["name"] for c in inspector.get_columns("write_job")} == {
-            c.name for c in SQLModel.metadata.tables["write_job"].columns} - {"membership_id"}  # added by 0029
+            c.name for c in SQLModel.metadata.tables["write_job"].columns} - {"membership_id", "priority", "org_concurrency"}  # 0029, 0037
         [fk] = inspector.get_foreign_keys("write_job")
         assert (fk["referred_table"], fk["options"].get("ondelete")) == ("proposal", "CASCADE")
         indexes = {index["name"]: index for index in inspector.get_indexes("write_job")}

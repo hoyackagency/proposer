@@ -88,6 +88,8 @@ PROPOSALS = "proposals_per_month"  # the keys in a plan's limits (core.plans)
 REVISIONS = "revisions_per_proposal"
 LIMIT = "proposal_generations_per_month"  # Sales Rep, in the billing period
 DAILY = "proposal_generations_per_day"  # Founder, in any rolling 24 hours
+CONCURRENT = "concurrent_generations"  # generations of the workspace running at once; stamped on the job at enqueue
+PRIORITY = "queue_priority"  # a rank, not an allowance: the write worker claims a higher one first (Founder 1)
 GENERATION_LIMITS = (PROPOSALS, REVISIONS, LIMIT, DAILY)  # a plan that sets none of them does not limit (Pitfall 3)
 COUNTED_KINDS = ("write_proposal", "write_from_input")
 SECTION_KIND = "regenerate_section"  # the kind ``check`` is given for a section regeneration
@@ -402,6 +404,18 @@ def organization_of_proposal(session: Session, proposal_id: UUID) -> UUID | None
     return session.connection().execute(
         select(_proposal.c.organization_id).where(_proposal.c.id == proposal_id)
     ).scalar_one_or_none()
+
+
+def queue_terms(session: Session, proposal_id: UUID) -> tuple[int, int | None]:
+    """The queue terms of the plan the proposal's workspace is on, as the job row stores them (alembic 0037):
+    (``queue_priority``, ``concurrent_generations``). A plan that sets no ``queue_priority`` has 0, today's order; one
+    that sets no ``concurrent_generations``, a workspace with no plan and a proposal with no workspace have None, no
+    per-workspace limit. Read from the plan on every call (the same reader as ``check``), never from a request."""
+    organization_id = organization_of_proposal(session, proposal_id)
+    plan = _plan(organization_id) if organization_id is not None else None
+    if plan is None:
+        return 0, None
+    return plan.limit(PRIORITY) or 0, plan.limit(CONCURRENT)
 
 
 def _lock(session: Session, organization_id: UUID) -> None:

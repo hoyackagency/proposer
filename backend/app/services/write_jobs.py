@@ -419,14 +419,18 @@ def enqueue(
 
     A proposal write is refused with generation_usage.GenerationLimitReached when it would go past a limit of the
     proposal's organization's plan: a new proposal past the month's proposals, a rewrite past the proposal's revisions,
-    counting the writes already queued or running."""
+    counting the writes already queued or running.
+
+    The job is stamped with the plan's queue terms (generation_usage.queue_terms): its priority and how many generations
+    of its workspace may run at once. Both come from the workspace's plan, so nothing in ``payload`` can set them."""
     if kind not in WRITE_KINDS:
         raise ValueError(f"unknown write kind {kind!r}")
     generation_usage.check(session, proposal_id, kind)
     if job_active(session, proposal_id) or writer_running(session, proposal_id):
         raise WriteBusy()
+    priority, org_concurrency = generation_usage.queue_terms(session, proposal_id)  # from the plan, never the request
     job = WriteJob(proposal_id=proposal_id, kind=kind, payload_json=json.dumps(payload), status="queued",
-                   membership_id=session.info.get("membership_id"))
+                   membership_id=session.info.get("membership_id"), priority=priority, org_concurrency=org_concurrency)
     session.add(job)
     if not commit:
         return job
