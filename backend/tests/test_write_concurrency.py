@@ -450,3 +450,81 @@ def test_synchronous_writes_arriving_together_for_one_workspace_run_one(api, eng
 
     assert answers == [200, 409, 409, 409]
     assert _reservations(engine) == []
+
+
+# --- the two admissions exclude each other: a synchronous write's check and the worker's claim -----------------------
+
+def _occupied(engine, organization: UUID) -> int:
+    with Session(engine) as session:
+        return generation_usage.running_generations(session, organization)
+
+
+def _admit_synchronously(engine, proposal_id: UUID) -> UUID | None:
+    """What the write route does for a full write: the check (refusing a busy workspace), then the reservation, whose
+    commit ends the check's locks. None when the workspace was busy."""
+    with Session(engine) as session:
+        try:
+            generation_usage.check(session, proposal_id, "write_proposal", refuse_busy=True)
+        except generation_usage.GenerationInProgress:
+            session.rollback()
+            return None
+        return write_jobs.reserve(session, proposal_id, "write_proposal")
+
+
+@pytest.mark.skipif(not POSTGRES_URL, reason="claims only race on Postgres (PIPELINE_DATABASE_URL)")
+def test_a_claim_waits_for_a_synchronous_write_that_has_counted_but_not_yet_reserved(engine, plans, monkeypatch):
+    """The synchronous check has counted the workspace idle and its reservation is not committed. A claim for the same
+    workspace must not run in that gap: it waits, then finds the reservation and claims nothing."""
+    plans["default"] = STARTER
+    organization = uuid4()
+    queued = _queue(engine, organization)
+    sync_proposal = _proposal(engine, organization)
+    counted, proceed = threading.Event(), threading.Event()
+    real = generation_usage.running_generations
+
+    def count_then_wait(session, organization_id):
+        found = real(session, organization_id)
+        counted.set()
+        assert proceed.wait(10)
+        return found
+
+    monkeypatch.setattr(generation_usage, "running_generations", count_then_wait)
+    with ThreadPoolExecutor(2) as pool:
+        admission = pool.submit(_admit_synchronously, engine, sync_proposal)
+        assert counted.wait(10)
+        claim = pool.submit(write_jobs.claim_next, engine, CAP)
+        time.sleep(1.0)  # long enough for an unblocked claim to have finished
+        claimed_inside_the_gap = claim.done()
+        proceed.set()
+        reservation, claimed = admission.result(15), claim.result(15)
+
+    assert not claimed_inside_the_gap, "the claim ran between the synchronous check's count and its reservation"
+    assert reservation is not None and claimed is None
+    assert _status(engine, queued) == "queued"
+    assert _occupied(engine, organization) == 1
+
+
+@pytest.mark.skipif(not POSTGRES_URL, reason="claims only race on Postgres (PIPELINE_DATABASE_URL)")
+def test_a_synchronous_write_and_a_claim_arriving_together_never_both_take_the_workspaces_place(engine, plans):
+    plans["default"] = STARTER
+    for _ in range(25):
+        organization = uuid4()
+        queued = _queue(engine, organization)
+        sync_proposal = _proposal(engine, organization)
+        barrier = threading.Barrier(2)
+
+        def admit():
+            barrier.wait()
+            return _admit_synchronously(engine, sync_proposal)
+
+        def claim():
+            barrier.wait()
+            return write_jobs.claim_next(engine, CAP)
+
+        with ThreadPoolExecutor(2) as pool:
+            futures = [pool.submit(admit), pool.submit(claim)]
+            admitted, claimed = futures[0].result(30), futures[1].result(30)
+
+        assert _occupied(engine, organization) == 1, (admitted, claimed)
+        assert (admitted is None) != (claimed is None), (admitted, claimed)
+        assert _status(engine, queued) == ("running" if claimed is not None else "queued")
