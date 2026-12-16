@@ -80,7 +80,7 @@ from sqlmodel import Session
 
 from app.models import AgentRun, Proposal
 from app.models.generation_usage import GenerationUsage
-from app.models.write_job import ACTIVE, RESERVATION_TTL, RESERVED, WriteJob, occupies_a_slot
+from app.models.write_job import ACTIVE, CLAIM_LOCK_KEY, RESERVATION_TTL, RESERVED, WriteJob, occupies_a_slot
 
 LOG = logging.getLogger(__name__)
 
@@ -107,6 +107,7 @@ ROLLING = timedelta(hours=24)
 
 _usage, _job, _proposal = GenerationUsage.__table__, WriteJob.__table__, Proposal.__table__
 _LOCK = text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
+_CLAIM_LOCK = text("SELECT pg_advisory_xact_lock(:key)")
 
 
 @dataclass(frozen=True)
@@ -453,6 +454,16 @@ def _lock(session: Session, organization_id: UUID) -> None:
         session.connection().execute(_LOCK, {"key": f"generation_usage:{organization_id}"})
 
 
+def _lock_claims(session: Session) -> None:
+    """Take the write queue's claim lock (write_jobs.claim_next's), held to the end of the caller's transaction, which
+    commits the reservation (write_jobs.reserve) or rolls back. A background claim counts the workspace's running
+    generations under that lock, so it cannot start a job between this check's count and the reservation, nor can
+    this count miss a claim that has not committed. Taken after the workspace's lock and just before the count, so
+    it is held for the count and the reservation insert only; the claim takes no other lock, so there is no cycle."""
+    if session.get_bind().dialect.name == "postgresql":
+        session.connection().execute(_CLAIM_LOCK, {"key": CLAIM_LOCK_KEY})
+
+
 def _refuse(organization_id: UUID, usage: Usage, limit_kind: str, meter: Meter) -> None:
     if meter.reached:
         LOG.info("generation_usage.refused organization=%s limit_kind=%s used=%d in_progress=%d limit=%d",
@@ -483,6 +494,7 @@ def _check(session: Session, organization_id: UUID | None, proposal_id: UUID | N
         _refuse(organization_id, usage, usage.limit_kind, Meter(usage.used, usage.in_progress, usage.limit))
         concurrent = plan.limit(CONCURRENT)
         if refuse_busy and concurrent is not None:  # under the lock: two requests cannot both find the workspace idle
+            _lock_claims(session)
             running = running_generations(session, organization_id)
             if running >= concurrent:
                 LOG.info("generation_usage.busy organization=%s running=%d limit=%d", organization_id, running,

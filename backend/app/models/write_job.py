@@ -26,6 +26,12 @@ from sqlmodel import Column, Field, SQLModel
 
 WRITE_KINDS = ("write_from_input", "write_proposal", "planning_documents")
 ACTIVE = ("queued", "running")
+# pg_advisory_xact_lock key of the write queue: a background claim holds it for its one statement, and a synchronous
+# write's busy check (generation_usage._check) holds it from its count to the commit of its reservation, so the two
+# admissions of a workspace's one generation exclude each other. It lives here, not in write_jobs, which imports
+# generation_usage.
+CLAIM_LOCK_KEY = 0x50524F5057524954  # "PROPWRIT"
+
 RESERVED = "reserved"  # a synchronous generation's place against the plan, not a job (see above)
 RESERVATION_TTL = timedelta(hours=2)  # past any synchronous request: the writer's own timeout is 30 minutes
 _ACTIVE_SQL = text("status IN ('queued', 'running')")

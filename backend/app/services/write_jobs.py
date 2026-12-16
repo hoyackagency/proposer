@@ -44,6 +44,7 @@ from sqlmodel import Session, select
 
 from app.models import AgentRun, Proposal, QARecord
 from app.models.proposal_source import ProposalDefinitionSnapshot
+from app.models import write_job as write_job_model
 from app.models.write_job import ACTIVE, RESERVATION_TTL, RESERVED, WRITE_KINDS, WriteJob, occupies_a_slot
 from app.schemas.planning_document import PlanningGenerateRequest
 from app.schemas.proposal_writer import ProposalWriterInputRequest, ProposalWriterRequest
@@ -61,7 +62,7 @@ STOPPED = "The write stopped unexpectedly; submit the write again"  # a job thre
 BUSY = "a write is already queued or running for this proposal"
 SNAPSHOT_NOT_FOUND = "Definition snapshot not found"
 # pg_advisory_xact_lock key that serializes claims across processes, so the running count a claim reads is current.
-CLAIM_LOCK_KEY = 0x50524F5057524954  # "PROPWRIT"
+CLAIM_LOCK_KEY = write_job_model.CLAIM_LOCK_KEY  # defined in models.write_job; shared with generation_usage
 
 
 class WriteBusy(Exception):
