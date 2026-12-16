@@ -195,6 +195,12 @@ class GenerationLimitReached(Exception):
         }
 
 
+def _clock() -> datetime:
+    """Now, in UTC. Every window is read from here, so a test sets the instant (a monkeypatch of this name) instead of
+    sleeping."""
+    return datetime.now(timezone.utc)
+
+
 def _iso(moment: datetime) -> str:
     """A UTC instant as the API writes it (ISO 8601, ending in Z), with the microseconds it has."""
     return moment.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -209,7 +215,7 @@ def _utc(moment: datetime | None) -> datetime | None:
 
 def month_bounds(now: datetime | None = None) -> tuple[datetime, datetime]:
     """The calendar month ``now`` is in, in UTC: its first instant and the next month's."""
-    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    now = (now or _clock()).astimezone(timezone.utc)
     start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     following = start.replace(year=start.year + 1, month=1) if start.month == 12 else start.replace(month=start.month + 1)
     return start, following
@@ -219,7 +225,7 @@ def window_for(plan, now: datetime | None = None) -> Window:
     """Where the plan's generations are counted: the subscription's billing period when the plan sets
     ``proposal_generations_per_month`` and the workspace has a period that contains ``now``, else the UTC calendar month
     (a plan without a subscription, or a period that is stale or not known). The period's bounds are used exactly."""
-    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    now = (now or _clock()).astimezone(timezone.utc)
     start, end = _utc(getattr(plan, "current_period_start", None)), _utc(getattr(plan, "current_period_end", None))
     if plan is not None and plan.limit(LIMIT) is not None and start is not None and end is not None:
         if start <= now < end:
@@ -264,7 +270,7 @@ def usage_for(session: Session, organization_id: UUID, *, now: datetime | None =
     """The organization's full writes in the plan's generation window (the billing period, else the calendar month),
     its new proposals this calendar month, its generations in progress, and its plan's limits."""
     plan = _plan(organization_id) if plan is ... else plan
-    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    now = (now or _clock()).astimezone(timezone.utc)
     window = window_for(plan, now)
     start, following = month_bounds(now)
     connection = session.connection()
