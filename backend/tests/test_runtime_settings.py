@@ -94,6 +94,13 @@ def test_signing_key_file_is_read(monkeypatch, tmp_path):
     ("production", "http://agents.example.org", "http://agents.example.org", False),
     ("production", "https://agents.example.org/path", "https://agents.example.org/path", False),
     ("preview", "https://agents.example.org", "https://agents.example.org", False),
+    ("staging", "https://litellm-staging.nstarbid.com", "https://litellm-staging.nstarbid.com", True),
+    ("staging", "https://litellm-staging.nstarbid.com", None, False),
+    ("staging", "https://hermes.northstar.staging.hoyack.ai", "https://hermes.northstar.staging.hoyack.ai", True),
+    ("staging", "https://litellm-staging.nstarbid.com", "https://hermes.northstar.staging.hoyack.ai", False),
+    ("staging", "https://litellm.nstarbid.com", "https://litellm.nstarbid.com", False),
+    ("production", "https://litellm-staging.nstarbid.com", "https://litellm-staging.nstarbid.com", False),
+    ("production", "https://litellm.nstarbid.com", "https://litellm.nstarbid.com", True),
 ])
 def test_proposer_transport_requires_a_matching_environment_origin(monkeypatch, environment, origin, approved, enabled):
     for name, value in {
