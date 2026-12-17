@@ -239,14 +239,15 @@ class Settings(BaseSettings):
         if self.proposer_runtime_transport == "litellm":
             environment = os.environ.get("RAILWAY_ENVIRONMENT_NAME")
             origin = self.runtime_gateway_url or ""
-            staging_origin = "https://hermes.northstar.staging.hoyack.ai"
-            approved = self.proposer_transport_gateway_origin or (staging_origin if environment == "staging" else None)
+            staging_origins = ("https://hermes.northstar.staging.hoyack.ai", "https://litellm-staging.nstarbid.com")
+            staging_markers = ("northstar.staging.hoyack.ai", "-staging.nstarbid.com")
+            approved = self.proposer_transport_gateway_origin or (staging_origins[0] if environment == "staging" else None)
             if (
                 environment not in {"staging", "production"}
                 or origin != approved
                 or not re.fullmatch(r"https://(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]+", origin)
-                or (environment == "staging" and origin != staging_origin)
-                or (environment == "production" and "northstar.staging.hoyack.ai" in origin)
+                or (environment == "staging" and origin not in staging_origins)
+                or (environment == "production" and any(marker in origin for marker in staging_markers))
             ):
                 raise ValueError("PROPOSER_RUNTIME_TRANSPORT=litellm requires the selected Railway environment's approved HTTPS gateway origin")
         if self.runtime_gateway_url:
