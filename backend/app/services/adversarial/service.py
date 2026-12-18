@@ -106,7 +106,19 @@ def start(session, proposal_id, request, expected_run_id=None):
     """Create the one-time review panel for the latest draft (one round, one master revision).
 
     expected_run_id is the automatic path. A manual start is allowed only when no panel is
-    active and the latest draft is neither a master revision nor already linked to a panel."""
+    active and the latest draft is neither a master revision nor already linked to a panel.
+
+    Bound to the proposal (staging plan 4): in runtime-gateway mode the review manifest that names each seat's
+    expected model and the message cap is the proposal owner's runtime's, which an unbound call cannot read. The
+    automatic dispatcher runs unbound; without this its seats kept the profiles.yaml models and the worker's
+    effective-model check refused every attempt (phase 6, plan 16)."""
+    from app.services import runtime_resolver
+
+    with runtime_resolver.bind_proposal(proposal_id):
+        return _start(session, proposal_id, request, expected_run_id)
+
+
+def _start(session, proposal_id, request, expected_run_id=None):
     proposal = session.get(Proposal, proposal_id)
     if not proposal:
         raise ValueError("Proposal not found")
