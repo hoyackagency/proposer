@@ -45,11 +45,14 @@ import {
   useToast,
 } from "@chakra-ui/react";
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Trash2 } from "lucide-react";
+import { Bot, BookOpen, Building2, CircleDollarSign, FileSignature, FileText, LayoutDashboard, type LucideIcon, Megaphone, Package, Settings, Trash2, TrendingUp, Users } from "lucide-react";
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from "react-router-dom";
 // errorDetail: the request helper throws Error(<response body>), which FastAPI writes as {"detail": ...}.
 import { AgentConfig, AgentRun, api, Campaign, CheckReport, CheckSeverity, Client, DashboardBucket, errorDetail, CompanyProfile, ExportBlockedError, ExportCheckInfo, Exhibit, LlmStatus, GeneratedDocument, LayoutStatus, MSATemplate, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal, WriterSettings } from "./api/client";
+import "@fontsource-variable/inter";
+import "@fontsource-variable/space-grotesk";
 import "./styles.css";
+import { theme } from "./theme";
 import { matchesProposalFilter } from "./proposalFilter";
 import { BlockedExportModal, CheckReportModal, DocumentChecks } from "./ExportCheck";
 import { GovSettings, GovEditor, GovDraft, DraftHistory } from "./GovProposal";
@@ -63,7 +66,26 @@ import { ProposalReview } from "./mobile/ProposalReview";
 const queryClient = new QueryClient();
 
 const LIST_PAGE_SIZE = 10;
-const CHART_COLORS = ["#3152d9", "#14b8a6", "#f59e0b", "#ef4444", "#64748b", "#8b5cf6"];
+// The chart colors of the Northstar tokens (--chart-1 to --chart-5 in styles.css), then a sixth for the one list
+// here that has six entries (the pricing methods).
+const CHART_COLORS = ["hsl(var(--chart-1))", "hsl(var(--chart-2))", "hsl(var(--chart-3))", "hsl(var(--chart-4))", "hsl(var(--chart-5))", "hsl(265 45% 60%)"];
+// A status keeps one color wherever it is drawn, whatever its rank by value: the same meaning as its badge.
+const STATUS_CHART_COLORS: Record<string, string> = {
+  accepted: "hsl(var(--chart-2))",
+  sent: "hsl(var(--chart-1))",
+  pending: "hsl(var(--chart-3))",
+  draft: "hsl(var(--chart-5))",
+  declined: "hsl(var(--destructive))",
+};
+const PRICING_METHOD_LABELS: Record<string, string> = {
+  auto: "Automatic", t_and_m: "Time and materials", fixed_price: "Fixed price", value_pricing: "Value pricing",
+  subscription: "Subscription", license: "License",
+};
+const statusChartColor = (status: string, index: number) => STATUS_CHART_COLORS[status] ?? CHART_COLORS[index % CHART_COLORS.length];
+const NAV_ICONS: Record<string, LucideIcon> = {
+  "/dashboard": LayoutDashboard, "/proposals": FileText, "/clients": Building2, "/campaigns": Megaphone, "/catalog": Package,
+  "/contracts": FileSignature, "/agents": Bot, "/settings": Settings, "/profile": BookOpen,
+};
 
 function usePagedItems<T>(items: T[], pageSize = LIST_PAGE_SIZE) {
   const [page, setPage] = useState(1);
@@ -86,7 +108,7 @@ function usePagedItems<T>(items: T[], pageSize = LIST_PAGE_SIZE) {
 
 function App() {
   return (
-    <ChakraProvider>
+    <ChakraProvider theme={theme}>
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
           <AuthGate>
@@ -136,21 +158,30 @@ function AppShell() {
   const phone = usePhoneLayout();
   if (phone) return <PhoneShell><AppRoutes /></PhoneShell>;
   return (
-    <Container maxW="1240px" py={8}>
-      <HStack justify="space-between" align="start" mb={6}>
-        <Box>
-          <Heading size="lg">Hoyack Proposer</Heading>
-          <Text color="gray.600">Proposal workspace MVP</Text>
+    <Box className="app-shell">
+      <Box as="aside" className="app-sidebar">
+        <Box className="app-sidebar-brand">
+          <Text className="app-sidebar-name">Northstar</Text>
+          <Text className="app-sidebar-module">Proposer</Text>
         </Box>
-        <Badge colorScheme="green">FastAPI vertical slice</Badge>
-      </HStack>
-      <HStack className="top-nav" spacing={2} mb={6} flexWrap="wrap">
-        {NAV_ITEMS.map((item) => (
-          <NavLink key={item.to} to={item.to} className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>{item.label}</NavLink>
-        ))}
-      </HStack>
-      <AppRoutes />
-    </Container>
+        <Box as="nav" aria-label="Primary" className="app-sidebar-nav">
+          {NAV_ITEMS.map((item) => {
+            const Icon = NAV_ICONS[item.to] ?? FileText;
+            return (
+              <NavLink key={item.to} to={item.to} className={({ isActive }) => `app-nav-link ${isActive ? "active" : ""}`}>
+                <Icon size={16} aria-hidden />
+                {item.label}
+              </NavLink>
+            );
+          })}
+        </Box>
+      </Box>
+      <Box as="main" className="app-main">
+        <Container maxW="1240px" px={0}>
+          <AppRoutes />
+        </Container>
+      </Box>
+    </Box>
   );
 }
 
@@ -161,12 +192,17 @@ function DashboardView() {
   const data = dashboard.data;
   const totals = data?.totals;
   return (
-    <Stack spacing={5}>
+    <Stack spacing={6}>
+      <PageHeader
+        title="Dashboard"
+        description="What is in the pipeline, who it is for, and how the writer has been running."
+        actions={<Button colorScheme="blue" onClick={() => navigate("/proposals")}>Go to proposals</Button>}
+      />
       <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(4, 1fr)" }} gap={{ base: 2, md: 4 }}>
-        <MetricCard label="Pipeline Value" value={formatCurrency(totals?.pipeline_value ?? 0)} />
-        <MetricCard label="Proposals" value={String(totals?.proposal_count ?? 0)} subValue={`${totals?.priced_proposal_count ?? 0} priced`} />
-        <MetricCard label="Clients" value={String(totals?.client_count ?? 0)} />
-        <MetricCard label="Average Priced Value" value={formatCurrency(totals?.average_priced_value ?? 0)} />
+        <MetricCard label="Pipeline value" value={formatCurrency(totals?.pipeline_value ?? 0)} icon={TrendingUp} emphasis />
+        <MetricCard label="Proposals" value={String(totals?.proposal_count ?? 0)} subValue={`${totals?.priced_proposal_count ?? 0} priced`} icon={FileText} />
+        <MetricCard label="Clients" value={String(totals?.client_count ?? 0)} icon={Users} />
+        <MetricCard label="Average priced value" value={formatCurrency(totals?.average_priced_value ?? 0)} icon={CircleDollarSign} />
       </Grid>
       <Grid templateColumns={{ base: "1fr", xl: "1.1fr 0.9fr" }} gap={5}>
         <Panel title="Pipeline">
@@ -174,10 +210,10 @@ function DashboardView() {
             <Text color="gray.600">Loading dashboard...</Text>
           ) : data?.pipeline.length ? (
             <Grid templateColumns={{ base: "1fr", md: "300px 1fr" }} gap={5} alignItems="center">
-              <DonutChart buckets={data.pipeline} totalValue={totals?.pipeline_value ?? 0} centerLabel="Pipeline" centerValue={formatCurrency(totals?.pipeline_value ?? 0)} />
+              <DonutChart buckets={data.pipeline} colorOf={statusChartColor} totalValue={totals?.pipeline_value ?? 0} centerLabel="Pipeline" centerValue={formatCurrency(totals?.pipeline_value ?? 0)} />
               <Stack spacing={3}>
                 {data.pipeline.map((bucket, index) => (
-                  <DashboardLegendRow key={bucket.label} bucket={bucket} color={CHART_COLORS[index % CHART_COLORS.length]} total={totals?.pipeline_value ?? 0} />
+                  <DashboardLegendRow key={bucket.label} bucket={bucket} color={statusChartColor(bucket.label, index)} total={totals?.pipeline_value ?? 0} />
                 ))}
               </Stack>
             </Grid>
@@ -185,23 +221,23 @@ function DashboardView() {
             <Text color="gray.500">No proposal pipeline yet.</Text>
           )}
         </Panel>
-        <Panel title="Proposal Activity">
+        <Panel title="Proposal activity">
           <Grid templateColumns="1fr 1fr" gap={3}>
-            <MetricCard label="Generated Docs" value={String(totals?.generated_document_count ?? 0)} compact />
-            <MetricCard label="Generated Proposals" value={String(totals?.generated_proposal_count ?? 0)} compact />
+            <MetricCard label="Generated documents" value={String(totals?.generated_document_count ?? 0)} compact />
+            <MetricCard label="Proposals with documents" value={String(totals?.generated_proposal_count ?? 0)} compact />
           </Grid>
           <Box mt={4}>
-            <Text fontWeight="700" mb={2}>Pricing Mix</Text>
+            <Text className="panel-subtitle">Pricing mix</Text>
             <Stack spacing={2}>
               {(data?.pricing_methods ?? []).map((bucket, index) => (
-                <DashboardBar key={bucket.label} bucket={bucket} color={CHART_COLORS[index % CHART_COLORS.length]} total={totals?.pipeline_value ?? 0} />
+                <DashboardBar key={bucket.label} bucket={{ ...bucket, label: PRICING_METHOD_LABELS[bucket.label] ?? titleize(bucket.label) }} color={CHART_COLORS[index % CHART_COLORS.length]} total={totals?.pipeline_value ?? 0} />
               ))}
             </Stack>
           </Box>
         </Panel>
       </Grid>
       <Grid templateColumns={{ base: "1fr", xl: "0.9fr 1.1fr" }} gap={5}>
-        <Panel title="Top Clients">
+        <Panel title="Top clients">
           {(data?.top_clients ?? []).length ? (
             <Stack spacing={2}>
               {(data?.top_clients ?? []).map((client, index) => (
@@ -217,7 +253,7 @@ function DashboardView() {
             <Text color="gray.500">Client value will appear after proposals are priced.</Text>
           )}
         </Panel>
-        <Panel title="Recent Proposals">
+        <Panel title="Recent proposals">
           {(data?.recent_proposals ?? []).length ? (
             <Box overflowX="auto">
               <Table size="sm">
@@ -232,9 +268,9 @@ function DashboardView() {
                 <Tbody>
                   {(data?.recent_proposals ?? []).map((proposal) => (
                     <Tr key={proposal.id} className="clickable-row" onClick={() => navigate(`/proposals/${proposal.id}`)}>
-                      <Td fontWeight="700">{proposal.title}</Td>
+                      <Td fontWeight="600">{proposal.title}</Td>
                       <Td>{proposal.client}</Td>
-                      <Td><Badge colorScheme={proposalStatusColor(proposal.status)}>{proposal.status}</Badge></Td>
+                      <Td><Badge colorScheme={proposalStatusColor(proposal.status)}>{titleize(proposal.status)}</Badge></Td>
                       <Td isNumeric>{formatCurrency(proposal.value)}</Td>
                     </Tr>
                   ))}
@@ -275,7 +311,7 @@ function DashboardView() {
                   <Tbody>
                     {usage.data.by_caller.map((row) => (
                       <Tr key={row.caller}>
-                        <Td fontWeight="700">{row.caller}</Td>
+                        <Td fontWeight="600">{row.caller}</Td>
                         <Td isNumeric>{row.calls.toLocaleString()}</Td>
                         <Td isNumeric>{row.total_tokens.toLocaleString()}</Td>
                         <Td isNumeric>{(row.latency_ms_p50 / 1000).toFixed(1)} s</Td>
@@ -295,17 +331,40 @@ function DashboardView() {
   );
 }
 
-function MetricCard({ label, value, subValue, compact = false }: { label: string; value: string; subValue?: string; compact?: boolean }) {
+/** The top of a page: its title, what it is for, and its actions (northstar-fe's PageHeader). */
+function PageHeader({ title, description, actions }: { title: string; description?: string; actions?: React.ReactNode }) {
   return (
-    <Box className={`metric-card ${compact ? "compact" : ""}`}>
-      <Text className="metric-label">{label}</Text>
-      <Text className="metric-value">{value}</Text>
-      {subValue && <Text className="metric-subvalue">{subValue}</Text>}
+    <Box as="header" className="page-header">
+      <Box minW={0}>
+        <Heading as="h1" fontSize="2.25rem" className="page-title">{title}</Heading>
+        {description && <Text className="page-description">{description}</Text>}
+      </Box>
+      {actions && <HStack flexShrink={0} flexWrap="wrap">{actions}</HStack>}
     </Box>
   );
 }
 
-function DonutChart({ buckets, totalValue, centerLabel, centerValue }: { buckets: DashboardBucket[]; totalValue: number; centerLabel: string; centerValue: string }) {
+/** One number with its label (northstar-fe's StatTile). `emphasis` tints the one tile a page leads with. */
+function MetricCard({ label, value, subValue, compact = false, icon: Icon, emphasis = false }: {
+  label: string; value: string; subValue?: string; compact?: boolean; icon?: LucideIcon; emphasis?: boolean;
+}) {
+  return (
+    <Box className={`metric-card ${compact ? "compact" : ""} ${emphasis ? "emphasis" : ""}`}>
+      <Box minW={0}>
+        <Text className="metric-label">{label}</Text>
+        <Text className="metric-value">{value}</Text>
+        {subValue && <Text className="metric-subvalue">{subValue}</Text>}
+      </Box>
+      {Icon && <Box as="span" className="metric-icon"><Icon size={16} aria-hidden /></Box>}
+    </Box>
+  );
+}
+
+function DonutChart({ buckets, totalValue, centerLabel, centerValue, colorOf }: {
+  buckets: DashboardBucket[]; totalValue: number; centerLabel: string; centerValue: string;
+  /** The color of a bucket by its label; without it, colors go by position. */
+  colorOf?: (label: string, index: number) => string;
+}) {
   const chartTotal = totalValue > 0 ? totalValue : buckets.reduce((sum, bucket) => sum + bucket.count, 0);
   let cursor = 0;
   const segments = buckets.map((bucket, index) => {
@@ -313,11 +372,11 @@ function DonutChart({ buckets, totalValue, centerLabel, centerValue }: { buckets
     const start = cursor;
     const end = cursor + (chartTotal ? (amount / chartTotal) * 100 : 0);
     cursor = end;
-    return `${CHART_COLORS[index % CHART_COLORS.length]} ${start}% ${end}%`;
+    return `${colorOf ? colorOf(bucket.label, index) : CHART_COLORS[index % CHART_COLORS.length]} ${start}% ${end}%`;
   });
   return (
     <Box className="donut-wrap">
-      <Box className="donut-chart" style={{ background: `conic-gradient(${segments.join(", ") || "#e2e8f0 0% 100%"})` }}>
+      <Box className="donut-chart" style={{ background: `conic-gradient(${segments.join(", ") || "hsl(var(--muted)) 0% 100%"})` }}>
         <Box className="donut-hole">
           <Text className="donut-label">{centerLabel}</Text>
           <Text className="donut-value">{centerValue}</Text>
@@ -334,13 +393,13 @@ function DashboardLegendRow({ bucket, color, total }: { bucket: DashboardBucket;
       <HStack>
         <Box className="legend-swatch" style={{ background: color }} />
         <Box>
-          <Text fontWeight="700">{titleize(bucket.label)}</Text>
-          <Text color="gray.600" fontSize="sm">{bucket.count} proposal{bucket.count === 1 ? "" : "s"}</Text>
+          <Text fontWeight="600">{titleize(bucket.label)}</Text>
+          <Text color="hsl(var(--muted-foreground))" fontSize="sm">{bucket.count} proposal{bucket.count === 1 ? "" : "s"}</Text>
         </Box>
       </HStack>
       <Box textAlign="right">
-        <Text fontWeight="700">{formatCurrency(bucket.value)}</Text>
-        <Text color="gray.600" fontSize="sm">{percent}%</Text>
+        <Text fontWeight="600">{formatCurrency(bucket.value)}</Text>
+        <Text color="hsl(var(--muted-foreground))" fontSize="sm">{percent}%</Text>
       </Box>
     </HStack>
   );
@@ -351,13 +410,13 @@ function DashboardBar({ bucket, color, total }: { bucket: DashboardBucket; color
   return (
     <Box>
       <HStack justify="space-between" mb={1}>
-        <Text fontWeight="700">{titleize(bucket.label)}</Text>
-        <Text color="gray.700">{formatCurrency(bucket.value)}</Text>
+        <Text fontWeight="600">{bucket.label}</Text>
+        <Text fontWeight="600">{formatCurrency(bucket.value)}</Text>
       </HStack>
       <Box className="dashboard-bar-track">
         <Box className="dashboard-bar-fill" style={{ width: `${percent}%`, background: color }} />
       </Box>
-      <Text color="gray.600" fontSize="sm">{bucket.count} proposal{bucket.count === 1 ? "" : "s"}</Text>
+      <Text color="hsl(var(--muted-foreground))" fontSize="sm">{bucket.count} proposal{bucket.count === 1 ? "" : "s"}</Text>
     </Box>
   );
 }
@@ -3537,9 +3596,8 @@ function LayoutStatusLine({ status }: { status: LayoutStatus }) {
 
 function Panel({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <Box borderWidth="1px" borderColor="gray.200" borderRadius="8px" bg="white" p={4} minW={0}>
-      <Heading size="sm" mb={3}>{title}</Heading>
-      <Divider mb={3} />
+    <Box className="panel">
+      <Heading as="h2" size="sm" className="panel-title">{title}</Heading>
       {children}
     </Box>
   );
