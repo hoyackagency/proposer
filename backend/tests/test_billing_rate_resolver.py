@@ -138,28 +138,50 @@ def test_background_write_without_a_rate_fails_the_job_with_the_message(owner_cl
     assert db_session.exec(select(AgentRun).where(AgentRun.proposal_id == proposal.id)).all() == []
 
 
-def test_sales_handoff_without_a_rate_fails_its_job_not_the_handoff(engine_api):
+def test_sales_handoff_without_a_rate_is_refused_before_anything_is_made(engine_api):
+    """A workspace with no default billing rate (a new client workspace starts with none) refuses a Sales handoff
+    whose prospect has no client rate, with 422 and the message, and makes no client, proposal, handoff or job: the
+    draft would fail at once while the prospect waits. Sales-Funnel-Hub keeps the delivery, shows it failed to the
+    owner and retries it; the same delivery is accepted once the owner sets the rate. No rate is ever invented."""
+    from app.models import SalesFunnelHandoff
     from tests import test_sales_funnel as funnel
 
     api, engine = engine_api
     with Session(engine) as session:
         with_commercial(session, funnel.ORGANIZATION_ID, default_billing_rate=None)
-    response = funnel.receive(api, funnel.brief())
-    assert response.status_code in (200, 201, 202), response.text
-    created = response.json()
+    body = funnel.brief()
+    response = funnel.receive(api, body)
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == BILLING_RATE_MISSING
     with Session(engine) as session:
-        proposal = session.get(Proposal, uuid.UUID(created["proposalId"]))
-        client = session.get(Client, proposal.client_id)
-        client.billing_rate = None  # Task 4 makes a new client's rate null; the handoff's client has none
+        for model in (Client, Proposal, SalesFunnelHandoff, WriteJob):
+            assert session.exec(select(model)).all() == [], model.__name__
+
+    with Session(engine) as session:
+        with_commercial(session, funnel.ORGANIZATION_ID, default_billing_rate=140)
+    retried = funnel.receive(api, body)
+    assert retried.status_code == 202, retried.text
+    with Session(engine) as session:
+        job = session.get(WriteJob, uuid.UUID(retried.json()["writeJobId"]))
+        assert job is not None and job.status == "queued"
+
+
+def test_sales_handoff_for_a_prospect_whose_client_has_a_rate_needs_no_default(engine_api):
+    """A returning prospect's client rate applies, so the workspace default is not needed."""
+    from tests import test_sales_funnel as funnel
+
+    api, engine = engine_api
+    funnel.rated(engine)
+    first = funnel.receive(api, funnel.brief(revision=1), idempotency_key="rev-1")
+    assert first.status_code == 202, first.text
+    with Session(engine) as session:
+        client = session.get(Client, session.get(Proposal, uuid.UUID(first.json()["proposalId"])).client_id)
+        client.billing_rate = 150
         session.add(client)
         session.commit()
-    job_id = write_jobs.claim_next(engine, 1)
-    assert str(job_id) == created["writeJobId"]
-    write_jobs.execute(engine, job_id)
-    with Session(engine) as session:
-        job = session.get(WriteJob, job_id)
-        assert job.status == "failed" and job.error == BILLING_RATE_MISSING
-        assert session.exec(select(AgentRun).where(AgentRun.proposal_id == job.proposal_id)).all() == []
+        with_commercial(session, funnel.ORGANIZATION_ID, default_billing_rate=None)
+    second = funnel.receive(api, funnel.brief(revision=2), idempotency_key="rev-2")
+    assert second.status_code == 202, second.text
 
 
 @pytest.fixture
