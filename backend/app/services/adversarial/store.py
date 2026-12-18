@@ -74,7 +74,29 @@ def platform_default(organization_id) -> PanelConfig:
             LOG.warning("adversarial.default_unavailable: the plan of a workspace could not be read (%s); review "
                         "stays disabled for workspaces without a configuration of their own", type(exc).__name__)
         return PanelConfig()
-    return PanelConfig(enabled=True)
+    return _with_attested_context(PanelConfig(enabled=True))
+
+
+def _with_attested_context(cfg: PanelConfig) -> PanelConfig:
+    """`cfg` with context_window_tokens raised to the smallest context the fresh manifest attests across every seat
+    (phase 6, plan 16). Unchanged unless every seat is attested with a positive integer above the current value; capped
+    at the schema maximum. The transport measures each request's UTF-8 bytes against this value, so the schema default
+    (32768) refused a Founder draft on reviewers attested at 65536. The preflight still refuses a seat attested below
+    it. Only the platform default uses this: a stored configuration keeps the context its operator set."""
+    from app.services import hermes_client
+
+    attested = []
+    for reviewer in cfg.reviewers:
+        record = hermes_client.manifest_profile(reviewer.profile)
+        value = record.get("context_tokens") if isinstance(record, dict) else None
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            return cfg
+        attested.append(value)
+    ceiling = next(m.le for m in PanelConfig.model_fields["context_window_tokens"].metadata if hasattr(m, "le"))
+    context = min([*attested, ceiling])
+    if not attested or context <= cfg.context_window_tokens:
+        return cfg
+    return cfg.model_copy(update={"context_window_tokens": context})
 
 
 def _stored(session, organization_id=None):
