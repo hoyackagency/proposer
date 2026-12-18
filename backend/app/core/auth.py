@@ -215,10 +215,13 @@ def require_caller(request: Request) -> Principal | None:
     # The organization must have the `proposer` app, for a person and for a machine key alike (AppNotEnabled, 403).
     # The lookup is live, so turning the app off applies to the next request.
     northstar.check_app(principal, APP_KEY)
-    if principal.via == "api_key":
+    if principal.via == "api_key" and principal.person is None:
         # MCP access is a plan feature, judged on every request (not once at issue time): the plan is read live, so a
         # downgrade, a failed payment or a cancellation stops the key now and a return of the entitlement restores it
         # with no new key. An internal workspace's keys (operator and service keys) are exempt (plan_features).
+        # Only organization keys are the MCP access the plan sells. A key with a person bound (scripts/api_key.py
+        # --membership) is an integration key (Updraft): it acts as its person and is not MCP access, so it is not
+        # judged here (review M7, D-12).
         from app.core import plan_features
 
         try:
