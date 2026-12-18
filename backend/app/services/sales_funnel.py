@@ -17,8 +17,9 @@ from sqlmodel import Session, select
 from app.core.config import get_settings
 from app.models import Campaign, Client, GeneratedDocument, Proposal, SalesFunnelHandoff, WriteJob
 from app.services import defaults_snapshot, generation_usage, offering_binding, offerings, owners, write_jobs
-from app.services.commercial import apply_support_default
+from app.services.commercial import BillingRateMissing, apply_support_default, resolve_billing_rate
 from app.services.creation_defaults import apply_creation_defaults
+from app.services.settings_store import get_org_settings
 from app.services.adversarial.service import IN_PROGRESS, delivery_guard
 from app.services.document_service import generate_markdown, render_preview_html
 from app.services import file_store
@@ -245,6 +246,18 @@ def receive(session: Session, raw: bytes, idempotency_key: str, brief: Discovery
         )
         session.add(client)
         session.flush()
+
+    # Before the proposal and its job: with no billing rate for this prospect (no client rate and no workspace
+    # default, as in a new client workspace) the draft would fail at once while the prospect is told it is being
+    # prepared. Refuse instead, so Sales-Funnel-Hub shows the owner a failed delivery and retries it; the same delivery
+    # is accepted once the owner sets a rate. No rate is invented here.
+    try:
+        resolve_billing_rate(get_org_settings(session, brief.organization_id).commercial, client, None)
+    except BillingRateMissing as exc:
+        session.rollback()
+        LOGGER.warning("sales_funnel.handoff_refused organization=%s source_id=%s reason=billing_rate_missing",
+                       brief.organization_id, brief.source_id)
+        raise SalesFunnelRejected(422, str(exc)) from exc
 
     name = brief.prospect_name or brief.label or "Prospect"
     proposal = Proposal(

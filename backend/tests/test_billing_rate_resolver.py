@@ -171,6 +171,7 @@ def test_sales_handoff_for_a_prospect_whose_client_has_a_rate_needs_no_default(e
     from tests import test_sales_funnel as funnel
 
     api, engine = engine_api
+    funnel.rated(engine)
     first = funnel.receive(api, funnel.brief(revision=1), idempotency_key="rev-1")
     assert first.status_code == 202, first.text
     with Session(engine) as session:

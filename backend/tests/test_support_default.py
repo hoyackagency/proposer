@@ -80,6 +80,7 @@ def test_neutral_org_import_and_handoff_take_none(signed_in, db_session):
     client = signed_in(person("owner", CLIENT_ORG))
     client_id = _client_id(db_session, CLIENT_ORG)
     assert _import(client, client_id)["support_annual_percent"] is None
+    with_commercial(db_session, CLIENT_ORG, default_billing_rate=140)  # a handoff needs a rate; support stays as seeded
     assert _handoff(db_session, CLIENT_ORG).support_annual_percent is None
 
 

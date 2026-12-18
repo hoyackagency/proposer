@@ -25,12 +25,22 @@ ORGANIZATION_ID = uuid.uuid4()
 OWNERS[ORGANIZATION_ID] = SALES_OWNER = uuid.uuid4()
 
 
+def rated(engine, organization_id=ORGANIZATION_ID, rate=140.0) -> None:
+    """The workspace has a default billing rate: a handoff with no rate for its prospect is refused
+    (tests/test_billing_rate_resolver.py), so the tests of an accepted handoff give their workspace one."""
+    from tests.settings_fixtures import with_commercial
+
+    with Session(engine) as session:
+        with_commercial(session, organization_id, default_billing_rate=rate)
+
+
 @pytest.fixture
 def engine(tmp_path, monkeypatch):
     import app.core.db as db
 
     item = db.make_engine(f"sqlite:///{tmp_path / 'sales-funnel.db'}")
     SQLModel.metadata.create_all(item)
+    rated(item)
     monkeypatch.setattr(db, "engine", item)
     monkeypatch.setattr(get_settings(), "sales_funnel_hub_signing_secret", SECRET)
     monkeypatch.setattr(get_settings(), "sales_funnel_hub_organization_id", ORGANIZATION_ID)
@@ -270,6 +280,7 @@ def test_idempotency_key_is_nonblank_ascii_and_bounded(api, engine):
 def test_organization_scopes_keys_sources_and_resource_reads(api, engine, tmp_path, monkeypatch):
     other_organization = uuid.uuid4()
     monkeypatch.setitem(OWNERS, other_organization, uuid.uuid4())
+    rated(engine, other_organization)
     (tmp_path / str(ORGANIZATION_ID)).write_text(SECRET)
     (tmp_path / str(other_organization)).write_text("second-test-signer")
     monkeypatch.setattr(get_settings(), "sales_funnel_hub_signers_dir", tmp_path)
@@ -421,6 +432,7 @@ def test_failed_generation_does_not_publish_the_writer_error(api, engine):
 def test_signer_selection_is_bound_to_organization(api, engine, tmp_path, monkeypatch):
     other = uuid.uuid4()
     monkeypatch.setitem(OWNERS, other, uuid.uuid4())
+    rated(engine, other)
     body = brief(organization_id=other)
     route = "/api/v1/integrations/sales-funnel-hub/handoffs"
 
