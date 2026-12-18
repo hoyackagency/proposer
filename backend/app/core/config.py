@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from decimal import Decimal
 from functools import lru_cache
 import logging
@@ -61,6 +63,10 @@ class Settings(BaseSettings):
     # gateway's /toolsets lists built-in toolsets only, never a profile's MCP servers, so the live preflight cannot prove
     # a profile tool-less.
     hermes_writer_profiles: str = "proposal-writer"
+    # Plan keys (comma-separated, exact match; see adversarial_default_plans()) whose customer workspaces get adversarial
+    # review enabled by default when they have no review configuration of their own (phase 3, plan 08: D-04, BILL-12).
+    # EMPTY by default and until the owner decides: with it empty no workspace gets review by default.
+    adversarial_default_plans: str = ""
     hermes_model_alias: str = "hermes-agent"
     hermes_timeout_seconds: float = 1800.0
     # The unattended offering planning chain a write-from-input runs before writing: checked between its steps.
@@ -121,8 +127,14 @@ class Settings(BaseSettings):
     comfy_cloud_api_key: str | None = None
     comfy_cloud_base_url: str = "https://cloud.comfy.org"
     visuals_worker_enabled: bool = True
-    visuals_job_timeout_minutes: int = 30
-    visuals_art_direction_timeout_seconds: float = 240.0
+    visuals_auto_cover_since: datetime | None = None
+
+    @field_validator("visuals_auto_cover_since", mode="before")
+    @classmethod
+    def optional_visuals_cutoff(cls, value):
+        return None if value == "" else value
+    visuals_job_timeout_minutes: int = 90
+    visuals_art_direction_timeout_seconds: float = 900.0
 
     @property
     def comfyui_url(self) -> str:
@@ -227,14 +239,15 @@ class Settings(BaseSettings):
         if self.proposer_runtime_transport == "litellm":
             environment = os.environ.get("RAILWAY_ENVIRONMENT_NAME")
             origin = self.runtime_gateway_url or ""
-            staging_origin = "https://hermes.northstar.staging.hoyack.ai"
-            approved = self.proposer_transport_gateway_origin or (staging_origin if environment == "staging" else None)
+            staging_origins = ("https://hermes.northstar.staging.hoyack.ai", "https://litellm-staging.nstarbid.com")
+            staging_markers = ("northstar.staging.hoyack.ai", "-staging.nstarbid.com")
+            approved = self.proposer_transport_gateway_origin or (staging_origins[0] if environment == "staging" else None)
             if (
                 environment not in {"staging", "production"}
                 or origin != approved
                 or not re.fullmatch(r"https://(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]+", origin)
-                or (environment == "staging" and origin != staging_origin)
-                or (environment == "production" and "northstar.staging.hoyack.ai" in origin)
+                or (environment == "staging" and origin not in staging_origins)
+                or (environment == "production" and any(marker in origin for marker in staging_markers))
             ):
                 raise ValueError("PROPOSER_RUNTIME_TRANSPORT=litellm requires the selected Railway environment's approved HTTPS gateway origin")
         if self.runtime_gateway_url:
@@ -277,6 +290,13 @@ def _read_secret(path: str, variable: str) -> str:
     if not value.strip():
         raise RuntimeError(f"{variable} is empty")
     return value
+
+
+def adversarial_default_plans() -> frozenset[str]:
+    """The plan keys that get adversarial review enabled by default: ADVERSARIAL_DEFAULT_PLANS split on commas, stripped,
+    blanks dropped. Keys are matched exactly (no case folding, no prefix), and a key no plan has is harmless. Empty by
+    default: review is then enabled by no default at all (app.services.adversarial.store.config)."""
+    return frozenset(key.strip() for key in (get_settings().adversarial_default_plans or "").split(",") if key.strip())
 
 
 def writer_profiles() -> frozenset[str]:

@@ -76,5 +76,5 @@ def test_comfy_and_worker_settings_have_safe_defaults() -> None:
 
     settings = Settings(_env_file=None)
     assert settings.comfy_cloud_base_url == "https://cloud.comfy.org"
-    assert settings.visuals_worker_enabled is True and settings.visuals_job_timeout_minutes == 30
-    assert settings.visuals_art_direction_timeout_seconds == 240.0
+    assert settings.visuals_worker_enabled is True and settings.visuals_job_timeout_minutes == 90
+    assert settings.visuals_art_direction_timeout_seconds == 900.0

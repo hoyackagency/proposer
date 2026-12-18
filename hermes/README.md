@@ -14,8 +14,7 @@ the formats below use placeholders only.
 | `hermes/harness.py` | the declaration loader and the hardened config renderer (memory off, no tools, no MCP servers, no fallbacks) |
 | `hermes/presets.yaml`, `hermes/presets.py` | the named model presets and their resolver (section 6) |
 | `hermes/rotation.py`, `hermes/rotate_request.py` | the override file and the host watcher that applies a queued model rotation (section 6) |
-| `hermes/codex_failover.py` | the Codex outage watcher (section 8) |
-| `hermes/systemd/` | the gateway unit, the 6-hourly manifest refresh service and timer, the model-rotation path and service, and the Codex failover service and timer |
+| `hermes/systemd/` | the gateway unit, the 6-hourly manifest refresh service and timer and the model-rotation path and service |
 | `hermes/docker/` and `docker-compose.hermes.yml` | the container path |
 
 Proposer sends each step to its role's profile and, when `HERMES_REQUIRE_ATTESTATION=true`, refuses a step whose
@@ -23,19 +22,24 @@ profile the fresh manifest does not attest.
 
 | Role | Profile | Model | Provider |
 |---|---|---|---|
-| estimator | `proposal-estimator` | gpt-6-astra | openai-codex |
-| pricing | `proposal-pricing` | gpt-6-astra | openai-codex |
-| writer | `proposal-writer` | gpt-6-astra | openai-codex |
-| sizer | `planning-sizer` | gpt-6-astra | openai-codex |
-| gov | `gov-writer` | gpt-6-astra | openai-codex |
-| revision | `revision-editor` | gpt-6-astra | openai-codex |
-| auditor | `commitment-auditor` | gpt-6-astra | openai-codex |
-| layout | `layout-editor` | gpt-6-astra | openai-codex |
-| art | `art-director` | gpt-5.6-sol | openai-codex |
-| judge | `cover-judge` | gpt-5.6-sol | openai-codex |
-| review panel | 16 `adversary-{ceo,cfo,coo,cto}-{sol,astra,deepseek,grok}` | per profile | openai-codex (sol, astra), ollama-cloud (deepseek), xai-oauth (grok) |
+| estimator | `proposal-estimator` | qwen4:35b-a3b-q4_K_M | ollama |
+| pricing | `proposal-pricing` | qwen4:35b-a3b-q4_K_M | ollama |
+| writer | `proposal-writer` | qwen4:35b-a3b-q4_K_M | ollama |
+| sizer | `planning-sizer` | qwen4:35b-a3b-q4_K_M | ollama |
+| gov | `gov-writer` | qwen4:35b-a3b-q4_K_M | ollama |
+| revision | `revision-editor` | qwen4:35b-a3b-q4_K_M | ollama |
+| auditor | `commitment-auditor` | qwen4:35b-a3b-q4_K_M | ollama |
+| layout | `layout-editor` | qwen4:35b-a3b-q4_K_M | ollama |
+| art | `art-director` | gpt-oss:20b | ollama |
+| judge | `cover-judge` | gemma4:26b-a4b-it-q8_0 | ollama |
+| review panel | 16 `adversary-{ceo,cfo,coo,cto}-{sol,astra,deepseek,grok}` | qwen4:35b-a3b-q4_K_M (sol), gpt-oss:20b (astra and deepseek), nemotron-cascade-2:30b-a3b-q4_K_M (grok) | ollama |
 
-The reviewers are the CEO, CFO, COO and CTO lenses, each across four models. `profiles.yaml` is the source of
+Every declared endpoint is `http://host.docker.internal:11434/v1`. Use `provider: ollama`, not `provider: openai`:
+the latter routes through Hermes's hosted OpenAI provider even when a model base URL is present. Local Ollama needs
+no model-provider API key. The Proposer-to-Hermes gateway key is still required.
+
+The reviewers are the CEO, CFO, COO and CTO lenses across four seats on three models: the astra seats moved
+from `deepseek-r1:32b` to `gpt-oss:20b` on 2026-12-14. `deepseek-r1:32b` is banned (it spills into system RAM). `profiles.yaml` is the source of
 truth; the table is a copy and a test keeps every profile name here.
 
 `layout-editor` prepares the layout kit (chart candidates, tightened sections, held-back fillers, pull lines) that the PDF export's spill repair places; it declares effort `max` and a 1500 s budget like the other specialists, and Proposer calls it at effort `high` (caller `layout.kit`, one structured call, no retries).
@@ -45,9 +49,12 @@ truth; the table is a copy and a test keeps every profile name here.
 - Linux or WSL with systemd user services (`systemctl --user` works), or Docker with Compose 2.24.4 or later for
   the container path.
 - Python 3 with PyYAML (`pip install PyYAML`) to run the bootstrap on a host.
-- Access to GitHub (the Hermes install) and accounts for the three providers: ChatGPT (openai-codex), xAI
-  (xai-oauth) and Ollama Cloud (an API key).
-- A browser on a machine you can reach for the two OAuth sign-ins.
+- Access to GitHub (the Hermes install) and a local Ollama server reachable at
+  `http://host.docker.internal:11434` from both WSL and the backend container.
+- The four declared Ollama models pulled locally: `qwen4:35b-a3b-q4_K_M`, `gpt-oss:20b`,
+  `nemotron-cascade-2:30b-a3b-q4_K_M` and `gemma4:26b-a4b-it-q8_0`. The optional low-cost preset also uses
+  `nemotron-3.5-lightning:30b-a3b-q8_0`. No hosted provider is used: the owner directive is local Ollama only, and
+  `rotation_endpoints` lists no cloud endpoint.
 
 ## 3. Host install (Linux or WSL, systemd user units)
 
@@ -56,18 +63,11 @@ truth; the table is a copy and a test keeps every profile name here.
    so the checkout lives at `~/.hermes/hermes-agent` and `~/.hermes/hermes-agent/.hermes/bin/hermes` runs. The
    bootstrap prints the installed and declared versions on its first line.
 
-2. **Sign in to the providers.** Use the Hermes CLI from the install above. `hermes auth --help` lists the
-   commands; credentials land in the Hermes root (`auth.json`), never in this repo.
+2. **Verify local Ollama.** Confirm the five models appear in `curl http://host.docker.internal:11434/api/tags`.
+   No Hermes provider sign-in is needed for the declared local configuration. Keep any existing Infisical or
+   Hermes secret delivery in place; do not copy model-provider credentials into the repo.
 
-   ```bash
-   hermes auth add openai-codex --type oauth    # opens a browser (add --no-browser to print the link)
-   hermes auth add xai-oauth --type oauth
-   hermes auth list                              # confirm both
-   ```
-
-   ollama-cloud is not an OAuth sign-in: its key goes in the secrets file below as `OLLAMA_API_KEY`.
-
-3. **Create the two secret files** under `~/.hermes/secrets/`, mode 0600 (`chmod 600`; they hold keys. The bootstrap writes each
+3. **Create the gateway secret file** under `~/.hermes/secrets/`, mode 0600 (`chmod 600`; it holds a key. The bootstrap writes each
    profile's own `.env` at 0600):
 
    - API key file, default `~/.hermes/secrets/proposer-ceo-api.env`. One line, the key Proposer sends to the
@@ -77,12 +77,9 @@ truth; the table is a copy and a test keeps every profile name here.
      API_SERVER_KEY=<a long random string you generate>
      ```
 
-   - Secrets file, default `~/.hermes/secrets/hermes-profiles.env`. One `NAME=value` line per extra key a profile
-     declares in `extra_env` (today only the ollama-cloud reviewers):
-
-     ```
-     OLLAMA_API_KEY=<your Ollama Cloud key>
-     ```
+   - Profile secrets file, default `~/.hermes/secrets/hermes-profiles.env`. The local declaration has no
+     `extra_env` entries, so this file can be empty. If you later rotate onto a provider that needs a key, add one
+     `NAME=value` line per key the profile declares; keep the value in Infisical or this mode-0600 file, not Git.
 
    Point the bootstrap at other paths with `--api-key-file` and `--secrets-file`. Docker Compose mounts the API
    key file into the backend; keep the same key in both places.
@@ -159,12 +156,11 @@ docker compose -f docker-compose.yml -f docker-compose.hermes.yml up -d
   `hermes/docker/Dockerfile` on top (it applies the message-cap patch at build time and fails if the upstream
   line changed) and starts the stack.
 - **Secrets are files.** `HERMES_ENV_FILE` (the one-line `API_SERVER_KEY=` file, shared by the gateway and the
-  backend) and `HERMES_PROFILE_SECRETS_FILE` (the `OLLAMA_API_KEY=` file) are read as docker secrets. Defaults are
-  the two host files in section 3. Never inline a value in a compose file or `.env`.
+  backend) and `HERMES_PROFILE_SECRETS_FILE` (empty for the local declaration) are read as docker secrets. Defaults
+  are the two host files in section 3. Never inline a value in a compose file or `.env`.
 - **Boot.** The container runs `bootstrap.py --apply --no-systemd` into the `hermes_home` volume, writes the
-  manifest and starts the gateway. The sign-ins are the operator's, once, inside the container:
-  `docker compose -f docker-compose.yml -f docker-compose.hermes.yml exec hermes hermes auth add openai-codex --type oauth`
-  and the same for `xai-oauth`.
+  manifest and starts the gateway. Verify that the container can reach `http://host.docker.internal:11434/api/tags`;
+  no hosted-provider sign-in is needed for the local declaration.
 - **Ports.** The gateway publishes on `127.0.0.1:${HERMES_HOST_PORT:-8642}` only; inside the compose network the
   backend reaches `http://hermes:8642`. Set `HERMES_HOST_PORT` (for example 18642) if 8642 is taken by a host
   gateway.
@@ -173,7 +169,7 @@ docker compose -f docker-compose.yml -f docker-compose.hermes.yml up -d
   file in it) so each atomic refresh is visible. Other settings: `HERMES_UID` and `HERMES_GID` (volume file
   owner, default 10000).
 - **Check.** `curl -s -H "Authorization: Bearer <key>" http://127.0.0.1:8642/p/proposal-writer/v1/models` answers
-  for every profile. Model calls need the provider sign-ins.
+  for every profile. Model calls require the local Ollama server and its five declared models.
 
 ## 5. Migrating an existing install
 
@@ -221,9 +217,13 @@ results nor the override file. The flow:
    `202 {"id": ..., "warnings": [...]}`. The `(provider, base_url)` pair must be one a profile in `profiles.yaml`
    declares, or one listed under its top-level `rotation_endpoints:`; anything else is refused with "provider <p> at
    <url> is not an endpoint declared in profiles.yaml". `base_url` must be `https://`, or `http://localhost` /
-   `http://127.0.0.1`. A reviewer seat can only move to a model listed under `verified_models:` (its verified context
+   `http://127.0.0.1`. An ollama-mq queue URL (`http://<local host>:<port>/p/<profile>/v1`, whichever profile it
+   names) means "each profile's own queue": every selected profile is bound to its own declared
+   `/p/<that profile>/v1` URL, so the one URL the Models form sends for several profiles never puts them all on one
+   profile's path (the queue reads the caller's priority class from it). A profile with no queue URL of its own is
+   refused rather than put on another profile's queue path. A reviewer seat can only move to a model listed under `verified_models:` (its verified context
    window, which the manifest records as `context_tokens`); otherwise "add it to verified_models in profiles.yaml
-   first". `warnings` includes "the review panel would use fewer than four distinct models" when that is true. A
+   first". `warnings` includes "the review panel would use fewer than three distinct models" when that is true. A
    profile rotated onto a provider that signs in with a key (`ollama-cloud`: `OLLAMA_API_KEY`) gets that key name in
    its `.env`, even when its declaration lists no `extra_env`. It writes
    `hermes/state/requests/<id>.json` atomically (a temporary file renamed into place). While a request is queued or
@@ -348,7 +348,7 @@ the profile's `extra_env` and its value to the secrets file. In containers, rebu
 seconds for one model call under that profile. The harness renders it as
 `providers.<provider>.models.<model>.stale_timeout_seconds` in the profile's `config.yaml` (other keys under
 `providers` are kept; a profile that declares none leaves the block alone). The eight specialists declare 1500, the
-gateway's hard ceiling for a Codex call: for an `openai-codex` profile the gateway clamps the budget at
+gateway's hard ceiling for a Codex call: for a manually rotated `openai-codex` profile the gateway clamps the budget at
 `HERMES_CODEX_HARD_TIMEOUT_SECONDS` (1500 s by default in the pinned 0.21.6), so declare at most 1500 unless that
 gateway environment variable is raised; a larger declaration still checks `ok` (the check compares the configured
 value) but runs at 1500. Without it the gateway kills a gpt-6 call that has not finished in 600 s and
@@ -360,15 +360,14 @@ profile, and compares the answer with the declaration. The line is `ok       sta
 ### Model presets
 
 A preset is a named model mapping declared in `hermes/presets.yaml`: Standard (the declaration), Low-cost bidding
-(every `gpt-6-astra` slot runs `gpt-6-luna` at high effort) and Codex outage (every `openai-codex` slot runs
-`grok-4.7` on xAI; see "Codex outage failover" in section 8). The Model presets panel on Settings applies one, as
+(every local Qwen slot runs `nemotron-3.5-lightning:30b-a3b-q8_0` at high effort). The Model presets panel on Settings applies one, as
 does `POST /api/v1/llm/model-presets/apply`; it is queued and applied on the host like a rotation. It holds no
 profile names, only rules: each rule's `match` (any of `model`, `provider`, `base_url`, `reasoning_effort`) must equal
 a profile's declared fields, and then its `set` fields replace them. `hermes/presets.py` resolves a preset over
 `profiles.yaml` into one binding per profile; Standard has no rules and so is the declaration itself.
 
 To add Balanced, append an entry under `presets:` with a `label`, a `description` and its `rules`, for example
-`- match: {model: gpt-6-astra}` / `set: {reasoning_effort: high}`. Every `set` model must be listed in
+`- match: {model: qwen4:35b-a3b-q4_K_M}` / `set: {reasoning_effort: high}`. Every `set` model must be listed in
 `verified_models`, for every profile it can reach, not only reviewers: applying a preset checks each profile it moves off
 its declaration against that model's verified window.
 
@@ -435,38 +434,17 @@ until you fix or remove it.
   to 65,536 characters. Check `systemctl --user list-timers proposer-review-manifest.timer`; refresh by hand with
   `systemctl --user start proposer-review-manifest.service`. In a container the manifest service refreshes it
   every 6 hours; `docker compose ... restart hermes` forces a refresh at boot.
-- **Provider calls fail after everything attests.** The sign-in expired or is missing: `hermes auth list`, then
-  `hermes auth add <provider> --type oauth` again. For ollama-cloud, check `OLLAMA_API_KEY` in the secrets file and
-  re-run `--apply`.
+- **Provider calls fail after everything attests.** For the local declaration, check
+  `curl http://host.docker.internal:11434/api/tags` from the host and from `proposer-backend-1`; also check the
+  gateway logs for the resolved base URL. `provider: openai` incorrectly sends the call to hosted OpenAI, while
+  `provider: ollama` uses the local endpoint. For a deliberate remote rotation, check `hermes auth list` and the
+  provider's secret delivery instead.
 
-### Codex outage failover
+### Codex outage failover (retired)
 
-`proposer-codex-failover.timer` (every 5 minutes, installed and started by `bootstrap.py --apply`) runs
-`hermes/codex_failover.py`. It reads the Codex account limits with `hermes usage --provider openai-codex --json` (an
-account read, never a model call) and the pool marks with `hermes auth list openai-codex`. Codex counts as spent when a
-usage window is at 100% and at most one Codex credential is not marked rate-limited (the usage read covers the
-credential Hermes resolves first; the others are known only by their marks).
-
-- Spent, and `codex-outage` is not in place: it applies the `codex-outage` preset (every `openai-codex` slot onto
-  `grok-4.7` via `xai-oauth`, effort high) through `POST /api/v1/llm/model-presets/apply`, and remembers the preset in
-  place (or the closest one, for custom bindings) in `hermes/state/codex-failover.json`.
-- Recovered (every window below 90% used, at least 30 minutes after the switch) and `codex-outage` still in place: it
-  applies the remembered preset. A spent banked reset (`/usage reset`) counts as recovery too.
-- A preset changed by hand during a failover or a restore is kept: the watcher forgets its failover and changes nothing.
-  A `codex-outage` chosen by hand is never undone by the watcher.
-- The API's and the host watcher's in-flight checks still apply: a `409` waits for the next run. Anything it cannot
-  read (hermes, the API) changes nothing.
-
-Manual control. Switch to Grok at any time: Models & review -> preset "Codex outage (Grok)", or
-`curl -X POST http://127.0.0.1:8000/api/v1/llm/model-presets/apply -H 'Content-Type: application/json' -d '{"preset":"codex-outage"}'`;
-a hand choice is never undone by the watcher. Switch back the same way with your usual preset (`low-cost`,
-`standard`). To stay on Grok after an automatic failover (the watcher would otherwise restore the previous preset after
-the reset): `python hermes/codex_failover.py --keep`. `--status` prints the saved failover.
-
-One JSON line per run goes to the journal: `journalctl --user -u proposer-codex-failover.service`. A decision without
-side effects: `python hermes/codex_failover.py --dry-run`. Stop it with
-`systemctl --user disable --now proposer-codex-failover.timer`.
-
-This is Proposer's only automatic model change, and it is explicit: one recorded rotation each way. The profiles
-themselves still carry no `fallback_*` chain (harness.py strips it), so an outage without this watcher still fails
+The Codex outage watcher (`hermes/codex_failover.py`, `proposer-codex-failover.timer`) and its `codex-outage` preset
+were removed on 2026-12-14: the owner directive is local Ollama only. On Dec 13 at 19:28 its rotation stopped the
+backend, which stayed down for 17 hours. On a host that still has the units installed, run
+`systemctl --user disable --now proposer-codex-failover.timer` and delete both unit files from
+`~/.config/systemd/user/`. The profiles carry no `fallback_*` chain (harness.py strips it), so an Ollama outage fails
 loudly.

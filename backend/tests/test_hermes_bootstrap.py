@@ -145,7 +145,7 @@ def test_apply_creates_hardened_profiles(env):
     dest = env["root"] / "profiles" / "beta"
     cfg = yaml.safe_load((dest / "config.yaml").read_text())
     assert cfg["model"] == {"default": "deepseek-v4.1-flash", "provider": "ollama-cloud", "base_url": "https://ollama.com/v1"}
-    assert cfg["agent"]["max_turns"] == 4 and cfg["agent"]["disabled_toolsets"] == ["x_search"]
+    assert cfg["agent"]["max_turns"] == 4 and cfg["agent"]["disabled_toolsets"] == ["x_search", "mobile_device"]
     assert cfg["platform_toolsets"] == {"cli": [], "api_server": []}
     assert cfg["memory"] == {"memory_enabled": False, "user_profile_enabled": False}
     # Explicitly no fallback, so a chain in the Hermes root config (Updraft's cron jobs) is never inherited.
@@ -508,7 +508,6 @@ def test_units_render_with_this_machines_python_and_paths(env):
     assert set(units) == {
         "hermes-gateway.service", "proposer-review-manifest.service", "proposer-review-manifest.timer",
         "proposer-model-rotation.service", "proposer-model-rotation.path",
-        "proposer-codex-failover.service", "proposer-codex-failover.timer",
     }
     assert not any("@" in text.replace("$MAINPID", "") for text in units.values())
     root = env["root"]
@@ -531,13 +530,6 @@ def test_units_render_with_this_machines_python_and_paths(env):
     assert "PathModified" not in watcher
     assert "TimeoutStartSec=1500\n" in rotation
     assert "Unit=proposer-model-rotation.service\n" in watcher
-    failover = units["proposer-codex-failover.service"]
-    assert ("ExecStart=/opt/py/bin/python /srv/proposer/hermes/codex_failover.py --repo /srv/proposer "
-            f"--hermes {root}/hermes-agent/.hermes/bin/hermes\n") in failover
-    assert f'Environment="HERMES_HOME={root}"' in failover and "Type=oneshot" in failover
-    failover_timer = units["proposer-codex-failover.timer"]
-    assert "OnCalendar=*:0/5\n" in failover_timer and "OnUnitActiveSec=" not in failover_timer
-    assert "WantedBy=timers.target" in failover_timer
 
 
 def test_apply_creates_the_rotation_state_folders_private_to_the_host_user(env):
@@ -592,18 +584,10 @@ def test_the_rotation_watcher_restarts_only_when_its_units_changed(env, runner):
     assert runner.systemctl() == []
 
 
-def test_the_failover_timer_restarts_only_when_its_units_changed(env, runner):
-    timer = ["restart", "proposer-codex-failover.timer"]
+def test_the_retired_codex_failover_is_never_installed_or_enabled(env, runner):
     assert run(env, "--apply", systemd=True) == 0
-    assert timer in runner.systemctl()
-    (env["units"] / "proposer-review-manifest.timer").write_text("[Timer]\n")  # another unit: no timer restart
-    runner.calls.clear()
-    assert run(env, "--apply", systemd=True) == 0
-    assert ["daemon-reload"] in runner.systemctl() and timer not in runner.systemctl()
-    (env["units"] / "proposer-codex-failover.timer").write_text("[Timer]\n")  # a changed schedule: re-armed
-    runner.calls.clear()
-    assert run(env, "--apply", systemd=True) == 0
-    assert timer in runner.systemctl()
+    assert not any("codex-failover" in " ".join(call) for call in runner.systemctl())
+    assert not any("codex-failover" in path.name for path in env["units"].iterdir())
 
 
 def test_an_installed_gateway_unit_keeps_its_path(env):
@@ -621,8 +605,6 @@ def test_the_gateway_restarts_only_when_something_changed(env, runner, capsys):
                                   ["enable", "proposer-review-manifest.timer"],
                                   ["enable", "--now", "proposer-model-rotation.path"],
                                   ["restart", "proposer-model-rotation.path"],
-                                  ["enable", "--now", "proposer-codex-failover.timer"],
-                                  ["restart", "proposer-codex-failover.timer"],
                                   ["restart", "hermes-gateway.service"], ["start", "proposer-review-manifest.timer"]]
     verify_at = next(i for i, call in enumerate(runner.calls) if call[1:2] == [str(bootstrap.VERIFY_SCRIPT)])
     start_at = runner.calls.index(["systemctl", "--user", "start", "proposer-review-manifest.timer"])
@@ -768,11 +750,13 @@ def test_main_runs_the_gateway_check_when_nothing_is_pending(env, capsys):
 
 @pytest.mark.parametrize(
     ("listed", "expected"),
-    [([], ["x_search"]), (["web"], ["web", "x_search"]), (["x_search"], ["x_search"]),
-     (["web", "x_search"], ["web", "x_search"])],
-    ids=["empty-list", "others-kept", "x-search-only", "no-duplicate"],
+    [([], ["x_search", "mobile_device"]),
+     (["web"], ["web", "x_search", "mobile_device"]),
+     (["x_search", "mobile_device"], ["x_search", "mobile_device"]),
+     (["web", "x_search", "mobile_device"], ["web", "x_search", "mobile_device"])],
+    ids=["empty-list", "others-kept", "already-disabled", "no-duplicate"],
 )
-def test_x_search_is_added_once_and_existing_entries_are_kept(env, listed, expected):
+def test_disabled_toolsets_are_added_once_and_existing_entries_are_kept(env, listed, expected):
     assert run(env, "--apply") == 0
     config = env["root"] / "profiles" / "alpha" / "config.yaml"
     cfg = yaml.safe_load(config.read_text())

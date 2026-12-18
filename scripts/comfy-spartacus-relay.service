@@ -1,0 +1,19 @@
+[Unit]
+Description=Forward Proposer ComfyUI traffic to Spartacus on 192.168.0.30:8288
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/hoyack/work/northstar/proposer
+ExecStart=/home/hoyack/anaconda3/bin/python3 /home/hoyack/work/northstar/proposer/scripts/comfy_spartacus_relay.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/tmp
+
+[Install]
+WantedBy=default.target

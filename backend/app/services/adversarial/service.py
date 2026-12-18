@@ -7,6 +7,7 @@ import json
 from collections import defaultdict
 from uuid import uuid4
 from sqlmodel import select
+from app.core import plan_features
 from app.models import Proposal
 from app.models.adversarial import (
     ReviewPanel,
@@ -105,12 +106,27 @@ def start(session, proposal_id, request, expected_run_id=None):
     """Create the one-time review panel for the latest draft (one round, one master revision).
 
     expected_run_id is the automatic path. A manual start is allowed only when no panel is
-    active and the latest draft is neither a master revision nor already linked to a panel."""
+    active and the latest draft is neither a master revision nor already linked to a panel.
+
+    Bound to the proposal (staging plan 4): in runtime-gateway mode the review manifest that names each seat's
+    expected model and the message cap is the proposal owner's runtime's, which an unbound call cannot read. The
+    automatic dispatcher runs unbound; without this its seats kept the profiles.yaml models and the worker's
+    effective-model check refused every attempt (phase 6, plan 16)."""
+    from app.services import runtime_resolver
+
+    with runtime_resolver.bind_proposal(proposal_id):
+        return _start(session, proposal_id, request, expected_run_id)
+
+
+def _start(session, proposal_id, request, expected_run_id=None):
     proposal = session.get(Proposal, proposal_id)
     if not proposal:
         raise ValueError("Proposal not found")
     if proposal.membership_id is not None:
         raise ValueError("Independent reviewer families are unavailable for private drafts")
+    # The plan first: a workspace whose plan has no review is told so, and its configuration is not consulted. Then the
+    # review configuration (its own, or the platform default by plan), which stays a condition of its own.
+    plan_features.require(proposal.organization_id, plan_features.REVIEW)
     cfg = store.config(session, proposal.organization_id)
     if not cfg.enabled:
         raise ValueError(
@@ -498,7 +514,9 @@ def review_in_progress(session, proposal_id):
         if proposal is None:
             return False
         cfg = store.config(session, proposal.organization_id)
-        return bool(cfg.enabled and cfg.auto_review_on_draft)
+        from app.services.adversarial.dispatch import automatic_review_applies
+
+        return automatic_review_applies(proposal, cfg)
     return False
 
 

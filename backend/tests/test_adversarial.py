@@ -354,7 +354,8 @@ def test_clean_pass_has_no_revision_and_no_duplicate_run(env):
     data = result(env, panel)
     assert data["verdict"] == "PASS" and data["status"] == "completed"
     assert len(FakeTransport.calls) == 16 and data["rounds"][0]["score"] == 100
-    assert len({(r.role, r.expected_model) for r, _, _ in FakeTransport.calls}) == 16
+    # 16 isolated seats; the local panel may share a model across families (diversity warning only).
+    assert len({(r.role, r.profile) for r, _, _ in FakeTransport.calls}) == 16
     assert len({p["packet_sha256"] for _, p, _ in FakeTransport.calls}) == 1
     assert data["revision_status"] == "not_needed"
     assert data["revision"]["status"] == "not_needed" and data["revision"]["run_id"] is None
@@ -4775,6 +4776,10 @@ def test_legacy_registry_is_readable_but_requires_reenable(env):
         for r in legacy["reviewers"]
         if r["role"] != "cto" and not r["profile"].endswith("-grok")
     ]
+    # Schema 1.0 panels had three distinct models; pin them so the fixture does not depend on
+    # the current profiles.yaml, whose local panel may reuse a model across families.
+    for r in legacy["reviewers"]:
+        r["expected_model"] = "legacy-" + r["profile"].rsplit("-", 1)[1]
     frozen = PanelConfig.model_validate(legacy)
     assert len(frozen.reviewers) == 9
     with Session(env[0]) as s:

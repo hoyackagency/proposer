@@ -477,3 +477,75 @@ def test_managed_handoff_signing_vector():
     assert sales_funnel.handoff_signing_key("test-handoff-master", organization_id) == (
         "7a5cdd69bd8902239ce0802e3ffef314ca9b6889a6597464ace39c733ee5f95d"
     )
+
+
+# --- a workspace whose payment failed (NRST-117 phase 3, plan 07) ------------------------------------------------------
+
+def _plan_of_the_workspace(monkeypatch, key: str, status: str | None) -> None:
+    """The plan core.organization_entitlement answers for the handoff's workspace: `none` with the subscription's
+    failed status when its payment failed, else the plan the subscription is on."""
+    from app.core.auth import EntitledPlan
+    from app.services import generation_usage
+
+    limits = {"proposal_generations_per_month": 5} if key == "starter" else {}
+    plan = EntitledPlan(key=key, name="Sales Rep" if key == "starter" else "No plan", limits=limits, status=status,
+                        current_period_end=None, subscription_status=status)
+    monkeypatch.setattr(generation_usage, "_plan", lambda organization_id: plan)
+
+
+@pytest.mark.parametrize("status", ["past_due", "unpaid"])
+def test_a_handoff_for_a_workspace_whose_payment_failed_is_refused_and_queues_nothing(api, engine, monkeypatch, caplog,
+                                                                                    status):
+    _plan_of_the_workspace(monkeypatch, "none", status)
+
+    response = receive(api, brief())
+
+    # Sales-Funnel-Hub reads a plain string detail (SalesFunnelRejected(402, message)) and retries a 402 a few times.
+    assert response.status_code == 402, response.text
+    detail = response.json()["detail"]
+    assert isinstance(detail, str) and "payment" in detail.lower() and "billing" in detail.lower()
+    assert "sales_funnel.handoff_refused" in caplog.text and "reason=payment_required" in caplog.text
+    with Session(engine) as session:
+        for model in (Proposal, Client, WriteJob, SalesFunnelHandoff):
+            assert session.exec(select(model)).first() is None, model.__name__
+
+
+def test_the_same_handoff_is_accepted_when_the_payment_is_confirmed(api, engine, monkeypatch):
+    _plan_of_the_workspace(monkeypatch, "none", "past_due")
+    body = brief()
+    assert receive(api, body).status_code == 402
+
+    _plan_of_the_workspace(monkeypatch, "starter", "active")  # invoice.paid: the subscription is active again
+    accepted = receive(api, body)
+
+    assert accepted.status_code == 202, accepted.text
+    with Session(engine) as session:
+        assert len(session.exec(select(WriteJob)).all()) == 1
+
+
+# --- the queue terms of the handoff's job (phase 3, plan 08: D-20) -----------------------------------------------------
+
+def test_a_handoff_job_is_stamped_with_the_same_queue_terms_as_the_app_path(api, engine, monkeypatch):
+    """The handoff queues through write_jobs.enqueue, as the app route does: a Founder workspace's handoff goes ahead of
+    a Sales Rep's, and a workspace on a plan with no queue keys keeps today's order."""
+    from northstar_auth.testing import make_plan
+
+    from app.services import generation_usage
+
+    def on(plan):
+        monkeypatch.setattr(generation_usage, "_plan", lambda organization_id: plan)
+
+    def handoff():
+        source = uuid.uuid4()
+        return receive(api, brief(source_id=source), idempotency_key=f"sales-funnel-hub:{source}:1:abc")
+
+    on(make_plan("founder", proposal_generations_per_day=5, concurrent_generations=1, queue_priority=1))
+    assert handoff().status_code == 202
+    on(make_plan("starter", proposal_generations_per_month=5, concurrent_generations=1))
+    assert handoff().status_code == 202
+    on(make_plan("founders", proposal_generations_per_month=50))
+    assert handoff().status_code == 202
+
+    with Session(engine) as session:
+        jobs = session.exec(select(WriteJob).order_by(WriteJob.created_at)).all()
+    assert [(job.priority, job.org_concurrency) for job in jobs] == [(1, 1), (0, 1), (0, None)]

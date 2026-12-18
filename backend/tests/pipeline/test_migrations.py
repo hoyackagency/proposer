@@ -368,7 +368,7 @@ def test_0013_write_jobs_up_down(postgres) -> None:
     _alembic(postgres, "upgrade", "0013")
     inspector = inspect(postgres)
     assert {c["name"] for c in inspector.get_columns("write_job")} == {
-        c.name for c in SQLModel.metadata.tables["write_job"].columns} - {"membership_id"}  # added by 0029
+        c.name for c in SQLModel.metadata.tables["write_job"].columns} - {"membership_id", "priority", "org_concurrency"}  # 0029, 0037
     assert _delete_actions(postgres)["write_job_proposal_id_fkey"] == "c"
     with postgres.connect() as connection:
         definition = connection.execute(text(
@@ -1079,3 +1079,31 @@ def test_0036_catalog_item_target_margin_up_down(postgres) -> None:
             connection.execute(text(f"UPDATE catalog_item SET target_margin = {bad}"))
     _alembic(postgres, "downgrade", "0035")
     assert {c["name"] for c in inspect(postgres).get_columns("catalog_item")} == before
+
+
+def test_0037_write_job_priority_up_down(postgres) -> None:
+    """0037 adds write_job.priority (smallint, not null, default 0) and write_job.org_concurrency (smallint, null) and
+    nothing else; a job queued before it gets 0 and null, and downgrade drops both columns and keeps the job."""
+    _alembic(postgres, "upgrade", "0036")
+    assert not {"priority", "org_concurrency"} & {c["name"] for c in inspect(postgres).get_columns("write_job")}
+    with postgres.begin() as connection:
+        proposal = connection.execute(text("SELECT gen_random_uuid()")).scalar()
+        connection.execute(text("SET LOCAL session_replication_role = replica"))  # no proposal row needed for this job
+        connection.execute(text("INSERT INTO write_job (id, proposal_id, kind, payload_json, status, created_at) VALUES "
+                                "(gen_random_uuid(), :proposal, 'write_proposal', '{}', 'queued', now())"), {"proposal": proposal})
+    before = {c["name"] for c in inspect(postgres).get_columns("write_job")}
+    _alembic(postgres, "upgrade", "0037")
+    columns = {c["name"]: c for c in inspect(postgres).get_columns("write_job")}
+    assert set(columns) - before == {"priority", "org_concurrency"}
+    assert columns["priority"]["nullable"] is False and columns["org_concurrency"]["nullable"] is True
+    assert {name: columns[name]["type"].__class__.__name__ for name in ("priority", "org_concurrency")} == {
+        "priority": "SMALLINT", "org_concurrency": "SMALLINT"}
+    assert set(columns) == {c.name for c in SQLModel.metadata.tables["write_job"].columns}
+    with postgres.begin() as connection:
+        assert connection.execute(text("SELECT priority, org_concurrency FROM write_job")).one() == (0, None)
+    _alembic(postgres, "downgrade", "0036")
+    assert {c["name"] for c in inspect(postgres).get_columns("write_job")} == before
+    with postgres.begin() as connection:
+        assert connection.execute(text("SELECT count(*) FROM write_job")).scalar() == 1
+    _alembic(postgres, "upgrade", "0037")
+    assert _revision(postgres) == "0037"

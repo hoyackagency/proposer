@@ -938,7 +938,13 @@ def _process_panel(engine, panel_id, transport_factory, reviser, auditor):
                 review = False
             else:
                 proposal = s.get(Proposal, panel.proposal_id)
-                live = store.config(s, proposal.organization_id if proposal else None)
+                organization_id = proposal.organization_id if proposal else None
+                live = store.config(s, organization_id)
+                if not store.has_stored_config(s, organization_id):
+                    # No configuration of its own: this panel was admitted under the platform default, which follows the
+                    # workspace's plan and the platform setting. A change of either (a downgrade, the setting switched
+                    # off) is judged at the next request; the review already admitted finishes (BILL-12).
+                    live = cfg
                 if not live.enabled or live.reviewers != cfg.reviewers:
                     finish_error = (
                         "Reviewer registry changed or was disabled during the panel."

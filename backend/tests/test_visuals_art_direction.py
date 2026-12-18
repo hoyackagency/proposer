@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.services.hermes_client import HermesInvalidReply
 from app.services.visuals.art_direction import ArtDirection, ArtDirectionError, SceneOut, build_user_message, write_scenes
 from app.services.visuals.config import VisualConfig
 from tests.visual_fixtures import DRAFT
@@ -80,3 +81,25 @@ def test_duplicate_slots_are_a_problem() -> None:
     twice = ArtDirection(slots=[SceneOut(slot="cover", scene=SCENE), SceneOut(slot="cover", scene=SCENE)])
     with pytest.raises(ArtDirectionError, match="appears twice"):
         write_scenes(CLIENT, DRAFT, ["cover"], {}, VisualConfig(), timeout=5, ask=FakeAsk(twice, twice))
+
+
+def test_invalid_json_restarts_with_a_shorter_brief():
+    draft = SimpleNamespace(
+        executive_summary="A description of the client's workflow. " * 100,
+        overview_objectives=DRAFT.overview_objectives,
+        issues_you_face=DRAFT.issues_you_face,
+        solutions_that_define_success=DRAFT.solutions_that_define_success,
+    )
+    messages = []
+
+    def ask(profile, system, user, model_cls, *, timeout):
+        messages.append(user)
+        if len(messages) == 1:
+            raise HermesInvalidReply("the reply contains no JSON object")
+        return reply(cover=(SCENE, None))
+
+    assert write_scenes(CLIENT, draft, ["cover"], {}, VisualConfig(), timeout=5, ask=ask) == {
+        "cover": (SCENE, None),
+    }
+    assert len(messages[1]) < len(messages[0])
+    assert "- cover (Cover, no caption)" in messages[1]

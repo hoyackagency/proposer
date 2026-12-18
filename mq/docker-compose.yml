@@ -1,0 +1,19 @@
+# ollama-mq: the queue in front of the local Ollama (docs/mq-plan.md). `docker compose up -d --build` from mq/.
+# Docker Desktop publishes 11435 on the Windows host, so callers use host.docker.internal:11435 from WSL host
+# processes and from containers alike.
+# The upstream is delivered from the local Infisical (northstar-internal/prod:/apps/ollama-mq OLLAMA_UPSTREAM) by
+# compose.fleet.json, the fleet-secrets overlay; `.env` sets COMPOSE_FILE so plain `docker compose` merges it.
+# OLLAMA_MQ_UPSTREAM below is only the fallback used when that file is absent or empty.
+name: ollama-mq
+services:
+  ollama-mq:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "11435:11435"
+    environment:
+      OLLAMA_MQ_UPSTREAM: http://host.docker.internal:11434
+      OLLAMA_MQ_LOG: /logs/requests.jsonl
+    volumes:
+      - ./classes.yaml:/app/classes.yaml:ro
+      - ./logs:/logs

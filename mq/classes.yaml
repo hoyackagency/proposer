@@ -1,0 +1,46 @@
+# ollama-mq: the queue in front of the local Ollama (docs/mq-plan.md). Owner decisions of 2026-12-14: this
+# profile-to-class map and these wait bounds, as proposed.
+
+# The real Ollama. OLLAMA_MQ_UPSTREAM overrides it (the container sets it).
+upstream: http://192.168.0.254:11434
+
+# Dispatch slots: requests in flight upstream at once. Must match what Ollama really serves concurrently
+# (prerequisite 4 of the plan); OLLAMA_MQ_WIDTH overrides it.
+width: 1
+
+# Scheduling (docs/mq-plan.md "Scheduling").
+aging_seconds: 300          # a waiting request's class improves one step per this many seconds
+max_run_same_model: 8       # after this many dispatches in a row to one model ...
+affinity_hold_seconds: 120  # ... a request for another model that has waited this long goes next
+max_loaded_models: 2        # OLLAMA_MAX_LOADED_MODELS on the server
+ps_refresh_seconds: 30      # how often the loaded models are re-read from /api/ps
+
+# Rank 0 is the most urgent. A request still queued at its class's max_wait_seconds gets HTTP 503.
+classes:
+  interactive: {rank: 0, max_wait_seconds: 120}
+  pipeline: {rank: 1, max_wait_seconds: 1200}
+  normal: {rank: 2, max_wait_seconds: 1200}
+  batch: {rank: 3, max_wait_seconds: 3600}
+
+# A profile not listed here (including `anonymous`, a request without /p/<profile>) is in this class.
+default_class: normal
+
+# Profile names or shell-style patterns; the first match wins.
+profiles:
+  interactive:
+    - mercury
+    - reacher-responder  # Reacher form-field answers; the writer waits at most 60s per field
+  pipeline:
+    - default            # every Updraft cron job (scouts, preview-drain, fast-lane-assess, connects-monitor, ...)
+    - proposal-writer
+    - revision-editor
+    - proposal-estimator
+    - proposal-pricing
+    - planning-sizer
+    - gov-writer
+    - commitment-auditor
+  batch:
+    - adversary-*
+    - cover-judge
+    - art-director
+    - layout-editor

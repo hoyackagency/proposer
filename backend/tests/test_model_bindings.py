@@ -27,7 +27,7 @@ def test_the_list_covers_writing_jobs_and_the_review_panel(declaration):
     assert sum(row["section"] == "writing" for row in body["profiles"]) == 10
     assert sum(row["section"] == "panel" for row in body["profiles"]) == 16
     writer = next(row for row in body["profiles"] if row["name"] == "proposal-writer")
-    assert writer["job"] == "Write" and writer["declared"]["model"] == "gpt-6-astra" and writer["override"] is None
+    assert writer["job"] == "Write" and writer["declared"]["model"] == "qwen4:35b-a3b-q4_K_M" and writer["override"] is None
     seat = next(row for row in body["profiles"] if row["name"] == "adversary-ceo-grok")
     assert seat["job"] == "CEO · Grok" and seat["section"] == "panel"
     assert body["apply_command"] == ""

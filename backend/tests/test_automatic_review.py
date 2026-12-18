@@ -629,3 +629,25 @@ def test_disabled_review_on_a_gov_draft_queues_nothing(env, caplog):
         assert s.exec(select(AgentRun).where(AgentRun.agent_name == "layout_editor")).all() == []
         assert {d.status for d in s.exec(select(ReviewDispatch)).all()} == {"disabled"}
     assert "Layout kits apply to standard proposals only." in caplog.text
+
+
+def test_upwork_safe_proposals_skip_automatic_review(env):
+    """Updraft drafts (upwork_safe) are not auto-reviewed for now; manual review stays available
+    (owner decision 2026-12-14: mixing panel models caused load/unload churn)."""
+    from app.models import Proposal
+
+    engine, pid = env
+    with Session(engine) as s:
+        proposal = s.get(Proposal, pid)
+        proposal.upwork_safe = True
+        s.add(proposal)
+        s.commit()
+        run_id = pws._latest_writer_run(s, pid).id
+        assert automatic_result(s, pid, run_id)["status"] == "disabled"
+    dispatch_pending(engine)
+    with Session(engine) as s:
+        assert {d.status for d in s.exec(select(ReviewDispatch)).all()} == {"disabled"}
+        assert s.exec(select(ReviewPanel)).all() == []
+        signal = automatic_result(s, pid, run_id)
+        assert signal["automatic_enabled"] is False and signal["manual_review_enabled"] is True
+        assert signal["status"] == "disabled" and signal["terminal"]

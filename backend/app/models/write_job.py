@@ -6,6 +6,10 @@ At most one job per proposal is queued or running: the partial unique index hold
 ``membership_id`` (alembic 0029) is the member who queued the job, when a signed-in member did: the worker runs one job
 at a time per member. It is null for a job queued without one (sign-in off, an organization's machine key, a
 Sales-Funnel-Hub handoff), and such a job is limited by the pipeline cap alone.
+``priority`` and ``org_concurrency`` (alembic 0037) are the plan's ``queue_priority`` and ``concurrent_generations``,
+stamped when the job is queued: the worker claims higher priority first, then oldest first, and starts no job of a
+workspace that already has ``org_concurrency`` generations running (a null one is limited by the cap and the member rule
+alone, as every job was before 0037).
 
 A row of status ``reserved`` is not a queued write: it is the place a synchronous generation (a write or a section
 regeneration run in the request) holds against the organization's plan while it runs (app.services.write_jobs.reserve,
@@ -17,11 +21,17 @@ and is deleted at a backend start after that; a start leaves live ones alone (an
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
-from sqlalchemy import Index, Text, text
+from sqlalchemy import Index, SmallInteger, Text, and_, or_, text
 from sqlmodel import Column, Field, SQLModel
 
 WRITE_KINDS = ("write_from_input", "write_proposal", "planning_documents")
 ACTIVE = ("queued", "running")
+# pg_advisory_xact_lock key of the write queue: a background claim holds it for its one statement, and a synchronous
+# write's busy check (generation_usage._check) holds it from its count to the commit of its reservation, so the two
+# admissions of a workspace's one generation exclude each other. It lives here, not in write_jobs, which imports
+# generation_usage.
+CLAIM_LOCK_KEY = 0x50524F5057524954  # "PROPWRIT"
+
 RESERVED = "reserved"  # a synchronous generation's place against the plan, not a job (see above)
 RESERVATION_TTL = timedelta(hours=2)  # past any synchronous request: the writer's own timeout is 30 minutes
 _ACTIVE_SQL = text("status IN ('queued', 'running')")
@@ -29,6 +39,17 @@ _ACTIVE_SQL = text("status IN ('queued', 'running')")
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def occupies_a_slot(job, now: datetime):
+    """The SQL condition (``job`` is the write_job table or an alias of it) that a row is a generation running for its
+    workspace: a background write that is running, or the reservation of a synchronous full write made within
+    RESERVATION_TTL. Queued rows are waiting, not running; a section regeneration's reservation is not a full
+    generation; a settled job and an expired reservation (a request whose process died) hold nothing. The count of
+    these rows per workspace is what ``org_concurrency`` limits, for the claim and for a synchronous write alike."""
+    return or_(
+        and_(job.c.status == "running", job.c.kind.in_(WRITE_KINDS)),
+        and_(job.c.status == RESERVED, job.c.kind.in_(WRITE_KINDS), job.c.created_at >= now - RESERVATION_TTL))
 
 
 class WriteJob(SQLModel, table=True):
@@ -44,6 +65,10 @@ class WriteJob(SQLModel, table=True):
     payload_json: str = Field(default="{}", sa_column=Column(Text, nullable=False))
     status: str = Field(default="queued", index=True)  # queued | running | completed | failed | reserved
     membership_id: UUID | None = Field(default=None, index=True)  # who queued it; no key (core is another schema)
+    # The plan's queue terms, stamped at enqueue (alembic 0037), never taken from a request. A higher priority is claimed
+    # before a lower one; org_concurrency is how many generations of the job's workspace may run at once (None: no limit).
+    priority: int = Field(default=0, sa_column=Column(SmallInteger, nullable=False, server_default="0"))
+    org_concurrency: int | None = Field(default=None, sa_column=Column(SmallInteger, nullable=True))
     agent_run_id: UUID | None = None
     error: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     created_at: datetime = Field(default_factory=_now)

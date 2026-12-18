@@ -1,6 +1,6 @@
 # Proposer cover images with ComfyUI
 
-Proposer uses ComfyUI to render cover candidates after the Hermes art director writes the scene. The Docker Compose default is local Qwen-Image 2.1 on `spartacus:8288`. Comfy Cloud uses the existing Nano Banana Pro workflow.
+Proposer uses ComfyUI to render cover candidates after the Hermes art director writes the scene. The Docker Compose default is Qwen-Image 2.1 on `192.168.0.30:8288` through the WSL relay at `host.docker.internal:18888`. Comfy Cloud uses the existing Nano Banana Pro workflow.
 
 ## Switch the cover renderer
 
@@ -9,7 +9,7 @@ Set these variables in the Proposer checkout used to launch the backend. Docker 
 ### Local ComfyUI
 
 ```dotenv
-COMFYUI_SERVER=spartacus:8288
+COMFYUI_SERVER=host.docker.internal:18888
 COMFYUI_API_KEY=
 COMFYUI_MODEL=qwen_image_2.1_bf16.safetensors
 COMFYUI_TEXT_ENCODER=qwen3vl_8b_w4a8.safetensors
@@ -39,7 +39,7 @@ The existing Cloud v1 API uses `POST /api/prompt`, `GET /api/job/{prompt_id}/sta
 | Sampling | Random seed per candidate, 25 steps, CFG 3, Euler, simple scheduler, denoise 1. | Random seed per candidate, with sampling managed by the Gemini node. |
 | Prompt | Three positive paragraphs plus separate negative conditioning. | Existing prompt with text and people exclusions appended. |
 
-Smoke-check the switch from a proposal that supports cover generation. Open **Proposal materials → Visuals**, enable inclusion in exported documents, and choose **Generate visuals**. When the candidates reach Ready, preview and select a cover, then generate a fresh PDF or DOCX. A Cloud smoke render can consume credits. Proposal writing still uses Hermes.
+Smoke-check the switch from a proposal that supports cover generation. Open **Proposal materials → Visuals**, enable inclusion in exported documents, and choose **Generate visuals**. With automatic covers enabled, the cover judge selects a ready candidate without operator review; generate a fresh PDF or DOCX after the pick. A Cloud smoke render can consume credits. Proposal writing still uses Hermes.
 
 ## Local banner recipe
 
@@ -112,3 +112,11 @@ The original banner experiment exported PNGs and used an additional hard-edge ch
 - About 120 s per image on the RTX 3080 Ti 12 GB (`--lowvram`). The model streams from system RAM. Should be much faster at 24 GB; re-check with `bench.py`.
 - The images lean slightly towards a 3D render compared with flat editorial art. Tiny unreadable marks sometimes appear on panels. Re-roll the seed if one shows up.
 - This has not been compared side by side with a real Nano Banana output yet.
+
+## Automatic covers and rollback
+
+Set `VISUALS_AUTO_COVER_SINCE` to an ISO 8601 UTC timestamp to turn on automatic covers for standard proposals created at or after that time. Leave it empty to keep cover generation manual. Automatic covers require a running visuals worker and an enabled cover judge. A PDF or DOCX export waits until a cover is applied or an operator explicitly skips the slot. Existing proposals before the cutoff keep their current behavior.
+
+Run one visuals worker per database. Set `VISUALS_WORKER_ENABLED=false` on other deployments connected to the same database and verify their workers are stopped before enabling the new one. Art-direction calls have a 900-second timeout under batch load and one automatic retry; the second terminal failure remains visible instead of silently exporting without artwork. Local cover judging has a 900-second budget, and submitted image jobs have a 90-minute ceiling so a large batch does not time out while queued behind earlier renders.
+
+To switch from Qwen Image to Cloud Gemini (Nano Banana), let active visual requests and image jobs settle, then set `COMFYUI_SERVER=https://cloud.comfy.org` with a Cloud credential and clear `COMFYUI_MODEL`. The art director's `image_model` defaults to `gemini-3-pro-image-preview`. Recreate the backend so it reads the environment changes. To switch back, drain visual jobs, restore `COMFYUI_SERVER=host.docker.internal:18888` and clear `COMFYUI_API_KEY` and `COMFYUI_API_KEY_FILE`. Keep the Cloud credential available through `COMFY_CLOUD_API_KEY_FILE` so switching renderers does not require replacing it. The automatic cover setting works with either renderer.

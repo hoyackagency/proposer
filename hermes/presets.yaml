@@ -8,15 +8,7 @@ presets:
     rules: []
   low-cost:
     label: Low-cost bidding
-    description: Every gpt-6-astra slot runs gpt-6-luna at high effort. Sol, DeepSeek and Grok are unchanged.
+    description: Every local Qwen slot runs local nemotron-3.5-lightning at high effort. Other models are unchanged.
     rules:
-      - match: {model: gpt-6-astra}
-        set: {model: gpt-6-luna, reasoning_effort: high}
-  codex-outage:
-    label: Codex outage (Grok)
-    description: >-
-      Every openai-codex slot runs grok-4.7 on xAI at high effort while the Codex account is spent. DeepSeek and the
-      Grok seats are unchanged. hermes/codex_failover.py applies it and puts the previous preset back after the reset.
-    rules:
-      - match: {provider: openai-codex}
-        set: {model: grok-4.7, provider: xai-oauth, base_url: https://api.x.ai/v1, reasoning_effort: high}
+      - match: {model: qwen4:35b-a3b-q4_K_M}
+        set: {model: nemotron-3.5-lightning:30b-a3b-q8_0, reasoning_effort: high}

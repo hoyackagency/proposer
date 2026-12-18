@@ -70,12 +70,26 @@ def _load(name: str, path: Path):
     return module
 
 
+# The real declaration lists no cloud endpoint (local Ollama only, 2026-12-14). These tests exercise the generic
+# rotation machinery, so the copy under test declares the synthetic remote endpoints they rotate onto.
+SYNTHETIC_ENDPOINTS = [{"provider": "openai-codex", "base_url": "https://chatgpt.com/backend-api/codex"},
+                       {"provider": "ollama-cloud", "base_url": "https://ollama.com/v1"},
+                       {"provider": "xai-oauth", "base_url": "https://api.x.ai/v1"}]
+
+
+def _with_synthetic_endpoints(path):
+    data = yaml.safe_load(path.read_text())
+    data["rotation_endpoints"] = SYNTHETIC_ENDPOINTS
+    path.write_text(yaml.safe_dump(data, sort_keys=False))
+
+
 @pytest.fixture
 def host(tmp_path, monkeypatch):
     """The fake host: repo copy, Hermes root, fake systemctl on PATH, and the API pointed at the repo copy."""
     hermes = tmp_path / "repo" / "hermes"
     shutil.copytree(REPO / "hermes", hermes, ignore=shutil.ignore_patterns("state", "__pycache__", "*.pyc"))
     (hermes / "bootstrap.py").write_text(FAKE_BOOTSTRAP)
+    _with_synthetic_endpoints(hermes / "profiles.yaml")
     for folder in (hermes / "state", hermes / "state" / "requests", hermes / "state" / "results"):
         folder.mkdir(mode=0o700)  # as hermes/bootstrap.py --apply creates them on the host
 
@@ -254,7 +268,7 @@ def test_a_failed_apply_is_rolled_back(host, capsys):
     assert host.overrides() is None  # there was no override file before, so none after
     # The rollback re-rendered the declared model over the failed apply's config.
     before = yaml.safe_load(host.before[WRITER])
-    assert host.model(WRITER) == before["model"] and host.model(WRITER)["default"] == "gpt-6-astra"
+    assert host.model(WRITER) == before["model"] and host.model(WRITER)["default"] == "qwen4:35b-a3b-q4_K_M"
     assert yaml.safe_load(host.config_bytes(WRITER))["agent"] == before["agent"]
     assert host.config_bytes(REVIEWER) == host.before[REVIEWER]
     assert host.systemctl_calls() == [RESTART, RESTART]  # the failed apply, then the rollback
