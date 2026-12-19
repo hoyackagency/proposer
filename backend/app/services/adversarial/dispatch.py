@@ -312,7 +312,7 @@ def automatic_result(session, proposal_id, run_id=None):
     else:
         finalized = None
     current = _latest_writer_run(session, proposal_id)
-    from app.services import model_rotation
+    from app.services import intake_hold, model_rotation
 
     return dict(
         manual_review_enabled=proposal.membership_id is None and entitled and cfg.enabled,
@@ -321,8 +321,9 @@ def automatic_result(session, proposal_id, run_id=None):
         status=status,
         terminal=terminal,
         # "model rotation pending" while this review is queued and not started and a model rotation waits for the
-        # host: the review worker starts nothing until the host takes it. None otherwise (read time only).
-        held=model_rotation.held() if status == "queued" else None,
+        # host, "gateway restart pending" while spine holds Proposer intake (10-20): the review worker starts nothing
+        # until then. None otherwise (read time only).
+        held=(model_rotation.held() or intake_hold.held_reason(session)) if status == "queued" else None,
         panel_id=str(panel.id) if panel else None,
         verdict=panel.verdict if panel and round and round.status == "completed" else None,
         score=round.score if report else None,
