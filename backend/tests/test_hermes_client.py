@@ -17,6 +17,7 @@ from app.services.hermes_client import (
     UPSTREAM_MESSAGE_CAP,
     HermesError,
     HermesMessageTooLarge,
+    HermesTransportInterrupted,
     chat_json,
     chat_text,
     chat_json_raw,
@@ -575,17 +576,51 @@ def test_an_incomplete_502_is_a_gateway_error(gateway) -> None:
 
 
 @pytest.mark.parametrize("reply", [
-    httpx.Response(401, text="nope"),
     httpx.Response(500, text="boom"),
     httpx.Response(502, text="<html>Bad Gateway</html>"),  # a proxy in front of the gateway
     httpx.Response(502, json={"error": {"message": "upstream down", "code": "bad_gateway"}}),
     httpx.Response(502, json=["not", "an", "object"]),
-], ids=["401", "500", "502-html", "502-other-code", "502-list"])
-def test_any_other_non_200_keeps_its_message_and_is_an_http_error(gateway, reply) -> None:
+    httpx.Response(500, json={"error": {"message": "Internal Server Error"}}),  # LiteLLM's pass-through, cut
+], ids=["500", "502-html", "502-other-code", "502-list", "500-litellm"])
+def test_a_500_or_502_with_no_usage_is_a_transport_interruption(gateway, reply) -> None:
+    """10-20 Test 1: a rolling restart of LiteLLM or the gateway cuts the call; LiteLLM answers 500 and a lost Hermes
+    pod 502. Neither is a credential or profile problem."""
     serve, _ = gateway
-    with pytest.raises(HermesError, match=f"HTTP {reply.status_code}; check the profile") as e:
+    with pytest.raises(HermesTransportInterrupted) as e:
         chat_text("writer", WRITER, timeout=5, transport=serve([reply]))
-    assert e.value.outcome == "http_error"
+    assert str(e.value) == f"The connection to Hermes was interrupted (HTTP {reply.status_code})."
+    assert e.value.outcome == "transport_interrupted" == hermes_client.OUTCOME_TRANSPORT_INTERRUPTED
+    assert isinstance(e.value, HermesError)
+
+
+@pytest.mark.parametrize("status, said", [
+    (401, "Hermes refused the gateway credential (HTTP 401)."),
+    (403, "Hermes refused the gateway credential (HTTP 403)."),
+    (404, "Hermes does not know the profile writer (HTTP 404)."),
+    (418, "Hermes returned HTTP 418."),
+    (503, "Hermes returned HTTP 503."),
+])
+def test_other_statuses_say_what_they_are(gateway, status, said) -> None:
+    serve, _ = gateway
+    with pytest.raises(HermesError) as e:
+        chat_text("writer", WRITER, timeout=5, transport=serve([httpx.Response(status, text="no")]))
+    assert str(e.value) == said and e.value.outcome == "http_error"
+    assert not isinstance(e.value, HermesTransportInterrupted)
+
+
+def test_a_500_that_reports_usage_is_not_an_interruption(gateway) -> None:
+    serve, _ = gateway
+    reply = httpx.Response(500, json={"error": {"message": "x"}, "usage": {"total_tokens": 7}})
+    with pytest.raises(HermesError) as e:
+        chat_text("writer", WRITER, timeout=5, transport=serve([reply]))
+    assert not isinstance(e.value, HermesTransportInterrupted)
+    assert str(e.value) == "Hermes returned HTTP 500." and e.value.outcome == "http_error"
+
+
+def test_the_old_credential_sentence_is_gone() -> None:
+    import inspect
+
+    assert "check the profile and the gateway credential" not in inspect.getsource(hermes_client)
 
 
 @pytest.mark.parametrize("error, said", [
@@ -742,7 +777,7 @@ def test_the_ledger_rows_carry_the_new_outcomes(gateway, sleeps) -> None:
     rows = ledger_rows()
     assert [(row.outcome, row.http_status) for row in rows] == [
         ("gateway_error", 200), ("gateway_error", 502), ("gateway_error", 200), ("rate_limited", 429), ("ok", 200),
-        ("unreachable", None), ("http_error", 500), ("bad_shape", 200), ("empty", 200)]  # a row per call, waits inside
+        ("unreachable", None), ("transport_interrupted", 500), ("bad_shape", 200), ("empty", 200)]  # a row per call
     said = [row.error for row in rows]
     assert "Provider has been unresponsive" in said[0] and "did not produce a response" in said[1]
     assert "output limit was reached" in said[2] and "concurrency limit for writer" in said[3] and said[4] is None
