@@ -19,7 +19,9 @@ COMFYUI_LOCAL_MODEL = "qwen_image_2.1_bf16.safetensors"
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    # hide_input_in_errors: a refused setting names its variable, never the value (which may be a key or a host).
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore",
+                                      hide_input_in_errors=True)
 
     project_name: str = "Hoyack Proposal Writing System"
     api_v1_prefix: str = "/api/v1"
@@ -126,6 +128,40 @@ class Settings(BaseSettings):
     comfyui_vae: str = "qwen_image_2.1_vae_bf16.safetensors"
     comfy_cloud_api_key: str | None = None
     comfy_cloud_base_url: str = "https://cloud.comfy.org"
+    # Phase 10.1 (D-07): Infisical /apps/proposer-api sets the provider per environment. When COMFY_PROVIDER is set it
+    # decides cloud or local, and COMFY_BASE_URL (when set) is the base URL, over the implicit rule above. Unset, the
+    # implicit rule applies unchanged. COMFY_PROVIDER=local from Railway has no route to a LAN ComfyUI until the
+    # deferred /comfy/ edge route, per-environment token and allow-list proxy exist (D-08).
+    comfy_provider: Literal["cloud", "local"] | None = None
+    comfy_base_url: str | None = None
+
+    @field_validator("comfy_provider", mode="before")
+    @classmethod
+    def _comfy_provider_known(cls, value):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        provider = value.strip().lower() if isinstance(value, str) else value
+        if provider not in ("cloud", "local"):
+            raise ValueError("COMFY_PROVIDER must be cloud or local")
+        return provider
+
+    @field_validator("comfy_base_url", mode="before")
+    @classmethod
+    def _comfy_base_url_http(cls, value):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        url = value.strip().rstrip("/") if isinstance(value, str) else ""
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError("COMFY_BASE_URL must be an http(s) URL")
+        return url
+
+    @model_validator(mode="after")
+    def _comfy_local_needs_a_url(self):
+        if self.comfy_provider == "local" and not (self.comfy_base_url or self.comfyui_server.strip()):
+            raise ValueError("COMFY_PROVIDER=local needs COMFY_BASE_URL")
+        return self
+
     visuals_worker_enabled: bool = True
     visuals_auto_cover_since: datetime | None = None
 
@@ -138,13 +174,17 @@ class Settings(BaseSettings):
 
     @property
     def comfyui_url(self) -> str:
+        if self.comfy_base_url:
+            return self.comfy_base_url.removesuffix("/api")
         server = self.comfyui_server.strip()
-        if not server:
+        if self.comfy_provider == "cloud" or not server:
             return self.comfy_cloud_base_url.rstrip("/")
         return (server if "://" in server else f"http://{server}").rstrip("/").removesuffix("/api")
 
     @property
     def comfyui_cloud(self) -> bool:
+        if self.comfy_provider:
+            return self.comfy_provider == "cloud"
         if not self.comfyui_server.strip() or self.comfyui_api_key:
             return True
         host = urlsplit(self.comfyui_url).hostname
