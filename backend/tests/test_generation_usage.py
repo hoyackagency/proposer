@@ -575,6 +575,7 @@ def test_a_handoff_under_the_limit_holds_a_place(api, engine, monthly, monkeypat
     monkeypatch.setattr(get_settings(), "sales_funnel_hub_signing_secret", hub.SECRET)
     monkeypatch.setattr(get_settings(), "sales_funnel_hub_organization_id", hub.ORGANIZATION_ID)
     _generate(engine, hub.ORGANIZATION_ID, 4)
+    hub.rated(engine)
     assert hub.receive(api, hub.brief()).status_code == 202
     assert _usage(engine, hub.ORGANIZATION_ID).in_progress == 1
 
