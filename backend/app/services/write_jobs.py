@@ -33,7 +33,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
@@ -215,7 +215,8 @@ def _with_offering_structure(session: Session, proposal_id: UUID, request):
 
 
 def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writer=None,
-                on_run_created: Callable[[AgentRun], None] | None = None, reservation: UUID | None = None) -> AgentRun:
+                on_run_created: Callable[[AgentRun], None] | None = None, reservation: UUID | None = None,
+                requeue_on_interrupt: bool = False) -> AgentRun:
     """Run the writer on a prepared request. ``writer`` is the route's own name for it, so a patch there applies.
     ``on_run_created`` (background writes only) gets the writer's running run as soon as it is saved. ``reservation``
     (synchronous writes only, ``reserve``) is released when the generation is recorded; the caller releases it
@@ -242,6 +243,8 @@ def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writ
         kwargs["on_run_created"] = remember
     elif on_run_created is not None:
         kwargs["on_run_created"] = on_run_created
+    if requeue_on_interrupt and redraft:  # a background job's first attempt (execute); never a synchronous write
+        kwargs["requeue_on_interrupt"] = True
     previous = defaults_snapshot.refresh_for_redraft(session, proposal_id) if redraft else None
     try:
         run = writer(session, proposal_id, request, **kwargs)
@@ -299,11 +302,14 @@ def _record_chain_safely(bind, run_id: UUID, chain) -> None:
 
 def run_write(session: Session, proposal_id: UUID, kind: str, payload: WritePayload,
               *, writer=None, on_run_created: Callable[[AgentRun], None] | None = None,
-              background: bool = False, reservation: UUID | None = None) -> AgentRun:
+              background: bool = False, reservation: UUID | None = None,
+              requeue_on_interrupt: bool = False) -> AgentRun:
     """One write, exactly as the synchronous route runs it (the route calls the same two steps). ``background`` is the
-    queued job's call: only it runs the offering planning chain."""
+    queued job's call: only it runs the offering planning chain. ``requeue_on_interrupt`` (a job's first attempt) lets
+    the writer raise proposal_writer_service.TransportRequeue for a call cut in transit instead of falling back."""
     return call_writer(session, proposal_id, prepare(session, proposal_id, kind, payload, background=background),
-                       writer=writer, on_run_created=on_run_created, reservation=reservation)
+                       writer=writer, on_run_created=on_run_created, reservation=reservation,
+                       requeue_on_interrupt=requeue_on_interrupt)
 
 
 def upsert_input_record(session: Session, proposal_id: UUID, input_text: str) -> QARecord:
@@ -464,7 +470,8 @@ def claim_statement(cap: int, now: datetime, *, postgres: bool):
     job's workspace has fewer generations running than the job's ``org_concurrency``, its plan's one at a time. A
     generation running for the workspace is a running job of a proposal of the workspace or a synchronous full write's
     reservation (models.write_job.occupies_a_slot). A job that is not claimable is passed over, never waited for: a busy
-    workspace's second job does not hold up the jobs of other workspaces behind it. A job with no member
+    workspace's second job does not hold up the jobs of other workspaces behind it. A requeued job (its Hermes call was
+    cut in transit, alembic 0038) is not claimable before its ``not_before``; it keeps its priority and created_at. A job with no member
     (WriteJob.membership_id) is limited by the cap and its workspace's limit alone, and a job with no
     ``org_concurrency`` (queued before 0037, or on a plan that sets none) by the cap and the member rule alone."""
     table, proposals = WriteJob.__table__, Proposal.__table__
@@ -483,7 +490,7 @@ def claim_statement(cap: int, now: datetime, *, postgres: bool):
     next_job = (sql_select(waiting.c.id)
                 .select_from(waiting.outerjoin(waiting_proposal, waiting_proposal.c.id == waiting.c.proposal_id))
                 .where(waiting.c.status == "queued", or_(waiting.c.membership_id.is_(None), ~member_running),
-                       workspace_free)
+                       workspace_free, or_(waiting.c.not_before.is_(None), waiting.c.not_before <= now))
                 .order_by(waiting.c.priority.desc(), waiting.c.created_at, waiting.c.id).limit(1))
     if postgres:
         next_job = next_job.with_for_update(skip_locked=True, of=waiting)
@@ -509,9 +516,9 @@ def claim_next(engine, cap: int) -> UUID | None:
     """
     if cap < 1:
         return None
-    from app.services import model_rotation
+    from app.services import intake_hold, model_rotation
 
-    if model_rotation.rotation_pending():
+    if model_rotation.rotation_pending() or intake_hold.held_engine(engine):  # a gateway restart is pending (10-20)
         return None
     postgres = engine.dialect.name == "postgresql"
     with engine.begin() as connection:
@@ -522,6 +529,7 @@ def claim_next(engine, cap: int) -> UUID | None:
 
 
 FINISH_ATTEMPTS = 3
+REQUEUE_DELAY = timedelta(seconds=60)  # a requeued job waits for the restart that cut its call (10-20)
 FINISH_BACKOFF_SECONDS = (0.2, 0.5)
 
 
@@ -550,6 +558,21 @@ def _finish(engine, job_id: UUID, status: str, *, error: str | None, run_id: UUI
             time.sleep(FINISH_BACKOFF_SECONDS[min(attempt, len(FINISH_BACKOFF_SECONDS) - 1)])
 
 
+def _requeue(engine, job_id: UUID) -> bool:
+    """Put a running job whose Hermes call was cut in transit back in the queue, once: requeues 1, claimable again from
+    now + REQUEUE_DELAY. Its priority, created_at and payload are kept. False when it is not running any more."""
+    with Session(engine) as session:
+        job = session.get(WriteJob, job_id)
+        if job is None or job.status != "running":
+            return False
+        job.status, job.started_at, job.error = "queued", None, None
+        job.requeues = (job.requeues or 0) + 1
+        job.not_before = _now() + REQUEUE_DELAY
+        session.add(job)
+        session.commit()
+    return True
+
+
 def _record_run(engine, job_id: UUID, run_id: UUID) -> None:
     """The writer's running run, on its job, committed at once in a short session of its own."""
     with Session(engine) as session:
@@ -571,6 +594,7 @@ def execute(engine, job_id: UUID) -> None:
         if job is None or job.status != "running":
             return
         proposal_id, kind = job.proposal_id, job.kind
+        first_attempt = not job.requeues
         LOG.info("write_job.started job=%s proposal_id=%s kind=%s", job_id, proposal_id, kind)
         try:
             proposal = session.get(Proposal, proposal_id)
@@ -586,7 +610,22 @@ def execute(engine, job_id: UUID) -> None:
 
             with runtime_resolver.bind_proposal(proposal_id):  # its owner's Hermes runtime (staging 04)
                 run = run_write(session, proposal_id, kind, json.loads(job.payload_json or "{}"), background=True,
-                                on_run_created=lambda created: _record_run(engine, job_id, created.id))
+                                on_run_created=lambda created: _record_run(engine, job_id, created.id),
+                                requeue_on_interrupt=first_attempt)
+        except proposal_writer_service.TransportRequeue as exc:
+            session.rollback()
+            LOG.warning("write_job.transport_requeue job=%s proposal_id=%s error=%s", job_id, proposal_id,
+                        redact(str(exc)))
+            try:
+                if _requeue(engine, job_id):
+                    return
+            except Exception:
+                LOG.exception("write_job.requeue_failed job=%s; failing it instead", job_id)
+            try:
+                _finish(engine, job_id, "failed", error=describe_error(exc))
+            except Exception:
+                LOG.exception("write_job.finish_failed job=%s; the worker or the next start settles it", job_id)
+            return
         except Exception as exc:
             session.rollback()
             error = describe_error(exc)
@@ -613,14 +652,19 @@ def run_write_worker(engine, stop: threading.Event, *, poll_seconds: float = 2.0
 
     from app.services import model_rotation
 
+    from app.services import intake_hold
+
     threads: dict[UUID, threading.Thread] = {}
     hold = model_rotation.HoldLog(LOG, "write worker")
+    gate = intake_hold.HoldLog(LOG, "write worker")
     while not stop.is_set():
         try:
             reap_dead(engine, threads)
             cap = get_settings().pipeline_concurrency
-            # claim_next claims nothing while a rotation is pending; checked here too so the hold is logged.
-            while not stop.is_set() and not hold.update(model_rotation.rotation_pending()):
+            # claim_next claims nothing while a rotation or a gateway restart is pending; checked here too so each
+            # hold is logged.
+            while (not stop.is_set() and not hold.update(model_rotation.rotation_pending())
+                   and not gate.update(intake_hold.held_engine(engine))):
                 job_id = claim_next(engine, cap)
                 if job_id is None:
                     break
@@ -761,7 +805,13 @@ def job_for(session: Session, proposal_id: UUID, job_id: UUID) -> WriteJob | Non
 
 
 def held(job: WriteJob) -> str | None:
-    """Why a queued job is not starting: model_rotation.HELD while a rotation is pending, else None (read time only)."""
-    from app.services import model_rotation
+    """Why a queued job is not starting: model_rotation.HELD while a rotation is pending, intake_hold.HELD while a
+    gateway restart is pending (10-20), else None (read time only)."""
+    from sqlalchemy.orm import object_session
 
-    return model_rotation.held() if job.status == "queued" else None
+    from app.services import intake_hold, model_rotation
+
+    if job.status != "queued":
+        return None
+    session = object_session(job)
+    return model_rotation.held() or (intake_hold.held_reason(session) if session is not None else None)

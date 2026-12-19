@@ -1129,6 +1129,13 @@ def _rotation_pending() -> bool:
     return model_rotation.rotation_pending()
 
 
+def _intake_held(engine) -> bool:
+    """Spine holds Proposer intake before it restarts the shared Hermes hops (10-20): start no panel or pass."""
+    from app.services import intake_hold
+
+    return intake_hold.held_engine(engine)
+
+
 def run_worker(
     engine,
     stop_event,
@@ -1151,7 +1158,10 @@ def run_worker(
 
     cap = pipeline_cap()
     in_progress = {}  # panel id -> Future
+    from app.services import intake_hold
+
     hold = model_rotation.HoldLog(LOG, "review worker")
+    gate = intake_hold.HoldLog(LOG, "review worker")
     while not stop_event.is_set():
         try:
             # Reap first, so a slot a panel just freed is used in this iteration.
@@ -1163,9 +1173,10 @@ def run_worker(
                         LOG.error("Review panel %s stopped with an error; durable work retained", panel_id,
                                   exc_info=error)
             dispatch_pending(engine)
-            if hold.update(_rotation_pending()):
+            if hold.update(_rotation_pending()) or gate.update(_intake_held(engine)):
                 # A queued model rotation: start nothing new until the host has applied it (spec B5), so no panel or
                 # pass begins on one model and ends on the next. Running panels finish; the host waits for them.
+                # The same while spine holds Proposer intake for a gateway restart (10-20).
                 stop_event.wait(poll_seconds)
                 continue
             # A queued owner-answer pass takes a freed slot before the next queued panel, so a panel backlog never

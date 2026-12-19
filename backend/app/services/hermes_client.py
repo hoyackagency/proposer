@@ -43,6 +43,9 @@ OUTCOME_UNREACHABLE = "unreachable"
 OUTCOME_RATE_LIMITED = "rate_limited"
 OUTCOME_GATEWAY_ERROR = "gateway_error"
 OUTCOME_HTTP_ERROR = "http_error"
+# A 500 or 502 from the transport with no usage and no gateway failure flag: a rolling restart of LiteLLM or the runtime
+# gateway cut the call in transit (10-20). Not in RETRYABLE_OUTCOMES: a background write is requeued once, later.
+OUTCOME_TRANSPORT_INTERRUPTED = "transport_interrupted"
 OUTCOME_BAD_SHAPE = "bad_shape"
 OUTCOME_EMPTY = "empty"
 OUTCOME_REFUSED = "refused"
@@ -62,6 +65,14 @@ class HermesError(RuntimeError):
     def __init__(self, *args: object, outcome: str = OUTCOME_ERROR) -> None:
         super().__init__(*args)
         self.outcome = outcome
+
+
+class HermesTransportInterrupted(HermesError):
+    """The connection to Hermes was cut while the call ran (a 500 or 502 that is neither a stopped runtime nor the
+    gateway's own failure, with no usage reported). A background write requeues once on it (write_jobs)."""
+
+    def __init__(self, *args: object) -> None:
+        super().__init__(*args, outcome=OUTCOME_TRANSPORT_INTERRUPTED)
 
 
 class HermesInvalidReply(HermesError):
@@ -661,6 +672,22 @@ def _json_body(response: httpx.Response) -> object:
         return None
 
 
+def _http_error(status: int, data: object, profile: str, handle) -> HermesError:
+    """What a non-200 that is neither a stopped runtime nor the gateway's failure means. A 500 or 502 with no usage is
+    the transport cut in transit (LiteLLM answers 500 when a restart cuts its pass-through, the gateway 502 when the
+    Hermes pod is gone); usage it does report is recorded on the row. 401/403 is the credential, 404 the profile."""
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if isinstance(usage, dict) and usage:
+        handle.usage = usage
+    elif status in (500, 502):
+        return HermesTransportInterrupted(f"The connection to Hermes was interrupted (HTTP {status}).")
+    if status in (401, 403):
+        return HermesError(f"Hermes refused the gateway credential (HTTP {status}).", outcome=OUTCOME_HTTP_ERROR)
+    if status == 404:
+        return HermesError(f"Hermes does not know the profile {profile} (HTTP 404).", outcome=OUTCOME_HTTP_ERROR)
+    return HermesError(f"Hermes returned HTTP {status}.", outcome=OUTCOME_HTTP_ERROR)
+
+
 def _gave_up(failure: str) -> HermesError:
     return HermesError(f"The gateway gave up on this call: {failure}", outcome=OUTCOME_GATEWAY_ERROR)
 
@@ -742,9 +769,7 @@ def _post_and_record(http: httpx.Client, url: str, key: str, messages: list[dict
             failure = gateway_failure(response.status_code, _json_body(response), response.headers)
             if failure is not None:
                 raise _gave_up(failure)
-            raise HermesError(
-                f"Hermes returned HTTP {response.status_code}; check the profile and the gateway credential.",
-                outcome=OUTCOME_HTTP_ERROR)
+            raise _http_error(response.status_code, _json_body(response), profile, handle)
         try:
             data = response.json()
             choice = data["choices"][0]

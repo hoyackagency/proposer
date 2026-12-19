@@ -446,7 +446,8 @@ def test_route_to_job_payload_round_trip(api, engine, proposal, monkeypatch):
     assert isinstance(background, pws.ProposalWriterRequest)
     assert background.model_dump() == sync.model_dump()
     assert (background.target_budget, background.hermes_profile, background.weekly_hours) == (48000, "proposal-writer", 20)
-    assert got["sync"][1] == [] and got["background"][1] == ["on_run_created"]
+    # A job's first attempt may requeue a call cut in transit (10-20); a synchronous write never does.
+    assert got["sync"][1] == [] and got["background"][1] == ["on_run_created", "requeue_on_interrupt"]
 
     # write-proposal too, body and no body.
     proposal_body = {"force_llm": True, "target_budget": 9000, "start_date": "2027-02-01"}
@@ -696,7 +697,8 @@ def test_migration_0013_up_down():
             migration.upgrade()
         inspector = inspect(connection)
         assert {c["name"] for c in inspector.get_columns("write_job")} == {
-            c.name for c in SQLModel.metadata.tables["write_job"].columns} - {"membership_id", "priority", "org_concurrency"}  # 0029, 0037
+            c.name for c in SQLModel.metadata.tables["write_job"].columns} - {
+            "membership_id", "priority", "org_concurrency", "requeues", "not_before"}  # 0029, 0037, 0038
         [fk] = inspector.get_foreign_keys("write_job")
         assert (fk["referred_table"], fk["options"].get("ondelete")) == ("proposal", "CASCADE")
         indexes = {index["name"]: index for index in inspector.get_indexes("write_job")}
