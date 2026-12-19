@@ -40,7 +40,9 @@ API_KEY_PREFIX = b"prop_"
 # A machine key is `prop_` and 40 base64url characters (backend app/services/api_credentials.py). Anything else is
 # refused without asking the backend, so garbage cannot fill the cache or the verification threads.
 API_KEY_SHAPE = re.compile(rb"prop_[A-Za-z0-9_-]{40}")
-KEY_OK_SECONDS = 60.0  # a revoked key stops working here within this long
+# A revoked key stops working here within this long (phase 10, D-17: 10 s, was 60 s). One /session read per key
+# per window, bounded by KEY_CHECKS_AT_ONCE and KEY_CACHE_MAX.
+KEY_OK_SECONDS = 10.0
 KEY_BAD_SECONDS = 10.0
 KEY_CACHE_MAX = 1024
 KEY_CHECKS_AT_ONCE = 4  # its own limit, so a flood of key checks never takes the tool thread pool

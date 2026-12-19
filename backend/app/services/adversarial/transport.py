@@ -49,6 +49,58 @@ def user_message(attempt_id, packet) -> str:
     return REVIEW_PREFIX + str(attempt_id) + "\n" + canonical(numbered_packet(packet))
 
 
+def review_prompt(role) -> str:
+    """The policy and the role's lens: the system message without the schema (its digest is recorded per review)."""
+    return POLICY + "\nRole: " + role.upper() + ". " + LENSES[role]
+
+
+def review_body(role, alias, packet, attempt_id, max_output_tokens) -> dict:
+    """The one chat request a reviewer seat is sent: the policy and the role's lens with the result schema as the
+    system message, user_message() as the user message. HermesTransport.review sends this body, and request_size()
+    measures it, so admission and the transport measure the same bytes."""
+    prompt = review_prompt(role)
+    return {
+        "model": alias,
+        "stream": False,
+        "temperature": 0.2,
+        "max_tokens": max_output_tokens,
+        "tools": [],
+        "tool_choice": "none",
+        "messages": [
+            {
+                "role": "system",
+                "content": prompt + "\nSchema:\n" + canonical(ReviewResult.model_json_schema()),
+            },
+            {"role": "user", "content": user_message(attempt_id, packet)},
+        ],
+    }
+
+
+def request_size(body, max_output_tokens) -> int:
+    """The one size of a review request, in the unit the reviewer context is compared in (phase 10, D-17): the UTF-8
+    bytes of the body as canonical JSON plus the output tokens it asks for. Bytes deliberately over-count tokens. The
+    packet's JSON is counted as sent, escaped a second time inside the user message string."""
+    return len(canonical(body).encode()) + max_output_tokens
+
+
+# The attempt id stands in for admission: the worker sends a 36-character UUID (ReviewAttempt.id).
+ADMISSION_ATTEMPT_ID = "0" * 36
+
+
+def largest_request_size(packet, cfg, alias=None) -> int:
+    """The largest request_size() any seat of `cfg` can send for this round packet: every seat's role (the lenses
+    differ in length), both aliases the preflight may pick (the gateway alias, or the seat's profile when only the
+    profile is advertised) and a 36-character attempt id. service.start refuses a packet above
+    cfg.context_window_tokens by this measure, so a packet it admits is never refused by HermesTransport.review for
+    size, and one the transport would refuse is refused at admission (phase 6 plan 16, defect 2)."""
+    alias = alias or get_settings().hermes_model_alias
+    return max(
+        request_size(review_body(r.role, name, packet, ADMISSION_ATTEMPT_ID, cfg.max_output_tokens), cfg.max_output_tokens)
+        for r in cfg.reviewers
+        for name in (alias, r.profile)
+    )
+
+
 class TransportError(RuntimeError):
     """status is the gateway's HTTP status when the gateway answered with an error, else None. retry_after is the
     gateway's Retry-After in whole seconds (at least one) on a 429, else None."""
@@ -231,26 +283,8 @@ class HermesTransport:
         before = self.preflight(reviewer)
         if before != attestation:
             raise TransportError("Reviewer configuration changed during this round.")
-        prompt = (
-            POLICY + "\nRole: " + reviewer.role.upper() + ". " + LENSES[reviewer.role]
-        )
-        body = {
-            "model": attestation["alias"],
-            "stream": False,
-            "temperature": 0.2,
-            "max_tokens": self.config.max_output_tokens,
-            "tools": [],
-            "tool_choice": "none",
-            "messages": [
-                {
-                    "role": "system",
-                    "content": prompt
-                    + "\nSchema:\n"
-                    + canonical(ReviewResult.model_json_schema()),
-                },
-                {"role": "user", "content": user_message(attempt_id, packet)},
-            ],
-        }
+        prompt = review_prompt(reviewer.role)
+        body = review_body(reviewer.role, attestation["alias"], packet, attempt_id, self.config.max_output_tokens)
         request_chars = sum(hermes_client.message_text_length(m["content"]) for m in body["messages"])
         try:
             hermes_client.check_message_sizes(body["messages"])
@@ -261,10 +295,8 @@ class HermesTransport:
             )
             llm_ledger.close_call(refused, outcome="refused", error=str(exc), idempotency_key=str(attempt_id))
             raise MessageTooLarge(str(exc)) from None
-        if (
-            len(canonical(body).encode()) + self.config.max_output_tokens
-            > self.config.context_window_tokens
-        ):
+        # The measure service.start admits by (largest_request_size), so an admitted packet never fails here.
+        if request_size(body, self.config.max_output_tokens) > self.config.context_window_tokens:
             raise TransportError(
                 "Complete evidence packet exceeds the verified reviewer context; no content was truncated."
             )

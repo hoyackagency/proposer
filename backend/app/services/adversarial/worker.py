@@ -107,8 +107,12 @@ def reserve(engine, panel_id, tokens, cfg):
 
 
 def reserve_size(packet, cfg):
-    # UTF-8 byte count is an intentionally conservative input-token reservation. Provider
-    # reasoning/accounting can still be unknown; unknown calls retain their full reservation.
+    """The token-budget reservation of one review attempt (ReviewPanel.reserved_tokens against cfg.token_budget).
+
+    UTF-8 byte count is an intentionally conservative input-token reservation. Provider reasoning/accounting can still
+    be unknown; unknown calls retain their full reservation. This is a budget amount only: whether a packet fits the
+    reviewer context is decided by transport.largest_request_size at admission and transport.request_size at send
+    (phase 10, D-17), the one measure both use."""
     return (
         len(canonical(numbered_packet(packet)).encode())
         + len(POLICY)
