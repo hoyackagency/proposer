@@ -308,3 +308,64 @@ def test_key_cache_is_bounded(monkeypatch) -> None:
         while not isinstance(auth_mw, http_app.BearerAuth):
             auth_mw = auth_mw.app
         assert len(auth_mw._seen) <= 5
+
+
+class FakeClock:
+    """time.monotonic for the MCP gate's key cache, moved by hand."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch) -> FakeClock:
+    import types
+
+    fake = FakeClock()
+    monkeypatch.setattr(http_app, "time", types.SimpleNamespace(monotonic=fake.monotonic))
+    return fake
+
+
+def key_post(c: TestClient):
+    return c.post("/mcp", json=INIT, headers={**MCP_HEADERS, "X-API-Key": KEY})
+
+
+def test_revoked_key_is_refused_once_the_10_second_positive_cache_expires(clock) -> None:
+    """D-17 (phase 10): a valid key is checked again after 10 seconds; revoked meanwhile, it is refused."""
+    backend = {"ok": True}
+    seen: list[str] = []
+    with key_app(verify=lambda k: seen.append(k) or backend["ok"]) as c:
+        assert key_post(c).status_code == 200
+        backend["ok"] = False  # the key is revoked in the Proposer API
+        clock.now += 10.01
+        r = key_post(c)
+    assert r.status_code == 401 and seen == [KEY, KEY]
+    assert http_app.KEY_OK_SECONDS == 10.0
+
+
+def test_valid_key_is_not_reverified_within_10_seconds(clock) -> None:
+    """The load bound stays: within the window a cached valid key costs no backend read."""
+    seen: list[str] = []
+    with key_app(verify=lambda k: seen.append(k) or True) as c:
+        for step in (0.0, 5.0, 4.99):
+            clock.now += step
+            assert key_post(c).status_code == 200
+    assert seen == [KEY]
+
+
+def test_refused_key_stays_refused_for_key_bad_seconds(clock) -> None:
+    """A refused key is cached as refused for KEY_BAD_SECONDS, as before, then checked again."""
+    backend = {"ok": False}
+    seen: list[str] = []
+    with key_app(verify=lambda k: seen.append(k) or backend["ok"]) as c:
+        assert key_post(c).status_code == 401
+        backend["ok"] = True
+        clock.now += http_app.KEY_BAD_SECONDS - 0.01
+        assert key_post(c).status_code == 401
+        assert seen == [KEY]
+        clock.now += 0.02
+        assert key_post(c).status_code == 200
+    assert seen == [KEY, KEY] and http_app.KEY_BAD_SECONDS == 10.0
