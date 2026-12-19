@@ -677,6 +677,11 @@ _generation_log_lock = threading.Lock()
 _generation_log_state: tuple[Path, logging.handlers.RotatingFileHandler] | None = None
 
 
+class TransportRequeue(Exception):
+    """A background write's Hermes call was cut in transit on its first attempt: the job goes back to the queue
+    (write_jobs.execute) instead of producing a fallback draft. The message is the redacted interruption text."""
+
+
 @with_export_identity
 def run_proposal_writer(
     session: Session,
@@ -685,9 +690,14 @@ def run_proposal_writer(
     *,
     definition: DefinitionInput | None = None,
     on_run_created: Callable[[AgentRun], None] | None = None,
+    requeue_on_interrupt: bool = False,
 ) -> AgentRun:
     """Write a draft. With ``definition`` (an immutable snapshot of this proposal) the writer reads the snapshot
     text in place of the mutable meeting_notes row, and the run records and links the snapshot (guide §7).
+
+    ``requeue_on_interrupt`` (a background write job's first attempt only, write_jobs): when the Hermes call was cut in
+    transit (hermes_client.HermesTransportInterrupted) the run is closed as failed with that text and TransportRequeue
+    is raised instead of writing the deterministic fallback, so the job runs again a minute later.
 
     ``on_run_created`` is called with the running run as soon as it is committed, before any model call: a background
     write records the run id on its job there, so a restart can fail exactly that run. If the callback raises, the run
@@ -749,7 +759,7 @@ def run_proposal_writer(
         with private_runtime.scope(session, proposal), llm_ledger.scope(proposal_id=proposal.id, agent_run_id=run.id):
             result = _write_run(session, proposal_id, proposal, client, qa_records, pricing, request, run, started,
                                 requested_terms=requested_terms, definition_snapshot_id=snapshot_id,
-                                billing_rate=billing_rate)
+                                billing_rate=billing_rate, requeue_on_interrupt=requeue_on_interrupt)
     except private_runtime.Unavailable as exc:
         run.status, run.error_message = "failed", str(exc)
         run.completed_at = datetime.now(timezone.utc)
@@ -821,7 +831,7 @@ def _record_run_tokens(run: AgentRun) -> None:
 
 def _write_run(session, proposal_id, proposal, client, qa_records, pricing, request, run, started, *,
                requested_terms: PaymentTerms | None = None, definition_snapshot_id: UUID | None = None,
-               billing_rate: float | None = None) -> AgentRun:
+               billing_rate: float | None = None, requeue_on_interrupt: bool = False) -> AgentRun:
     today = date.today()
     llm_config: dict[str, object] | None = None
     campaigns = _proposal_campaigns(proposal)
@@ -935,6 +945,16 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         )
         from app.services.engagement import MonthlyPaymentTermsError
 
+        if requeue_on_interrupt and isinstance(exc, hermes_client.HermesTransportInterrupted):
+            # The cut call is retried once by the job (write_jobs): no fallback draft, no generation counted.
+            run.status = "failed"
+            run.error_message = hermes_client.redact(str(exc))
+            run.completed_at = datetime.now(timezone.utc)
+            _record_run_tokens(run)
+            session.add(run)
+            session.commit()
+            session.refresh(run)
+            raise TransportRequeue(run.error_message) from exc
         if request.force_llm or isinstance(exc, (MonthlyPaymentTermsError, PricingZeroScopeError, BillingRateMissing)):
             run.status = "failed"
             run.error_message = hermes_client.redact(str(exc) if isinstance(exc, PricingZeroScopeError) else f"{type(exc).__name__}: {exc}")

@@ -6,6 +6,8 @@ At most one job per proposal is queued or running: the partial unique index hold
 ``membership_id`` (alembic 0029) is the member who queued the job, when a signed-in member did: the worker runs one job
 at a time per member. It is null for a job queued without one (sign-in off, an organization's machine key, a
 Sales-Funnel-Hub handoff), and such a job is limited by the pipeline cap alone.
+``requeues`` and ``not_before`` (alembic 0038) let a write whose Hermes call was cut in transit go back to the queue once,
+claimed again no sooner than ``not_before``.
 ``priority`` and ``org_concurrency`` (alembic 0037) are the plan's ``queue_priority`` and ``concurrent_generations``,
 stamped when the job is queued: the worker claims higher priority first, then oldest first, and starts no job of a
 workspace that already has ``org_concurrency`` generations running (a null one is limited by the cap and the member rule
@@ -21,7 +23,7 @@ and is deleted at a backend start after that; a start leaves live ones alone (an
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
-from sqlalchemy import Index, SmallInteger, Text, and_, or_, text
+from sqlalchemy import DateTime, Index, SmallInteger, Text, and_, or_, text
 from sqlmodel import Column, Field, SQLModel
 
 WRITE_KINDS = ("write_from_input", "write_proposal", "planning_documents")
@@ -69,6 +71,10 @@ class WriteJob(SQLModel, table=True):
     # before a lower one; org_concurrency is how many generations of the job's workspace may run at once (None: no limit).
     priority: int = Field(default=0, sa_column=Column(SmallInteger, nullable=False, server_default="0"))
     org_concurrency: int | None = Field(default=None, sa_column=Column(SmallInteger, nullable=True))
+    # A job whose Hermes call was cut in transit goes back to the queue once (alembic 0038, plan 10-20): ``requeues``
+    # counts that, and the claim skips the job until ``not_before``.
+    requeues: int = Field(default=0, sa_column=Column(SmallInteger, nullable=False, server_default="0"))
+    not_before: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
     agent_run_id: UUID | None = None
     error: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     created_at: datetime = Field(default_factory=_now)
