@@ -28,7 +28,7 @@ from app.services.adversarial.packet import (
     canonical,
     digest,
 )
-from app.services.adversarial.transport import user_message
+from app.services.adversarial.transport import ADMISSION_ATTEMPT_ID, largest_request_size, user_message
 from app.services.proposal_writer_service import _latest_writer_run, _loads_dict
 
 # "redrafting" is a legacy status; the worker settles such a panel on its next pass.
@@ -179,7 +179,8 @@ def _start(session, proposal_id, request, expected_run_id=None):
         cap, source = hermes_client.message_cap()
         # The exact user message the worker will send: the round packet (the panel run id and the attempt id
         # are both 36-character UUIDs) behind the review prefix.
-        user_chars = len(user_message("0" * 36, round_packet(packet, "0" * 36, 1)))
+        admitted = round_packet(packet, "0" * 36, 1)
+        user_chars = len(user_message(ADMISSION_ATTEMPT_ID, admitted))
         if user_chars > cap:
             raise ValueError(
                 f"Evidence packet is {user_chars:,} characters; the Hermes gateway passes at most {cap:,} "
@@ -190,9 +191,9 @@ def _start(session, proposal_id, request, expected_run_id=None):
             raise ValueError(
                 "Evidence packet exceeds the configured capacity; nothing was truncated or dispatched"
             )
-        from app.services.adversarial.worker import reserve_size
-
-        if reserve_size(packet, cfg) > cfg.context_window_tokens:
+        # The transport's own measure for the largest seat (phase 10, D-17), not the worker's budget reservation
+        # (reserve_size), which counted the packet's JSON once and admitted packets the transport then refused.
+        if largest_request_size(admitted, cfg) > cfg.context_window_tokens:
             raise ValueError(
                 "Complete evidence and output reservation exceed the configured reviewer context; nothing was truncated"
             )
