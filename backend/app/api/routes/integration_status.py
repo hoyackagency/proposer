@@ -9,6 +9,7 @@ No route here returns a key value, a prefix of one or a provider's reply; finger
 """
 
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
@@ -30,9 +31,15 @@ class IntegrationReport(BaseModel):
     reloads_on_change: bool
 
 
+class ComfyProvider(BaseModel):
+    provider: Literal["cloud", "local"]
+    state: Literal["configured", "no-route"]
+
+
 class IntegrationStatus(BaseModel):
     process_started_at: datetime
     integrations: list[IntegrationReport]
+    comfy: ComfyProvider | None = None
 
 
 class IntegrationTest(BaseModel):
