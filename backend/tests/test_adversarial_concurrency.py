@@ -404,7 +404,8 @@ def test_operator_recovery_clears_every_quarantined_slot(env, monkeypatch, capsy
     from pathlib import Path
 
     engine = env[0]
-    for key in (BASE + ":0", BASE + ":2", BASE):
+    scoped = store.seat_base(PROFILE, "runtime-a") + ":0"  # 10.1-10: a runtime-scoped seat is recovered too
+    for key in (BASE + ":0", BASE + ":2", BASE, scoped):
         assert store.acquire(engine, key, "hung", 600)
         store.quarantine(engine, key, "hung")
     assert store.acquire(engine, BASE + ":1", "busy", 600)
@@ -418,6 +419,7 @@ def test_operator_recovery_clears_every_quarantined_slot(env, monkeypatch, capsy
     script.main()
     assert "quarantine cleared" in capsys.readouterr().out
     assert not store.quarantined_any(engine, BASE, 3)
+    assert not store.quarantined(engine, scoped)
     assert not store.acquire(engine, BASE + ":1", "other", 600)  # the held slot is still held
 
 
@@ -859,3 +861,79 @@ def test_review_hold_logs_once_on_start_and_end(env, monkeypatch, caplog):
     ended = [r for r in caplog.records if "hold ended" in r.getMessage()]
     assert [r.levelno for r in held] == [logging.WARNING]
     assert [r.levelno for r in ended] == [logging.INFO]
+
+
+# --- 10.1-10: the in-flight guard is scoped to the runtime the call goes to ------------------------------------------
+
+REFUSED = "Profile has an unknown in-flight request; operator recovery is required."
+
+
+def _quarantine_row(engine, key):
+    from app.models.adversarial import ReviewLease
+
+    with Session(engine) as s:
+        s.add(ReviewLease(key=key, owner="earlier-run", expires_at=1e20))
+        s.commit()
+
+
+def _seat_job(engine, panel):
+    with Session(engine) as s:
+        (job,) = s.exec(select(ReviewJob).join(ReviewRound).where(ReviewJob.profile == PROFILE,
+                                                                   ReviewRound.panel_id == panel)).all()
+        attempts = s.exec(select(ReviewAttempt).where(ReviewAttempt.job_id == job.id)).all()
+        return job, attempts
+
+
+def test_a_quarantine_on_another_runtime_does_not_refuse_this_runtimes_seat(env, cap, monkeypatch):
+    cap(1)
+    engine, pid = env
+    other = add_proposal(engine, pid, "Acme other workspace pilot")
+    targets = {pid: "runtime-a", other: "runtime-b"}
+    monkeypatch.setattr(worker, "_runtime_target", lambda proposal_id: targets[proposal_id])
+    _quarantine_row(engine, store.seat_base(PROFILE, "runtime-a") + ":0")
+
+    panel = launch((engine, other))
+    worker.process_panel(engine, panel, transport(Probe()))
+    job, attempts = _seat_job(engine, panel)
+    assert job.status == "completed" and len(attempts) == 1
+
+    # The quarantined runtime's own seat is still refused with the existing message.
+    panel = launch(env)
+    worker.process_panel(engine, panel, transport(Probe()))
+    job, attempts = _seat_job(engine, panel)
+    assert job.error == REFUSED and attempts == []
+
+
+def test_an_environment_wide_quarantine_is_still_honored_on_every_runtime(env, cap, monkeypatch):
+    cap(1)
+    engine = env[0]
+    monkeypatch.setattr(worker, "_runtime_target", lambda proposal_id: "runtime-b")
+    _quarantine_row(engine, BASE + ":0")  # written before runtime scoping
+    panel = launch(env)
+    worker.process_panel(engine, panel, transport(Probe()))
+    job, attempts = _seat_job(engine, panel)
+    assert job.error == REFUSED and attempts == []
+    assert store.seat_quarantined(engine, PROFILE, "runtime-x", 1)
+    assert store.seat_quarantined(engine, PROFILE, None, 1)
+
+
+def test_an_uncertain_call_quarantines_the_scoped_seat_and_status_and_recovery_see_it(env, cap, monkeypatch, capsys):
+    cap(1)
+    engine = env[0]
+    monkeypatch.setattr(worker, "_runtime_target", lambda proposal_id: "runtime-a")
+
+    def uncertain(r, packet):
+        if r.profile == PROFILE:
+            raise UncertainExecution("upstream still executing")
+
+    panel = launch(env)
+    worker.process_panel(engine, panel, transport(Probe(), review=uncertain))
+    scoped = store.seat_base(PROFILE, "runtime-a")
+    assert store.quarantined(engine, scoped + ":0")
+    assert not store.quarantined_any(engine, BASE, 3)  # the environment-wide key is untouched
+    assert not store.seat_quarantined(engine, PROFILE, "runtime-b", 1)
+    with Session(engine) as s:
+        seats = store.quarantined_profiles(s)
+        assert [(x["profile"], x["slots"], x.get("runtimes")) for x in seats] == [(PROFILE, 1, 1)]
+        assert "runtime-a" not in json.dumps(seats)  # no tenant's membership id in the status report
+        assert store.scoped_quarantined_keys(s, PROFILE) == [scoped + ":0"]
