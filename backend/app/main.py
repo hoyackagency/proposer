@@ -54,6 +54,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     if pulled:
         LOGGER.info("storage.pull msa_templates=%d", pulled)
     init_db()
+    from app.services.integration_status import warn_comfy_route
+    warn_comfy_route()  # COMFY_PROVIDER=local on Railway has no route yet (Phase 10.1, D-08 deferred)
     if not runtime_resolver.gateway_enabled():
         threading.Thread(target=_log_llm_status, daemon=True, name="llm-status-log").start()
     from app.core.db import engine

@@ -89,6 +89,11 @@ def bind_proposal(proposal_id: UUID):
     return bound(Binding(proposal_id=proposal_id))
 
 
+def owner_membership(proposal_id: UUID) -> UUID:
+    """The proposal owner's membership, whose runtime serves the proposal (RuntimeUnbound when it has none)."""
+    return _owner_of(proposal_id)[1]
+
+
 def bind_membership(organization_id: UUID, membership_id: UUID):
     return bound(Binding(organization_id=organization_id, membership_id=membership_id))
 

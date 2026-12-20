@@ -180,3 +180,23 @@ def test_a_failed_quarantine_read_rolls_the_session_back_and_the_rest_of_the_sta
     llm_status.cache_clear()
     assert rollbacks == [1]
     assert body["profiles"]["reviewers"]["quarantined"] == [] and len(body["roles"]) > 0
+
+
+def test_the_status_report_names_no_tenants_runtime_for_a_scoped_quarantine(db_session, monkeypatch):
+    """10.1-10 security review: a runtime-scoped seat key carries a membership id. The status report (tenant-facing)
+    gives only a count of runtimes, never another workspace's membership id."""
+    import json
+
+    other_membership = "5f0c1d2e-0000-4000-8000-00000000abcd"
+    _add(db_session, ReviewLease(key=store.seat_base("adversary-cfo-sol", other_membership) + ":0", owner="x",
+                                 expires_at=1e20))
+    monkeypatch.setattr(llm_status, "_gateway_health", lambda base: 200)
+    llm_status.cache_clear()
+    report = llm_status.status(session=db_session)
+    llm_status.cache_clear()
+    seats = report["profiles"]["reviewers"]["quarantined"]
+    assert [(s["profile"], s["slots"], s["runtimes"]) for s in seats] == [("adversary-cfo-sol", 1, 1)]
+    assert other_membership not in json.dumps(report, default=str)
+    assert store.scoped_quarantined_keys(db_session, "adversary-cfo-sol") == [
+        f"profile@{other_membership}:adversary-cfo-sol:0"
+    ]  # the operator path still sees the key
