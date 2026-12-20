@@ -263,7 +263,9 @@ def quarantined_profiles(session) -> list[dict]:
             ended = ended.replace(tzinfo=timezone.utc)
         seat = {"profile": name, "slots": slots[name], "since": ended.isoformat() if ended else None}
         if name in targets:
-            seat["targets"] = sorted(targets[name])
+            # A count only: this report reaches tenant-facing status routes, so it never names another workspace's
+            # membership. The keys themselves are for the operator (scoped_quarantined_keys, the recovery script).
+            seat["runtimes"] = len(targets[name])
         seats.append(seat)
     return seats
 

@@ -934,5 +934,6 @@ def test_an_uncertain_call_quarantines_the_scoped_seat_and_status_and_recovery_s
     assert not store.seat_quarantined(engine, PROFILE, "runtime-b", 1)
     with Session(engine) as s:
         seats = store.quarantined_profiles(s)
-        assert [(x["profile"], x["slots"], x.get("targets")) for x in seats] == [(PROFILE, 1, ["runtime-a"])]
+        assert [(x["profile"], x["slots"], x.get("runtimes")) for x in seats] == [(PROFILE, 1, 1)]
+        assert "runtime-a" not in json.dumps(seats)  # no tenant's membership id in the status report
         assert store.scoped_quarantined_keys(s, PROFILE) == [scoped + ":0"]
