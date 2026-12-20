@@ -243,6 +243,17 @@ def quarantined_profiles(session) -> list[dict]:
         if ":" in name:
             continue  # not a seat's own lease (a per-panel shot lease is never quarantined)
         slots[name] = slots.get(name, 0) + 1
+    scoped = session.exec(
+        select(ReviewLease).where(ReviewLease.key.startswith(SCOPED_PREFIX), ReviewLease.expires_at >= QUARANTINED)
+    ).all()
+    targets: dict[str, set[str]] = {}
+    for row in scoped:
+        target, _, rest = row.key[len(SCOPED_PREFIX):].partition(":")
+        name, _, tail = rest.rpartition(":")
+        if not name or not tail.isdigit() or ":" in name:
+            continue
+        slots[name] = slots.get(name, 0) + 1
+        targets.setdefault(name, set()).add(target)
     seats = []
     for name in sorted(slots):
         ended = session.exec(
@@ -250,8 +261,43 @@ def quarantined_profiles(session) -> list[dict]:
         ).one()
         if ended is not None and ended.tzinfo is None:
             ended = ended.replace(tzinfo=timezone.utc)
-        seats.append({"profile": name, "slots": slots[name], "since": ended.isoformat() if ended else None})
+        seat = {"profile": name, "slots": slots[name], "since": ended.isoformat() if ended else None}
+        if name in targets:
+            seat["targets"] = sorted(targets[name])
+        seats.append(seat)
     return seats
+
+
+SCOPED_PREFIX = "profile@"
+
+
+def seat_base(profile, target=None):
+    """The lease base of one reviewer seat. With a runtime target (the proposal owner's membership in runtime-gateway
+    mode) the seat is scoped to that runtime, `profile@<target>:<profile>`, so an uncertain call on one workspace's
+    runtime quarantines that runtime's seat only (10.1-10). Without one it is the environment-wide `profile:<profile>`,
+    which is also the shape every lease had before runtime scoping."""
+    return f"{SCOPED_PREFIX}{target}:{profile}" if target else "profile:" + profile
+
+
+def seat_quarantined(engine, profile, target, slots):
+    """True when the seat is quarantined on its runtime target, or by an environment-wide key: a quarantine written
+    before runtime scoping (or without a target) still stops every runtime's seat until an operator recovers it."""
+    bases = {seat_base(profile), seat_base(profile, target)}
+    return any(quarantined_any(engine, base, slots) for base in sorted(bases))
+
+
+def scoped_quarantined_keys(session, profile):
+    """Every quarantined runtime-scoped key of `profile`, on any target (for recovery and the status report)."""
+    rows = session.exec(
+        select(ReviewLease).where(ReviewLease.key.startswith(SCOPED_PREFIX), ReviewLease.expires_at >= QUARANTINED)
+    ).all()
+    out = []
+    for r in rows:
+        _, _, rest = r.key.partition(":")
+        name, _, tail = rest.rpartition(":")
+        if name == profile and tail.isdigit():
+            out.append(r.key)
+    return sorted(out)
 
 
 def quarantined_any(engine, base, slots):

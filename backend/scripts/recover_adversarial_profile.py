@@ -27,7 +27,9 @@ def main():
         parser.error("A reviewer profile and recovery reason are required")
     with Session(engine) as session:
         # Every quarantined lease of the profile: its numbered slots (spec B2) and the bare key from before slots.
-        keys = store.quarantined_keys(session, "profile:" + args.profile)
+        keys = store.quarantined_keys(session, "profile:" + args.profile) + store.scoped_quarantined_keys(
+            session, args.profile
+        )
         if not keys:
             parser.error(
                 "This profile is not quarantined; active leases cannot be cleared"

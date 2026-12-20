@@ -139,11 +139,11 @@ def _fail_job(engine, job_id, message):
         s.commit()
 
 
-def _wait_lease(engine, take, base, slots, job_id, panel_id, cfg):
+def _wait_lease(engine, take, quarantined, job_id, panel_id, cfg):
     """Poll `take` until it answers a lease key. None when the profile is quarantined meanwhile (the job is failed, within
     one poll) or the panel stopped."""
     while (key := take()) is None:
-        if store.quarantined_any(engine, base, slots):
+        if quarantined():
             _fail_job(engine, job_id, QUARANTINED_WHILE_WAITING)
             return None
         with Session(engine, expire_on_commit=False) as s:
@@ -151,6 +151,19 @@ def _wait_lease(engine, take, base, slots, job_id, panel_id, cfg):
                 return None
         time.sleep(0.25)
     return key
+
+
+def _runtime_target(proposal_id):
+    """The membership whose Hermes runtime serves this proposal's reviews in runtime-gateway mode, as text; None in
+    single-gateway mode or when the owner cannot be read (then the seat stays environment-wide, the safe side)."""
+    from app.services import runtime_resolver
+
+    if not runtime_resolver.gateway_enabled():
+        return None
+    try:
+        return str(runtime_resolver.owner_membership(proposal_id))
+    except runtime_resolver.RuntimeUnbound:
+        return None
 
 
 def execute_job(engine, job_id, cfg, transport, attestation):
@@ -165,25 +178,33 @@ def execute_job(engine, job_id, cfg, transport, attestation):
     # One numbered lease slot per panel that may run at once (spec B2), so up to pipeline_concurrency panels call one
     # profile together. A panel's shots of one profile are serialized by their own lease first, so a panel holds at
     # most one slot per profile: with slots equal to the panel cap a panel never waits for a slot another panel holds.
-    base = "profile:" + profile
+    # 10.1-10: the seat is scoped to the runtime the call goes to (the proposal owner's membership in runtime-gateway
+    # mode), so a quarantine left by another workspace's runtime no longer refuses this one. An environment-wide
+    # quarantine (written before scoping) is still honored until an operator recovers it.
+    target = _runtime_target(panel.proposal_id)
+    base = store.seat_base(profile, target)
     slots = pipeline_cap()
+
+    def quarantined():
+        return store.seat_quarantined(engine, profile, target, slots)
+
     seconds = cfg.job_timeout_seconds + 90
     shot_key = f"{base}:panel:{panel.id}"
     key = None
     uncertain = False
-    if store.quarantined_any(engine, base, slots):
+    if quarantined():
         _fail_job(engine, job_id, "Profile has an unknown in-flight request; operator recovery is required.")
         return
     if _wait_lease(engine, lambda: shot_key if store.acquire(engine, shot_key, owner, seconds) else None,
-                   base, slots, job_id, panel.id, cfg) is None:
+                   quarantined, job_id, panel.id, cfg) is None:
         return
     # Across all processes/panels: at most `slots` calls on one profile at a time.
     key = _wait_lease(engine, lambda: store.acquire_slot(engine, base, owner, seconds, slots),
-                      base, slots, job_id, panel.id, cfg)
+                      quarantined, job_id, panel.id, cfg)
     if key is None:
         store.release(engine, shot_key, owner)
         return
-    if store.quarantined_any(engine, base, slots):
+    if quarantined():
         # Quarantined between the last check and the claim: give the slot back and stop, as a waiting job does.
         store.release(engine, key, owner)
         store.release(engine, shot_key, owner)
