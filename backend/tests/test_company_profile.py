@@ -105,3 +105,19 @@ def test_labor_cost_rates_default_none_and_validated():
         CompanyProfile(labor_cost_rates={"senior": -1})
     with pytest.raises(ValueError):
         CompanyProfile(labor_cost_rates={"janitor": 5})
+
+
+def test_the_profile_carries_facts_through_a_full_replace(db) -> None:
+    """OD-5: the facts list is part of the profile; PUT /company-profile stores it and a write without it clears it."""
+    s, http = db
+    assert http.get("/api/v1/company-profile").json()["facts"] == []
+    body = cp.DEFAULT_PROFILE.model_dump(mode="json") | {"facts": [" ISO 27001 certified since 2021. ", ""]}
+    assert http.put("/api/v1/company-profile", json=body).status_code == 200
+    assert cp.get_profile(s, None).facts == ["ISO 27001 certified since 2021."]
+    assert settings_store.get_org_settings(s, None).writer.facts == ["ISO 27001 certified since 2021."]
+    too_long = http.put("/api/v1/company-profile", json=body | {"facts": ["x" * 301]})
+    assert too_long.status_code == 422
+
+
+def test_the_profile_docstring_names_no_vendor() -> None:
+    assert "Hoyack" not in (CompanyProfile.__doc__ or "")

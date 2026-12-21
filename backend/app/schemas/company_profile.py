@@ -39,6 +39,20 @@ def strip_policies(value: list[str]) -> list[str]:
     return [item.strip() for item in value if item and item.strip()]
 
 
+MAX_FACTS = 50
+MAX_FACT_CHARS = 300
+
+
+def clean_facts(value: list[str]) -> list[str]:
+    """The facts list stripped, blank lines dropped, then bounded: at most MAX_FACTS of at most MAX_FACT_CHARS each."""
+    facts = strip_policies(value)
+    if len(facts) > MAX_FACTS:
+        raise ValueError(f"at most {MAX_FACTS} facts")
+    if any(len(fact) > MAX_FACT_CHARS for fact in facts):
+        raise ValueError(f"a fact has at most {MAX_FACT_CHARS} characters")
+    return facts
+
+
 def unique_ids(self):
     ids = [entry.id for entry in self.past_performance]
     if len(ids) != len(set(ids)):
@@ -53,9 +67,12 @@ def _seed_prepared_by() -> str:
 
 
 class CompanyProfile(BaseModel):
-    """Hoyack-wide facts and policies the writer and exports follow (spec 2026-10-12-ws1)."""
+    """The workspace's company profile: the rules and facts the writer follows and may state, the past performance it
+    picks from, and the defaults exports use (spec 2026-10-12-ws1). The internal pricing fields are owner-only."""
 
     policies: list[str] = []
+    # Statements the writer may use where relevant (OD-5); unlike policies they never override the input or the rules.
+    facts: list[str] = []
     past_performance: list[ExperienceEntry] = []
     # The vendor's own name, stated once (owner 2026-11-17): "Prepared by" on every cover and the version history's Author.
     prepared_by: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] = Field(
@@ -72,4 +89,5 @@ class CompanyProfile(BaseModel):
     known_checks = field_validator("check_severities")(known_checks)
     non_negative_rates = field_validator("labor_cost_rates")(non_negative_rates)
     strip_policies = field_validator("policies")(strip_policies)
+    clean_facts = field_validator("facts")(clean_facts)
     unique_ids = model_validator(mode="after")(unique_ids)

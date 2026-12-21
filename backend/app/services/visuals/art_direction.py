@@ -12,10 +12,11 @@ from app.services.visuals import guard, slots
 SECTION_CAP = 3000
 CONTEXT_CAP = 1500
 
-SYSTEM = """You are the art director for illustrations in Hoyack's client proposals.
+SYSTEM = """You are the art director for illustrations in the workspace's client proposals.
 For the requested slot — the cover — write one scene: a concrete description of a single picture (two to four
-sentences) in the client's world. The app adds the house style, the composition and the negatives, so describe
-only what is in the picture: objects, places, vehicles, light, motion and simple abstract shapes.
+sentences) in the client's world. The app adds the workspace's visual style, the composition and the negatives, so
+describe only what is in the picture: objects, places, vehicles, light, motion and simple abstract shapes. Do not
+choose colours or a style; the app adds them from the workspace settings.
 
 Rules for the scene:
 - No names of companies, products, people or places; no brands or logos.

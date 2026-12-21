@@ -210,7 +210,8 @@ def fake_crew(monkeypatch, db_session):
 # and "I am the right choice"; the personas and the other task texts are unchanged.
 # Re-taken again the same day: the client's budget is a wish, not a constraint (estimator goal, pricing
 # and writer budget sentences).
-NO_FACTS_CREW_SHA = "e29240df7e137906b48ef0049f0ae1b0223bfe26910ad50a1df68cbbb4c74e51"
+# Re-taken 2026-12-20 (Phase 11, FB-05): the rules heading and the past-performance line name no vendor.
+NO_FACTS_CREW_SHA = "f357a3404c9f455b89bef115d5cb1a9dcfa1cc0e073b18f942b581b928ee54f7"
 
 
 def _crew_fingerprint(crew) -> str:

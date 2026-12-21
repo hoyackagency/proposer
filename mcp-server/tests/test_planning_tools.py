@@ -283,3 +283,11 @@ def test_planning_document_instructions_require_review_without_owner_approval_cl
     assert '"channel": "agent"' not in descriptions["review_planning_document"]
     assert "apply_profile=true" in descriptions["update_planning_document_settings"]
     assert "get_write_job" in descriptions["generate_planning_documents"]
+
+
+def test_company_profile_descriptions_list_facts_and_name_no_vendor() -> None:
+    """OD-5 and FB-05: both tools describe the facts list as non-overriding and name no vendor."""
+    described = {tool.name: " ".join(tool.description.split()) for tool in asyncio.run(build_server(FakeClient()).list_tools())}
+    for name in ("get_company_profile", "update_company_profile"):
+        assert "facts" in described[name] and "do not override" in described[name]
+        assert "Hoyack" not in described[name] and "your workspace's company profile" in described[name].lower()
