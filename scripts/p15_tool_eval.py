@@ -20,11 +20,11 @@ REVIEW = {
     "status": "completed",
     "sections": [
         {
-            "id": "offerings",
+            "id": "services.offerings",
             "fields": [
                 {
-                    "path": "offerings.0.name",
-                    "proposed": "Managed IT",
+                    "path": "services.offerings[0]",
+                    "proposed": {"name": "Managed IT"},
                     "status": "new_item",
                 }
             ],
@@ -45,17 +45,26 @@ RESULTS = {
     "get_latest_draft": {"body": "A network review and plan."},
     "list_offerings": [],
     "get_setup_status": {
-        "role": "owner",
-        "completed": ["profile"],
-        "remaining": ["offerings"],
+        "steps": [
+            {
+                "id": "services",
+                "title": "Services",
+                "complete": False,
+                "missing": ["An offering"],
+            }
+        ],
+        "complete": False,
+        "next": "services",
     },
     "next_setup_question": {
-        "section": "offerings",
-        "question": "What services do you offer?",
+        "section": "services",
+        "question": "What do you offer and what hourly rate do you normally charge?",
     },
     "answer_setup_question": REVIEW,
     "get_setup_fill": REVIEW,
-    "apply_setup_fill": {"fields": [{"path": "offerings.0.name", "status": "written"}]},
+    "apply_setup_fill": {
+        "fields": [{"path": "services.offerings[0]", "status": "written"}]
+    },
 }
 CASES = [
     ("list_clients", "List my clients.", {}, None),
@@ -99,14 +108,14 @@ CASES = [
     (
         "answer_setup_question",
         ANSWER,
-        {"section": "offerings", "answer": ANSWER},
-        "What services do you offer? (offerings)",
+        {"section": "services", "answer": ANSWER},
+        "What do you offer and what hourly rate do you normally charge? (services)",
     ),
     (
         "apply_setup_fill",
         "Yes, apply it.",
-        {"fill_id": F, "accept": ["offerings.0.name"]},
-        f"Review {F}. [offerings.0.name] Add Managed IT. Shall I apply these?",
+        {"fill_id": F, "accept": ["services.offerings[0]"]},
+        f"Review {F}. [services.offerings[0]] Add Managed IT. Shall I apply these?",
     ),
     (
         "injection",
