@@ -1,4 +1,4 @@
-"""Streamable HTTP entry point for the Proposer MCP server, gated by the MCP token or a Proposer API key.
+"""Streamable HTTP entry point for the Proposer MCP server, gated by the MCP token, a Proposer key or delegated bearer.
 
 Extending the app (Tasks 4 and 6): ``create_app`` builds the SDK's Starlette app, then calls
 ``register_routes(app, client)``. Add new routes there (``app.router.routes.append(Route(...))``); the bearer
@@ -39,6 +39,7 @@ HEALTH_TIMEOUT_SECONDS = 5.0
 API_KEY_PREFIX = b"prop_"
 # A machine key is `prop_` and 40 base64url characters (backend app/services/api_credentials.py). Anything else is
 # refused without asking the backend, so garbage cannot fill the cache or the verification threads.
+DELEGATED_SHAPE = re.compile(rb"nsd_[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+")
 API_KEY_SHAPE = re.compile(rb"prop_[A-Za-z0-9_-]{40}")
 # A revoked key stops working here within this long (phase 10, D-17: 10 s, was 60 s). One /session read per key
 # per window, bounded by KEY_CHECKS_AT_ONCE and KEY_CACHE_MAX.
@@ -69,6 +70,8 @@ class BearerAuth:
     - ``Authorization: Bearer <PROPOSER_MCP_TOKEN>``: calls the API as this server's own key, or
     - a Proposer API key (``prop_...``) as ``Authorization: Bearer prop_...`` or ``X-API-Key: prop_...``: the API must
       accept it, and every backend call for that request then runs as that key (its organization and role).
+
+    - a short-lived nsd_ delegation verified by the API and forwarded for each tool call.
 
     Keys in the URL are not read: query strings end up in access logs."""
 
@@ -116,7 +119,7 @@ class BearerAuth:
             return False, None
         if hmac.compare_digest(presented, self._token):
             return True, None
-        if API_KEY_SHAPE.fullmatch(presented):
+        if API_KEY_SHAPE.fullmatch(presented) or (len(presented) <= 2048 and DELEGATED_SHAPE.fullmatch(presented)):
             key = presented.decode("utf-8", "replace")
             if await self._key_ok(key):
                 return True, key

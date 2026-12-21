@@ -30,15 +30,30 @@ from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from northstar_auth import (ROLE_RANK, AuthError, AuthSettings, InsufficientRole, NorthstarAuth, Plan, Principal,
-                            plan_for, scope_to_organization)
+from northstar_auth import (
+    ROLE_RANK,
+    AuthError,
+    AuthSettings,
+    InsufficientRole,
+    NorthstarAuth,
+    Plan,
+    Principal,
+    plan_for,
+    scope_to_organization,
+)
 from sqlalchemy import Engine, select, text
 from sqlalchemy.exc import ProgrammingError
 from sqlmodel import Session
 
 from app.core import db
 from app.core.config import get_settings
-from app.services.api_credentials import KEY_PREFIX, bound_membership, resolve_key, resolve_membership
+from app.services import agent_credentials
+from app.services.api_credentials import (
+    KEY_PREFIX,
+    bound_membership,
+    resolve_key,
+    resolve_membership,
+)
 
 LOGGER = logging.getLogger(__name__)
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -200,7 +215,7 @@ def get_auth() -> NorthstarAuth:
     return NorthstarAuth(
         AuthSettings(supabase_url=settings.supabase_url, supabase_jwt_secret=settings.supabase_jwt_secret or None),
         connect=_connect,
-        key_resolvers={KEY_PREFIX: resolve_key},
+        key_resolvers={KEY_PREFIX: resolve_key, agent_credentials.DELEGATED_PREFIX: agent_credentials.resolve_delegated},
     )
 
 
@@ -209,7 +224,12 @@ def require_caller(request: Request) -> Principal | None:
     if not enabled():
         return None
     northstar = get_auth()
-    principal = northstar.get_principal(request)
+    with agent_credentials.resolving(request):
+        principal = northstar.get_principal(request)
+    delegation = getattr(request.state, "delegation", None)
+    kind = agent_credentials.classify(principal, delegation)
+    request.state.credential_kind = kind
+    request.state.credential_scopes = delegation.scopes if delegation else ()
     needed = "viewer" if request.method in READ_METHODS else "member"
     if request.method not in READ_METHODS and any(
         request.url.path == f"{get_settings().api_v1_prefix}/{resource}"
@@ -227,7 +247,7 @@ def require_caller(request: Request) -> Principal | None:
     # The organization must have the `proposer` app, for a person and for a machine key alike (AppNotEnabled, 403).
     # The lookup is live, so turning the app off applies to the next request.
     northstar.check_app(principal, APP_KEY)
-    if principal.via == "api_key" and principal.person is None:
+    if kind == "org_key":
         # MCP access is a plan feature, judged on every request (not once at issue time): the plan is read live, so a
         # downgrade, a failed payment or a cancellation stops the key now and a return of the entitlement restores it
         # with no new key. An internal workspace's keys (operator and service keys) are exempt (plan_features).
@@ -251,7 +271,7 @@ def require_caller(request: Request) -> Principal | None:
         raise InsufficientRole(PLANNING_CALCULATOR_REFUSAL)
     if is_recordings_route(template) and not is_internal(principal.organization_id):
         raise InsufficientRole(INTERNAL_ONLY_REFUSAL)
-    private_only = principal.via == "api_key" and principal.person is not None
+    private_only = kind == "membership_key"
     if private_only:
         northstar.check_app(principal, "updraft", needed)
         route = request.scope["route"].path.removeprefix(get_settings().api_v1_prefix).strip("/")
@@ -268,8 +288,11 @@ def require_caller(request: Request) -> Principal | None:
         if membership is None or ROLE_RANK.get(membership.role, 0) < ROLE_RANK[needed]:
             raise InsufficientRole()
         membership_id, membership_role = membership.id, membership.role
+    if delegation and (membership_id != delegation.membership or principal.organization_id != delegation.organization
+                       or principal.person is None or principal.person.person_id != delegation.person):
+        raise InsufficientRole()
     owner_membership_id = membership_id
-    if principal.via == "api_key" and principal.person is None:
+    if kind == "org_key":
         from app.services.api_credentials import creator_of
 
         parts = request.headers.get("Authorization", "").split(None, 1)
@@ -278,6 +301,9 @@ def require_caller(request: Request) -> Principal | None:
                 owner_membership_id = creator_of(session, parts[1].strip())
     request.state.membership_id = membership_id
     request.state.owner_membership_id = owner_membership_id
+    # Owner-only reads (including internal pricing) must respect a token's role ceiling as well.
+    if delegation and ROLE_RANK[principal.role] < ROLE_RANK[membership_role]:
+        membership_role = principal.role
     request.state.membership_role = membership_role
     request.state.membership_key = private_only
     _refuse_another_organizations(request, principal)
@@ -328,12 +354,17 @@ class MachineKeyReadOnly(AuthError):
     default_message = "A machine key can read settings and cannot change them."
 
 
-def require_owner(principal: Principal | None = Caller) -> Principal | None:
+def require_owner(principal: Principal | None = Caller, request: Request = None) -> Principal | None:
     """The caller of a settings write: an owner. None when sign-in is off, where every caller passes."""
     if principal is None:
         return None
     if principal.via == "api_key":
-        raise MachineKeyReadOnly()
+        if request is None or getattr(request.state, "credential_kind", None) != "delegated":
+            raise MachineKeyReadOnly()
+        route = request.scope["route"].path.removeprefix(get_settings().api_v1_prefix).strip("/")
+        if (request.state.membership_role != "owner" or "setup" not in request.state.credential_scopes
+                or route.split("/")[0] in {"api-keys", "adversarial"}):
+            raise InsufficientRole()
     if principal.role != "owner":
         raise InsufficientRole("Only an owner of the organization can change settings.")
     return principal

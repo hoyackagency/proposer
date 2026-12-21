@@ -251,6 +251,7 @@ class Settings(BaseSettings):
     # HERMES_API_BASE, files on disk unless a bucket is configured.
     # litellm: the deployment's models come from LiteLLM-backed per-user Hermes runtimes, so the private turn queue and
     # its Ollama-key gate are off (app/services/private_runtime.py).
+    northstar_delegation_verify_keys: str = ""
     northstar_llm_mode: Literal["litellm", "ollama-cloud"] = "ollama-cloud"
     # 0: the migrate service upgrades the database; start-up only checks it is at this build's head.
     proposer_run_migrations: bool = True
