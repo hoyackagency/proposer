@@ -76,6 +76,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         layout.start()
         logging.getLogger("uvicorn.error").info("%s thread started", layout.name)
     from app.services.visuals.worker import run_worker as run_visuals_worker
+    from app.services.visuals.samples import run_samples
+    # Retire past samples even if new generation is disabled.
+    threading.Thread(target=run_samples, args=(engine, stop, settings.visuals_worker_enabled),
+                     daemon=True, name="visual-samples").start()
     if settings.visuals_worker_enabled:
         visuals = threading.Thread(target=run_visuals_worker, args=(engine, stop), daemon=True, name="visuals-worker")
         visuals.start()

@@ -77,7 +77,9 @@ def graph(prompt: str, *, model: str, seed: int, aspect_ratio: str, resolution: 
     }
 
 
-def qwen_graph(prompt: str, *, model: str, text_encoder: str, vae: str, seed: int) -> dict:
+def qwen_graph(prompt: str, *, model: str, text_encoder: str, vae: str, seed: int,
+               sample: bool = False) -> dict:
+    width, height = (896, 384) if sample else (2048, 880)
     return {
         "1": {"class_type": "UNETLoader", "inputs": {"unet_name": model, "weight_dtype": "default"}},
         SAVE_NODE: {"class_type": "SaveImage", "inputs": {"filename_prefix": "proposer_visual", "images": ["9", 0]}},
@@ -86,7 +88,7 @@ def qwen_graph(prompt: str, *, model: str, text_encoder: str, vae: str, seed: in
         "5": {"class_type": "TextEncodeQwenImage21", "inputs": {
             "clip": ["4", 0], "prompt": prompt, "negative_prompt": QWEN_NEGATIVES, "resolution": 1024,
         }},
-        "6": {"class_type": "EmptyLatentImage", "inputs": {"width": 2048, "height": 880, "batch_size": 1}},
+        "6": {"class_type": "EmptyLatentImage", "inputs": {"width": width, "height": height, "batch_size": 1}},
         "7": {"class_type": "KSampler", "inputs": {
             "model": ["3", 0], "seed": seed, "steps": 25, "cfg": 3, "sampler_name": "euler",
             "scheduler": "simple", "denoise": 1, "positive": ["5", 0], "negative": ["5", 1], "latent_image": ["6", 0],
@@ -135,17 +137,20 @@ class ComfyClient:
             text = text.replace(secret, "[redacted]")
         return " ".join(text.split())[:300]
 
-    def submit(self, prompt: str, *, model: str, seed: int, aspect_ratio: str, resolution: str) -> str:
+    def submit(self, prompt: str, *, model: str, seed: int, aspect_ratio: str, resolution: str,
+               sample: bool = False) -> str:
         """The new job's prompt id. A plain ComfyError means the job surely never reached Comfy (safe to retry);
         ComfyCreditsExhausted means Comfy refused it for credits (HTTP 402; no job, and a retry is refused too);
         every other failure is a ComfySubmitFailed, because the job may be queued and charged."""
         if uses_gemini(model):
             if not self._key:
                 raise ComfySubmitFailed("Gemini cover generation requires Comfy Cloud")
-            body = {"prompt": graph(prompt, model=model, seed=seed, aspect_ratio=aspect_ratio, resolution=resolution),
+            body = {"prompt": graph(prompt, model=model, seed=seed, aspect_ratio=aspect_ratio,
+                                    resolution="1K" if sample else resolution),
                     "extra_data": {"api_key_comfy_org": self._key}}
         else:
-            body = {"prompt": qwen_graph(prompt, model=model, text_encoder=self._text_encoder, vae=self._vae, seed=seed)}
+            body = {"prompt": qwen_graph(prompt, model=model, text_encoder=self._text_encoder, vae=self._vae,
+                                          seed=seed, sample=sample)}
         path = "/api/prompt" if self._key else "/prompt"
         data = self._json("POST", path, uncertain=ComfySubmitFailed, refused=ComfyCreditsExhausted, json=body)
         if data.get("error"):
@@ -174,26 +179,36 @@ class ComfyClient:
         if not image or not image.get("filename"):
             raise ValueError("the finished job has no image output")
         params = {"filename": image["filename"], "subfolder": image.get("subfolder") or "", "type": image.get("type") or "output"}
-        response = self._send(self._api, "GET", "/api/view" if self._key else "/view", params=params)
-        redirects = 0
-        while response.status_code in REDIRECTS:
-            redirects += 1
-            if redirects > MAX_REDIRECTS:
-                raise ComfyError("the image redirected too many times")
-            location = response.headers.get("location")
-            if not location:
-                raise ComfyError("the image redirect had no location")
-            target = response.request.url.join(location)  # a relative Location is relative to the URL that redirected
-            # The key stays on its own origin: only a redirect back to the API's host is followed with the API client.
-            response = self._send(self._api if self._is_api_origin(target) else self._storage, "GET", str(target))
-        if response.status_code != 200:
-            raise ComfyError(f"image download returned HTTP {response.status_code}")
-        data = response.content
-        if len(data) > MAX_IMAGE_BYTES:
-            raise ValueError("the image is larger than 30 MB")
-        if not (data.startswith(b"\x89PNG\r\n\x1a\n") or data.startswith(b"\xff\xd8\xff")):
+        url = "/api/view" if self._key else "/view"
+        client = self._api
+        try:
+            for hop in range(MAX_REDIRECTS + 1):
+                # Bound the download itself, including redirected images, before decoding any pixels.
+                with client.stream("GET", url, params=params if hop == 0 else None,
+                                   headers={"Accept-Encoding": "identity"}) as response:
+                    if response.status_code in REDIRECTS:
+                        if hop == MAX_REDIRECTS:
+                            raise ComfyError("the image redirected too many times")
+                        location = response.headers.get("location")
+                        if not location:
+                            raise ComfyError("the image redirect had no location")
+                        target = response.request.url.join(location)
+                        client = self._api if self._is_api_origin(target) else self._storage
+                        url = str(target)
+                        continue
+                    if response.status_code != 200:
+                        raise ComfyError(f"image download returned HTTP {response.status_code}")
+                    data = bytearray()
+                    for chunk in response.iter_bytes():
+                        if len(data) + len(chunk) > MAX_IMAGE_BYTES:
+                            raise ValueError("the image is larger than 30 MB")
+                        data.extend(chunk)
+                    break
+        except httpx.HTTPError as exc:
+            raise ComfyError(f"image download failed ({type(exc).__name__})") from exc
+        if not (data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"))):
             raise ValueError("the download is not a PNG or JPEG image")
-        return data
+        return bytes(data)
 
     def _is_api_origin(self, url: httpx.URL) -> bool:
         base = self._api.base_url

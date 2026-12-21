@@ -29,10 +29,12 @@ from app.models.write_job import WriteJob
 from app.models.offer_template import (CatalogCostVersion, LaborRole, OfferingBlueprint, OfferingCommercial,
                                        OfferingTemplateActivation, OfferingVersion)
 from app.models.api_credential import ApiCredential
+from app.models.visual_sample import VisualSample
 from app.models.visual import (CoverJudgeState, ProposalVisualCandidate, ProposalVisualJudgement, ProposalVisualRequest,
                                ProposalVisualSlot)
 
 __all__ = [
+    "VisualSample",
     "OAuthClient", "OAuthAuthorizationRequest", "OAuthCode", "OAuthGrant", "OAuthToken", "OAuthAssertionJti",
     "AgentRun",
     "AgentConfig",

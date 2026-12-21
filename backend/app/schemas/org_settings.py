@@ -16,6 +16,7 @@ from app.schemas.payment_terms import PaymentTerms
 from app.schemas.planning_document import PlanningTemplateDocument
 from app.schemas.quote import QuoteTerms
 from app.services.planning_documents.catalog import BiddingMethodology, DocumentProfile
+from app.services.visuals import prompts
 
 _STRICT = ConfigDict(extra="forbid")
 
@@ -293,19 +294,16 @@ class WriterSettings(BaseModel):
     unique_ids = model_validator(mode="after")(unique_ids)
 
 
-def _default_style_prompt() -> str:
-    from app.services.visuals.prompts import DEFAULT_STYLE_PROMPT
-    return DEFAULT_STYLE_PROMPT
-
-
 class VisualsSettings(BaseModel):
-    """The workspace's visual style (FB-23): the text every cover prompt starts with. An empty group is the default
-    style, so sending {} resets it. The composition and negatives the app appends after it are not settings."""
+    """Workspace cover preferences. A standalone or legacy document has neutral defaults.
+    The store resolves workspace defaults and resets. Composition and exclusions stay fixed."""
 
     model_config = _STRICT
 
-    style_prompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)] = Field(
-        default_factory=_default_style_prompt)
+    style_prompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)] = (
+        prompts.DEFAULT_STYLE_PROMPT)
+    scene_direction: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)] = (
+        prompts.DEFAULT_SCENE_DIRECTION)
 
 
 class OrgSettings(BaseModel):

@@ -41,11 +41,23 @@ class VisualConfig(BaseModel):
 def load_config(session, organization_id=None) -> VisualConfig:
     """The active config merged over the defaults. ValueError when a value is out of range or unknown; RuntimeError
     when its profile (the art step's, and the judge's while the judge is on) is not attested and HERMES_REQUIRE_ATTESTATION is set."""
+    cfg = load_renderer_config(session, organization_id)
+    hermes_client.require_attested(cfg.hermes_profile, "art")
+    if cfg.cover_judge_enabled:
+        hermes_client.require_attested(cfg.judge_profile, "judge")
+    return cfg
+
+
+def load_renderer_config(session, organization_id=None) -> VisualConfig:
+    """Validate the rendering options without starting or attesting any Hermes profile.
+
+    Settings samples send a supplied scene directly to Comfy. Agent workflows use load_config.
+    """
     from app.services.visuals.prompts import STYLE_PRESETS
 
     record = session.exec(
         select(AgentConfig)
-        .where(AgentConfig.organization_id == (organization_id or organization_of(session)), AgentConfig.agent_key == AGENT_KEY, AgentConfig.is_active == True)  # noqa: E712
+        .where(AgentConfig.organization_id == (organization_id or organization_of(session)), AgentConfig.agent_key == AGENT_KEY, AgentConfig.is_active == True)
         .order_by(AgentConfig.updated_at.desc())
     ).first()
     try:
@@ -64,7 +76,4 @@ def load_config(session, organization_id=None) -> VisualConfig:
         raise ValueError(f"Invalid {AGENT_KEY} setting {'.'.join(map(str, first['loc']))}: {first['msg']}") from exc
     if cfg.style not in STYLE_PRESETS:
         raise ValueError(f"Unknown visual style: {cfg.style}")
-    hermes_client.require_attested(cfg.hermes_profile, "art")
-    if cfg.cover_judge_enabled:
-        hermes_client.require_attested(cfg.judge_profile, "judge")
     return cfg

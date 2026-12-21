@@ -55,6 +55,8 @@ api_router.include_router(estimate_comparisons.router, dependencies=[Caller])
 
 from app.api.routes import visuals
 api_router.include_router(visuals.router, dependencies=[Caller])
+from app.api.routes import visual_samples
+api_router.include_router(visual_samples.router, dependencies=[Caller])
 
 from app.api.routes import layout
 api_router.include_router(layout.router, dependencies=[Caller])

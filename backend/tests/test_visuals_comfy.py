@@ -430,3 +430,15 @@ def test_gemini_cannot_be_sent_to_local_comfy():
     with pytest.raises(ComfySubmitFailed, match="requires Comfy Cloud"):
         client.submit("draw", **JOB)
     client.close()
+
+
+def test_download_stops_at_the_byte_limit(monkeypatch):
+    class TooLarge(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"some data"
+            yield b"too much"
+            pytest.fail("download continued after crossing the limit")
+
+    monkeypatch.setattr(comfy, "MAX_IMAGE_BYTES", 10)
+    with pytest.raises(ValueError, match="larger"):
+        client_with(_job_routes(httpx.Response(200, stream=TooLarge()))).fetch_image("p-1")

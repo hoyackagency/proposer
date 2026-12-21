@@ -135,8 +135,9 @@ def test_a_stored_document_without_visuals_validates_with_the_default_style():
 
 
 def _neutral_style() -> str:
+    from app.services.org_settings_seed import signature_visuals
     from app.services.settings_store import DEFAULT_SETTINGS, NEUTRAL_SETTINGS
-    assert DEFAULT_SETTINGS.visuals == NEUTRAL_SETTINGS.visuals
+    assert DEFAULT_SETTINGS.visuals == signature_visuals() != NEUTRAL_SETTINGS.visuals
     return NEUTRAL_SETTINGS.visuals.style_prompt
 
 
@@ -154,14 +155,14 @@ def test_the_visual_style_is_stripped_bounded_and_survives_a_profile_write():
 
 
 def test_patch_visuals_stores_a_style_resets_on_an_empty_body_and_refuses_oversize(http):
-    from app.services.visuals.prompts import DEFAULT_STYLE_PROMPT
+    from app.services.visuals.prompts import SIGNATURE_STYLE_PROMPT
     doc = http.get("/api/v1/settings").json()
-    assert doc["settings"]["visuals"]["style_prompt"] == DEFAULT_STYLE_PROMPT
+    assert doc["settings"]["visuals"]["style_prompt"] == SIGNATURE_STYLE_PROMPT
     saved = http.patch("/api/v1/settings/visuals", json={"style_prompt": "Ink line drawing, two colours."},
                        headers={"If-Match": str(doc["version"])})
     assert saved.status_code == 200 and saved.json()["settings"]["visuals"]["style_prompt"] == "Ink line drawing, two colours."
     reset = http.patch("/api/v1/settings/visuals", json={}, headers={"If-Match": str(saved.json()["version"])})
-    assert reset.status_code == 200 and reset.json()["settings"]["visuals"]["style_prompt"] == DEFAULT_STYLE_PROMPT
+    assert reset.status_code == 200 and reset.json()["settings"]["visuals"]["style_prompt"] == SIGNATURE_STYLE_PROMPT
     big = http.patch("/api/v1/settings/visuals", json={"style_prompt": "w" * 1501},
                      headers={"If-Match": str(reset.json()["version"])})
     assert big.status_code == 422

@@ -17,10 +17,11 @@ from app.schemas.company_profile import CompanyProfile, ExperienceEntry
 from app.schemas.org_settings import (
     BrandColors, CommercialSettings, ContractSettings, DocumentDefaults, FixedPriceTerms, HourlyTerms, IdentitySettings,
     InternalPricingSettings, MethodPaymentTerms, MsaFieldSettings, OrgSettings, PhoneLine, SignatureBlock,
-    SubscriptionTerms, from_profile,
+    SubscriptionTerms, VisualsSettings, from_profile,
 )
 from app.schemas.quote import QuoteTerms
 from app.services import design_tokens
+from app.services.visuals import prompts
 
 # Defined before the profiles below: CompanyProfile's prepared_by default reads it.
 SEED_PREPARED_BY = "Brandon Cross"
@@ -138,11 +139,16 @@ def seed_internal_pricing() -> InternalPricingSettings:
     return InternalPricingSettings()
 
 
+def signature_visuals() -> VisualsSettings:
+    """Hoyack Signature, the desktop and internal workspace default."""
+    return VisualsSettings(style_prompt=prompts.SIGNATURE_STYLE_PROMPT, scene_direction=prompts.SIGNATURE_SCENE_DIRECTION)
+
+
 def seed_settings(session: Session | None = None) -> OrgSettings:
     """The internal organization's starting document: the default profile, with the commercial, internal pricing,
     identity, contract and document-defaults groups from their seeds (the compatibility read through `session`, for the session's organization)."""
     settings = from_profile(DEFAULT_PROFILE, seed_commercial(session))
-    return settings.model_copy(update={"internal_pricing": seed_internal_pricing()})
+    return settings.model_copy(update={"internal_pricing": seed_internal_pricing(), "visuals": signature_visuals()})
 
 
 def _seed_colors() -> BrandColors:

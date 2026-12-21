@@ -12,26 +12,33 @@ from typing import Literal
 from uuid import UUID
 
 from app.api.deps import SessionDep
+from app.core import plan_features
 from app.core.auth import Caller, HistoryReader, Owner, sees_internal_pricing
+from app.core.config import get_settings
 from app.models import OrgSettingsRow
 from app.schemas.org_settings import (
     GROUPS,
     OrgSettingsRead,
     SettingsDocument,
     SettingsEventRead,
+    VisualsSettings,
 )
 from app.services import contract_library, file_store
 from app.services.image_guard import LOGO_MAX_BYTES, ImageRejected, logo_png
 from app.services.msa_template_service import NO_MSA
+from app.services.org_settings_seed import signature_visuals
 from app.services.settings_store import (
     VersionConflict,
     actor_of,
+    default_visual_preset,
     ensure_org_row,
     get_org_settings,
     history,
+    resolved_settings,
     store_logo,
     write_group,
 )
+from app.services.visuals.prompts import SAMPLE_SCENE
 from fastapi import (
     APIRouter,
     Body,
@@ -66,7 +73,7 @@ def _organization(principal: Principal | None) -> UUID | None:
 
 
 def _document(row: OrgSettingsRow, principal: Principal | None, request: Request) -> SettingsDocument:
-    settings = OrgSettingsRead.model_validate(row.settings)
+    settings = OrgSettingsRead.model_validate(resolved_settings(row), from_attributes=True)
     if not sees_internal_pricing(principal, request):
         settings.internal_pricing = None
     return SettingsDocument(organization_id=row.organization_id, version=row.version, updated_at=row.updated_at,
@@ -146,6 +153,26 @@ def read_settings(request: Request, response: Response, session: SessionDep,
     row = ensure_org_row(session, _organization(principal))
     _tagged(response, row)
     return _document(row, principal, request)
+
+
+class VisualPresets(BaseModel):
+    signature: VisualsSettings
+    neutral: VisualsSettings
+    default_preset: Literal["signature", "neutral"]
+    sample_scene: str
+    samples_enabled: bool
+
+
+@router.get("/visuals/presets", response_model=VisualPresets)
+def read_visual_presets(response: Response, principal: Principal | None = Caller) -> VisualPresets:
+    """Built-in cover styles and sample availability. Generating a sample separately requires owner access."""
+    response.headers["Cache-Control"] = "private, no-store"
+    organization_id = _organization(principal)
+    return VisualPresets(
+        signature=signature_visuals(), neutral=VisualsSettings(),
+        default_preset=default_visual_preset(organization_id), sample_scene=SAMPLE_SCENE,
+        samples_enabled=get_settings().visuals_worker_enabled and plan_features.allows(organization_id, plan_features.COVERS),
+    )
 
 
 @router.get("/history", response_model=list[SettingsEventRead])

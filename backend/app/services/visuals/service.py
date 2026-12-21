@@ -289,13 +289,11 @@ def slot_row(session, proposal_id, key: str) -> ProposalVisualSlot:
     return row
 
 
-def _style_text(session, proposal, cfg: VisualConfig) -> str:
-    """The workspace's visual style (settings visuals.style_prompt, FB-23); the config's preset when there is no
-    proposal to resolve the workspace from."""
-    if proposal is None:
-        return cfg.style
-    from app.services.settings_store import get_org_settings
-    return get_org_settings(session, proposal).visuals.style_prompt
+def image_model(cfg: VisualConfig) -> str:
+    """Choose the same configured renderer for cover candidates and settings samples."""
+    settings = get_settings()
+    configured = cfg.image_model.strip() if settings.comfyui_cloud else ""
+    return settings.comfyui_model.strip() or configured or COMFYUI_LOCAL_MODEL
 
 
 def queue_candidates(session, proposal_id, key: str, scene: str, cfg: VisualConfig) -> list[ProposalVisualCandidate]:
@@ -304,11 +302,14 @@ def queue_candidates(session, proposal_id, key: str, scene: str, cfg: VisualConf
     if proposal is not None and proposal.membership_id is not None:
         raise VisualConflict("Cover generation is unavailable for private drafts")
     slot = slots.get(key)
-    settings = get_settings()
-    configured = cfg.image_model.strip() if settings.comfyui_cloud else ""
-    model = settings.comfyui_model.strip() or configured or COMFYUI_LOCAL_MODEL
+    model = image_model(cfg)
     gemini = uses_gemini(model)
-    prompt = prompts.build(key, scene, _style_text(session, proposal, cfg), qwen=not gemini)
+    if proposal is None:
+        prompt = prompts.build(key, scene, cfg.style, qwen=not gemini)
+    else:
+        from app.services.settings_store import get_org_settings
+        visuals = get_org_settings(session, proposal).visuals
+        prompt = prompts.build(key, scene, visuals.style_prompt, qwen=not gemini, scene_direction=visuals.scene_direction)
     batch_id = uuid4()
     queued = []
     for _ in range(cfg.candidates_per_slot):
