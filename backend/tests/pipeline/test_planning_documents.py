@@ -379,7 +379,10 @@ def test_feature_off_standard_behavior_and_markdown_bytes_are_unchanged(pipeline
     result = flow.run_pipeline(pipeline, scenario)
 
     catalog = flow._ok(pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/planning-documents/catalog"))
-    assert catalog["settings"] == {"profile": "general", "kinds": [], "methodology": "sfp", "max_block_hours": None}
+    # A new General proposal preselects its two kinds. This alone must never start planning.
+    assert catalog["settings"] == {
+        "profile": "general", "kinds": ["brd", "delivery_plan"], "methodology": "sfp", "max_block_hours": None,
+    }
     assert flow._ok(pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/planning-documents")) == []
     assert flow._ok(pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/sources")) == []
     assert not [call for call in pipeline.gateway.calls if call.kind.startswith("planning_")]
