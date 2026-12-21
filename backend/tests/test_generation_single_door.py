@@ -64,10 +64,10 @@ def _workspace(client, world, superuser, app_engine, monkeypatch, *, plan="found
     """A subscribed client workspace with ``counted`` generations already made, and a way in by each door: a member
     signed in to the app, a machine key bound to the workspace, and a signed Sales-Funnel-Hub handoff.
 
-    The plan is Founder Edition by default, because only it includes MCP access (phase 3, plan 09): a machine key of a
-    Sales Rep workspace is refused on every request, so the machine-key door has a counter to share only on Founder
-    (five generations in any rolling 24 hours). ``status`` is applied after the proposals are made: a workspace whose
-    payment failed cannot make them through the key."""
+    The plan is Founder Edition by default (five generations in any rolling 24 hours, the window the doors share). Both
+    plans include MCP access since spine migration 0031 (OD-2), so a Sales Rep key is a door too; its five count in the
+    billing period. ``status`` is applied after the proposals are made: a workspace whose payment failed cannot make
+    them through the key."""
     from app.core.config import get_settings
     from app.services import api_credentials
 

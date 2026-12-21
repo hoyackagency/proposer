@@ -621,8 +621,10 @@ Gateway topology and history: [docs/hermes-single-gateway-operations.md](docs/he
 
 Three features are by plan (`app/core/plan_features.py`, read from the plan in force on every request, never from the
 request): adversarial AI review (`adversarial_reviews`), graphical covers (`graphical_covers`) and MCP access
-(`mcp_access`). Founder Edition (`founder`) has all three; Sales Rep (`starter`) has each at 0. A plan with no such
-key keeps the feature (internal, enterprise, the older `free` and `founders`); plan `none` refuses it. Editing and
+(`mcp_access`). Founder Edition (`founder`) has all three. Sales Rep (`starter`) has review and covers at 0 and, since
+spine migration 0031 (OD-2), no `mcp_access` key, so it has MCP access. A plan with no such key keeps the feature
+(both plans for MCP, internal, enterprise, the older `free` and `founders`); plan `none` (no plan or trial in force,
+or a payment that failed) refuses it. Editing and
 exporting proposals are for both plans and check nothing. A refusal is HTTP 403 `feature_not_in_plan`, or HTTP 402
 `payment_required` when the plan is `none` because a payment failed, with `detail.feature` naming the feature.
 
@@ -632,13 +634,14 @@ exporting proposals are for both plans and check nothing. A refusal is HTTP 403 
   changes finishes.
 - **Covers.** Generate, regenerate and retry are refused; nothing is queued. A workspace without covers gets no
   automatic cover and no export is held waiting for one.
-- **MCP.** A request authenticated by an API key is admitted only while its workspace's plan includes MCP access; a
-  downgrade, a failed payment or a cancellation stops the key at once and the same key works again when the plan
-  returns. Keys of an internal workspace are exempt.
+- **MCP.** A request authenticated by an API key is admitted only while its workspace's plan includes MCP access,
+  which both plans do: a workspace with no plan or trial in force (403 `feature_not_in_plan`, plan `none`) or whose
+  payment failed (402 `payment_required`) is refused. A cancellation or a failed payment stops the key at once and the
+  same key works again when the plan returns. Keys of an internal workspace are exempt.
 - **Keys.** An owner of a workspace with MCP access lists, makes and revokes the workspace's keys with
   `GET /api-keys` (`listApiKeys`), `POST /api-keys` (`createApiKey`, body `name` and optional `role` of `member` or
   `viewer`; the key is in this response only) and `DELETE /api-keys/{key_id}` (`revokeApiKey`). A member, a viewer
-  or a key is refused. Listing and revoking stay open after a downgrade. A key made there is an organization key (no
+  or a key is refused. Listing and revoking stay open when the plan lapses. A key made there is an organization key (no
   `membership_id`; the owner is its creator).
 
 ## Adversarial review (one pass)

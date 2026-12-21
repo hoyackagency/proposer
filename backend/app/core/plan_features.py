@@ -1,9 +1,10 @@
 """Which plan features a workspace has (phase 3, plan 09: D-04, BILL-12).
 
-Adversarial AI review, graphical covers and MCP access are Founder Edition features; a Sales Rep workspace has none of
-them, and editing and exporting are for both plans and never come here. The plans carry the answer as limit keys
-(spine migration 0023): ``adversarial_reviews``, ``graphical_covers`` and ``mcp_access``, each 0 on `starter` and
-absent on `founder` and on every older plan.
+Adversarial AI review and graphical covers are Founder Edition features; a Sales Rep workspace has neither. MCP access
+is in both plans (OD-2): spine migration 0031 took ``mcp_access`` off `starter`, so it is refused only where no plan is
+in force (no subscription or trial, or one that ended) or a payment failed. Editing and exporting are for both plans
+and never come here. The plans carry the answer as limit keys (spine migration 0023): ``adversarial_reviews`` and
+``graphical_covers`` are 0 on `starter`; none of the three keys is on `founder` or on any older plan.
 
 The rule, in one place: a feature is refused when the workspace's plan sets its key to 0, or when the plan in force is
 `none` (no subscription, a canceled one, or a failed payment). A plan with no such key keeps the feature, as for every

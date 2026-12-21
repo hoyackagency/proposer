@@ -80,7 +80,8 @@ api_router.include_router(integration_status.router)
 from app.api.routes import offering_templates
 api_router.include_router(offering_templates.router, dependencies=[Caller])
 
-# Workspace MCP keys: an owner of a Founder workspace lists, makes and revokes them (session callers only).
+# Workspace MCP keys: an owner of a workspace with a plan in force (either plan) lists, makes and revokes them (session
+# callers only).
 from app.api.routes import api_keys
 api_router.include_router(api_keys.router, dependencies=[Caller])
 

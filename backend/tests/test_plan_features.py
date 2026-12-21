@@ -1,8 +1,10 @@
-"""Founder-only features by plan (phase 3, plan 09: D-04, BILL-12, T-03-29, T-03-30).
+"""Features by plan (phase 3, plan 09: D-04, BILL-12, T-03-29, T-03-30; OD-2 of phase 11).
 
-Adversarial review, graphical covers and MCP access are included in Founder Edition and refused to Sales Rep. One
-module, ``app.core.plan_features``, answers whether a workspace's plan allows a feature, from the plan in force
-(app.core.auth.organization_entitlement) and never from the request. A refusal is HTTP 403 ``feature_not_in_plan``, or
+Adversarial review and graphical covers are included in Founder Edition and refused to Sales Rep. MCP access is in both
+plans since spine migration 0031 took ``mcp_access`` off Sales Rep (OD-2): a plan that sets it to 0 (Sales Rep as 0023
+made it, kept here as ``STARTER``) and plan ``none`` are what refuse it now. One module, ``app.core.plan_features``,
+answers whether a workspace's plan allows a feature, from the plan in force (app.core.auth.organization_entitlement)
+and never from the request. A refusal is HTTP 403 ``feature_not_in_plan``, or
 HTTP 402 ``payment_required`` when the plan is ``none`` because a payment failed. Editing and exporting check nothing.
 
 The review has two conditions, in this order: the plan includes it, then the workspace's review configuration is
@@ -50,9 +52,13 @@ from tests.visual_fixtures import visual_api, visual_db  # noqa: F401
 REVIEW, COVERS, MCP = "adversarial_reviews", "graphical_covers", "mcp_access"
 FEATURES = (REVIEW, COVERS, MCP)
 
-# What migration 0023 gives each plan: Sales Rep has the three features at 0, Founder has none of the keys.
+# What migration 0023 gave each plan: Sales Rep had the three features at 0, Founder has none of the keys. The 0023
+# Sales Rep stays the shape of a plan that leaves all three out (since 0031 no plan sold leaves MCP out: SALES_REP).
 STARTER = dict(key="starter", name="Sales Rep", limits={
     "proposal_generations_per_month": 5, "concurrent_generations": 1, REVIEW: 0, COVERS: 0, MCP: 0})
+# Sales Rep as spine migration 0031 leaves it (OD-2): review and covers at 0, no `mcp_access` key, so MCP is included.
+SALES_REP = dict(key="starter", name="Sales Rep", limits={
+    "proposal_generations_per_month": 5, "concurrent_generations": 1, REVIEW: 0, COVERS: 0})
 FOUNDER = dict(key="founder", name="Founder", limits={
     "proposal_generations_per_day": 5, "concurrent_generations": 1, "queue_priority": 1})
 # Two plans with similar names that are not the same: `founders` is the older lifetime plan (a few existing
@@ -65,6 +71,15 @@ NONE = dict(key="none", name="No plan", limits={})
 
 
 # --- the module: one place that answers -----------------------------------------------------------------------------
+
+def test_sales_rep_since_0031_has_mcp_access_but_neither_review_nor_covers(plan_of):
+    """OD-2: Sales Rep includes MCP; review and covers stay Founder Edition's."""
+    plan_of(**SALES_REP)
+    assert plan_features.allows(CLIENT_ORG, MCP) is True
+    plan_features.require(CLIENT_ORG, MCP)  # does not raise
+    assert plan_features.allows(CLIENT_ORG, REVIEW) is False
+    assert plan_features.allows(CLIENT_ORG, COVERS) is False
+
 
 @pytest.mark.parametrize("feature", FEATURES)
 @pytest.mark.parametrize("plan", [FOUNDER, FOUNDERS_LEGACY_LIFETIME, FREE_LEGACY, ENTERPRISE, INTERNAL],

@@ -3,10 +3,12 @@
 Two halves:
 
 * a request authenticated by an API key is admitted only while the key's workspace is entitled to MCP access
-  (``mcp_access``, app.core.plan_features): Founder yes, Sales Rep no, a failed payment or a canceled subscription no.
-  The check runs on every request, so a downgrade stops the key at once and the same key works again when the plan
-  returns. An internal workspace's keys (operator and service keys) are exempt;
-* an owner of a Founder workspace makes, lists and revokes the workspace's MCP keys from the product
+  (``mcp_access``, app.core.plan_features): Founder Edition and Sales Rep yes (Sales Rep since spine migration 0031,
+  OD-2); no plan or trial in force, a canceled subscription or a failed payment no; a plan that sets the key to 0 (Sales
+  Rep as 0023 made it, ``STARTER``) no. The check runs on every request, so a lapse stops the key at once and the same
+  key works again when the plan returns. An internal workspace's keys (operator and service keys) are exempt;
+* an owner of a workspace with a plan in force (either plan) makes, lists and revokes the workspace's MCP keys from the
+  product
   (``GET/POST /api-keys``, ``DELETE /api-keys/{key_id}``): the value is returned once, at creation; afterwards a key is
   its name, prefix and dates. The key made there is an organization (machine) key: no ``membership_id``, the owner
   recorded as ``created_by``.
@@ -36,7 +38,7 @@ from app.models.api_credential import ApiCredential
 from app.services import api_credentials
 from tests import spine_db
 from tests.settings_fixtures import ACME, CLIENT_ORG, CLIENT_ORG_OWNER
-from tests.test_plan_features import FOUNDER, INTERNAL, NONE, STARTER
+from tests.test_plan_features import FOUNDER, INTERNAL, NONE, SALES_REP, STARTER
 from tests.test_review_default import plan_of  # noqa: F401  (fixture: puts every workspace on a plan)
 
 spine = pytest.mark.skipif(
@@ -269,11 +271,21 @@ def test_a_key_of_another_workspace_or_none_at_all_is_a_404(api, caller, plan_of
     assert db_session.get(ApiCredential, other.id).revoked_at is None
 
 
-def test_an_owner_of_a_sales_rep_workspace_cannot_make_a_key_but_can_list_and_revoke(api, caller, plan_of, db_session):
+def test_an_owner_of_a_sales_rep_workspace_makes_a_key_and_it_is_admitted(api, caller, plan_of):
+    """OD-2: MCP is in both plans, so a Sales Rep owner makes a key and the key works."""
+    plan_of(**SALES_REP)
+    caller("owner")
+    made = _make(api, "Claude desktop")
+    assert made.status_code == 201, made.text
+    caller("member", via="api_key")
+    assert api.get("/api/v1/clients").status_code == 200
+
+
+def test_an_owner_of_a_plan_without_mcp_cannot_make_a_key_but_can_list_and_revoke(api, caller, plan_of, db_session):
     plan_of(**FOUNDER)
     caller("owner")
     made = _make(api, "From the Founder days").json()
-    plan_of(**STARTER)  # downgraded
+    plan_of(**STARTER)  # a plan that sets mcp_access to 0 (Sales Rep as 0023 made it)
 
     refused = _make(api, "New")
     assert refused.status_code == 403, refused.text
@@ -323,8 +335,10 @@ def test_the_same_key_is_refused_after_a_downgrade_and_works_again_when_the_plan
     caller("member", via="api_key")
     plan_of(**FOUNDER)
     assert api.get("/api/v1/clients").status_code == 200
+    plan_of(**SALES_REP)  # OD-2: moving to Sales Rep keeps MCP
+    assert api.get("/api/v1/clients").status_code == 200
 
-    plan_of(**STARTER)
+    plan_of(**STARTER)  # a plan that sets mcp_access to 0
     for response in (api.get("/api/v1/clients"), api.get("/api/v1/session"),
                      api.post("/api/v1/clients", json={"company_name": "Acme"})):
         assert response.status_code == 403, response.text
@@ -357,7 +371,7 @@ def test_a_key_of_an_internal_workspace_is_exempt_from_the_plan(api, caller, pla
 
 
 def test_a_person_signed_in_to_the_app_is_not_asked_for_mcp_access(api, caller, plan_of):
-    """Only keys are judged by ``mcp_access``: a Sales Rep member uses the app as before."""
+    """Only keys are judged by ``mcp_access``: a member of a plan without it uses the app as before."""
     plan_of(**STARTER)
     caller("member", via="user")
     assert api.get("/api/v1/clients").status_code == 200
@@ -457,11 +471,9 @@ def test_the_same_key_is_refused_after_a_downgrade_and_works_again_in_the_real_c
     machine = {"Authorization": f"Bearer {key}"}
     assert client.get("/api/v1/clients", headers=machine).status_code == 200
 
-    _set_billing(superuser, shop, plan_key="starter")  # Sales Rep: no MCP
-    for response in (client.get("/api/v1/clients", headers=machine),
-                     client.post("/api/v1/clients", headers=machine, json={"company_name": "Acme"})):
-        assert response.status_code == 403, response.text
-        assert response.json()["detail"]["code"] == "feature_not_in_plan"
+    _set_billing(superuser, shop, plan_key="starter")  # Sales Rep: MCP since 0031 (OD-2)
+    assert client.get("/api/v1/clients", headers=machine).status_code == 200
+    assert client.post("/api/v1/clients", headers=machine, json={"company_name": "Acme"}).status_code == 200
 
     _set_billing(superuser, shop, plan_key="founder")  # back
     assert client.get("/api/v1/clients", headers=machine).status_code == 200
@@ -479,28 +491,39 @@ def test_the_same_key_is_refused_after_a_downgrade_and_works_again_in_the_real_c
 
 
 @spine
-def test_a_route_made_key_of_a_starter_workspace_is_refused_on_a_write_route(client, world, superuser, app_engine,
-                                                                            monkeypatch):
+def test_a_route_made_key_of_a_canceled_workspace_is_refused_on_a_write_route(client, world, superuser, app_engine,
+                                                                              monkeypatch):
     shop, member, olive = _founder_workspace(world, superuser, "downco")
     key = client.post(KEYS, headers=olive, json={"name": "Claude"}).json()["key"]
     machine = {"Authorization": f"Bearer {key}"}
     _, proposal_id = _work(client, machine, "Before")
-    _set_billing(superuser, shop, plan_key="starter")
+    _set_billing(superuser, shop, status="canceled")  # no plan in force: what refuses MCP since 0031 (OD-2)
     _sync_writer(monkeypatch)
 
     refused = client.post(f"/api/v1/proposals/{proposal_id}/agents/write-proposal", headers=machine)
 
     assert refused.status_code == 403, refused.text
     assert refused.json()["detail"]["code"] == "feature_not_in_plan"
-    app_user = client.post(f"/api/v1/proposals/{proposal_id}/agents/write-proposal", headers=member)  # the app: open
-    assert app_user.status_code == 200, app_user.text
+    app_user = client.post(f"/api/v1/proposals/{proposal_id}/agents/write-proposal", headers=member)
+    assert app_user.status_code == 402, app_user.text  # the app: no plan, so no generation either
 
 
 @spine
-def test_a_sales_rep_owner_cannot_make_a_key_but_can_list_and_revoke_in_the_real_core(client, world, superuser):
+def test_a_sales_rep_owner_makes_a_key_in_the_real_core(client, world, superuser):
+    """OD-2: spine migration 0031 gives Sales Rep MCP, so its owner makes a key and the key works."""
+    shop, _, olive = _founder_workspace(world, superuser, "salesco")
+    _set_billing(superuser, shop, plan_key="starter")
+    made = client.post(KEYS, headers=olive, json={"name": "Claude"})
+    assert made.status_code == 201, made.text
+    assert client.get("/api/v1/clients", headers={"Authorization": f"Bearer {made.json()['key']}"}).status_code == 200
+
+
+@spine
+def test_an_owner_whose_subscription_ended_cannot_make_a_key_but_can_list_and_revoke_in_the_real_core(client, world,
+                                                                                                    superuser):
     shop, _, olive = _founder_workspace(world, superuser, "repco")
     made = client.post(KEYS, headers=olive, json={"name": "Old"}).json()
-    _set_billing(superuser, shop, plan_key="starter")
+    _set_billing(superuser, shop, status="canceled")
 
     refused = client.post(KEYS, headers=olive, json={"name": "New"})
     assert (refused.status_code, refused.json()["detail"]["code"]) == (403, "feature_not_in_plan")

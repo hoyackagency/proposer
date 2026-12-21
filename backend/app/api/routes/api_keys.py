@@ -6,9 +6,9 @@
 
 All three are for an owner signed in to the app. A member or viewer gets 403 ``insufficient_role``; a key gets 403
 ``machine_key_read_only`` (a key cannot make or revoke keys). Making a key also needs the plan's MCP access
-(``mcp_access``, Founder Edition): 403 ``feature_not_in_plan`` on another plan, 402 ``payment_required`` after a failed
-payment. Listing and revoking stay open on every plan, so an owner who has been downgraded can still see and stop the
-keys they made.
+(``mcp_access``, in both Sales Rep and Founder Edition since spine 0031, OD-2): 403 ``feature_not_in_plan`` with no plan
+or trial in force, 402 ``payment_required`` after a failed payment. Listing and revoking stay open whatever the plan,
+so an owner whose plan lapsed can still see and stop the keys they made.
 
 A key made here is an organization (machine) key: it has no ``membership_id`` and the owner is recorded as its
 creator (``created_by``), which is who owns the proposals it makes. A key with a ``membership_id`` resolves to a person
