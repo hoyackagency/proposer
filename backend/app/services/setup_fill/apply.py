@@ -237,6 +237,11 @@ def apply(session, fill, accept, edits, actor) -> ApplyResult:
                            publication, baseline)
             writes.commit()
         retention.discard(fill)
+        # A user can explicitly confirm the seeded contract term without changing settings.
+        if any(field.status == "same" and field.path in accept
+               and field.path.startswith("contracts.details.") and field.path != "contracts.details.project_manager"
+               for group in result.groups for field in group.fields):
+            fill.result_json = {**fill.result_json, "confirmed_contract_defaults": True}
         fill.apply_result_json = result.model_dump(mode="json")
         session.add(fill)
         session.commit()

@@ -19,7 +19,11 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
     @mcp.tool()
     def answer_setup_question(section: str, answer: str) -> dict:
-        """Turn an answer into proposed changes for one step. Show the review and wait for the owner to agree."""
+        """Turn an answer into proposed changes for one step. Show the review and wait for the owner to agree.
+
+        For contracts, pass only the approved duration or the owner's exact labelled text.
+        Never draft, infer or rewrite a contract. Ask for confirmation even for unchanged terms.
+        """
         data = client.post("/setup/interview/answer", json={"section": section, "text": answer})
         deadline = monotonic() + 90
         while data.get("status") in ("queued", "running", "waiting"):
@@ -55,7 +59,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
             if review.get("status") != "completed":
                 return {"error": "Wait until the review is complete."}
             accept = [field["path"] for section in review["sections"] for field in section["fields"]
-                      if field["status"] not in {"invalid", "same"}]
+                      if field["status"] != "invalid" and
+                      (field["status"] != "same" or field["path"].startswith("contracts.details."))]
         if not isinstance(accept, list) or not accept:
             return {"error": "Provide the paths the owner agreed to change."}
         return client.post(url + "/apply", json={"accept": accept, "edits": edits or {}})

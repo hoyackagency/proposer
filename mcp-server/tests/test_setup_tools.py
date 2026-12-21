@@ -33,3 +33,15 @@ def test_all_expands_reviewed_paths_and_explicit_list_is_unchanged():
     invalid, _ = call(server, "get_setup_fill", {"fill_id": "../clients"})
     assert "Use the fill id" in invalid[0].text
     assert not client.calls
+
+
+def test_approved_all_can_confirm_seeded_term():
+    client = FakeClient()
+    server = build_server(client)
+    uid = str(uuid4())
+    path = "contracts.details.initial_term_months"
+    client.get = lambda url: {"status": "completed", "sections": [{"fields": [
+        {"path": path, "status": "same"}, {"path": "unchanged", "status": "same"},
+        {"path": "contracts.details.bad", "status": "invalid"}]}]}
+    call(server, "apply_setup_fill", {"fill_id": uid, "accept": "all"})
+    assert client.calls == [("POST", f"/setup/autofill/{uid}/apply", None, {"accept": [path], "edits": {}})]
