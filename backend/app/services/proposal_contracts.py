@@ -238,12 +238,12 @@ def read(session: Session, proposal: Proposal) -> ProposalContractsRead:
 
 
 def _library(session: Session, organization_id: UUID | None) -> list[ContractTemplate]:
-    """The organization's live library in library order (no adoption here: that reads the bucket)."""
+    """The organization's library including archived rows in library order (no adoption here: that reads the bucket)."""
     from sqlalchemy import func
 
     return list(session.exec(
         select(ContractTemplate)
-        .where(_of_organization(organization_id), ContractTemplate.archived_at.is_(None))
+        .where(_of_organization(organization_id))
         .order_by(ContractTemplate.position, func.lower(ContractTemplate.title))).all())
 
 
@@ -298,7 +298,7 @@ def creation_contracts(session: Session, organization_id: UUID | None, *, sent_c
     library = _library(session, organization_id)
     if not library:
         return None
-    return [row for row in library if row.include_by_default]
+    return [row for row in library if row.archived_at is None and row.include_by_default]
 
 
 def apply_mirror(proposal: Proposal, chosen: list[ContractTemplate] | None) -> None:

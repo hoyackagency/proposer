@@ -268,15 +268,6 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
         data["payment_terms_json"] = json.dumps(terms) if terms else None
     if "msa_fields" in data:
         data["msa_fields_json"] = json.dumps(data.pop("msa_fields") or {})
-    if contract_ids is not None:
-        # The list wins over a legacy msa_template sent with it: msa_template is its mirror.
-        data.pop("msa_template", None)
-        proposal_contracts.set_contracts(session, proposal, contract_ids)
-    elif data.get("msa_template") is not None and proposal_contracts.has_list(session, proposal):
-        _validate_msa_template(session, data["msa_template"], organization_of(session))
-        proposal_contracts.map_legacy_msa_template(session, proposal, data.pop("msa_template"))
-    elif "msa_template" in data:
-        _validate_msa_template(session, data["msa_template"], organization_of(session))
     status_before = proposal.status
     freeze_error = None
     if (data.get("status") in ("sent", "accepted") and data["status"] != status_before
@@ -288,6 +279,15 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
         except Exception as exc:
             session.rollback()
             freeze_error = exc
+    if contract_ids is not None:
+        # The list wins over a legacy msa_template sent with it: msa_template is its mirror.
+        data.pop("msa_template", None)
+        proposal_contracts.set_contracts(session, proposal, contract_ids)
+    elif data.get("msa_template") is not None and proposal_contracts.has_list(session, proposal):
+        _validate_msa_template(session, data["msa_template"], organization_of(session))
+        proposal_contracts.map_legacy_msa_template(session, proposal, data.pop("msa_template"))
+    elif "msa_template" in data:
+        _validate_msa_template(session, data["msa_template"], organization_of(session))
     for key, value in data.items():
         setattr(proposal, key, value)
     proposal.updated_at = datetime.now(timezone.utc)

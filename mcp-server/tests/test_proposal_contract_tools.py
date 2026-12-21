@@ -59,3 +59,14 @@ def test_offering_tools_pass_default_contract_ids_when_given():
     assert fake.calls[0][3] == {"name": "Privacy", "profile": profile, "default_contract_ids": ["k3"]}
     assert "default_contract_ids" not in fake.calls[1][3]
     assert fake.calls[2] == ("PATCH", "/offerings/privacy", None, {"default_contract_ids": []})
+
+
+def test_offering_can_resume_workspace_contract_defaults():
+    fake = FakeClient()
+    mcp = build_server(fake)
+    call(mcp, "update_offering", {"key": "privacy", "inherit_workspace_contracts": True})
+    call(mcp, "update_offering", {"key": "privacy", "name": "New name"})
+    assert fake.calls == [
+        ("PATCH", "/offerings/privacy", None, {"default_contract_ids": None}),
+        ("PATCH", "/offerings/privacy", None, {"name": "New name"}),
+    ]

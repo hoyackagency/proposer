@@ -78,10 +78,12 @@ def register(mcp: Any, client: ProposerClient) -> None:
         is_active: bool | None = None,
         profile: dict | None = None,
         default_contract_ids: list[str] | None = None,
+        inherit_workspace_contracts: bool = False,
     ) -> dict:
         """Update an offering. Only provided fields change. profile, when given, replaces the whole profile and its
         key must match; set is_active=false to retire the offering. default_contract_ids replaces the contracts a new
-        proposal of this offering includes, in order (ids from list_contracts; [] means none)."""
+        proposal of this offering includes, in order (ids from list_contracts; [] means none). Set
+        inherit_workspace_contracts=true without a list to follow workspace defaults again."""
         body = compact(
             name=name, description=description, philosophy=philosophy, voice_and_tone=voice_and_tone,
             win_themes_json=win_themes_json, target_client_profile=target_client_profile,
@@ -90,4 +92,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
             default_billing_rate=default_billing_rate, variant=variant, is_active=is_active, profile=profile,
             default_contract_ids=default_contract_ids,
         )
+        if inherit_workspace_contracts:
+            if default_contract_ids is not None:
+                raise ValueError("Choose either workspace defaults or a list of contracts.")
+            body["default_contract_ids"] = None
         return client.patch(f"/offerings/{key}", json=body)

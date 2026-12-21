@@ -424,3 +424,30 @@ def test_a_library_file_name_passes_validation_with_no_bucket_call(owner_client,
     unknown = _create_proposal(owner_client, client_id, msa_template="Nowhere.md")
     assert unknown.status_code == 400
     assert unknown.json()["detail"].startswith("MSA template not found: Nowhere.md. Upload it under Contracts")
+
+
+def test_archived_only_library_does_not_reactivate_legacy_default(owner_client, db_session):
+    from app.services.proposal_contracts import creation_contracts
+
+    def choose():
+        return creation_contracts(db_session, ACME, sent_contract_ids=None, sent_msa_template=None)
+
+    assert choose() is None
+    msa = _contract(owner_client, MSA)
+    _offering(owner_client, "legacy", default_contract_ids=[msa["id"]])
+    assert owner_client.delete(f"/api/v1/contracts/{msa['id']}").json()["status"] == "archived"
+    assert choose() == []
+
+
+def test_contract_patch_survives_failed_profile_read(owner_client, proposal, library, db_session, monkeypatch):
+    from app.api.routes import proposals
+
+    def unavailable(session):
+        raise ValueError("unavailable")
+
+    monkeypatch.setattr(proposals, "get_profile", unavailable)
+    ids = [library["msa"]["id"]]
+    result = owner_client.patch(f"/api/v1/proposals/{proposal.id}", json={"status": "sent", "contract_ids": ids})
+    assert result.status_code == 200, result.text
+    assert result.json()["msa_template"] == "Consulting Agreement.md"
+    assert _listed(db_session, proposal.id) == ids
