@@ -321,13 +321,7 @@ def carry_identity_history(old: IdentitySettings, new: IdentitySettings) -> Iden
     })
 
 
-def merge_group(session: Session, organization_id: UUID, group: str,
-                update: Callable[[BaseModel], dict], *, actor: Actor) -> OrgSettingsRow:
-    """Apply a reviewed partial update to the locked group in one version and event.
-
-    The callback reads a detached copy, so it can compare the latest values with the reviewed
-    snapshot without mutating the audit baseline. Lists replace whole fields. Missing leaves survive.
-    """
+def _merged_group(old: OrgSettings, group: str, update: Callable[[BaseModel], dict]) -> OrgSettings:
     model = GROUPS[group]
 
     def merge(previous: dict, changes: dict) -> dict:
@@ -338,16 +332,26 @@ def merge_group(session: Session, organization_id: UUID, group: str,
             result[name] = value
         return result
 
+    current = getattr(old, group)
+    patch = dict(update(current.model_copy(deep=True)))
+    if group == "identity":
+        for field in ("logo_light", "logo_dark", "signature_history", "address_history"):
+            patch.pop(field, None)
+    replacement = model.model_validate(merge(current.model_dump(mode="json"), patch))
+    if group == "identity":
+        replacement = carry_identity_history(current, replacement)
+    return old.model_copy(update={group: replacement})
+
+
+def merge_group(session: Session, organization_id: UUID, group: str,
+                update: Callable[[BaseModel], dict], *, actor: Actor) -> OrgSettingsRow:
+    """Apply a reviewed partial update to the locked group in one version and event.
+
+    The callback reads a detached copy, so it can compare the latest values with the reviewed
+    snapshot without mutating the audit baseline. Lists replace whole fields. Missing leaves survive.
+    """
     def change(old: OrgSettings) -> OrgSettings:
-        current = getattr(old, group)
-        patch = dict(update(current.model_copy(deep=True)))
-        if group == "identity":
-            for field in ("logo_light", "logo_dark", "signature_history", "address_history"):
-                patch.pop(field, None)
-        replacement = model.model_validate(merge(current.model_dump(mode="json"), patch))
-        if group == "identity":
-            replacement = carry_identity_history(current, replacement)
-        return old.model_copy(update={group: replacement})
+        return _merged_group(old, group, update)
 
     return _write(session, organization_id, change, group, expected_version=None, actor=actor)
 
@@ -391,7 +395,8 @@ def _remove(path: Path) -> None:
 
 
 def store_logo(session: Session, *, organization_id: UUID | None, variant: LogoVariant, content: bytes,
-               suffix: LogoSuffix, actor: Actor, expected_version: int) -> OrgSettingsRow:
+               suffix: LogoSuffix, actor: Actor, expected_version: int,
+               identity_update: Callable[[IdentitySettings], dict] | None = None) -> OrgSettingsRow:
     """Stores an uploaded logo (content already checked) and points the identity's logo_{variant} at it, as one
     version and one "identity" event, even when the path is the one already stored (a new file under the same name).
 
@@ -406,6 +411,9 @@ def store_logo(session: Session, *, organization_id: UUID | None, variant: LogoV
     replaced: list[str | None] = []
 
     def change(old: OrgSettings) -> OrgSettings:
+        # Validate all accepted identity changes before publishing a file. Record them and the logo together.
+        if identity_update is not None:
+            old = _merged_group(old, "identity", identity_update)
         replaced.append(getattr(old.identity, field))
         before = target.read_bytes() if target.is_file() else None
         target.parent.mkdir(parents=True, exist_ok=True)

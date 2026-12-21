@@ -34,3 +34,10 @@ def text_of(filename: str, data: bytes) -> tuple[str, str, int]:
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     return text, hashlib.sha256(data).hexdigest(), len(text)
+
+
+def html_text(html: str) -> str:
+    """Visible page text only. Call in the resource-limited reader for external pages."""
+    from app.services.setup_fill.brand import read_identity
+
+    return read_identity(html, "").text

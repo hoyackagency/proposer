@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from app.api.deps import SessionDep
 from app.core.auth import Owner
+from app.core.config import get_settings
 from app.schemas.setup_fill import (
     SETUP_FORMAT,
     SETUP_VERSION,
@@ -19,7 +20,7 @@ from app.schemas.setup_fill import (
     SetupFillRead,
 )
 from app.services.settings_store import actor_of
-from app.services.setup_fill import jobs, prompts
+from app.services.setup_fill import jobs, prompts, website
 from app.services.setup_fill.sections import CSV_TEMPLATES, SCOPES, SECTIONS
 
 router = APIRouter(prefix="/setup", tags=["setup"])
@@ -36,6 +37,8 @@ class SchemaRead(BaseModel):
     format: str
     version: int
     json_schema: dict
+    website_enabled: bool
+    website_model_enabled: bool
     sections: list[SectionInfo]
 
 
@@ -48,7 +51,9 @@ class PromptRead(BaseModel):
 
 @router.get("/schema")
 def read_schema() -> SchemaRead:
-    return SchemaRead(format=SETUP_FORMAT, version=SETUP_VERSION, json_schema=SetupDocument.model_json_schema(),
+    return SchemaRead(website_enabled=get_settings().setup_fill_website_enabled,
+                      website_model_enabled=website.model_enabled(),
+                      format=SETUP_FORMAT, version=SETUP_VERSION, json_schema=SetupDocument.model_json_schema(),
                       sections=[SectionInfo(id=item.id, step=item.step, title=item.title, description=item.description)
                                 for item in SECTIONS.values()])
 
@@ -77,9 +82,16 @@ def read_template(name: str) -> Response:
 def start_fill(request: Request, response: Response, session: SessionDep,
                text: Annotated[str | None, Form()] = None,
                file: Annotated[UploadFile | None, File()] = None,
+               url: Annotated[str | None, Form()] = None,
                scope: Annotated[list[str] | None, Form()] = None) -> SetupFillRead:
-    row = jobs.start(session, getattr(request.state, "principal", None), getattr(request.state, "membership_id", None),
-                     text=text, file=file, scope=scope)
+    principal = getattr(request.state, "principal", None)
+    membership_id = getattr(request.state, "membership_id", None)
+    if url is not None:
+        if text is not None or file is not None:
+            raise HTTPException(422, "Choose one website, file or pasted reply.")
+        row = website.start(session, principal, membership_id, url, scope)
+    else:
+        row = jobs.start(session, principal, membership_id, text=text, file=file, scope=scope)
     session.commit()
     session.refresh(row)
     if row.status == "queued":

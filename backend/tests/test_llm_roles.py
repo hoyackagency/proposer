@@ -273,7 +273,7 @@ def test_unattested_role_profile_fails_loudly_never_falls_back(gateway, no_agent
 
     _attest(tmp_path, monkeypatch, drop=(ROLES["estimator"],))
     for role in ROLES:
-        if role in {"estimator", "art", "judge"}:
+        if role in {"estimator", "art", "judge", "setup"}:
             continue
         assert pws._resolve_llm_config(ProposalWriterRequest(), role=role, session=db_session)["hermes_profile"] == ROLES[role]
     with pytest.raises(RuntimeError) as raised:
@@ -382,3 +382,11 @@ def test_setup_extraction_is_not_a_writer_override():
     assert llm_roles.CALLER_ROLES["setup.extract"] == ("setup",)
     assert ROLES["setup"] == "setup-extractor"
     assert "setup-extractor" not in llm_roles.writer_family_profiles()
+
+
+def test_setup_extractor_requires_its_own_attestation(tmp_path, monkeypatch):
+    from app.services.setup_fill.extractor import extract_section
+
+    _attest(tmp_path, monkeypatch, drop=(ROLES["setup"],))
+    with pytest.raises(RuntimeError, match="'setup-extractor' for the setup step is not attested"):
+        extract_section(("business.identity",), "Company", ROLES["setup"])

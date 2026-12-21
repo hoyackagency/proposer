@@ -376,6 +376,9 @@ def _run_child(data: bytes, request: dict, *, max_output: int) -> dict:
         feeder = threading.Thread(target=_feed, args=(child.stdin, data), daemon=True, name="parse-worker-stdin")
         feeder.start()
         deadline = time.monotonic() + PARSE_WORKER_TIMEOUT_SECONDS
+        if request["mode"] in ("setup_html", "setup_css", "setup_logo"):
+            # Count the DNS and HTTP time already spent against the whole website read.
+            deadline = min(deadline, request["deadline"])
         output = _read_capped(child.stdout, max_output, deadline)
         child.wait(timeout=max(deadline - time.monotonic(), 0.1))
     except (_WorkerFailed, subprocess.TimeoutExpired, RuntimeError) as exc:
@@ -409,7 +412,7 @@ def run_parse_worker(data: bytes, request: dict, *, too_complex: str, not_now: s
     max_chars = int(request["max_chars"])
     request = {**request, "max_memory": PARSE_WORKER_MEMORY_BYTES}
     max_output = min(24 * 1024 * 1024, PARSE_OUTPUT_BYTES_PER_CHAR * max_chars + PARSE_OUTPUT_OVERHEAD_BYTES)
-    if request["mode"] in ("logo", "scan", "setup"):
+    if request["mode"] in ("logo", "scan", "setup", "setup_logo"):
         max_output = 4 * 1024 * 1024
     if not _PARSE_SLOTS.acquire(timeout=PARSE_SLOT_WAIT_SECONDS):
         raise ParserBusy()

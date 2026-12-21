@@ -18,10 +18,12 @@ from app.schemas.setup_fill import (
     ExperienceDraft,
     SetupDocument,
 )
-from app.services import offerings, settings_store
+from app.services import file_store, offerings, settings_store
+from app.services.image_guard import logo_png
 from app.services.setup_fill import diff, jobs, targets
 from app.services.setup_fill.sections import SECTIONS
 
+LOGO = "business.identity.logo"
 GROUPS = ("commercial", "identity", "writer", "contract", "document_defaults", "visuals")
 
 
@@ -123,7 +125,9 @@ def _change(old, chosen, report, signer):
     return patch
 
 
-def _save(session, org, selected, actor):
+def _save(session, org, selected, actor, logo=None):
+    initial_version = settings_store.current_version(session, org) if logo else None
+    expected = initial_version
     result = ApplyResult()
     signer = None
     for group in GROUPS:
@@ -132,16 +136,31 @@ def _save(session, org, selected, actor):
             continue
         report = AppliedGroup(group=group, status="unchanged", fields=[])
 
+        logo_field = next((field for _, field, _ in chosen if field.path == LOGO), None)
+        if logo_field:
+            chosen = [item for item in chosen if item[1].path != LOGO]
+            if logo_field.current["version"] != initial_version:
+                report.fields.append(AppliedField(path=LOGO, status="changed_since_review",
+                                                  message="The settings changed. Review the logo again."))
+                logo_field = None
+
         def change(old, group=group, chosen=chosen, report=report, signer=signer):
             if group == "writer":
                 return _writer(session, old, chosen, report, result)
             return _change(old, chosen, report, signer)
 
         try:
-            settings_store.merge_group(session, org, group, change, actor=actor)
-        except (TypeError, ValueError) as exc:
+            if logo_field:
+                settings_store.store_logo(session, organization_id=org, variant="light", content=logo_png(logo),
+                                          suffix=".png", actor=actor, expected_version=expected, identity_update=change)
+                report.fields.append(AppliedField(path=LOGO, status="written", message="Saved."))
+            elif chosen or group == "contract":
+                saved = settings_store.merge_group(session, org, group, change, actor=actor)
+                if group == "commercial" and initial_version is not None:
+                    expected = saved.version
+        except (TypeError, ValueError, settings_store.VersionConflict, file_store.StorageError) as exc:
             report.status = "refused"
-            report.fields = [AppliedField(path=f.path, status="refused", message=_error(exc)) for _, f, _ in chosen]
+            report.fields = [AppliedField(path=f.path, status="refused", message=_error(exc)) for _, f, _ in selected.get(group, [])]
             if group == "writer":
                 for row in result.past_performance:
                     row.status, row.message = "refused", _error(exc)
@@ -177,6 +196,9 @@ def apply(session, fill, accept, edits, actor) -> ApplyResult:
     if fill.status != "completed" or fill.applied_at is not None:
         raise HTTPException(409, "fill_not_ready")
     paths = set(accept)
+    if LOGO in edits or (LOGO in paths and (fill.path != "website" or not fill.attachment
+                                            or fill.attachment_type != "image/png")):
+        raise HTTPException(422, "Choose the reviewed logo or leave it out.")
     selected = {}
     for item in jobs.read(fill).sections:
         if item.state != "ready":
@@ -199,8 +221,9 @@ def apply(session, fill, accept, edits, actor) -> ApplyResult:
     if claimed.rowcount != 1:
         raise HTTPException(409, "fill_not_ready")
     with Session(bind=session.connection(), info=session.info, join_transaction_mode="create_savepoint") as writes:
-        result = _save(writes, fill.organization_id, selected, actor)
+        result = _save(writes, fill.organization_id, selected, actor, fill.attachment if LOGO in accept else None)
         writes.commit()
+    fill.attachment = fill.attachment_type = None
     fill.apply_result_json = result.model_dump(mode="json")
     session.add(fill)
     session.commit()

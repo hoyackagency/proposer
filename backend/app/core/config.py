@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     preview_cache_ttl_seconds: int = Field(default=1800, ge=0, le=86400)
     preview_cache_dir: str | None = None
     preview_warmup_enabled: bool = True
+    # SETUP_FILL_WEBSITE_ENABLED controls outbound public website reads during setup.
+    # Leave off until the staging website drill passes. Address checks always apply.
+    setup_fill_website_enabled: bool = False
     fireflies_api_key: str | None = None
     fireflies_graphql_url: str = "https://api.fireflies.ai/graphql"
     # Shared with the Sales-Funnel-Hub workspace whose signed handoffs this instance accepts.
@@ -238,6 +241,11 @@ class Settings(BaseSettings):
     storage_supabase_secret_key: str | None = None
 
     adversarial_worker_enabled: bool = True
+
+    # Enable only after the member runtime has the pinned setup-extractor profile.
+    setup_fill_worker_enabled: bool = False
+    setup_fill_wait_for_assistant_seconds: int = Field(default=720, ge=1, le=3600)
+    setup_fill_call_timeout_seconds: int = Field(default=600, ge=1, le=1800)
 
     # Background writes (spec B1): the write worker runs queued writes, at most pipeline_concurrency at a time.
     # Of those, one at a time per member who queued them (write_jobs.claim_statement).
