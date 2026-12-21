@@ -43,12 +43,19 @@ def check_placeholder(text: ExportText, facts: ExportFacts) -> list[Hit]:
 
 
 def check_msa_missing(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    if facts.contract_gaps:
+        return [Hit(title, f"{title}: field '{key}' has no value", key)
+                for title, missing, _ in facts.contract_gaps for key in missing]
     return [Hit("Master Services Agreement", f"MSA field '{key}' has no value", key) for key in facts.msa_missing]
 
 
 def check_msa_placeholder(text: ExportText, facts: ExportFacts) -> list[Hit]:
     from app.services.msa_fields import CLIENT_GENERICS
 
+    if facts.contract_gaps:
+        return [Hit(title, f"{title}: field '{key}' is printed as the generic '{CLIENT_GENERICS.get(key, '')}'. "
+                    "Fill it on the client record before signature.", key)
+                for title, _, generic in facts.contract_gaps for key in generic]
     return [Hit("Master Services Agreement",
                 f"MSA field '{key}' is printed as the generic '{CLIENT_GENERICS.get(key, '')}'; fill it on the client record before signature.", key)
             for key in facts.msa_placeholders]
@@ -551,7 +558,7 @@ def check_visual_unapproved(text: ExportText, facts: ExportFacts) -> list[Hit]:
 
 REGISTRY: dict[str, Check] = {
     "placeholder": Check(check_placeholder, "block", "Unfilled placeholders: {{…}}, [[…]], TBD, TODO, XXX, <insert…>, [input needed: …]"),
-    "msa_missing": Check(check_msa_missing, "block", "MSA fields with no value"),
+    "msa_missing": Check(check_msa_missing, "block", "Contract fields with no value"),
     "msa_placeholder": Check(check_msa_placeholder, "warn", "Client contract details printed as generic words (fill them on the client record)"),
     "upwork_leak": Check(check_upwork_leak, "block", "Your or the client's contact details (address, email, phone, website or scheduling link) in an Upwork-safe export"),
     "raw_markdown": Check(check_raw_markdown, "block", "Unrendered markdown in the PDF or Word file", RENDERED_FORMATS),

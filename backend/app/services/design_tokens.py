@@ -327,7 +327,7 @@ def classify_paragraph(text: str) -> Callout | None:
 _UNNUMBERED_FRONT_MATTER = ("Table of Contents", "Document Version History")
 
 
-def numbered_sections(toc_items: list[str], *, msa_heading: str) -> dict[str, int | None]:
+def numbered_sections(toc_items: list[str], *, msa_heading: str, contract_headings=()) -> dict[str, int | None]:
     """The section numbers both renderers print: the table-of-contents sections this document contains, 1..n in order.
 
     Only TOC sections are numbered (an authored ``# `` line in a draft body, the cover title and an MSA's own articles
@@ -337,8 +337,9 @@ def numbered_sections(toc_items: list[str], *, msa_heading: str) -> dict[str, in
     numbers: dict[str, int | None] = {}
     counter = 0
     for heading in toc_items:
-        if heading == msa_heading:
+        if heading == msa_heading or heading in contract_headings:
             numbers[heading] = None
+            numbers.update(dict.fromkeys(item for item in toc_items if item in contract_headings))
             break
         if heading in _UNNUMBERED_FRONT_MATTER:
             numbers[heading] = None

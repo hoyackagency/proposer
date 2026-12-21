@@ -720,5 +720,5 @@ def test_preview_is_svg_only_and_logs_its_duration(offered, monkeypatch, tmp_pat
         response = TestClient(app).get(f"/api/v1/proposals/{proposal.id}/documents/preview")
     assert response.status_code == 200 and "<svg" in response.text
     lines = [m for m in caplog.messages if m.startswith("documents.preview ")]
-    assert len(lines) == 1 and re.fullmatch(r"documents\.preview cache=none fonts=url ms=\d+", lines[0])
+    assert len(lines) == 1 and re.fullmatch(r"documents\.preview cache=(?:hit|miss|stale) fonts=url ms=\d+", lines[0])
     assert "shot" not in _modes(seen)

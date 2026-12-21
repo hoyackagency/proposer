@@ -29,6 +29,7 @@ class Section:
     text: str
     in_contract: bool = False
     in_sow: bool = False
+    leading_headings: tuple[str, ...] = ()  # consecutive headings before the first paragraph
 
     @property
     def authored(self) -> bool:
@@ -52,6 +53,8 @@ class ExportFacts:
     budget_over: bool = False
     pricing_total: float | None = None
     payment_terms: PaymentTerms | None = None
+    contract_gaps: list[tuple[str, list[str], list[str]]] = field(default_factory=list)
+    contract_titles: list[str] = field(default_factory=list)
     msa_missing: list[str] = field(default_factory=list)
     msa_placeholders: list[str] = field(default_factory=list)
     client_address: str | None = None

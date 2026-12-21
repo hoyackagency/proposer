@@ -449,3 +449,72 @@ def test_generation_without_deadline_runs_every_kind(engine, scripted):
     assert run.status == "completed"
     assert "stopped_before" not in json.loads(run.output_json)
     assert [call["kind"] for call in scripted["calls"]] == ["lean_canvas", "brd", "frd"]
+
+
+# Phase 16 (FB-16, OD-7): documents are named and guided by the proposal's planning template.
+
+MSP_DELIVERY = "Onboarding and transition plan"
+
+
+def _set_template(engine, proposal_id, key):
+    with Session(engine) as session:
+        row = session.get(Proposal, proposal_id)
+        row.document_profile = key
+        session.add(row)
+        session.commit()
+
+
+def _generate(engine, proposal_id, snapshot, kinds):
+    with Session(engine) as session:
+        run = write_jobs.run_write(session, proposal_id, "planning_documents", request(snapshot, kinds))
+    assert run.status == "completed", run.error_message
+    return run
+
+
+def test_documents_take_the_template_name_and_the_prompt_its_guidance(engine, scripted):
+    from app.services.planning_documents.generate import _system
+    from app.services.planning_documents.schemas import CONTENT_MODELS
+    from app.services.planning_documents.templates import READY_MADE
+
+    proposal, snapshot = seed(engine)
+    _set_template(engine, proposal.id, "msp")
+    _generate(engine, proposal.id, snapshot, ["delivery_plan"])
+    [document] = documents(engine, proposal.id)
+    assert document.title == MSP_DELIVERY
+    call = scripted["calls"][-1]
+    assert call["prompt"]["document_title"] == MSP_DELIVERY
+    guidance = next(item.guidance for item in READY_MADE["msp"].documents if item.kind == "delivery_plan")
+    system = call["system"]
+    assert "Workspace guidance for this document" in system and guidance in system
+    assert system.index(guidance) < system.index("JSON schema:")
+    assert system.endswith(json.dumps(CONTENT_MODELS["delivery_plan"].model_json_schema(), sort_keys=True))
+    assert "Workspace guidance" not in _system("delivery_plan")  # no template guidance, no block
+
+    other, other_snapshot = seed(engine, title="General")
+    _generate(engine, other.id, other_snapshot, ["delivery_plan"])
+    assert documents(engine, other.id)[0].title == "Delivery plan and milestones"
+    assert scripted["calls"][-1]["prompt"]["document_title"] == "Delivery plan and milestones"
+
+    _set_template(engine, proposal.id, "agency")
+    _generate(engine, proposal.id, snapshot, ["delivery_plan"])
+    [document] = documents(engine, proposal.id)
+    assert document.title == "Production schedule"
+    assert scripted["calls"][-1]["prompt"]["document_title"] == "Production schedule"
+
+
+def test_review_source_and_download_use_the_document_title(engine, scripted):
+    from app.services.planning_documents.service import download, review_document
+
+    proposal, snapshot = seed(engine)
+    _set_template(engine, proposal.id, "msp")
+    _generate(engine, proposal.id, snapshot, ["lean_canvas", "delivery_plan"])
+    lean, delivery = documents(engine, proposal.id)
+    assert lean.title == DOCUMENT_CATALOG["lean_canvas"]["title"]  # a kind msp does not name keeps its catalog title
+    with Session(engine) as session:
+        draft = download(session, proposal.id, lean.id, "markdown").content
+        assert draft.startswith("# Draft synthesis\n\n# Lean canvas\n")
+        review_document(session, proposal.id, delivery.id)
+        source = session.exec(select(ProposalSource).where(ProposalSource.proposal_id == proposal.id)).one()
+        assert source.title == MSP_DELIVERY
+        assert source.text.startswith(f"# {MSP_DELIVERY}\n")
+        assert download(session, proposal.id, delivery.id, "markdown").content.startswith(f"# {MSP_DELIVERY}\n")

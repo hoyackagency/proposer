@@ -10,8 +10,10 @@ sees every organization.
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import wraps
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -154,16 +156,66 @@ def legacy_text(session: Session, organization_id: UUID | None, filename: str) -
     return text if text is not None else read_msa_template(filename, organization_id)
 
 
-def included_contracts(session: Session, proposal: Proposal) -> list[IncludedContract]:
-    """What the proposal prints, in order: its list (each with the frozen text when there is one), else one legacy
-    entry for the file its msa_template names, else nothing."""
-    listed = rows(session, proposal)
-    if listed:
+# Pin the exact bodies read for one render. The TOC, checks and snapshot must agree even if a
+# library edit commits while Chromium is printing. Outside the scope every read is fresh.
+_render: ContextVar[tuple[Proposal, list[IncludedContract]] | None] = ContextVar("render_contracts", default=None)
+
+
+def with_render_contracts(fn):
+    @wraps(fn)
+    def wrapped(session, proposal_id, *args, **kwargs):
+        proposal = session.get(Proposal, proposal_id)
+        if proposal is None or proposal.proposal_template == "gov":
+            return fn(session, proposal_id, *args, **kwargs)
+        token = _render.set((proposal, listed_contracts(session, proposal)))
+        try:
+            return fn(session, proposal_id, *args, **kwargs)
+        finally:
+            _render.reset(token)
+    return wrapped
+
+
+def freeze_snapshots(session: Session, proposal: Proposal) -> None:
+    """Stage the rendered bodies in the document transaction. Never replace a previous snapshot."""
+    scope = _render.get()
+    if scope is None or scope[0] is not proposal or not scope[1]:
+        return
+    rendered = scope[1]
+    # Lock only at save time. A concurrent refresh or first export must not be overwritten.
+    current = session.exec(
+        select(ProposalContract).where(ProposalContract.proposal_id == proposal.id)
+        .order_by(ProposalContract.position).with_for_update().execution_options(populate_existing=True)).all()
+    if ([(row.contract_id, row.version_snapshot) for row in current]
+            != [(entry.contract_id, entry.snapshot_version) for entry in rendered]):
+        raise ValueError("Proposal contracts changed during export. Please export again.")
+    for row, entry in zip(current, rendered, strict=True):
+        if row.body_snapshot is None:
+            row.body_snapshot = entry.body
+            row.version_snapshot = entry.live_version
+            row.snapshot_at = _now()
+            session.add(row)
+
+
+def listed_contracts(session: Session, proposal: Proposal) -> list[IncludedContract]:
+    """Only explicit entries. Detached previews and proposals without a list use legacy readers."""
+    scope = _render.get()
+    if scope is not None and scope[0] is proposal:
+        return scope[1]
+    with session.no_autoflush:
+        listed = rows(session, proposal)
         return [IncludedContract(
             contract_id=contract.id, title=contract.title, kind=contract.kind, filename=contract.filename,
             body=row.body_snapshot if row.body_snapshot is not None else contract.body_markdown, legacy=False,
             snapshot_version=row.version_snapshot, live_version=contract.version,
             archived=contract.archived_at is not None) for row, contract in listed]
+
+
+def included_contracts(session: Session, proposal: Proposal) -> list[IncludedContract]:
+    """What the proposal prints, in order: its list (each with the frozen text when there is one), else one legacy
+    entry for the file its msa_template names, else nothing."""
+    listed = listed_contracts(session, proposal)
+    if listed:
+        return listed
     if msa_hidden(proposal.msa_template):
         return []
     library = session.exec(select(ContractTemplate).where(

@@ -23,7 +23,7 @@ from app.schemas.planning_document import (
     PlanningSettingsUpdate,
 )
 from app.services import write_jobs
-from app.services.planning_documents import service
+from app.services.planning_documents import service, templates
 from app.services.planning_documents.catalog import DOCUMENT_CATALOG, planning_settings
 from app.services.planning_documents.generate import generate_documents
 from app.services.planning_documents.service import UNSET
@@ -79,11 +79,12 @@ def _read(session: Session, document: PlanningDocument) -> PlanningDocumentRead:
 @router.get("/catalog", response_model=PlanningCatalogRead)
 def catalog(proposal_id: UUID, session: SessionDep) -> PlanningCatalogRead:
     proposal = _call(session, service._proposal, proposal_id)
+    names = templates.document_names(session, proposal)  # the proposal's template names its documents (FB-16)
     return PlanningCatalogRead(
         settings=PlanningSettingsRead(**planning_settings(proposal)),
         items=[PlanningCatalogItem(
             kind=kind,
-            title=entry["title"],
+            title=names[kind].title if kind in names else entry["title"],
             order=entry["order"],
             formats=list(entry["formats"]),
             dependencies=list(entry["dependencies"]),

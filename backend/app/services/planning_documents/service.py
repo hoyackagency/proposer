@@ -30,12 +30,12 @@ from app.services.engine_runs.schemas import (
     StoryPointDeliveryBlockInput,
     StoryPointTaskInput,
 )
+from app.services.planning_documents import templates
 from app.services.planning_documents.catalog import (
     DOCUMENT_CATALOG,
     BiddingMethodology,
     DocumentKind,
     DocumentProfile,
-    profile_defaults,
 )
 from app.services.planning_documents.erd import render_erd_svg
 from app.services.planning_documents.jira import build_delivery_blocks, validate_jira_plan
@@ -174,9 +174,13 @@ def update_settings(
         raise ValueError("max_block_hours must be a positive integer or null")
     if kinds is not None and len(set(kinds)) != len(kinds):
         raise ValueError("Planning document kinds must be unique")
+    # A template key must resolve for the proposal's organization before anything changes (unknown: 422).
+    template = None
+    if profile is not None or apply_profile:
+        template = templates.resolve(session, proposal.organization_id, profile or proposal.document_profile)
 
     if apply_profile:
-        defaults = profile_defaults(profile or proposal.document_profile)
+        defaults = templates.template_defaults(template)
         proposal.document_profile = defaults["profile"]
         proposal.planning_document_kinds_json = json.dumps(defaults["kinds"])
         proposal.bidding_methodology = defaults["methodology"]
@@ -379,7 +383,7 @@ def review_document(
         proposal_id=proposal_id,
         kind="planning_document",
         title=document.title,
-        text=render_markdown(document.kind, version.content),
+        text=render_markdown(document.kind, version.content, document.title),
         revision=version.content_sha256,
         bundle_json=json.dumps({"planning_document_version_id": str(version.id)}, sort_keys=True),
         selected=document.selected,
@@ -443,7 +447,7 @@ def download(
         raise ValueError(f"{export_format} is not available for {kind}")
 
     renderers = {
-        "markdown": lambda: render_markdown(kind, version.content),
+        "markdown": lambda: render_markdown(kind, version.content, document.title),
         "json": lambda: render_json(kind, version.content),
         "yaml": lambda: render_openapi_yaml(version.content),
         "svg": lambda: render_erd_svg(version.content),

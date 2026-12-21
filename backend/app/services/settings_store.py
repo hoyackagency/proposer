@@ -268,9 +268,12 @@ def _write(session: Session, organization_id: UUID | None, change: Callable[[Org
     if expected_version is not None and expected_version != row.version:
         session.rollback()
         raise VersionConflict(row)
+    from app.services.planning_documents.templates import check_settings_write
+
     old = OrgSettings.model_validate(row.settings)
     try:
         new = change(old)
+        check_settings_write(old, new)
     except Exception:
         session.rollback()
         raise

@@ -537,13 +537,26 @@ def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, r
         appendix.omission_reason = "" if appendix.applicable else "No supporting attachments supplied"
         msa_text = ""
         msa_placeholders: list[str] = []
+        attachments = []
         if proposal.gov_attach_msa:
+            from app.schemas.gov import GovContractAttachment
+            from app.services.document_service import _fill_msa_template
+            from app.services.msa_fields import msa_values_and_gaps
+            from app.services.proposal_contracts import fields_for, listed_contracts
+
+            if entries := listed_contracts(session, proposal):
+                values, gaps = msa_values_and_gaps(proposal, client, None)
+                for entry in entries:
+                    fields = fields_for(entry.body, values, gaps)
+                    attachments.append(GovContractAttachment(
+                        title=entry.title, kind=entry.kind, text=_fill_msa_template(entry.body, proposal, client, None),
+                        placeholders=fields["placeholders"], missing=fields["missing"]))
+        if proposal.gov_attach_msa and not attachments:
             from app.services import file_store
             from app.services.msa_template_service import library_text, resolve_msa_path
             if proposal.msa_template.lower() in {"none", ""}:
-                raise ValueError("Select an MSA before enabling its attachment")
-            from app.services.document_service import _fill_msa_template
-            from app.services.msa_fields import msa_values_and_gaps, used_keys
+                raise ValueError("Include at least one contract on this bid before attaching contracts.")
+            from app.services.msa_fields import used_keys
 
             # A library contract (by its frozen file name, through this session) is frozen from the database.
             template = library_text(proposal.msa_template, proposal.organization_id, session)
@@ -564,7 +577,7 @@ def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, r
             cover={"title": proposal.title, "buyer": context.buyer_name or (client.company_name if client else ""),
                    "version": proposal.version, "date": datetime.now(timezone.utc).date().isoformat()},
             attach_msa=proposal.gov_attach_msa, msa_template=proposal.msa_template, msa_text=msa_text,
-            msa_placeholders=msa_placeholders,
+            msa_placeholders=msa_placeholders, contract_attachments=attachments,
         )
         if source.startswith("engine:"):
             from app.services import engine_pricing

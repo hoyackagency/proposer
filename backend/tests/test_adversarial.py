@@ -482,6 +482,29 @@ def test_master_revision_applies_once_and_becomes_final_draft(env):
         assert delivery_guard(s, env[1]) is None
 
 
+def test_an_applied_master_revision_warms_the_preview_once(env, monkeypatch):
+    """FB-32 (12-05): the revised draft's preview is rendered in the background after the panel settles."""
+    from app.services import preview_cache
+
+    seen = []
+    monkeypatch.setattr(preview_cache, "warm", lambda organization_id, proposal_id: seen.append(proposal_id) or True)
+    FakeTransport.behavior = "correctable"
+    panel = launch(env)
+    process_panel(env[0], panel, FakeTransport, writer([("executive_summary", "Proposed approach with buyer acceptance.")]))
+    assert result(env, panel)["revision_status"] == "applied"
+    assert len(seen) == 1
+
+
+def test_no_warmup_without_an_applied_revision(env, monkeypatch):
+    from app.services import preview_cache
+
+    seen = []
+    monkeypatch.setattr(preview_cache, "warm", lambda organization_id, proposal_id: seen.append(proposal_id) or True)
+    panel = launch(env, master_revision=False)
+    process_panel(env[0], panel, FakeTransport, writer([("executive_summary", "Proposed approach.")]))
+    assert result(env, panel)["revision_status"] != "applied" and seen == []
+
+
 def test_three_shots_negative_is_still_one_round_and_one_revision(env):
     FakeTransport.behavior = "negative"
     reviser = writer([("executive_summary", "Proposed approach.")])

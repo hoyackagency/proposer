@@ -1170,3 +1170,37 @@ def test_migration_0037_adds_the_two_columns_with_their_defaults_and_removes_the
             migration.downgrade()
         assert not {"priority", "org_concurrency"} & {c["name"] for c in inspect(connection).get_columns("write_job")}
         assert connection.execute(text("SELECT id FROM write_job")).scalar_one() == "old"
+
+
+# --- FB-32 (12-05): the preview is warmed after a completed write -----------------------------------------------------
+
+def test_a_completed_job_warms_the_preview_once_after_it_settles(engine, proposal, fake_writer, monkeypatch):
+    from app.services import preview_cache, write_jobs
+
+    seen = []
+
+    def warm(organization_id, proposal_id):
+        seen.append((organization_id, proposal_id, _job(engine, job.id).status))  # settled (committed) by now
+        return True
+
+    monkeypatch.setattr(preview_cache, "warm", warm)
+    with Session(engine) as session:
+        job = write_jobs.enqueue(session, proposal.id, "write_proposal", {})
+    write_jobs.execute(engine, write_jobs.claim_next(engine, 1))
+    assert seen == [(proposal.organization_id, proposal.id, "completed")]
+
+
+def test_a_failed_job_warms_nothing(engine, proposal, monkeypatch):
+    from app.services import preview_cache, write_jobs
+
+    seen = []
+    monkeypatch.setattr(preview_cache, "warm", lambda *args: seen.append(args) or True)
+
+    def broken(session, proposal_id, kind, payload, **kwargs):
+        raise RuntimeError("writer down")
+
+    monkeypatch.setattr(write_jobs, "run_write", broken)
+    with Session(engine) as session:
+        write_jobs.enqueue(session, proposal.id, "write_proposal", {})
+    write_jobs.execute(engine, write_jobs.claim_next(engine, 1))
+    assert seen == []

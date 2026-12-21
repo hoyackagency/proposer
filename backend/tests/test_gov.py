@@ -851,3 +851,44 @@ def test_gov_evidence_carries_the_organizations_facts(session):
     assert evidence["company_facts"] == ["ISO 27001 certified since 2021."]
     assert settings_store.get_org_settings(session, proposal).writer.facts == evidence["company_facts"]
     assert {"proposal", "buyer", "notes", "discovery", "bid_context", "campaign_scope", "constraints"} <= set(evidence)
+
+
+def test_gov_freezes_multiple_contract_attachments_and_gaps(session):
+    from app.models import ContractTemplate
+    from app.services import gov_document_service, proposal_contracts
+
+    proposal = seed(session)
+    proposal.gov_attach_msa = True
+    entries = [ContractTemplate(title=title, kind=kind, filename=title + ".md", body_markdown=body) for title, kind, body in [
+        ("Services", "msa", "For {{client_legal_name}}."),
+        ("Privacy", "nda", "For {{client_entity_type}}. Other {{unknown_field}}."),
+    ]]
+    session.add_all(entries)
+    session.flush()
+    proposal_contracts.set_contracts(session, proposal, [row.id for row in entries])
+    session.commit()
+    from app.services.adversarial import packet, revision
+
+    run, draft = generate(session, proposal)
+    raw = json.loads(run.output_json)
+    evidence = packet.build_packet(session, proposal, raw, str(run.id))
+    assert "The selected contract attachment is unavailable." not in evidence["source_policy"]["missing_evidence"]
+    assert "omitted" in revision._draft_view(raw)["contract_attachments"][0]["text"]
+    assert [entry.kind for entry in draft.contract_attachments] == ["msa", "nda"]
+    assert [title for _, title, _ in gov_document_service._export_parts(draft)[-2:]] == [
+        "Contract Attachment: Services", "Contract Attachment: Privacy"]
+    entries[1].body_markdown = "New terms."
+    session.commit()
+    assert "New terms." not in docs.render_preview_html(session, proposal.id)
+    record = docs.generate_markdown(session, proposal.id, force=True)
+    report = json.loads(record.check_report_json)
+    assert [(f["id"], f["section"]) for f in report["findings"] if f["id"].startswith("msa_")] == [
+        ("msa_missing", "Privacy"), ("msa_placeholder", "Privacy")]
+
+
+def test_gov_attach_without_selection_fails_clearly(session):
+    proposal = seed(session)
+    proposal.gov_attach_msa = True
+    session.commit()
+    with pytest.raises(ValueError, match="Include at least one contract on this bid before attaching contracts"):
+        generate(session, proposal)

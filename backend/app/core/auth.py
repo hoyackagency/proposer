@@ -14,9 +14,10 @@ settings and cannot change them. With sign-in off every caller passes.
 
 An organization also needs the ``proposer`` app (a platform admin turns it on in ``core.organization_apps``): a
 caller of one that lacks it, a key included, gets 403 ``app_not_enabled``. A key is further admitted only while its
-workspace's plan includes MCP access (``mcp_access``: Founder Edition yes, Sales Rep no): 403 ``feature_not_in_plan``, or
-402 ``payment_required`` when a failed payment is why, on every request, so a downgrade stops the key at once and it
-works again when the plan returns. An internal workspace's keys are exempt. Open routes (/health, /openapi.json) and the
+workspace's plan includes MCP access (``mcp_access``: both Sales Rep and Founder Edition since spine 0031, OD-2): 403
+``feature_not_in_plan`` when no plan or trial is in force (none chosen, or the subscription ended), or 402
+``payment_required`` when a failed payment is why, on every request, so a lapse stops the key at once and it works again
+when the plan returns. An internal workspace's keys are exempt. Open routes (/health, /openapi.json) and the
 signed integration routes (Sales-Funnel-Hub, Conch) are separate auth modes and do not make this check; see
 app/api/routes/sales_funnel.py.
 """
