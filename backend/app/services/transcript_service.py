@@ -63,8 +63,9 @@ def _looks_like_finishing_touches_notes(content: str) -> bool:
     return "pencil copies" in text and "quickbooks" in text and ("finishingtouches-sa.com" in text or "kelly" in text)
 
 
-def _extract_finishing_touches_notes(session: Session, proposal_id: UUID) -> list[QARecord]:
-    answers = {
+def finishing_touches_answers() -> dict[str, str]:
+    """The canned discovery answers for the Finishing Touches notes."""
+    return {
         "what_need_to_accomplish": (
             "Finishing Touches needs an agentic AI harness around the Pencil Copies process. "
             "The first phase should automate the designer's form input, help look up catalog/vendor items, "
@@ -123,6 +124,10 @@ def _extract_finishing_touches_notes(session: Session, proposal_id: UUID) -> lis
             "QuickBooks, warehouse receiving, claims, reports, and vendor inventory crawling."
         ),
     }
+
+
+def _extract_finishing_touches_notes(session: Session, proposal_id: UUID) -> list[QARecord]:
+    answers = finishing_touches_answers()
     question_by_key = {question["question_key"]: question for question in DISCOVERY_QUESTIONS}
     records: list[QARecord] = []
     for key, answer in answers.items():
