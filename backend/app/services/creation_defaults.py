@@ -4,12 +4,15 @@ A creating request that leaves a field out (or sends null) takes the organizatio
 keeps it, even one equal to the model's column default. The column defaults stay for the database and are not read here.
 """
 
+import json
+
 from sqlmodel import Session
 
 from app.core import auth
 from app.models import Proposal
 from app.schemas.campaign import CampaignCreate
 from app.schemas.offering import OfferingCreate
+from app.services.planning_documents import templates
 from app.services.settings_store import get_org_settings, organization_for
 
 CREATION_DEFAULT_FIELDS: tuple[str, ...] = (
@@ -34,12 +37,21 @@ def apply_creation_defaults(session: Session, proposal: Proposal, *, sent: set[s
     RESOLVED_AT_WRITE. Call it before apply_support_default and stamp_new_proposal, so the snapshot sees the final values.
     A proposal not yet flushed has no organization when the session is scoped, so a missing one resolves to the
     session's."""
-    settings = get_org_settings(session, organization_for(session, proposal.organization_id))
+    organization_id = organization_for(session, proposal.organization_id)
+    settings = get_org_settings(session, organization_id)
     values = settings.document_defaults.model_dump()
     values["msa_template"] = settings.contract.default_msa_template
     for name in CREATION_DEFAULT_FIELDS:
         if name not in sent and name not in RESOLVED_AT_WRITE:
             setattr(proposal, name, values[name])
+    # Before the first flush a membership-bound request has only the session flag.
+    if ("planning_document_kinds" not in sent and not proposal.planning_document_kinds
+            and proposal.membership_id is None and not session.info.get("private_only")):
+        kinds, cap = templates.creation_fill(session, organization_id, proposal.document_profile,
+                                             proposal.bidding_methodology)
+        proposal.planning_document_kinds_json = json.dumps(kinds)
+        if proposal.max_block_hours is None:
+            proposal.max_block_hours = cap
 
 
 class MissingCampaignRate(ValueError):

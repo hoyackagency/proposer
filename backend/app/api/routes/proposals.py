@@ -42,7 +42,7 @@ def _validate_document_profile(session, organization_id, key: str | None) -> Non
 @router.post("", response_model=ProposalRead)
 def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRead:
     _validate_document_profile(session, organization_of(session), payload.document_profile)
-    sent = sent_fields(payload)
+    sent = sent_fields(payload, (*CREATION_DEFAULT_FIELDS, "planning_document_kinds"))
     if session.info.get("private_only"):
         if payload.proposal_template not in (None, "default"):
             raise HTTPException(422, "Private drafts use the marketplace proposal template")

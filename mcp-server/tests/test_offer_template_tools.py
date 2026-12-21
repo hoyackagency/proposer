@@ -80,7 +80,7 @@ ACME_KEY, GLOBEX_KEY = "prop_" + "a" * 40, "prop_" + "g" * 40
 
 def test_seventeen_tools_and_no_owner_action():
     names = tool_names(build_server(FakeClient()))
-    assert len(TOOLS) == 17 and set(TOOLS) <= names and len(names) == 145
+    assert len(TOOLS) == 17 and set(TOOLS) <= names and len(names) == 146
     # A blueprint is read and imported from here; saving, renaming, sharing and archiving one have no tool.
     assert {n for n in names if "blueprint" in n} == {"list_offering_blueprints", "get_offering_blueprint"}
     assert not [n for n in names if any(w in n for w in ("share", "capture", "save_"))]

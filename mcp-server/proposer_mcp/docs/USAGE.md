@@ -75,8 +75,10 @@ The exact polling, review and edit rules are the server's `instructions` string 
 
 ## Planning documents
 
-Planning documents (`lean_canvas`, `brd`, `frd`, `nfr`, `ux`, `backend`, `openapi`, `database`, `jira_plan`,
-`jira_register`) are written from a frozen definition snapshot, not from `input_text`. The MCP flow end to end:
+Planning documents use a frozen definition snapshot. The current choices are `lean_canvas`, `brd`, `frd`, `nfr`,
+`ux`, `backend`, `database`, `jira_plan`, `jira_register`, `creative_brief`, `service_catalog`, `assessment_scope`,
+`service_levels`, `raci`, `delivery_plan`, `governance`, `incident_response`, `compliance_mapping` and `risk_register`.
+Owners can create planning templates in the app.
 
 1. `create_client(company_name, ...)`, then `create_proposal(client_id, title, ...)`.
 2. Give the proposal its definition: `add_note_source(proposal_id, title, text)` with the SOW or notes (a new note
@@ -86,7 +88,8 @@ Planning documents (`lean_canvas`, `brd`, `frd`, `nfr`, `ux`, `backend`, `openap
 3. `get_definition_preview(proposal_id)`: the full composed text and its `definition_hash`.
 4. `create_definition_snapshot(proposal_id, expected_hash=<definition_hash>)`. 409 means the sources changed since
    the preview; preview again.
-5. `update_planning_document_settings(proposal_id, profile="software_development", apply_profile=true)` sets that
+5. Call `list_planning_templates()` to choose a listed ready-made or workspace template.
+   `update_planning_document_settings(proposal_id, profile="software_development", apply_profile=true)` sets that
    profile's kinds, methodology and block cap. Without `apply_profile`, only the fields you pass change.
    `get_planning_document_catalog` lists the kinds, dependency order and formats.
 6. `generate_planning_documents(proposal_id, definition_snapshot_id, kinds)`. It returns a write job at once;
