@@ -14,8 +14,10 @@ import copy
 import functools
 import importlib.util
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from types import MappingProxyType
 from urllib.parse import urlsplit
 
 import yaml
@@ -47,6 +49,69 @@ PENDING_OVERRIDE_MESSAGE = ("profile {} has a pending override in hermes/state/p
 
 
 @dataclass(frozen=True)
+class McpServer:
+    """A remote server. Only environment references, never resolved credentials, belong in the headers."""
+
+    url: str
+    headers: tuple[tuple[str, str], ...]
+    timeout: int | None
+
+    def config(self) -> dict:
+        result = {"url": self.url}
+        if self.headers:
+            result["headers"] = dict(self.headers)
+        if self.timeout is not None:
+            result["timeout"] = self.timeout
+        return result
+
+
+def _mcp_url(url) -> bool:
+    # No inline credentials, query strings, environment interpolation or ambiguous authorities.
+    if not isinstance(url, str) or re.search(r"[\s\x00-\x1f\x7f?$#\\]", url):
+        return False
+    try:
+        parts = urlsplit(url)
+        return (parts.scheme in ("https", "http") and bool(parts.hostname) and parts.port != 0
+                and "@" not in parts.netloc and not parts.netloc.endswith(":"))
+    except ValueError:
+        return False
+
+
+def _mcp_servers(name: str, entry: dict) -> Mapping[str, McpServer]:
+    """Validate against declared extra_env before any implicit provider keys are added."""
+    raw = entry.get("mcp_servers", {})
+    problem = f"profile {name} mcp_servers"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{problem} must be a mapping")  # noqa: TRY004 - invalid profile declaration
+    if raw and (entry["kind"] != "specialist" or entry["roles"]):
+        raise ValueError(f"{problem} requires a specialist without Proposer roles")
+    servers = {}
+    for key, server in raw.items():
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+            raise ValueError(f"{problem} needs a server name made of letters, digits, underscores or hyphens")
+        if (not isinstance(server, dict) or set(server) - {"url", "headers", "timeout"}
+                or not _mcp_url(server.get("url"))):
+            raise ValueError(f"{problem} accepts only an HTTP(S) URL, optional headers and timeout")
+        timeout = server.get("timeout")
+        if "timeout" in server and (isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0):
+            raise ValueError(f"{problem} timeout must be a positive integer")
+        headers = server.get("headers", {})
+        if not isinstance(headers, dict):
+            raise ValueError(f"{problem} headers must be a mapping")  # noqa: TRY004 - invalid profile declaration
+        for header, value in headers.items():
+            if not isinstance(header, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", header):
+                raise ValueError(f"{problem} has an invalid header name")
+            # The bridge needs the standard Bearer scheme. The token itself must be one declared reference.
+            if isinstance(value, str) and header.lower() == "authorization":
+                value = value.removeprefix("Bearer ")
+            ref = re.fullmatch(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", value) if isinstance(value, str) else None
+            if not ref or ref[1] not in entry["extra_env"]:
+                raise ValueError(f"{problem} headers must reference a single variable declared in extra_env")
+        servers[key] = McpServer(server["url"], tuple(headers.items()), timeout)
+    return MappingProxyType(servers)
+
+
+@dataclass(frozen=True)
 class ProfileSpec:
     name: str
     model: str
@@ -60,6 +125,12 @@ class ProfileSpec:
     kind: str
     # The gateway's per-attempt budget for one model call; None declares none and leaves the providers block alone.
     stale_timeout_seconds: int | None = None
+    mcp_servers: Mapping[str, McpServer] = field(default_factory=lambda: MappingProxyType({}), hash=False)
+
+    def __post_init__(self):
+        # Also protect a previously validated profile if a caller assigns it roles with dataclasses.replace.
+        if self.mcp_servers and (self.kind != "specialist" or self.roles):
+            raise ValueError(f"profile {self.name} mcp_servers requires a specialist without Proposer roles")
 
 
 @dataclass(frozen=True)
@@ -289,6 +360,7 @@ def _load_declaration(path: Path) -> HarnessSpec:
             roles=tuple(entry["roles"]),
             kind=entry["kind"],
             stale_timeout_seconds=budget,
+            mcp_servers=_mcp_servers(name, entry),
         )
     root = data.get("root") or {}
     api_env = (root.get("api_server") or {}).get("env") if isinstance(root.get("api_server"), dict) else None
@@ -399,8 +471,13 @@ def render_config(spec: ProfileSpec, existing: dict | None) -> dict:
         provider = providers[spec.provider] = dict(providers.get(spec.provider) or {})
         models = provider["models"] = dict(provider.get("models") or {})
         models[spec.model] = {**(models.get(spec.model) or {}), "stale_timeout_seconds": spec.stale_timeout_seconds}
-    # No MCP server: the gateway's /toolsets never lists one, so Proposer's preflight could not see it.
-    cfg.pop("mcp_servers", None)
+    # Never inherit servers from an older config. Only a role-less specialist may declare URL servers.
+    if spec.mcp_servers:
+        # Hermes 0.21.6 otherwise replaces the approved tools with generic search and dispatch tools.
+        cfg["tools"] = {**(cfg.get("tools") or {}), "tool_search": {"enabled": "off"}}
+        cfg["mcp_servers"] = {name: server.config() for name, server in spec.mcp_servers.items()}
+    else:
+        cfg.pop("mcp_servers", None)
     for section in (cfg, model, agent):
         _strip_fallbacks(section)
     # Explicitly none, not merely absent: an absent key inherits the Hermes root config's chain, which other users of

@@ -503,7 +503,8 @@ def test_a_config_that_does_not_parse_blocks_without_quoting_it(env, capsys, whe
     assert "synthetic-leaky-secret" not in out and "Traceback" not in out
 
 
-def test_units_render_with_this_machines_python_and_paths(env):
+def test_units_render_with_this_machines_python_and_paths(env, monkeypatch):
+    monkeypatch.setenv("PATH", "/usr/local/bin:/usr/bin:/bin")
     units = bootstrap.render_units(env["root"], env["units"], "/opt/py/bin/python", repo=Path("/srv/proposer"))
     assert set(units) == {
         "hermes-gateway.service", "proposer-review-manifest.service", "proposer-review-manifest.timer",
@@ -655,7 +656,12 @@ def test_no_systemd_skips_units_and_restart_and_says_so(env, runner, capsys):
 def test_apply_writes_a_manifest_of_every_declared_profile(env):
     import json
 
-    assert run(env, "--apply") == 0
+    # Test normal container directory permissions independently of the operator's umask.
+    old = os.umask(0o022)
+    try:
+        assert run(env, "--apply") == 0
+    finally:
+        os.umask(old)
     manifest = json.loads((env["root"] / "proposer-manifest" / "review-profiles.json").read_text())
     assert manifest["schema_version"] == "1.2" and set(manifest["profiles"]) == {"alpha", "beta"}
     assert stat_mode(env["root"] / "proposer-manifest") == 0o755  # non-secret: the backend container reads it
@@ -1731,3 +1737,24 @@ def test_setup_extractor_is_a_specialist_without_extra_credentials():
     instructions = (REPO / "hermes/souls/setup-extractor.md").read_text()
     for requirement in ("verbatim", "200 characters", "internal costs", "rate floors", "only JSON"):
         assert requirement in instructions
+
+
+def test_chat_mcp_token_is_required_and_stays_in_the_chat_env_only(env, capsys):
+    declaration = yaml.safe_load(SPEC)
+    alpha = declaration["profiles"]["alpha"]
+    alpha.update(roles=[], extra_env=["NORTHSTAR_TOOLS_KEY"], mcp_servers={"northstar": {
+        "url": "http://bridge.test/mcp", "headers": {"Authorization": "Bearer ${NORTHSTAR_TOOLS_KEY}"}, "timeout": 120,
+    }})
+    env["spec"].write_text(yaml.safe_dump(declaration))
+    assert plan(env)["alpha"].missing_keys == ["NORTHSTAR_TOOLS_KEY"]
+    env["secrets"].write_text(env["secrets"].read_text() + "NORTHSTAR_TOOLS_KEY=synthetic-chat-token\n")
+    assert run(env, "--apply") == 0
+    profiles = env["root"] / "profiles"
+    config = (profiles / "alpha/config.yaml").read_text()
+    assert yaml.safe_load(config)["mcp_servers"] == alpha["mcp_servers"]
+    assert "synthetic-chat-token" not in config
+    assert read_env(profiles / "alpha/.env")["NORTHSTAR_TOOLS_KEY"] == "synthetic-chat-token"
+    assert "NORTHSTAR_TOOLS_KEY" not in read_env(profiles / "beta/.env")
+    assert plan(env)["alpha"].kind == "ok"
+    captured = capsys.readouterr()
+    assert "synthetic-chat-token" not in captured.out + captured.err
