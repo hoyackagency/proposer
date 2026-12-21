@@ -4,6 +4,7 @@ from app.models.analysis import CrossExamination, PainChainAnalysis
 from app.models.campaign import Campaign
 from app.models.client import Client
 from app.models.conch import ConchEventInbox, ConchSubmission
+from app.models.contract_template import ContractTemplate
 from app.models.document import GeneratedDocument
 from app.models.engine_run import EngineRun
 from app.models.generation_usage import GenerationUsage
@@ -36,6 +37,7 @@ __all__ = [
     "Client",
     "ConchEventInbox",
     "ConchSubmission",
+    "ContractTemplate",
     "CoverJudgeState",
     "CrossExamination",
     "EngineRun",

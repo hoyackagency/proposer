@@ -27,6 +27,10 @@ api_router.include_router(planning_pricing.router, dependencies=[Caller])
 api_router.include_router(planning_documents.router, dependencies=[Caller])
 api_router.include_router(documents.router, dependencies=[Caller])
 api_router.include_router(msa_templates.router, dependencies=[Caller])
+
+from app.api.routes import contracts
+api_router.include_router(contracts.router, dependencies=[Caller])
+
 api_router.include_router(integrations.router, dependencies=[Caller])
 api_router.include_router(imports.router, dependencies=[Caller])
 api_router.include_router(llm.router, dependencies=[Caller])
