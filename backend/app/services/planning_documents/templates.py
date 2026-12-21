@@ -13,12 +13,20 @@ so a document keeps the name it was generated with.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_core import PydanticCustomError
 
 from app.schemas.planning_document import PlanningTemplateDocument
@@ -29,6 +37,10 @@ from app.services.planning_documents.catalog import (
     DocumentKind,
 )
 
+if TYPE_CHECKING:
+    from app.schemas.org_settings import OrgSettings
+
+LOGGER = logging.getLogger(__name__)
 TEMPLATE_FILE = Path(__file__).resolve().parents[2] / "data" / "planning_templates.yaml"
 KEY_PATTERN = TEMPLATE_KEY_PATTERN
 WORKSPACE_PREFIX = "ws_"
@@ -51,7 +63,7 @@ class PlanningTemplate(BaseModel):
 
     key: str = Field(pattern=TEMPLATE_KEY_PATTERN)
     name: str = Field(min_length=1, max_length=80)
-    description: str = Field(min_length=1, max_length=300)
+    description: str = Field(max_length=300)
     source: Literal["ready_made", "workspace"] = "ready_made"
     listed: bool = True
     methodology: BiddingMethodology
@@ -61,10 +73,10 @@ class PlanningTemplate(BaseModel):
 
     @field_validator("documents")
     @classmethod
-    def known_live_unique_kinds(cls, documents: tuple[PlanningTemplateDocument, ...]):
+    def known_live_unique_kinds(cls, documents: tuple[PlanningTemplateDocument, ...], info):
         seen: set[str] = set()
         for document in documents:
-            if DOCUMENT_CATALOG[document.kind]["retired"]:
+            if info.data.get("source") != "workspace" and DOCUMENT_CATALOG[document.kind]["retired"]:
                 raise ValueError(f"{document.kind} is retired and cannot be part of a planning template")
             if document.kind in seen:
                 raise ValueError(f"{document.kind} is listed more than once")
@@ -95,6 +107,8 @@ def parse_templates(data: Any) -> dict[str, PlanningTemplate]:
     parsed = TemplateFile.model_validate(data)
     templates: dict[str, PlanningTemplate] = {}
     for template in parsed.templates:
+        if not template.description:
+            raise ValueError(f"{template.key}: a ready-made template needs a description")
         if template.key.startswith(WORKSPACE_PREFIX):
             raise ValueError(f"{template.key}: ready-made keys never start with {WORKSPACE_PREFIX} (a workspace's do)")
         if template.source != "ready_made":
@@ -115,25 +129,79 @@ READY_MADE: dict[str, PlanningTemplate] = _load()
 def list_templates(session, organization_id: UUID | None) -> list[PlanningTemplate]:
     """Every template the organization may resolve: the ready-made ones in data order (unlisted ones included, marked
     ``listed: false``, so a stored key still shows its name)."""
-    return list(READY_MADE.values())
+    return [*READY_MADE.values(), *_workspace_templates(session, organization_id)]
+
+
+def _workspace_templates(session, organization_id: UUID | None) -> list[PlanningTemplate]:
+    from app.services.settings_store import get_org_settings
+
+    if session is None:
+        return []
+    settings = get_org_settings(session, organization_id)
+    return [PlanningTemplate(source="workspace", **item.model_dump(exclude={"based_on"}))
+            for item in settings.planning_templates.templates]
 
 
 def resolve(session, organization_id: UUID | None, key: str) -> PlanningTemplate:
     """The template a key names, for the organization. Unknown keys raise ValueError (the routes answer 422)."""
     template = READY_MADE.get(key)
+    if template is None and key.startswith(WORKSPACE_PREFIX):
+        template = next((item for item in _workspace_templates(session, organization_id) if item.key == key), None)
     if template is None:
         raise ValueError(f"Unknown planning template {key!r}. GET /planning-templates lists the template keys.")
     return template
 
 
-def check_settings_write(old, new) -> None:
-    """Validate changed references at write time. Always allow reads of old documents."""
+def check_settings_write(old: OrgSettings, new: OrgSettings) -> None:
+    """Collect only problems introduced by this change, including across settings groups."""
+    if old.planning_templates == new.planning_templates and old.document_defaults == new.document_defaults:
+        return
+    previous = {item.key: item for item in old.planning_templates.templates}
+    current = new.planning_templates.templates
+    errors = []
+    for i, template in enumerate(current):
+        prior = previous.get(template.key)
+        kept = {doc.kind for doc in prior.documents} if prior else set()
+        for j, doc in enumerate(template.documents):
+            if DOCUMENT_CATALOG[doc.kind]["retired"] and doc.kind not in kept:
+                errors.append({
+                    "type": PydanticCustomError("retired_kind", "{kind} is retired. Choose another document.",
+                                                {"kind": doc.kind}),
+                    "loc": ("planning_templates", "templates", i, "documents", j, "kind"), "input": doc.kind,
+                })
     key = new.document_defaults.document_profile
-    if key != old.document_defaults.document_profile and key not in READY_MADE:
-        raise ValidationError.from_exception_data("OrgSettings", [{
-            "type": PydanticCustomError("unknown_template", "Unknown planning template {key}.", {"key": key}),
-            "loc": ("document_defaults", "document_profile"), "input": key,
-        }])
+    if key not in READY_MADE and all(item.key != key for item in current):
+        if key != old.document_defaults.document_profile:
+            errors.append({
+                "type": PydanticCustomError("unknown_template", "Unknown planning template {key}.", {"key": key}),
+                "loc": ("document_defaults", "document_profile"), "input": key,
+            })
+        elif key in previous:
+            errors.append({
+                "type": PydanticCustomError(
+                    "default_template", "{name} is the default planning template for new proposals. "
+                    "Choose another default first.", {"name": previous[key].name}),
+                "loc": ("planning_templates", "templates"), "input": key,
+            })
+    if errors:
+        raise ValidationError.from_exception_data("OrgSettings", errors)
+
+
+def creation_fill(session, organization_id: UUID | None, key: str, methodology: BiddingMethodology,
+                  *, warn: bool = True) -> tuple[list[DocumentKind], int | None]:
+    """The documents and block cap implicit in a new proposal. Keep the proposal's own pricing method."""
+    try:
+        template = resolve(session, organization_id, key)
+    except ValueError:
+        # A previously stored default may have outlived its template.
+        if warn:
+            LOGGER.warning("planning_templates.fill_fallback organization_id=%s", organization_id)
+        template = READY_MADE["general"]
+    kinds = template.kinds
+    if methodology == "story_points" and "jira_plan" not in kinds:
+        kinds.append("jira_plan")
+        kinds.sort(key=lambda kind: DOCUMENT_CATALOG[kind]["order"])
+    return kinds, template.max_block_hours
 
 
 def template_defaults(template: PlanningTemplate) -> dict:

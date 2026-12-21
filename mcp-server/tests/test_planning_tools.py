@@ -291,3 +291,14 @@ def test_company_profile_descriptions_list_facts_and_name_no_vendor() -> None:
     for name in ("get_company_profile", "update_company_profile"):
         assert "facts" in described[name] and "do not override" in described[name]
         assert "Hoyack" not in described[name] and "your workspace's company profile" in described[name].lower()
+
+
+def test_planning_templates_and_document_catalog_help():
+    fake = FakeClient()
+    mcp = build_server(fake)
+    content, _ = call(mcp, "list_planning_templates", {})
+    assert fake.calls == [("GET", "/planning-templates", None, None)]
+    assert json.loads(content[0].text) == {"ok": True}
+    descriptions = {tool.name: tool.description for tool in asyncio.run(mcp.list_tools())}
+    assert "planning template key" in descriptions["update_planning_document_settings"]
+    assert "retired" in descriptions["get_planning_document_catalog"].lower()

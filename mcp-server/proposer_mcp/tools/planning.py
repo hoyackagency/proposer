@@ -32,8 +32,18 @@ def register(mcp: Any, client: ProposerClient) -> None:
         return client.post("/pricing/planning/quote", json={"scope": scope, "billing_rate": billing_rate})
 
     @mcp.tool()
+    def list_planning_templates() -> dict:
+        """List ready-made and workspace planning templates, their document choices, and the document catalog.
+
+        Choose a listed template key for update_planning_document_settings. Owners create templates in the app.
+        """
+        return client.get("/planning-templates")
+
+    @mcp.tool()
     def get_planning_document_catalog(proposal_id: str) -> dict:
-        """Return the proposal's saved planning settings and all ten document kinds, dependency order and download formats.
+        """Return the proposal's saved planning settings, document kinds, dependency order and download formats.
+
+        Retired documents remain available on old proposals and are not offered for new plans.
 
         Selecting a profile in this catalog does not change anything. Use update_planning_document_settings with
         apply_profile=true to replace selections, methodology and block cap deliberately.
@@ -57,7 +67,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
     ) -> dict:
         """Update only the supplied planning settings, or explicitly apply a profile's complete defaults.
 
-        profile is general|software_development|planning|gov. apply_profile=true deliberately replaces kinds,
+        profile is a planning template key from list_planning_templates, ready-made or the workspace's own.
+        apply_profile=true deliberately replaces kinds,
         methodology and max_block_hours with that profile's defaults. Otherwise omitted fields are unchanged.
         methodology is sfp|story_points|bottom_up|mixed. Set clear_max_block_hours=true to remove the cap;
         max_block_hours=100 enables the 100-hour coherent-delivery-block cap.

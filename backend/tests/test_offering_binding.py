@@ -83,12 +83,12 @@ def test_bind_later_keeps_owner_edited_settings(api, client_id):
     patched = api.patch(f"/api/v1/proposals/{pid}", json={"offering_key": "greenfield"}).json()
     assert patched["offering_key"] == "greenfield"
     assert patched["max_block_hours"] == 40
-    assert patched["document_profile"] == "general" and patched["planning_document_kinds"] == []
+    assert patched["document_profile"] == "general" and patched["planning_document_kinds"] == ["brd", "delivery_plan"]
     pid2 = create(api, client_id).json()["id"]
     api.patch(f"/api/v1/proposals/{pid2}", json={"bidding_methodology": "story_points"})
     kept = api.patch(f"/api/v1/proposals/{pid2}", json={"offering_key": "greenfield"}).json()
     assert kept["offering_key"] == "greenfield"
-    assert kept["planning_document_kinds"] == [] and kept["max_block_hours"] is None
+    assert kept["planning_document_kinds"] == ["brd", "delivery_plan"] and kept["max_block_hours"] is None
     assert api.patch(f"/api/v1/proposals/{pid2}", json={"offering_key": "nope_key"}).status_code == 422
 
 
@@ -109,7 +109,7 @@ def test_no_offering_unchanged_defaults(api, client_id):
     body = create(api, client_id).json()
     assert body["offering_key"] is None and body["offering_id"] is None
     assert body["document_profile"] == "general" and body["bidding_methodology"] == "sfp"
-    assert body["planning_document_kinds"] == [] and body["max_block_hours"] is None
+    assert body["planning_document_kinds"] == ["brd", "delivery_plan"] and body["max_block_hours"] is None
     assert body["review_gate"] is None and body["effective_review_gate"] is False
     assert body["campaign_ids_json"] == "[]"
 

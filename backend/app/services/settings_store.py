@@ -27,7 +27,7 @@ from app.core.tenancy import organization_of
 from app.models import AgentConfig, OrgSettingsRow, Proposal, SettingsEvent
 from app.schemas.company_profile import CompanyProfile
 from app.schemas.org_settings import (
-    GROUPS, CommercialSettings, HourlyTerms, IdentitySettings, OrgSettings, from_profile,
+    GROUPS, CommercialSettings, HourlyTerms, IdentitySettings, OrgSettings, PlanningTemplatesSettings, from_profile,
 )
 from app.services import file_store
 from app.services.org_settings_seed import (
@@ -204,7 +204,12 @@ def starting_settings(session: Session, organization_id: UUID) -> OrgSettings:
     starts from the neutral defaults, never from the internal values."""
     if auth.organization_kind(organization_id) == "internal":
         null = _row(session, None)
-        return OrgSettings.model_validate(null.settings) if null else DEFAULT_SETTINGS.model_copy(deep=True)
+        initial = OrgSettings.model_validate(null.settings) if null else DEFAULT_SETTINGS.model_copy(deep=True)
+        # Workspace-authored guidance is never inherited from an installation's unscoped settings.
+        initial.planning_templates = PlanningTemplatesSettings()
+        if initial.document_defaults.document_profile.startswith("ws_"):
+            initial.document_defaults.document_profile = "general"
+        return initial
     return NEUTRAL_SETTINGS.model_copy(deep=True)
 
 

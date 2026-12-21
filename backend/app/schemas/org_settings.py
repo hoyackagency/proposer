@@ -13,6 +13,7 @@ from app.schemas.company_profile import (
     CompanyProfile, ExperienceEntry, clean_facts, known_checks, non_negative_rates, strip_policies, unique_ids,
 )
 from app.schemas.payment_terms import PaymentTerms
+from app.schemas.planning_document import PlanningTemplateDocument
 from app.schemas.quote import QuoteTerms
 from app.services.planning_documents.catalog import BiddingMethodology, DocumentProfile
 
@@ -242,6 +243,42 @@ class DocumentDefaults(BaseModel):
     source_backed: bool
 
 
+class WorkspacePlanningTemplate(BaseModel):
+    """User-defined planning choices. Retired kinds in saved templates must remain readable."""
+
+    model_config = _STRICT
+
+    key: str = Field(pattern=r"^ws_[a-z0-9_]{1,60}$")
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)] = ""
+    based_on: DocumentProfile | None = None
+    methodology: BiddingMethodology
+    max_block_hours: int | None = Field(default=None, gt=0)
+    documents: list[PlanningTemplateDocument] = Field(min_length=1, max_length=20)
+
+    @model_validator(mode="after")
+    def validate_selection(self):
+        kinds = {item.kind for item in self.documents}
+        if len(kinds) != len(self.documents):
+            raise ValueError("Choose each document only once.")
+        if ("jira_register" in kinds or self.methodology == "story_points") and "jira_plan" not in kinds:
+            raise ValueError("Story points and the Jira register require a Jira plan.")
+        return self
+
+
+class PlanningTemplatesSettings(BaseModel):
+    model_config = _STRICT
+
+    templates: list[WorkspacePlanningTemplate] = Field(default_factory=list, max_length=30)
+
+    @field_validator("templates")
+    @classmethod
+    def unique_keys(cls, value):
+        if len({item.key for item in value}) != len(value):
+            raise ValueError("Choose a different key for each planning template.")
+        return value
+
+
 class WriterSettings(BaseModel):
     model_config = _STRICT
 
@@ -281,6 +318,7 @@ class OrgSettings(BaseModel):
     contract: ContractSettings
     document_defaults: DocumentDefaults
     visuals: VisualsSettings = Field(default_factory=VisualsSettings)
+    planning_templates: PlanningTemplatesSettings = Field(default_factory=PlanningTemplatesSettings)
 
 
 class OrgSettingsRead(OrgSettings):
@@ -297,11 +335,12 @@ GROUPS: dict[str, type[BaseModel]] = {
     "contract": ContractSettings,
     "document_defaults": DocumentDefaults,
     "visuals": VisualsSettings,
+    "planning_templates": PlanningTemplatesSettings,
 }
 
 # The groups a company profile holds only part of (identity: prepared_by) or none of; from_profile takes the rest
 # from its `base`.
-BASE_GROUPS: tuple[str, ...] = ("identity", "contract", "document_defaults", "visuals")
+BASE_GROUPS: tuple[str, ...] = ("identity", "contract", "document_defaults", "visuals", "planning_templates")
 
 # Settings a company profile never held: they live only in the settings document, and a profile write keeps them.
 NON_PROFILE_FIELDS: frozenset[str] = frozenset({"margin_defaults"})
@@ -363,7 +402,7 @@ def from_profile(profile: CompanyProfile, commercial: CommercialSettings, *,
     if base is None:
         from app.services.org_settings_seed import seed_contract, seed_document_defaults, seed_identity
         rest = {"identity": seed_identity(), "contract": seed_contract(), "document_defaults": seed_document_defaults(),
-                "visuals": VisualsSettings()}
+                "visuals": VisualsSettings(), "planning_templates": PlanningTemplatesSettings()}
     else:
         rest = {group: getattr(base, group) for group in BASE_GROUPS}
     groups: dict[str, Any] = {}
