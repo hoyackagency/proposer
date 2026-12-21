@@ -11,21 +11,41 @@ from pathlib import PurePath
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Body, File, Form, Header, Query, Request, Response, UploadFile
+from app.api.deps import SessionDep
+from app.core.auth import Caller, HistoryReader, Owner, sees_internal_pricing
+from app.models import OrgSettingsRow
+from app.schemas.org_settings import (
+    GROUPS,
+    OrgSettingsRead,
+    SettingsDocument,
+    SettingsEventRead,
+)
+from app.services import contract_library, file_store
+from app.services.msa_template_service import NO_MSA
+from app.services.settings_store import (
+    VersionConflict,
+    actor_of,
+    ensure_org_row,
+    get_org_settings,
+    history,
+    store_logo,
+    write_group,
+)
+from fastapi import (
+    APIRouter,
+    Body,
+    File,
+    Form,
+    Header,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from northstar_auth import Principal
 from pydantic import BaseModel, ValidationError
-
-from app.api.deps import SessionDep
-from app.core.auth import Caller, HistoryReader, Owner, sees_internal_pricing
-from app.models import OrgSettingsRow
-from app.schemas.org_settings import GROUPS, OrgSettingsRead, SettingsDocument, SettingsEventRead
-from app.services import file_store
-from app.services.msa_template_service import NO_MSA, resolve_msa_path
-from app.services.settings_store import (
-    VersionConflict, actor_of, ensure_org_row, get_org_settings, history, store_logo, write_group,
-)
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -90,14 +110,33 @@ def _invalid_body(error: ValidationError, group: str | None = None) -> RequestVa
 
 def _missing_template(session, organization_id: UUID | None, contract) -> RequestValidationError | None:
     """The 422 for a default MSA template that does not exist. Only a name that differs from the stored one is checked,
-    and "none" (no MSA) names no file; the model cannot check (every read validates the stored document)."""
+    and "none" (no MSA) names no file; the model cannot check (every read validates the stored document). A library
+    contract's frozen file name exists with no bucket call (``contract_library.contract_exists``)."""
     name = contract.default_msa_template
     if name == NO_MSA or name == get_org_settings(session, organization_id).contract.default_msa_template:
         return None
-    if file_store.materialize(resolve_msa_path(name, organization_id)):
+    if contract_library.contract_exists(session, organization_id, name):
         return None
     return RequestValidationError([{"type": "value_error", "loc": ("body", "default_msa_template"),
                                     "msg": f"MSA template {name} does not exist.", "input": name}])
+
+
+def _include_default(session, organization_id: UUID | None, name: str) -> None:
+    """Keeps the contract library's "included on new proposals" flags in step with a changed default MSA template:
+    the MSA-kind contract with that file name is included and every other MSA-kind contract is not ("none" includes
+    none). Contracts of other kinds are untouched; a workspace with no library contracts has nothing to change."""
+    from app.models import ContractTemplate
+    from app.schemas.contract import ContractUpdate
+    from sqlmodel import select
+
+    column = ContractTemplate.organization_id
+    rows = session.exec(select(ContractTemplate).where(
+        column.is_(None) if organization_id is None else column == organization_id,
+        ContractTemplate.kind == "msa", ContractTemplate.archived_at.is_(None))).all()
+    for row in rows:
+        wanted = name != NO_MSA and row.filename == name
+        if row.include_by_default != wanted:
+            contract_library.update_contract(session, row, ContractUpdate(include_by_default=wanted))
 
 
 @router.get("", response_model=SettingsDocument)
@@ -129,10 +168,12 @@ def update_settings_group(group: str, request: Request, response: Response, sess
         value = model.model_validate(body)
     except ValidationError as error:
         raise _invalid_body(error) from None
+    previous_default = None
     if group == "contract":
         missing = _missing_template(session, _organization(principal), value)
         if missing is not None:
             raise missing
+        previous_default = get_org_settings(session, _organization(principal)).contract.default_msa_template
     try:
         row = write_group(session, _organization(principal), group, value, expected_version=expected,
                           actor=actor_of(principal))
@@ -140,6 +181,8 @@ def update_settings_group(group: str, request: Request, response: Response, sess
         raise _invalid_body(error, group) from None
     except VersionConflict as conflict:
         return _conflict(conflict, principal, request)
+    if group == "contract" and value.default_msa_template != previous_default:
+        _include_default(session, _organization(principal), value.default_msa_template)
     _tagged(response, row)
     return _document(row, principal, request)
 
