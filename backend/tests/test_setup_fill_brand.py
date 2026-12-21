@@ -219,3 +219,40 @@ def test_logo_review_cannot_mix_a_previous_image_and_the_next_version(db_session
     logo = next(item for item in review[0].fields if item.path == LOGO)
     assert logo.current == {"logo_light": values["identity"]["logo_light"], "version": 1}
     assert next(reads) is later
+
+
+def test_expired_logo_cannot_be_applied_even_before_cleanup(member, site, db_session):
+    from datetime import UTC, datetime, timedelta
+
+    from app.services.setup_fill import retention
+
+    row = db_session.get(SetupFill, UUID(site["id"]))
+    assert retention.sweep(db_session) == 0
+    row.finished_at = datetime.now(UTC) - timedelta(days=8)
+    db_session.commit()
+    url = f"{ROOT}/{row.id}"
+    fields = {field["path"]: field for field in member.get(url).json()["sections"][0]["fields"]}
+    assert fields[LOGO]["preview"] is None and fields[LOGO]["status"] == "invalid"
+    assert fields[LOGO]["invalid_reason"] == retention.EXPIRED
+    assert member.post(f"{url}/apply", json={"accept": [LOGO]}).status_code == 409
+    db_session.expire_all()
+    assert retention.sweep(db_session) == 1
+    assert retention.sweep(db_session) == 0
+    db_session.refresh(row)
+    assert row.attachment is None and row.attachment_type is None
+    assert "data:image" not in str(row.result_json)
+    assert member.post(f"{url}/apply", json={"accept": [COLORS]}).status_code == 200
+
+
+def test_running_logo_survives_cleanup_until_job_failure(site, db_session):
+    from app.services.setup_fill import jobs, retention
+
+    row = db_session.get(SetupFill, UUID(site["id"]))
+    row.status = "running"
+    db_session.commit()
+    assert retention.sweep(db_session) == 0
+    assert row.attachment
+    jobs.fail(db_session, row, "Interrupted")
+    db_session.refresh(row)
+    assert row.attachment is None and row.attachment_type is None
+    assert "data:image" not in str(row.result_json)

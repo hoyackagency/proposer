@@ -20,10 +20,10 @@ from app.schemas.setup_fill import (
 )
 from app.services import file_store, offerings, settings_store
 from app.services.image_guard import logo_png
-from app.services.setup_fill import diff, jobs, targets
+from app.services.setup_fill import diff, jobs, retention, targets
 from app.services.setup_fill.sections import SECTIONS
 
-LOGO = "business.identity.logo"
+LOGO = retention.LOGO
 GROUPS = ("commercial", "identity", "writer", "contract", "document_defaults", "visuals")
 
 
@@ -196,6 +196,8 @@ def apply(session, fill, accept, edits, actor) -> ApplyResult:
     if fill.status != "completed" or fill.applied_at is not None:
         raise HTTPException(409, "fill_not_ready")
     paths = set(accept)
+    if LOGO in paths and retention.expired(fill):
+        raise HTTPException(409, retention.EXPIRED)
     if LOGO in edits or (LOGO in paths and (fill.path != "website" or not fill.attachment
                                             or fill.attachment_type != "image/png")):
         raise HTTPException(422, "Choose the reviewed logo or leave it out.")
@@ -217,6 +219,7 @@ def apply(session, fill, accept, edits, actor) -> ApplyResult:
         SetupFill.id == fill.id, SetupFill.organization_id == fill.organization_id,
         SetupFill.membership_id == fill.membership_id, SetupFill.status == "completed",
         SetupFill.applied_at.is_(None),
+        SetupFill.attachment.is_not(None) if LOGO in accept else True,
     ).values(applied_at=now, updated_at=now))
     if claimed.rowcount != 1:
         raise HTTPException(409, "fill_not_ready")
@@ -233,7 +236,7 @@ def apply(session, fill, accept, edits, actor) -> ApplyResult:
             result = _save(writes, org, selected, actor, fill.attachment if LOGO in accept else None,
                            publication, baseline)
             writes.commit()
-        fill.attachment = fill.attachment_type = None
+        retention.discard(fill)
         fill.apply_result_json = result.model_dump(mode="json")
         session.add(fill)
         session.commit()
