@@ -103,7 +103,7 @@ def test_document_and_note_round_trip_and_mark_source_backed(env) -> None:
 
     pdf = http.post(f"{base}/sources/documents", files={"file": ("rfp.pdf", b"%PDF-1.7", "application/pdf")})
     assert pdf.status_code == 422
-    assert pdf.json()["detail"] == "PDF is not supported; paste the text as a note"
+    assert pdf.json()["detail"] == "Could not read the PDF"  # a truncated PDF; a text PDF is read (test_import_pdf.py)
     empty = http.post(f"{base}/sources/documents", files={"file": ("blank.md", b"  \n", "text/markdown")})
     assert empty.status_code == 422
     other = http.post(f"{base}/sources/documents", files={"file": ("data.xlsx", b"PK\x03\x04", "application/zip")})

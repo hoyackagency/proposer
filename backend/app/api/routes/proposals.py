@@ -19,11 +19,13 @@ from app.services.document_storage import files_to_remove, remove
 from app.services.msa_template_service import resolve_msa_path
 from app.services.offering_binding import (PLANNING_FIELDS, bind_offering, read_many_with_offering, read_with_offering,
                                            resolve_offering)
-from app.services import defaults_snapshot, file_store, quote, quote_view
+from app.services import defaults_snapshot, file_store, proposal_sources, quote, quote_view
+from app.services.import_service import strip_nul_bytes
 from app.services.proposal_service import proposal_detail
 
 LOGGER = logging.getLogger(__name__)
 router = APIRouter(prefix="/proposals", tags=["proposals"])
+SCOPE_SOURCE_TITLE = "Scope of work"
 
 
 @router.post("", response_model=ProposalRead)
@@ -38,9 +40,10 @@ def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRea
         sent |= {"msa_template", "upwork_safe", "include_visuals", "proposal_template"}
     if payload.offering_key is not None:
         _resolve_offering_or_422(session, payload.offering_key)  # before anything is written
+    scope = strip_nul_bytes(payload.scope or "").strip()  # blank means no scope
     unset = {name for name in CREATION_DEFAULT_FIELDS if getattr(payload, name, None) is None}
     proposal = Proposal.model_validate(
-        payload.model_dump(exclude={"bid_context", "planning_document_kinds", "offering_key"} | unset)
+        payload.model_dump(exclude={"bid_context", "planning_document_kinds", "offering_key", "scope"} | unset)
     )
     proposal.bid_context_json = payload.bid_context.model_dump_json()
     proposal.planning_document_kinds_json = json.dumps(payload.planning_document_kinds)
@@ -49,6 +52,10 @@ def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRea
     apply_support_default(session, proposal, sent="support_annual_percent" in payload.model_fields_set)
     defaults_snapshot.stamp_new_proposal(session, proposal)
     session.add(proposal)
+    if scope:
+        # One transaction: the proposal and its selected "Scope of work" note (which makes it source-backed).
+        session.flush()
+        proposal_sources.add_note(session, proposal.id, SCOPE_SOURCE_TITLE, scope, commit=False)
     session.commit()
     session.refresh(proposal)
     if payload.offering_key is not None:
