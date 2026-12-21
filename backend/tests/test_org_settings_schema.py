@@ -10,6 +10,7 @@ from app.schemas.payment_terms import PaymentTerms
 from app.services.org_settings_seed import seed_commercial, seed_settings
 from app.services.profile_defaults import DEFAULT_PROFILE, NEUTRAL_PROFILE
 from tests.identity_fixtures import identity_body
+from tests.settings_fixtures import http  # noqa: F401
 
 
 def test_every_profile_field_lives_in_exactly_one_group():
@@ -80,3 +81,41 @@ def test_a_profile_write_keeps_the_margin_defaults_it_does_not_hold():
     assert written.internal_pricing.rate_floor == 200 and written.internal_pricing.margin_defaults == base.internal_pricing.margin_defaults
     assert from_profile(DEFAULT_PROFILE, base.commercial).internal_pricing.margin_defaults is None   # no base: nothing to keep
     assert "margin_defaults" not in to_profile(written).model_dump()
+
+
+# Phase 11 (OD-5, FB-20): the writer's facts list.
+
+def test_a_stored_document_without_facts_validates_and_reads_no_facts():
+    stored = seed_settings(None).model_dump(mode="json")
+    stored["writer"].pop("facts", None)
+    assert OrgSettings.model_validate(stored).writer.facts == []
+    assert WriterSettings.model_validate({}).facts == []
+
+
+def test_facts_round_trip_through_the_profile():
+    settings = seed_settings(None)
+    settings = settings.model_copy(update={"writer": settings.writer.model_copy(update={"facts": ["ISO 27001 since 2021."]})})
+    profile = to_profile(settings)
+    assert profile.facts == ["ISO 27001 since 2021."]
+    assert from_profile(profile, settings.commercial, base=settings).writer.facts == ["ISO 27001 since 2021."]
+
+
+def test_facts_are_stripped_and_bounded():
+    assert WriterSettings(facts=["  Founded in 2014. ", "", "   "]).facts == ["Founded in 2014."]
+    assert len(WriterSettings(facts=["f"] * 50).facts) == 50
+    with pytest.raises(ValidationError):
+        WriterSettings(facts=["f"] * 51)
+    assert WriterSettings(facts=["x" * 300]).facts == ["x" * 300]
+    with pytest.raises(ValidationError):
+        WriterSettings(facts=["x" * 301])
+
+
+def test_patch_writer_stores_facts_and_refuses_too_many(http):
+    doc = http.get("/api/v1/settings").json()
+    writer = {**doc["settings"]["writer"], "facts": [" Team of 12 engineers. ", ""]}
+    saved = http.patch("/api/v1/settings/writer", json=writer, headers={"If-Match": str(doc["version"])})
+    assert saved.status_code == 200 and saved.json()["settings"]["writer"]["facts"] == ["Team of 12 engineers."]
+    assert http.get("/api/v1/company-profile").json()["facts"] == ["Team of 12 engineers."]
+    refused = http.patch("/api/v1/settings/writer", json={**writer, "facts": ["f"] * 51},
+                         headers={"If-Match": str(saved.json()["version"])})
+    assert refused.status_code == 422
