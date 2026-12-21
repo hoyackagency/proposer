@@ -140,3 +140,19 @@ def test_seed_creates_the_config_once(monkeypatch) -> None:
     with Session(engine) as session:
         rows = session.exec(select(AgentConfig).where(AgentConfig.agent_key == config.AGENT_KEY)).all()
     assert len(rows) == 1 and json.loads(rows[0].settings_json) == config.DEFAULT_SETTINGS
+
+
+def test_old_global_seed_follows_new_default_but_explicit_workspace_model_is_preserved():
+    from uuid import uuid4
+
+    org = uuid4()
+    old = json.dumps({"image_model": "gemini-3-pro-image-preview", "candidates_per_slot": 3})
+    with Session(make_engine()) as session:
+        for scope in (None, org):
+            session.add(AgentConfig(name=config.AGENT_NAME, agent_key=config.AGENT_KEY,
+                                    organization_id=scope, settings_json=old))
+        session.commit()
+        default = config.load_config(session)
+        assert default.image_model == "qwen_image_2.1_bf16.safetensors"
+        assert default.candidates_per_slot == 3
+        assert config.load_config(session, org).image_model == "gemini-3-pro-image-preview"

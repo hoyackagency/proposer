@@ -1,6 +1,6 @@
 # Proposer cover images with ComfyUI
 
-Proposer uses ComfyUI to render cover candidates after the Hermes art director writes the scene. The Docker Compose default is Qwen-Image 2.1 on `192.168.0.30:8288` through the WSL relay at `host.docker.internal:18888`. Comfy Cloud uses the existing Nano Banana Pro workflow.
+Proposer uses ComfyUI to render cover candidates after the Hermes art director writes the scene. The Docker Compose default is Qwen-Image 2.1 on `192.168.0.30:8288` through the WSL relay at `host.docker.internal:18888`. Comfy Cloud runs the same Qwen-Image 2.1 workflow by default. Nano Banana Pro remains available as an explicit Cloud option.
 
 ## Switch the cover renderer
 
@@ -23,23 +23,32 @@ On the December 3 Docker Desktop UAT stack, the backend could reach the WSL host
 ### Comfy Cloud
 
 ```dotenv
-COMFYUI_SERVER=https://cloud.comfy.org
-COMFYUI_MODEL=gemini-3-pro-image-preview
+COMFY_PROVIDER=cloud
+COMFY_BASE_URL=https://cloud.comfy.org
+COMFYUI_MODEL=
+COMFYUI_TEXT_ENCODER=
+COMFYUI_VAE=qwen_image_2.1_vae_bf16.safetensors
 ```
 
-Supply the Cloud key through `COMFYUI_API_KEY` in the backend environment or `COMFYUI_API_KEY_FILE` pointing to a secret mounted inside the backend container. Keep the value out of Git. The existing Infisical delivery through `COMFY_CLOUD_API_KEY_FILE` and the older `COMFY_CLOUD_API_KEY` still work when no new key is set. An explicit Cloud URL can end in `/api`. A custom server with a new ComfyUI key uses the Cloud workflow and must expose the same Cloud API routes. Setting `COMFYUI_SERVER=` explicitly restores the legacy `COMFY_CLOUD_BASE_URL` behavior.
+Leave the model and encoder blank to use the defaults. A deployment changing from local to Cloud should clear any local W4A8 encoder override. Both renderers use the same checkpoint, VAE, three-paragraph prompt, separate negative conditioning and 2048 × 880 canvas. Each candidate uses one random seed, 25 Euler steps, CFG 3, simple scheduling and denoise 1.
 
-The existing Cloud v1 API uses `POST /api/prompt`, `GET /api/job/{prompt_id}/status`, `GET /api/jobs/{prompt_id}`, and `GET /api/view`. Proposer sends the key in `X-API-Key` and in the workflow's partner-node credentials. [Comfy Cloud API reference](https://docs.comfy.org/development/cloud/api-reference)
-
-| Parameter | Local ComfyUI | Comfy Cloud |
+| Qwen component | Local | Comfy Cloud |
 |---|---|---|
-| Image model | `COMFYUI_MODEL` is the diffusion checkpoint filename. If blank, Proposer uses `qwen_image_2.1_bf16.safetensors`. | `COMFYUI_MODEL` overrides the Visual Art Director's `image_model`, whose default is `gemini-3-pro-image-preview`. Use a model supported by `GeminiImage2Node`. |
-| Text encoder and VAE | `COMFYUI_TEXT_ENCODER` and `COMFYUI_VAE` are filenames on the ComfyUI host and default to the values shown above. | Managed by the Cloud workflow. |
-| Input canvas | Fixed at 2048 × 880, batch size 1. | 21:9 for the cover. The Visual Art Director's `resolution` accepts `1K`, `2K`, or `4K` and defaults to `2K`. |
-| Sampling | Random seed per candidate, 25 steps, CFG 3, Euler, simple scheduler, denoise 1. | Random seed per candidate, with sampling managed by the Gemini node. |
-| Prompt | Three positive paragraphs plus separate negative conditioning. | Existing prompt with text and people exclusions appended. |
+| Image model | `qwen_image_2.1_bf16.safetensors` | `qwen_image_2.1_bf16.safetensors` |
+| Text encoder | `qwen3vl_8b_w4a8.safetensors` | `qwen3vl_8b_bf16.safetensors` |
+| VAE | `qwen_image_2.1_vae_bf16.safetensors` | `qwen_image_2.1_vae_bf16.safetensors` |
 
-Smoke-check the switch from a proposal that supports cover generation. Open **Proposal materials → Visuals**, enable inclusion in exported documents, and choose **Generate visuals**. With automatic covers enabled, the cover judge selects a ready candidate without operator review; generate a fresh PDF or DOCX after the pick. A Cloud smoke render can consume credits. Proposal writing still uses Hermes.
+Cloud offers the BF16 build of the same Qwen3-VL 8B text encoder. Check the server’s `GET /api/object_info` catalog before overriding these filenames. The workflow uses UNETLoader, QwenImage21Cache, CLIPLoader, TextEncodeQwenImage21, EmptyLatentImage, KSampler, VAELoader, VAEDecode and SaveImage.
+
+Supply the Cloud key through `COMFYUI_API_KEY` or `COMFYUI_API_KEY_FILE`. Infisical delivery through `COMFY_CLOUD_API_KEY_FILE` or `COMFY_CLOUD_API_KEY` also works. Keep credentials out of Git. The [Cloud API](https://docs.comfy.org/development/cloud/api-reference) uses `POST /api/prompt`, `GET /api/job/{prompt_id}/status`, `GET /api/jobs/{prompt_id}` and `GET /api/view`. Qwen uses header authentication only.
+
+### Select Nano Banana Pro on Cloud
+
+Set `COMFYUI_MODEL=gemini-3-pro-image-preview` and restart the backend after existing jobs settle. This selects the saved GeminiImage2Node workflow, inline prompt exclusions, partner credentials and the configured resolution (default 2K). Clear the override to restore the workspace setting or Qwen default. There is no automatic switch to Gemini if a Qwen job fails.
+
+An explicit Cloud deployment model overrides the workspace Visual Art Director’s `image_model`. The original shared seed follows the new default. Explicit workspace overrides are preserved. The queued candidate records its model, so changing the default leaves existing candidates and approvals intact.
+
+For a live check, open a standard Founder proposal after its review finishes. Under **Advanced options → Visuals**, enable inclusion in exported documents and choose **Generate visuals**. A batch consumes Cloud credits. Verify the saved candidate model, judge decision, preview and first page of a fresh PDF.
 
 ## Local banner recipe
 

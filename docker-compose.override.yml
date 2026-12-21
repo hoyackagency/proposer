@@ -31,7 +31,7 @@ services:
       COMFYUI_API_KEY: ${COMFYUI_API_KEY:-}
       COMFYUI_API_KEY_FILE: ${COMFYUI_API_KEY_FILE:-}
       COMFYUI_MODEL: ${COMFYUI_MODEL:-}
-      COMFYUI_TEXT_ENCODER: ${COMFYUI_TEXT_ENCODER:-qwen3vl_8b_w4a8.safetensors}
+      COMFYUI_TEXT_ENCODER: ${COMFYUI_TEXT_ENCODER:-}
       COMFYUI_VAE: ${COMFYUI_VAE:-qwen_image_2.1_vae_bf16.safetensors}
       COMFY_CLOUD_API_KEY_FILE: /run/secrets/proposer/comfy_cloud_api_key
       CONCH_CALLBACK_SECRET_FILE: /run/secrets/proposer/conch_callback_secret

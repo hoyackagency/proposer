@@ -16,6 +16,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 COMFYUI_LOCAL_MODEL = "qwen_image_2.1_bf16.safetensors"
+QWEN_VAE = "qwen_image_2.1_vae_bf16.safetensors"
 
 
 class Settings(BaseSettings):
@@ -137,8 +138,8 @@ class Settings(BaseSettings):
     comfyui_server: str = ""
     comfyui_api_key: str | None = None
     comfyui_model: str = ""
-    comfyui_text_encoder: str = "qwen3vl_8b_w4a8.safetensors"
-    comfyui_vae: str = "qwen_image_2.1_vae_bf16.safetensors"
+    comfyui_text_encoder: str = ""  # blank selects the encoder available on the chosen server
+    comfyui_vae: str = QWEN_VAE
     comfy_cloud_api_key: str | None = None
     comfy_cloud_base_url: str = "https://cloud.comfy.org"
     # Phase 10.1 (D-07): Infisical /apps/proposer-api sets the provider per environment. When COMFY_PROVIDER is set it

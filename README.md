@@ -788,7 +788,7 @@ table sized to the hole, never art. An export never waits for the kit and uses a
 (`ready`, `running`, `stale`, `failed` or `absent`).
 
 **Cover art.** Generated art appears on the cover only. `POST /proposals/{id}/visuals/generate` has the
-`art-director` profile write a cover scene and ComfyUI render the candidates ([local and Cloud setup](docs/qwen-image-convert.md)); it is
+`art-director` profile write a cover scene and ComfyUI render the candidates using Qwen-Image 2.1 by default on both local and Cloud servers ([setup and Nano Banana Pro option](docs/qwen-image-convert.md)); it is
 never started automatically and applies to standard proposals. For proposals created since the cover-judge deploy,
 the `cover-judge` vision profile then picks the best candidate, or rejects them all and writes a revised scene. It
 never replaces a pick made by the owner or an agent. `POST .../visuals/cover/retry` renders again from the revised

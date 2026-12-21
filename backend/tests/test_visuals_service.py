@@ -312,18 +312,20 @@ def test_queued_prompt_starts_with_the_workspace_style_then_the_scene_then_the_f
     style = "Loose watercolour wash with ink outlines; muted greens."
     settings_store.write_group(s, p.organization_id, "visuals", VisualsSettings(style_prompt=style),
                                expected_version=settings_store.current_version(s, p), actor=settings_store.SIGN_IN_OFF)
+    monkeypatch.setattr(get_settings(), "comfyui_model", "")
+    for provider in ("cloud", "local"):
+        monkeypatch.setattr(get_settings(), "comfy_provider", provider)
+        queued = service.queue_candidates(s, p.id, "cover", SCENE, service.VisualConfig(resolution="4K"))
+        for candidate in queued:
+            assert candidate.model == "qwen_image_2.1_bf16.safetensors"
+            assert candidate.resolution == "2K"
+            assert candidate.prompt.split("\n\n") == [style, f"Scene: {SCENE}", prompts.QWEN_SUFFIX]
+
     monkeypatch.setattr(get_settings(), "comfy_provider", "cloud")
-    queued = service.regenerate(s, p, "cover", SCENE)
-    blocks = queued[0].prompt.split("\n\n")
-    assert blocks[0] == style and blocks[1] == f"Scene: {SCENE}"
-    assert blocks[2] == prompts.COMPOSITION["wide"] and blocks[3] == prompts.NEGATIVES
-    monkeypatch.setattr(get_settings(), "comfy_provider", "local")
-    s.commit()
-    for candidate in queued:
-        candidate.status = "failed"
-    s.commit()
-    local = service.regenerate(s, p, "cover", SCENE).pop().prompt.split("\n\n")
-    assert local[0] == style and local[1] == f"Scene: {SCENE}" and local[2] == prompts.LOCAL_SUFFIX
+    monkeypatch.setattr(get_settings(), "comfyui_model", "gemini-3-pro-image-preview")
+    [gemini] = service.queue_candidates(s, p.id, "cover", SCENE, service.VisualConfig(candidates_per_slot=1, resolution="4K"))
+    assert gemini.model == "gemini-3-pro-image-preview" and gemini.resolution == "4K"
+    assert gemini.prompt.split("\n\n") == [style, f"Scene: {SCENE}", prompts.COMPOSITION["wide"], prompts.NEGATIVES]
 
 
 def test_the_default_style_names_no_vendor_and_fixes_no_hex_colour() -> None:

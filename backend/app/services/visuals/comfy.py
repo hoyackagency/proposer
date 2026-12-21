@@ -1,6 +1,6 @@
-"""Comfy REST client for local Qwen-Image and the existing Cloud Gemini workflow.
+"""Comfy REST client for Qwen-Image on either transport and opt-in Gemini on Cloud.
 
-The key goes only in the X-API-Key header and extra_data (partner nodes need it). The image redirect is
+Cloud uses X-API-Key. Only the Gemini partner node also needs the key in extra_data. The image redirect is
 followed by a second client without the key, so it never reaches the storage host.
 
 A submit is the one call that costs money, so its failures are told apart: only one that cannot have queued a job
@@ -16,6 +16,7 @@ import json
 
 import httpx
 
+from app.core.config import QWEN_VAE
 from app.services.visuals.prompts import QWEN_NEGATIVES
 
 MAX_IMAGE_BYTES = 30 * 1024 * 1024
@@ -62,6 +63,11 @@ def map_status(raw: str | None) -> str:
     return "running"
 
 
+def uses_gemini(model: str) -> bool:
+    """The queued model determines the workflow, independent of Cloud authentication."""
+    return model.startswith("gemini-")
+
+
 def graph(prompt: str, *, model: str, seed: int, aspect_ratio: str, resolution: str) -> dict:
     return {
         "1": {"class_type": "GeminiImage2Node", "inputs": {
@@ -102,8 +108,11 @@ class ComfyClient:
     def __init__(self, base_url: str, api_key: str = "", *, text_encoder: str = "", vae: str = "", timeout: float = 60.0,
                  transport: httpx.BaseTransport | None = None) -> None:
         self._key = api_key
-        self._text_encoder = text_encoder
-        self._vae = vae
+        # Cloud offers the BF16 build of the same encoder used locally in W4A8.
+        self._text_encoder = text_encoder.strip() or (
+            "qwen3vl_8b_bf16.safetensors" if api_key else "qwen3vl_8b_w4a8.safetensors"
+        )
+        self._vae = vae.strip() or QWEN_VAE
         # What an error message must never carry: the key as it is, and as the JSON body it travels in would show it
         # (a server may echo that body back). Longest first, so one form never breaks up another. An empty key
         # redacts nothing: replacing "" would put the marker between every character.
@@ -130,7 +139,9 @@ class ComfyClient:
         """The new job's prompt id. A plain ComfyError means the job surely never reached Comfy (safe to retry);
         ComfyCreditsExhausted means Comfy refused it for credits (HTTP 402; no job, and a retry is refused too);
         every other failure is a ComfySubmitFailed, because the job may be queued and charged."""
-        if self._key:
+        if uses_gemini(model):
+            if not self._key:
+                raise ComfySubmitFailed("Gemini cover generation requires Comfy Cloud")
             body = {"prompt": graph(prompt, model=model, seed=seed, aspect_ratio=aspect_ratio, resolution=resolution),
                     "extra_data": {"api_key_comfy_org": self._key}}
         else:

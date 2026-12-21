@@ -20,6 +20,7 @@ LOCAL_URL = "http://192.168.0.30:8188"
 COMFY_ENV = (
     "COMFY_PROVIDER", "COMFY_BASE_URL", "COMFYUI_SERVER", "COMFYUI_API_KEY", "COMFY_CLOUD_API_KEY",
     "COMFY_CLOUD_API_KEY_FILE", "COMFYUI_API_KEY_FILE", "COMFY_CLOUD_BASE_URL",
+    "COMFYUI_TEXT_ENCODER", "COMFYUI_VAE", "COMFYUI_MODEL",
     "RAILWAY_ENVIRONMENT_NAME", "RAILWAY_ENVIRONMENT", "RAILWAY_PROJECT_ID",
 )
 
@@ -172,3 +173,15 @@ def test_status_local_off_railway_is_a_keyless_read(comfy_env, answer, result):
     assert "X-API-Key" not in seen[0].headers and "Authorization" not in seen[0].headers
     assert status.LOCAL_TEST_TIMEOUT_SECONDS == 3.0
     assert status.comfy_provider_status() == {"provider": "local", "state": "configured"}
+
+
+def test_qwen_cloud_worker_forwards_custom_encoder_and_vae(comfy_env):
+    comfy_env(COMFY_PROVIDER="cloud", COMFY_CLOUD_API_KEY=CLOUD_KEY,
+              COMFYUI_TEXT_ENCODER="custom-encoder.safetensors", COMFYUI_VAE="custom-vae.safetensors")
+    client = worker._comfy()
+    assert client is not None
+    try:
+        assert client._text_encoder == "custom-encoder.safetensors"
+        assert client._vae == "custom-vae.safetensors"
+    finally:
+        client.close()

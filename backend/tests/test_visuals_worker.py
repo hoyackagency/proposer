@@ -390,7 +390,9 @@ def test_an_unconfirmed_submit_is_never_retried(world, caplog) -> None:
 # --- Final review I2: the key never reaches a candidate's error text (so the panel and the MCP last_error) or the log ---
 
 
-def test_a_comfy_reply_that_echoes_the_key_never_reaches_the_candidate_or_the_log(world, caplog) -> None:
+def test_a_comfy_reply_that_echoes_the_key_never_reaches_the_candidate_or_the_log(world, caplog, monkeypatch) -> None:
+    from app.core.config import get_settings
+    monkeypatch.setattr(get_settings(), "comfyui_model", "gemini-3-pro-image-preview")
     db, comfy, clock, deps = world
     secret = "sk-live-9f8e7d6c5b4a3210"
 

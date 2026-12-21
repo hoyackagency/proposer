@@ -11,7 +11,7 @@ from tests.visual_fixtures import gradient_png
 
 BASE = "https://cloud.test"
 KEY = "comfy-sk-0123456789abcdef"
-JOB = {"model": "m", "seed": 1, "aspect_ratio": "16:9", "resolution": "2K"}
+JOB = {"model": "gemini-3-pro-image-preview", "seed": 1, "aspect_ratio": "16:9", "resolution": "2K"}
 
 
 def client_with(handler) -> ComfyClient:
@@ -262,7 +262,7 @@ def test_an_empty_key_redacts_nothing() -> None:
         return httpx.Response(500, text="boom")
 
     with pytest.raises(ComfyError) as info:
-        keyed_client(boom, "").submit("draw", **JOB)
+        keyed_client(boom, "").submit("draw", **{**JOB, "model": "qwen_image_2.1_bf16.safetensors"})
     assert str(info.value).endswith("HTTP 500: boom")
 
 
@@ -392,3 +392,41 @@ def test_402_body_key_not_leaked() -> None:
     with pytest.raises(ComfyCreditsExhausted) as info:
         keyed_client(echo).submit("draw", **JOB)
     assert "api_key_comfy_org" in str(info.value) and KEY not in str(info.value)
+
+
+def test_qwen_cloud_uses_local_workflow_and_header_auth_only():
+    seen = []
+
+    def accept(request):
+        seen.append(request)
+        return httpx.Response(200, json={"prompt_id": "queued"})
+
+    for key in ("", KEY):
+        client = ComfyClient(BASE, key, transport=httpx.MockTransport(accept))
+        try:
+            assert client.submit("draw", model="qwen_image_2.1_bf16.safetensors", seed=12,
+                                 aspect_ratio="21:9", resolution="2K") == "queued"
+        finally:
+            client.close()
+    local, cloud = seen
+    assert local.url.path == "/prompt" and "X-API-Key" not in local.headers
+    assert cloud.url.path == "/api/prompt" and cloud.headers["X-API-Key"] == KEY
+    assert KEY.encode() not in cloud.content
+    body = json.loads(cloud.content)
+    assert set(body) == {"prompt"}
+    graph = body["prompt"]
+    assert graph["1"]["inputs"]["unet_name"] == "qwen_image_2.1_bf16.safetensors"
+    assert graph["4"]["inputs"]["clip_name"] == "qwen3vl_8b_bf16.safetensors"
+    assert graph["5"]["inputs"]["negative_prompt"] == comfy.QWEN_NEGATIVES
+    assert graph["6"]["inputs"] == {"width": 2048, "height": 880, "batch_size": 1}
+    assert graph["7"]["inputs"]["steps"] == 25 and graph["7"]["inputs"]["cfg"] == 3
+    assert graph["8"]["inputs"]["vae_name"] == "qwen_image_2.1_vae_bf16.safetensors"
+    graph["4"]["inputs"]["clip_name"] = "qwen3vl_8b_w4a8.safetensors"
+    assert body == json.loads(local.content)
+
+
+def test_gemini_cannot_be_sent_to_local_comfy():
+    client = ComfyClient(BASE, transport=httpx.MockTransport(lambda req: pytest.fail("unexpected request")))
+    with pytest.raises(ComfySubmitFailed, match="requires Comfy Cloud"):
+        client.submit("draw", **JOB)
+    client.close()
