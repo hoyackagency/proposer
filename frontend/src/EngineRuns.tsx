@@ -3,6 +3,7 @@ import { Badge, Box, Button, FormControl, FormHelperText, HStack, Stack, Switch,
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api, errorDetail, reviewInProgress, type AgentRun } from "./api/client";
+import { valueLabel } from "./labels";
 import { EngineCalculations } from "./EngineCalculations";
 import { EngineChecks } from "./EngineChecks";
 import { EngineCoverage } from "./EngineCoverage";
@@ -109,18 +110,18 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
       <Stack spacing={2} mb={4}>
         {runs.data.map((run) => (
           <HStack key={run.id} spacing={3}>
-            <Badge colorScheme={STATUS_COLOR[run.status] ?? "gray"}>{run.status}</Badge>
+            <Badge colorScheme={STATUS_COLOR[run.status] ?? "gray"}>{valueLabel(run.status)}</Badge>
             <Text fontSize="sm">{new Date(run.created_at).toLocaleString()}</Text>
             <Text fontSize="sm">P70 {run.p70_hours ?? "—"} h</Text>
-            {run.adopted ? <Badge colorScheme="blue">adopted</Badge>
+            {run.adopted ? <Badge colorScheme="blue">Adopted</Badge>
               : run.scenario_only
-                ? <Badge colorScheme="orange">scenario only</Badge>
+                ? <Badge colorScheme="orange">Scenario only</Badge>
                 : run.status === "complete" && !(viewed?.id === run.id && viewedDetail.data?.id !== run.id) && (
                   <Button size="xs" onClick={() => adopt.mutate(run.id)} isLoading={adopt.isPending} isDisabled={reviewRunning}
                     title={reviewTitle}>Adopt</Button>
                 )}
             {viewed?.id === run.id
-              ? <Badge variant="outline">viewing</Badge>
+              ? <Badge variant="outline">Viewing</Badge>
               : <Button size="xs" variant="outline" onClick={() => setPickedId(run.id)}>View</Button>}
             {run.reason && <Text fontSize="sm" color="gray.600">{run.reason}</Text>}
           </HStack>
@@ -218,9 +219,9 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
                   <Td>{row.end_date ?? "—"}</Td>
                   <Td>
                     <HStack spacing={1}>
-                      {row.recommended && <Badge colorScheme="green">recommended</Badge>}
-                      {row.meets_target && <Badge>meets target</Badge>}
-                      {!row.selectable && <Badge colorScheme="orange">{row.priced ? "owner review" : "not available"}</Badge>}
+                      {row.recommended && <Badge colorScheme="green">Recommended</Badge>}
+                      {row.meets_target && <Badge>Meets target</Badge>}
+                      {!row.selectable && <Badge colorScheme="orange">{row.priced ? "Owner review" : "Not available"}</Badge>}
                     </HStack>
                   </Td>
                   {showInternal && <Td><Text fontSize="xs" fontFamily="mono">{JSON.stringify(internalRows.get(row.row_id) ?? {})}</Text></Td>}

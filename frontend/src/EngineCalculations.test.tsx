@@ -58,7 +58,7 @@ it("drills from total P70 to base total and back via the breadcrumb", async () =
   await userEvent.click(await screen.findByRole("button", { name: "Why this number?" }));
   await userEvent.click(await screen.findByRole("button", { name: "effort.base_total" }));
   expect(await screen.findByText("rate")).toBeTruthy();
-  expect(screen.getByText("judgment")).toBeTruthy();
+  expect(screen.getByText("Judgment")).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "effort.total.P70" }));
   expect(await screen.findByRole("button", { name: "effort.base_total" })).toBeTruthy();
   expect(screen.queryByText("rate")).toBeNull();
@@ -67,7 +67,7 @@ it("drills from total P70 to base total and back via the breadcrumb", async () =
 it("shows the baseline and legacy status", async () => {
   setup();
   expect(await screen.findByText("bound: bid, revision 2, frozen")).toBeTruthy();
-  expect(await screen.findByText("traced")).toBeTruthy();
+  expect(await screen.findByText("Traced")).toBeTruthy();
 });
 
 it("says so when the run is not bound", async () => {

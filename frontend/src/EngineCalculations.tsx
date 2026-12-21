@@ -3,6 +3,7 @@ import { Badge, Box, Button, HStack, Stack, Text } from "@chakra-ui/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, errorDetail, type CalculationNode } from "./api/client";
+import { valueLabel } from "./labels";
 
 export const TOTAL_NODE = "effort.total.P70";
 
@@ -16,9 +17,9 @@ function NodeCard({ node, showInputs, onDrill }: { node: CalculationNode; showIn
       <HStack spacing={2}>
         <Text fontWeight="600" fontSize="sm">{node.node_id}</Text>
         <Text fontSize="sm">= {amount(node.display ?? node.output)}</Text>
-        <Badge colorScheme={EVIDENCE_COLOR[node.evidence_status] ?? "gray"}>{node.evidence_status}</Badge>
-        {node.use_status && <Badge variant="outline">{node.use_status}</Badge>}
-        {node.calibration_status && <Badge variant="outline">{node.calibration_status}</Badge>}
+        <Badge colorScheme={EVIDENCE_COLOR[node.evidence_status] ?? "gray"}>{valueLabel(node.evidence_status)}</Badge>
+        {node.use_status && <Badge variant="outline">{valueLabel(node.use_status)}</Badge>}
+        {node.calibration_status && <Badge variant="outline">{valueLabel(node.calibration_status)}</Badge>}
       </HStack>
       {node.note && <Text fontSize="xs" color="gray.600">{node.note}</Text>}
       {showInputs && node.inputs.length > 0 && (
@@ -71,7 +72,7 @@ export function EngineCalculations({ proposalId, runId }: { proposalId: string; 
               ? baseline.data ? `bound: ${baseline.data.purpose}, revision ${baseline.data.revision}, ${baseline.data.status}` : "bound"
               : "not bound"}
           </Text>
-          {run.data?.legacy_evidence_status && <Badge>{run.data.legacy_evidence_status}</Badge>}
+          {run.data?.legacy_evidence_status && <Badge>{valueLabel(run.data.legacy_evidence_status)}</Badge>}
         </HStack>
         <HStack spacing={3}>
           <Button size="xs" onClick={() => verify.mutate()} isLoading={verify.isPending}>Verify</Button>

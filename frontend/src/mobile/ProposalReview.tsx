@@ -10,7 +10,8 @@ import { api, CheckReport, errorDetail, ExportBlockedError, GeneratedDocument, Q
 import { fileLink, useFrameSource } from "../auth/files";
 import { FindingsList } from "../ExportCheck";
 import { billingLabel, formatMoney, plainError } from "../quoteFormat";
-import { proposalStatusColor, titleize } from "../proposalStatus";
+import { pricingMethodLabel, valueLabel } from "../labels";
+import { proposalStatusColor } from "../proposalStatus";
 import { StatusSelect } from "./ProposalCards";
 
 function latestPdf(documents: Array<Record<string, unknown>> | undefined): GeneratedDocument | null {
@@ -70,7 +71,7 @@ export function QuoteSummary({ quote }: { quote: Quote }) {
                 {line.periods != null ? ` · ${line.periods} periods = ${formatMoney(line.contract_value)}` : ""}
               </Text>
               {line.scope_ref && <Text fontSize="sm" mt={1}>{line.scope_ref}</Text>}
-              {line.optional && <Badge mt={1}>optional</Badge>}
+              {line.optional && <Badge mt={1}>Optional</Badge>}
             </Box>
           ))}
         </Stack>
@@ -161,9 +162,9 @@ export function ProposalReview({ proposalId, fullWorkspaceHref }: { proposalId: 
           {[data.client?.company_name, data.project_name].filter(Boolean).join(" · ")}
         </Text>
         <HStack spacing={2} mt={2} flexWrap="wrap">
-          <Badge colorScheme={proposalStatusColor(data.status)}>{data.status}</Badge>
+          <Badge colorScheme={proposalStatusColor(data.status)}>{valueLabel(data.status)}</Badge>
           <Badge>v{data.version}</Badge>
-          <Badge>{titleize(data.pricing_method ?? "auto")}</Badge>
+          <Badge>{pricingMethodLabel(data.pricing_method)}</Badge>
         </HStack>
       </Box>
       <HStack justify="space-between" className="phone-card">

@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { fileLink, useFileUrl } from "./auth/files";
 import { api, errorDetail, visualImageUrl, type VisualCandidate, type VisualSlot, type VisualState } from "./api/client";
+import { valueLabel } from "./labels";
 
 const STATUS_COLOR: Record<VisualSlot["status"], string> = {
   approved: "green", skipped: "gray", generating: "blue", choose: "orange", failed: "red", empty: "gray",
@@ -151,8 +152,8 @@ function SlotCard({ proposalId, slot, locked, onState, onError }: {
       <HStack justify="space-between" mb={1}>
         <HStack>
           <Text fontWeight="600">{slot.label}</Text>
-          <Badge colorScheme={STATUS_COLOR[slot.status]}>{slot.status === "choose" ? "pick one" : slot.status}</Badge>
-          {legacy && <Badge colorScheme="gray" variant="outline">legacy</Badge>}
+          <Badge colorScheme={STATUS_COLOR[slot.status]}>{slot.status === "choose" ? "Pick one" : valueLabel(slot.status)}</Badge>
+          {legacy && <Badge colorScheme="gray" variant="outline">Legacy</Badge>}
         </HStack>
         <HStack>
           {slot.approved_candidate_id && (
