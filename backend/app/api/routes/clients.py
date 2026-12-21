@@ -36,14 +36,17 @@ def list_clients(
     limit: int | None = Query(None, ge=1, le=1000, description="at most this many, newest first; omit for all"),
     offset: int = Query(0, ge=0),
 ) -> list[Client]:
-    statement = select(Client).order_by(Client.created_at.desc())
+    statement = select(Client).order_by(Client.created_at.desc(), Client.id)
     if q and q.strip():
         pattern = f"%{q.strip()}%"
         statement = statement.where(Client.company_name.ilike(pattern) | Client.legal_name.ilike(pattern))
-    clients = list(session.exec(statement).all())
-    if legal_fields == "incomplete":
-        clients = [c for c in clients if ClientRead.model_validate(c).legal_fields_missing]
-    return clients[offset:] if limit is None else clients[offset : offset + limit]
+    if legal_fields == "incomplete":  # a computed property: filter in Python, then page
+        clients = [c for c in session.exec(statement).all() if ClientRead.model_validate(c).legal_fields_missing]
+        return clients[offset:] if limit is None else clients[offset : offset + limit]
+    statement = statement.offset(offset)  # paged in SQL: a search loads at most `limit` rows
+    if limit is not None:
+        statement = statement.limit(limit)
+    return list(session.exec(statement).all())
 
 
 @router.get("/{client_id}", response_model=ClientRead)

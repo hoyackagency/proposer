@@ -48,8 +48,13 @@ def register(mcp: Any, client: ProposerClient) -> None:
         gov_attach_msa: bool = False,
         offering_key: str | None = None,
         review_gate: bool | None = None,
+        scope: str | None = None,
     ) -> dict:
         """Create a proposal for a client.
+
+        scope: the scope of work (what the client needs, the deliverables and any constraints), up to 100,000
+        characters. It is stored as the proposal's "Scope of work" source, which the writer reads from the first
+        draft on. Prefer it over notes for describing the work; blank means no scope.
 
         offering_key: bind the proposal to an offering (a line of business, see list_offerings): its planning
         settings apply to the fields you do not send, and it is attached to the proposal. Unknown or inactive keys
@@ -86,6 +91,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
             input_mode=input_mode,
             offering_key=offering_key,
             review_gate=review_gate,
+            scope=scope,
         )
         return client.post("/proposals", json=body)
 

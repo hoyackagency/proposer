@@ -25,7 +25,7 @@ from app.services.conch_client import ConchClient, ConchError, validate_job_id
 from app.services.import_service import extract_import_text, strip_nul_bytes
 
 LOG = logging.getLogger(__name__)
-DOCUMENT_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".log", ".docx"}
+DOCUMENT_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".log", ".docx", ".pdf"}
 
 
 class BindingConflict(Exception):
@@ -78,10 +78,8 @@ def add_document(session: Session, proposal_id: UUID, filename: str, data: bytes
     proposal = _proposal(session, proposal_id)
     name = Path(filename or "").name or "document"
     suffix = Path(name).suffix.lower()
-    if suffix == ".pdf":
-        raise ValueError("PDF is not supported; paste the text as a note")
     if suffix not in DOCUMENT_EXTENSIONS:
-        raise ValueError(f"Unsupported file type: {name}. Import .docx, .txt, .md, .csv, .json or .log files.")
+        raise ValueError(f"Unsupported file type: {name}. Import .pdf, .docx, .txt, .md, .csv, .json or .log files.")
     text = strip_nul_bytes(extract_import_text(name, data)).strip()
     if not text:
         raise ValueError(f"{name} has no text to import")
