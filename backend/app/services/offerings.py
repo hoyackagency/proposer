@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 
 from sqlmodel import Session, select
 
+from app.core.tenancy import organization_of
 from app.models import Campaign
 from app.schemas.offering import (
     OfferingCreate,
@@ -22,6 +23,7 @@ from app.schemas.offering import (
 )
 
 from app.services.creation_defaults import campaign_billing_rate
+from app.services.planning_documents import templates
 
 OFFERING_KIND = "offering"
 
@@ -57,6 +59,7 @@ def get_offering(session: Session, key: str) -> Campaign:
 
 
 def create_offering(session: Session, data: OfferingCreate) -> Campaign:
+    templates.resolve(session, organization_of(session), data.profile.planning.document_profile)
     key = data.profile.key
     if session.exec(select(Campaign).where(Campaign.offering_key == key)).first() is not None:
         raise DuplicateOfferingKey(f"Offering {key!r} already exists")
@@ -75,6 +78,9 @@ def update_offering(session: Session, key: str, data: OfferingUpdate) -> Campaig
     if data.profile is not None:
         if data.profile.key != key:
             raise ValueError("An offering's key cannot be changed")
+        profile = data.profile.planning.document_profile
+        if profile != offering_profile(campaign).planning.document_profile:
+            templates.resolve(session, campaign.organization_id, profile)
         changes.update(_profile_columns(data.profile))
     for name, value in changes.items():
         setattr(campaign, name, value)

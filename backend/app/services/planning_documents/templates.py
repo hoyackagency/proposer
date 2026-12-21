@@ -18,7 +18,8 @@ from typing import Any, Literal
 from uuid import UUID
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from app.schemas.planning_document import PlanningTemplateDocument
 from app.services.planning_documents.catalog import (
@@ -123,6 +124,16 @@ def resolve(session, organization_id: UUID | None, key: str) -> PlanningTemplate
     if template is None:
         raise ValueError(f"Unknown planning template {key!r}. GET /planning-templates lists the template keys.")
     return template
+
+
+def check_settings_write(old, new) -> None:
+    """Validate changed references at write time. Always allow reads of old documents."""
+    key = new.document_defaults.document_profile
+    if key != old.document_defaults.document_profile and key not in READY_MADE:
+        raise ValidationError.from_exception_data("OrgSettings", [{
+            "type": PydanticCustomError("unknown_template", "Unknown planning template {key}.", {"key": key}),
+            "loc": ("document_defaults", "document_profile"), "input": key,
+        }])
 
 
 def template_defaults(template: PlanningTemplate) -> dict:

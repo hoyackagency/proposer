@@ -277,3 +277,32 @@ def test_the_per_proposal_catalog_titles_items_from_the_template(http) -> None:
     assert title("lean_canvas") == DOCUMENT_CATALOG["lean_canvas"]["title"]
     api.put(f"{base}/settings", json={"profile": "software_development"})
     assert title("delivery_plan") == DOCUMENT_CATALOG["delivery_plan"]["title"]
+
+
+def test_unknown_profile_rejected_by_proposal_and_offering_writes(http):
+    api, engine, proposal_id = http
+    with Session(engine) as session:
+        client_id = str(session.get(Proposal, proposal_id).client_id)
+    bad = {"document_profile": "msp_typo"}
+    offering = {"name": "IT", "profile": {"key": "it", "planning": bad}}
+    proposal = {"client_id": client_id, "title": "Test", **bad}
+    for path, body in (("proposals", proposal), ("offerings", offering)):
+        refused = api.post(f"/api/v1/{path}", json=body)
+        assert refused.status_code == 422 and "msp_typo" in refused.text, refused.text
+    assert api.post("/api/v1/offerings", json={"name": "IT", "profile": {"key": "it"}}).status_code == 201
+    for path, body in ((f"proposals/{proposal_id}", bad), ("offerings/it", offering)):
+        refused = api.patch(f"/api/v1/{path}", json=body)
+        assert refused.status_code == 422 and "msp_typo" in refused.text, refused.text
+    assert api.get("/api/v1/offerings/it").json()["profile"]["planning"]["document_profile"] == "general"
+    with Session(engine) as session:
+        assert session.get(Proposal, proposal_id).document_profile == "general"
+
+
+def test_unknown_workspace_default_refused_without_bumping_version(http):
+    api, _, _ = http
+    before = api.get("/api/v1/settings").json()
+    bad = {**before["settings"]["document_defaults"], "document_profile": "msp_typo"}
+    refusal = api.patch("/api/v1/settings/document_defaults", json=bad, headers={"If-Match": str(before["version"])})
+    assert refusal.status_code == 422 and "msp_typo" in refusal.text, refusal.text
+    assert refusal.json()["detail"][0]["loc"] == ["body", "document_profile"]
+    assert api.get("/api/v1/settings").json() == before

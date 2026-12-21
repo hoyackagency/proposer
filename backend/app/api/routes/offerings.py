@@ -59,6 +59,8 @@ def create_offering(payload: OfferingCreate, session: SessionDep) -> OfferingRea
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except service.DuplicateOfferingKey as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.patch("/{key}", response_model=OfferingRead)
