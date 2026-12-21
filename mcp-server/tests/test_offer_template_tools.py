@@ -257,4 +257,4 @@ def test_instructions_cover_commercial_templates():
         'If these tools answer 404 "Offer templates are not enabled."',
     ):
         assert sentence in flat, sentence
-    assert flat.endswith("campaign and agent-config tools.")
+    assert flat.endswith("the agent-config tools are for internal workspaces only.")

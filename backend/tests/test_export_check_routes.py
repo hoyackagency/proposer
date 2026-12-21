@@ -71,3 +71,25 @@ def test_dry_run_rejects_unknown_format_and_missing_proposal(setup) -> None:
     http, s, proposal = setup
     assert http.post(f"/api/v1/proposals/{proposal.id}/documents/check?format=rtf").status_code == 422
     assert http.post("/api/v1/proposals/00000000-0000-0000-0000-000000000000/documents/check?format=pdf").status_code == 404
+
+
+EXPECTED_CHECKS = {
+    "placeholder": "block", "msa_missing": "block", "msa_placeholder": "warn", "upwork_leak": "block",
+    "raw_markdown": "block", "total_mismatch": "block", "quote_total_mismatch": "block", "payment_conflict": "block",
+    "warranty_language": "warn", "stray_dollars": "warn", "internal_leak": "block", "layout_overflow": "warn",
+    "engine_stale": "block", "delivery_block_too_large": "block", "budget_unstated": "warn",
+    "internal_wording": "warn", "engine_run_changed": "warn", "chart_missing": "warn", "visual_unapproved": "warn",
+}
+
+
+def test_export_check_descriptions_name_no_vendor_and_keep_ids_and_defaults(api) -> None:
+    """FB-10: the descriptions a customer reads name no company; ids, defaults and the response shape are unchanged."""
+    http, _, _ = api
+    checks = http.get("/api/v1/company-profile/export-checks").json()
+    assert {row["id"]: row["default"] for row in checks} == EXPECTED_CHECKS
+    assert all(set(row) == {"id", "default", "description"} and row["description"] for row in checks)
+    assert not [row["id"] for row in checks if "Hoyack" in row["description"]]
+    by_id = {row["id"]: row["description"] for row in checks}
+    assert "contact details" in by_id["upwork_leak"] and "Upwork-safe" in by_id["upwork_leak"]
+    assert by_id["warranty_language"].startswith("Warranty or guarantee language")
+    assert "Gov" not in by_id["internal_wording"] and "Q&A" not in by_id["internal_wording"]

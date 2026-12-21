@@ -1,6 +1,6 @@
 # Proposer MCP server: usage guide
 
-For agent harnesses that drive the Hoyack proposal-writing app over the network (for example an OpenClaw harness on
+For agent harnesses that drive the NorthStar proposal-writing app for a workspace over the network (for example an OpenClaw harness on
 the owner's tailnet). The proposal recipe itself is `SKILL.md`, served at `/docs/skill.md`; the full list of options
 and their effective defaults is `get_proposal_library` (also `/docs/library`).
 
@@ -54,13 +54,15 @@ Local stdio client (Claude Code, Hermes `ceo`; unchanged):
 `q` searches by title, project or client name.
 
 1. `get_proposal_library` first: every argument, what an omitted one becomes, live choices, ready-made recipes.
-2. `list_clients(q=...)` / `create_client`, then `list_campaigns`; `create_proposal(client_id, title, campaign_ids, ...)`
+2. `list_clients(q=...)` / `create_client`, then `list_campaigns` (attach a campaign or offering if the workspace has
+   one; the workspace owner creates them in the app); `create_proposal(client_id, title, campaign_ids, ...)`
    (`title` is required).
    Omit `pricing_method` to take the offering's method (applied by the writer), else `auto`. Omitting `msa_template`
    always gives the app default `MSA-2026.md` (offerings do not set it); `msa_template: "none"` leaves the MSA out. Set the MSA before writing: the one automatic review reads the package as it stands and does not
    run again.
 3. `write_proposal_from_input` with `input_text` (the recap goes inside it) and optional `adversarial_constraints`
-   (or `import_meeting_to_proposal` first). It returns a job at once. `target_budget`
+   (or, in an internal workspace only, `import_meeting_to_proposal` first: the meeting and recording tools answer
+   403 to a client or partner workspace). It returns a job at once. `target_budget`
    means the client's stated budget; omit it to get the owner's rate times hours terms.
 4. Poll `get_write_job(proposal_id, job_id)` every 30-60 s until `completed` or `failed`.
 5. Poll `get_review_status(proposal_id)` every 30-60 s until `terminal` is true (usually 15-30 minutes once the panel
@@ -79,7 +81,7 @@ Planning documents (`lean_canvas`, `brd`, `frd`, `nfr`, `ux`, `backend`, `openap
 1. `create_client(company_name, ...)`, then `create_proposal(client_id, title, ...)`.
 2. Give the proposal its definition: `add_note_source(proposal_id, title, text)` with the SOW or notes (a new note
    starts selected; pass `selected=false` to hold it back, `supersedes_id` to revise a note), or the discovery
-   interview (`interview_status` / `answer_interview_question`). Transcripts from the owner's recordings need
+   interview (`interview_status` / `answer_interview_question`). Transcripts from the owner's meeting recordings (internal workspaces only) need
    `review_source(reviewed=true, selected=true)` after you read them; `list_sources` shows what is in.
 3. `get_definition_preview(proposal_id)`: the full composed text and its `definition_hash`.
 4. `create_definition_snapshot(proposal_id, expected_hash=<definition_hash>)`. 409 means the sources changed since

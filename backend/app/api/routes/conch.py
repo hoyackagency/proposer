@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.db import get_session
 
-from app.core.auth import Caller
+from app.core.auth import Caller, is_internal
 from app.core.config import get_settings
 from app.schemas.conch import ConchCapabilitiesResponse, ConchEvent
 from app.services import conch_client, conch_events
@@ -18,9 +18,14 @@ router = APIRouter(prefix="/integrations/conch", tags=["conch"])
 
 
 @router.get("/capabilities", response_model=ConchCapabilitiesResponse, dependencies=[Caller])
-def conch_capabilities() -> ConchCapabilitiesResponse:
-    """Read-only preflight. Disabled means no HTTP call; unreachable or incompatible is ok=false, never an error."""
+def conch_capabilities(request: Request) -> ConchCapabilitiesResponse:
+    """Read-only preflight. Disabled means no HTTP call; unreachable or incompatible is ok=false, never an error.
+    A client or partner workspace is told the feature is off: meeting recordings are internal-only (OD-6)."""
     settings = get_settings()
+    principal = getattr(request.state, "principal", None)
+    if principal is not None and not is_internal(principal.organization_id):
+        return ConchCapabilitiesResponse(enabled=False, ok=False,
+                                         error="Meeting recordings are not available for this workspace")
     if not settings.conch_enabled:
         return ConchCapabilitiesResponse(enabled=False, ok=False, error="Conch integration is disabled")
     result = conch_client.preflight(conch_client.get_conch_client(), settings)

@@ -128,3 +128,27 @@ def test_docs_files_are_declared_package_data() -> None:
     patterns = cfg["tool"]["setuptools"]["package-data"]["proposer_mcp"]
     assert "docs/*.md" in patterns
     assert (docs_routes.DOCS_DIR / "USAGE.md").is_file() and (docs_routes.DOCS_DIR / "SKILL.md").is_file()
+
+
+def test_instructions_and_served_docs_name_no_vendor_and_mark_meetings_internal() -> None:
+    """OD-2 / criterion 8: what an outside agent reads names no vendor, does not call MCP a Founder Edition feature,
+    says meeting tools are for internal workspaces, and leaves campaign and offering setup to the owner in the app."""
+    from proposer_mcp.server import INSTRUCTIONS
+
+    with make_client() as c:
+        served = {path: c.get(path, headers=bearer()).text for path in ("/docs.md", "/docs/skill.md")}
+    for name, text in {"INSTRUCTIONS": INSTRUCTIONS, **served}.items():
+        body = text.split("## Tool index")[0]  # the tool index is checked tool by tool below
+        assert "Hoyack" not in body, name
+        assert "Founder Edition" not in body, name
+    assert "NorthStar proposal-writing app for your workspace" in INSTRUCTIONS
+    assert "within what your workspace offers (its offerings, catalog and terms)" in INSTRUCTIONS
+    assert "internal workspaces only" in INSTRUCTIONS and "Fireflies" not in INSTRUCTIONS
+    assert "owner creates campaigns and offerings in the app" in INSTRUCTIONS
+    assert "internal workspace" in served["/docs.md"] and "internal workspace" in served["/docs/skill.md"]
+
+    tools = {info.name: info.description or "" for info in build_server(LibraryClient())._tool_manager.list_tools()}
+    assert not [name for name, text in tools.items() if "Hoyack" in text]
+    for name in ("list_recordings", "list_meetings", "get_meeting", "import_meeting_to_proposal"):
+        assert "nternal workspaces only" in tools[name], name
+    assert "masks your contact details" in tools["create_proposal"]

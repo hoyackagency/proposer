@@ -1,6 +1,6 @@
 ---
 name: proposer-generate-proposal
-description: Generate a Hoyack proposal end to end through the Proposer MCP server, from client and campaign to a downloaded DOCX or PDF.
+description: Generate a proposal for your workspace end to end through the Proposer MCP server, from client (and a campaign or offering, if the workspace has one) to a downloaded DOCX or PDF.
 ---
 
 # Generate a proposal with the Proposer MCP server
@@ -11,7 +11,7 @@ tools over Streamable HTTP. Full connection and error notes: `/docs` (also resou
 ## Prerequisites
 
 - The server is connected at `https://<tailscale-host>/mcp` with header `Authorization: Bearer <token>`.
-- You have the client name or id and the discovery material (call notes, a transcript, a Fireflies meeting, or an RFP).
+- You have the client name or id and the discovery material (call notes, a transcript, an RFP, or in an internal workspace a recorded meeting).
 - You do not have, and must not invent, the owner's rates, margins or legal details.
 
 ## Steps
@@ -21,13 +21,15 @@ tools over Streamable HTTP. Full connection and error notes: `/docs` (also resou
    that matches the job; pass `offering_key` to see what an offering changes.
 2. Find or create the client: `list_clients(q=<company name>)` (lists return 25 rows by default, so search by
    name rather than scanning), else `create_client` with the contact's name (the recipient; the
-   greeting and cover use it). Pick a campaign with `list_campaigns`.
-3. `create_proposal` with `client_id`, `title` (required) and `campaign_ids`. Omit `pricing_method` to get the
+   greeting and cover use it). If the workspace has a campaign, pick one with `list_campaigns`; the workspace owner
+   creates campaigns and offerings in the app, so write without one when there are none.
+3. `create_proposal` with `client_id`, `title` (required) and any `campaign_ids`. Omit `pricing_method` to get the
    offering's method (applied by the writer), else `auto`; an omitted `msa_template` is always the app default
    `MSA-2026.md` (offerings do not set it). Set `msa_template` now (`"none"` leaves the MSA out); the automatic review reads the
    package as it stands and never runs again.
 4. Supply discovery with one call: `write_proposal_from_input` with `input_text` (put the recap inside it) and,
-   when needed, `adversarial_constraints`, or `import_meeting_to_proposal` then write. It starts a background job
+   when needed, `adversarial_constraints`, or, in an internal workspace only, `import_meeting_to_proposal` then write (the meeting
+   tools answer 403 to a client or partner workspace). It starts a background job
    and returns at once.
 5. Poll `get_write_job(proposal_id, job_id)` every 30 to 60 seconds until `completed` or `failed`. On `failed`,
    report the error to the owner and stop; do not poll the review and do not resubmit until the cause is fixed. If
@@ -58,7 +60,7 @@ tools over Streamable HTTP. Full connection and error notes: `/docs` (also resou
   becomes the latest draft and the review stops without its master revision. After it is terminal, edits are fine and
   start no new review.
 - Name the roles correctly: the recipient is the client (the person or company being proposed to); the vendor is
-  Hoyack. Do not swap them in the input text or the constraints.
+  your workspace's company (its name in the company profile). Do not swap them in the input text or the constraints.
 - A quarantined reviewer seat lowers `valid_reviews`. If `valid_reviews` is 0 the draft stays final and unrevised;
   tell the owner, who can start the review again in the Proposer UI.
 - Never state, estimate or promise internal numbers (cost, margin, markup, unit cost). Quote only figures the

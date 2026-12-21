@@ -66,6 +66,17 @@ PLANNING_CALCULATOR_ROUTES = frozenset({
     "pricing/planning/catalog", "pricing/planning/quote", "proposals/{proposal_id}/pricing/planning",
 })
 PLANNING_CALCULATOR_REFUSAL = "The planning calculator is available only to the internal workspace."
+# Meeting recordings (the recordings service integration) are internal-workspace only (OD-6): the recordings routes and
+# importing a recording as a proposal source. `conch_enabled` stays the deployment switch (503 when off).
+RECORDINGS_ROUTE = "proposals/{proposal_id}/recordings"
+RECORDING_IMPORT_ROUTE = "proposals/{proposal_id}/sources/recordings"
+INTERNAL_ONLY_REFUSAL = "This operation requires an internal workspace."
+
+
+def is_recordings_route(template: str) -> bool:
+    """Whether the route template (without the API prefix and slashes) is a meeting-recordings route."""
+    return (template in (RECORDINGS_ROUTE, RECORDING_IMPORT_ROUTE)
+            or template.startswith(RECORDINGS_ROUTE + "/"))
 
 
 def enabled() -> bool:
@@ -233,10 +244,12 @@ def require_caller(request: Request) -> Principal | None:
                        "/integrations/fireflies", "/llm")
     if any(route == prefix or route.startswith(prefix + "/") for prefix in operator_routes):
         if route not in ("/llm/usage", "/llm/usage/calls") and organization_kind(principal.organization_id) != "internal":
-            raise InsufficientRole("This operation requires an internal workspace.")
-    if (request.scope["route"].path.removeprefix(get_settings().api_v1_prefix).strip("/") in PLANNING_CALCULATOR_ROUTES
-            and not is_internal(principal.organization_id)):
+            raise InsufficientRole(INTERNAL_ONLY_REFUSAL)
+    template = request.scope["route"].path.removeprefix(get_settings().api_v1_prefix).strip("/")
+    if template in PLANNING_CALCULATOR_ROUTES and not is_internal(principal.organization_id):
         raise InsufficientRole(PLANNING_CALCULATOR_REFUSAL)
+    if is_recordings_route(template) and not is_internal(principal.organization_id):
+        raise InsufficientRole(INTERNAL_ONLY_REFUSAL)
     private_only = principal.via == "api_key" and principal.person is not None
     if private_only:
         northstar.check_app(principal, "updraft", needed)

@@ -100,7 +100,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         Pass exactly one of input_text or definition_snapshot_id. definition_snapshot_id is the id of an
         immutable definition snapshot (POST /proposals/{id}/definition/snapshots) composed from the proposal's
-        reviewed, selected sources, such as imported Conch recording transcripts; the writer then uses that
+        reviewed, selected sources, such as imported meeting recording transcripts; the writer then uses that
         snapshot text instead of pasted notes.
 
         target_monthly_budget is the monthly cap or upper budget band.

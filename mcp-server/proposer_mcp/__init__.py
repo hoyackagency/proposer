@@ -1,4 +1,4 @@
-"""MCP server for the Hoyack proposal-writing app."""
+"""MCP server for the NorthStar proposal-writing app."""
 
 __all__ = ["__version__"]
 
