@@ -16,7 +16,7 @@ notes:
   create_proposal.offering_key: >-
     Bind the proposal to an offering. Call get_proposal_library with offering_key to see what that offering changes.
   create_proposal.upwork_safe: >-
-    Masks Hoyack contact details in exports and switches payment wording to Upwork terms.
+    Masks your contact details in exports and switches payment wording to Upwork terms.
   create_proposal.review_gate: >-
     Omit it to follow the offering's setting, else off.
 recipes:

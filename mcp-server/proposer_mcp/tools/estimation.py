@@ -122,7 +122,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
     def list_ai_assumptions() -> dict:
         """List the live versioned AI-assumption catalog, including original metrics, limitations and applicability.
 
-        Catalog entries are not Hoyack measured savings and default to unreviewed. This reads the live catalog; a run's
+        Catalog entries are not your company's measured savings and default to unreviewed. This reads the live catalog; a run's
         immutable inputs, artifacts and calculation trace identify the exact archived version used by that run."""
         return client.get("/estimation/ai-assumptions")
 

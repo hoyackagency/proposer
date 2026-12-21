@@ -59,7 +59,7 @@ def test_styles_fonts_and_settings(standard_docx) -> None:
     d = Document(standard_docx)
     assert d.styles["Normal"].font.name == "Open Sans" and d.styles["Section Heading"].font.name == "Teko"
     assert d.styles["Section Heading"].base_style.name == "Heading 1"
-    assert "Hoyack Table" in [style.name for style in d.styles]
+    assert docx_theme.TABLE_STYLE in [style.name for style in d.styles]
     fonts = _xml(standard_docx, "word/fontTable.xml")
     assert 'w:name="Teko"' in fonts and 'w:altName w:val="Arial Narrow"' in fonts
     assert 'w:name="Open Sans"' in fonts and 'w:altName w:val="Arial"' in fonts
@@ -147,7 +147,7 @@ def test_cover_and_header_are_upwork_safe(fake_render, standard_bound) -> None:
 def test_hoyack_tables_total_row_and_zebra(fake_render, offered) -> None:
     s, p, _run, tmp_path = offered
     d = Document(_docx(s, p, tmp_path))
-    priced = [t for t in d.tables if t.style is not None and t.style.name == "Hoyack Table" and t.rows[-1].cells[0].text == "Total"]
+    priced = [t for t in d.tables if t.style is not None and t.style.name == docx_theme.TABLE_STYLE and t.rows[-1].cells[0].text == "Total"]
     assert priced, "the pricing summary ends with a Total row"
     total = priced[0].rows[-1]
     runs = [run for cell in total.cells for p in cell.paragraphs for run in p.runs]
@@ -286,7 +286,7 @@ def test_gov_docx_is_unchanged(session, pinned_day, mode, monkeypatch) -> None:
     path = _gov_docx(session, proposal)
     xml, styles = _xml(path), _xml(path, "word/styles.xml")
     assert "Section Heading" not in xml and 'w:fill="EEF2FF"' in xml and "Teko" not in styles and "Open Sans" not in styles
-    assert "Hoyack Table" not in styles and "Figure " not in xml
+    assert docx_theme.TABLE_STYLE not in styles and "Figure " not in xml
     assert version("python-docx") == "1.2.0"
     assert hashlib.sha256(xml.encode()).hexdigest() == GOV_DOCUMENT_SHA
     assert hashlib.sha256(styles.encode()).hexdigest() == GOV_STYLES_SHA
@@ -385,7 +385,7 @@ def test_docx_headings_keep_with_next_and_rows_cant_split(standard_docx) -> None
     d = Document(standard_docx)
     for name in ("Section Heading", "Heading 1", "Heading 2", "Heading 3"):
         assert d.styles[name].paragraph_format.keep_with_next is True, name
-    content = [t for t in d.tables if t.style is not None and t.style.name == "Hoyack Table"]
+    content = [t for t in d.tables if t.style is not None and t.style.name == docx_theme.TABLE_STYLE]
     assert content and all(row._tr.xpath("./w:trPr/w:cantSplit") for t in content for row in t.rows)
 
 

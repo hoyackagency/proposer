@@ -96,12 +96,13 @@ def test_instructions_say_what_a_402_means() -> None:
 
 
 def test_instructions_state_the_plan_limits_an_agent_will_meet() -> None:
-    """D-04, plan 09: the limits of Founder Edition and what each refusal means, in words an agent can act on."""
+    """D-04, plan 09: the plan's limits and what each refusal means, in words an agent can act on. MCP comes with every
+    plan (OD-2), so the limits are the workspace's plan's, not one named plan's."""
     from proposer_mcp.server import INSTRUCTIONS
 
     flat = " ".join(INSTRUCTIONS.split())
-    assert "five generations in any rolling 24 hours" in flat
-    assert "one generation at a time per workspace" in flat
+    assert "plan sets how many generations it may start in any rolling 24 hours" in flat
+    assert "one generation runs at a time per workspace" in flat
     assert "generation_limit_reached" in flat and "do not retry before resets_at" in flat
     assert "payment_required" in flat and "plan_required" in flat
     assert "409 with the code generation_in_progress" in flat and "wait for it to finish" in flat

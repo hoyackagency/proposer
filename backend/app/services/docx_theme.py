@@ -38,7 +38,7 @@ CLIENT_LOGO_MAX_IN = 1.1
 SECTION_NUMBER_TAB_IN = 0.4
 TEXT_WIDTH_IN = 8.5 - 2 * PAGE.side_in
 SECTION_HEADING = "Section Heading"
-TABLE_STYLE = "Hoyack Table"
+TABLE_STYLE = "Proposal Table"  # a style name shows in Word's style list, so it names no company
 TOC_ENTRY_STYLE = "TOC 1"
 LEGAL_STYLE = "Legal"  # the MSA body (type.legal)
 DENSE_STYLE = "Dense"  # the glance page, Appendices and Scope Limitations (type.dense)
@@ -398,7 +398,7 @@ def _doc_default_font(doc: Document, name: str) -> None:
 
 
 def _add_table_style(doc: Document) -> None:
-    """"Hoyack Table": 0.5 pt rules between rows, no verticals, a navy header row with white 8 pt caps. The renderer
+    """TABLE_STYLE ("Proposal Table"): 0.5 pt rules between rows, no verticals, a navy header row with white 8 pt caps. The renderer
     also applies the header fill, zebra rows and the totals row as direct formatting, so viewers that ignore
     conditional table-style formatting (LibreOffice in places) show the same table."""
     style = doc.styles.add_style(TABLE_STYLE, WD_STYLE_TYPE.TABLE)
@@ -649,7 +649,7 @@ def add_toc_field(doc: Document, items: list[tuple[int | None, str]]) -> None:
 
 def format_table(table, *, theme: Theme, header: bool = True, total_rows: frozenset[int] = frozenset(),
                  right_columns: frozenset[int] = frozenset()) -> None:
-    """HOYACK: the "Hoyack Table" style with direct header fill, zebra rows and bold-blue totals rows (total_rows, by
+    """HOYACK: the TABLE_STYLE ("Proposal Table") style with direct header fill, zebra rows and bold-blue totals rows (total_rows, by
     row index) under a 1 pt navy rule; the header row repeats on a page break; right_columns (the Markdown `---:` columns) are
     right-aligned. header=False turns the style's first-row look off. PLAIN: the pre-WS13 table formatting, unchanged."""
     if theme == PLAIN:
