@@ -13,6 +13,7 @@ from app.models.estimate_comparison import EstimateComparison
 from app.models.estimation_evidence import (EngineRunTrace, EstimateAuditEvent, EstimateBaseline, EstimationArtifact,
                                              ImmutablePayloadError)
 from app.models.llm_call import LlmCall
+from app.models.oauth import (OAuthClient, OAuthAuthorizationRequest, OAuthCode, OAuthGrant, OAuthToken, OAuthAssertionJti)
 from app.models.org_settings import OrgSettingsRow, SettingsEvent, SettingsEventImmutable
 from app.models.planning_document import PlanningDocument, PlanningDocumentVersion
 from app.models.pricing_model import PricingModel
@@ -22,6 +23,7 @@ from app.models.proposal_source import ProposalDefinitionSnapshot, ProposalSourc
 from app.models.qa_record import QARecord
 from app.models.quote import CatalogItem, OfferingItem, QuoteLine, QuoteVersion
 from app.models.sales_funnel import SalesFunnelHandoff
+from app.models.setup_fill import SetupFill
 from app.models.transcript import Transcript
 from app.models.write_job import WriteJob
 from app.models.offer_template import (CatalogCostVersion, LaborRole, OfferingBlueprint, OfferingCommercial,
@@ -31,6 +33,7 @@ from app.models.visual import (CoverJudgeState, ProposalVisualCandidate, Proposa
                                ProposalVisualSlot)
 
 __all__ = [
+    "OAuthClient", "OAuthAuthorizationRequest", "OAuthCode", "OAuthGrant", "OAuthToken", "OAuthAssertionJti",
     "AgentRun",
     "AgentConfig",
     "Campaign",
@@ -73,6 +76,7 @@ __all__ = [
     "SalesFunnelHandoff",
     "SettingsEvent",
     "SettingsEventImmutable",
+    "SetupFill",
     "Transcript",
     "WriteJob",
     "OfferingTemplateActivation",

@@ -87,6 +87,8 @@ def test_scoped_session_and_settings(http, identity, monkeypatch):
     assert http.get(base + "/session", headers={**headers, "X-Organization-Id": str(uuid4())}).status_code == 403
     settings = http.get(base + "/settings", headers=headers).json()
     assert settings["settings"]["internal_pricing"] is None
+    assert http.get(base + "/setup/autofill/" + str(uuid4()), headers=headers).status_code == 403
+    assert http.get(base + "/setup/prompts", headers=headers).status_code == 200
     data = {**settings["settings"]["identity"], "legal_name": "Test"}
     path = base + "/settings/identity"
     headers["If-Match"] = str(settings["version"])

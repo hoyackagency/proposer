@@ -91,6 +91,23 @@ def main() -> int:
                 result = {"error": "pixels" if str(exc) == image_guard.LOGO_TOO_MANY_PIXELS else "invalid"}
             except Exception:  # noqa: BLE001 - refuse malformed image data from any decoder
                 result = {"error": "invalid"}
+        elif mode == "setup_html":
+            from dataclasses import asdict
+
+            from app.services.setup_fill.brand import read_identity
+            result = asdict(read_identity(data.decode("utf-8"), request["origin"]))
+        elif mode == "setup_css":
+            from app.services.setup_fill.brand import css_colors
+            result = css_colors(data.decode("utf-8", errors="replace"))
+        elif mode == "setup_logo":
+            from app.services.setup_fill.brand import convert_logo
+            try:
+                result = convert_logo(data)
+            except Exception:  # noqa: BLE001 -- reject any malformed image without exposing decoder messages
+                result = {"error": "invalid"}
+        elif mode == "setup":
+            from app.services.setup_fill.parse import read_setup
+            result = read_setup(data, request.get("templates"))
         elif mode == "scan":
             from app.services.import_scan_service import scan_proposal_text
             try:

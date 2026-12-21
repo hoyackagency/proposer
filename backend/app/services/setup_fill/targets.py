@@ -2,8 +2,6 @@
 import json
 import re
 
-from pydantic import ValidationError
-
 from app.schemas.company_profile import ExperienceEntry
 from app.schemas.contract import ContractCreate
 from app.schemas.offering import OfferingCreate
@@ -11,6 +9,7 @@ from app.schemas.org_settings import GROUPS, OrgSettings
 from app.schemas.setup_fill import SETUP_FORMAT, SETUP_VERSION, SetupDocument
 from app.services.planning_documents.templates import check_settings_write
 from app.services.setup_fill.sections import SECTIONS
+from pydantic import ValidationError
 
 
 def _merge(base: dict, changes: dict) -> dict:
@@ -27,8 +26,10 @@ def _offering(item: dict, index: int) -> dict:
     fields = item.copy()
     name = fields.get("name", "")
     key = re.sub("[^a-z0-9]+", "_", name.lower()).strip("_")
-    if not key or not key[0].isalpha() or len(key) < 2:
+    if not key:
         key = f"service_{index}"
+    elif not key[0].isalpha() or len(key) < 2:
+        key = f"o_{key}"
     profile = {"key": key[:64]}
     if "match_criteria" in fields:
         profile["match_criteria"] = fields.pop("match_criteria")

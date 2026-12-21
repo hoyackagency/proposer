@@ -25,7 +25,7 @@ from sqlalchemy.orm import ORMExecuteState, with_loader_criteria
 from sqlalchemy.orm import Session as OrmSession
 from sqlmodel import SQLModel
 
-from app.models import AgentConfig, Campaign, Client, ContractTemplate, Proposal
+from app.models import AgentConfig, Campaign, Client, ContractTemplate, Proposal, SetupFill
 from app.models.offer_template import (CatalogCostVersion, LaborRole, OfferingBlueprint, OfferingCommercial,
                                        OfferingTemplateActivation, OfferingVersion)
 from app.models.quote import CatalogItem, OfferingItem
@@ -65,6 +65,8 @@ def scope(session: OrmSession, organization_id: UUID, membership_id: UUID | None
         with_loader_criteria(model, model.organization_id == organization_id, include_aliases=True)
         for model in (AgentConfig, Campaign, CatalogItem, ContractTemplate, *OFFER_TEMPLATE_MODELS)
     ] + [
+        with_loader_criteria(SetupFill, visibility(SetupFill, organization_id, membership_id, private_only=True),
+                             include_aliases=True),
         with_loader_criteria(Client, visibility(Client, organization_id, membership_id, private_only),
                              include_aliases=True),
         with_loader_criteria(Proposal, proposal_filter, include_aliases=True),
@@ -105,17 +107,22 @@ def _stamp_and_check(session: OrmSession, _context, _instances) -> None:
     organization_id = organization_of(session)
     if organization_id is None:
         return
-    roots = (AgentConfig, Campaign, CatalogItem, Client, ContractTemplate, Proposal, *OFFER_TEMPLATE_MODELS,
+    roots = (AgentConfig, Campaign, CatalogItem, Client, ContractTemplate, Proposal, SetupFill, *OFFER_TEMPLATE_MODELS,
              OfferingBlueprint)
     membership_id = session.info["membership_id"]
     private_only = session.info["private_only"]
     for row in session.new:
         if isinstance(row, roots) and row.organization_id is None:
             row.organization_id = organization_id
+        if isinstance(row, SetupFill) and row.membership_id is None:
+            row.membership_id = membership_id
         if private_only and isinstance(row, (Client, Proposal)):
             row.membership_id = membership_id
         if isinstance(row, Proposal) and row.owner_membership_id is None:
             row.owner_membership_id = _owner_for_new_proposal(session, organization_id, row)
+    for row in session.new | session.dirty | session.deleted:
+        if isinstance(row, SetupFill) and (membership_id is None or row.membership_id != membership_id):
+            raise HTTPException(status_code=404, detail="Setup fill not found")
     # A row another organization may read (a shared blueprint) loads here, so deleting it is refused as writing it is.
     for row in session.deleted:
         if isinstance(row, roots) and row.organization_id != organization_id:

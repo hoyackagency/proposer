@@ -18,7 +18,7 @@ def read_session(request: Request, principal: Principal | None = Caller) -> dict
     return {
         "auth": "on",
         **({"credential": request.state.credential_kind, "scopes": request.state.credential_scopes}
-           if getattr(request.state, "credential_kind", None) == "delegated" else {}),
+           if getattr(request.state, "credential_kind", None) in ("delegated", "oauth") else {}),
         "via": principal.via,
         "role": principal.role,
         "organization": {"id": str(principal.organization_id), "slug": principal.organization_slug},

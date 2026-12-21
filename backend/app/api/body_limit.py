@@ -66,6 +66,9 @@ def upload_limits(prefix: str) -> list[tuple[re.Pattern, int, str, str | None]]:
     upload = MAX_UPLOAD_BYTES + MULTIPART_ALLOWANCE
     logo = LOGO_MAX_BYTES + MULTIPART_ALLOWANCE
     table = [
+        (r"/setup/autofill", upload, _UPLOAD_TOO_LARGE, None),
+        (r"/setup/interview/answer", 2 * 1024 * 1024, "Shorten the setup answer.", None),
+        (rf"/setup/autofill/{segment}/apply", 4 * 1024 * 1024, "Shorten the setup edits.", None),
         (r"/imports/(?:contract|extract-text|scan-proposal)", upload, _UPLOAD_TOO_LARGE, None),
         (rf"/proposals/{segment}/sources/documents", upload, "The document is larger than 25 MB", None),
         (rf"/proposals/{segment}/transcripts", upload,

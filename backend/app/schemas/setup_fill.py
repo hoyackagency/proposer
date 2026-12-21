@@ -169,3 +169,36 @@ class SetupFillRead(Draft):
     error: str | None = None
     sections: list[SetupSectionRead] = Field(default_factory=list)
     applied_at: datetime | None = None
+
+
+class ApplyRequest(Draft):
+    accept: list[str] = Field(max_length=1000)
+    edits: dict[str, JsonValue] = Field(default_factory=dict, max_length=1000)
+
+
+class AppliedField(Draft):
+    path: str
+    status: Literal["written", "same", "changed_since_review", "refused"]
+    message: str
+
+
+class AppliedGroup(Draft):
+    group: str
+    status: Literal["written", "unchanged", "refused"]
+    fields: list[AppliedField]
+
+
+class AppliedRow(Draft):
+    path: str
+    status: Literal["created", "updated", "skipped", "refused", "needs_rate"]
+    message: str
+    key: str | None = None
+
+
+class ApplyResult(Draft):
+    groups: list[AppliedGroup] = Field(default_factory=list)
+    offerings: list[AppliedRow] = Field(default_factory=list)
+    past_performance: list[AppliedRow] = Field(default_factory=list)
+    contracts: list[AppliedRow] = Field(default_factory=list)
+    onboarding_answers: dict[str, str] = Field(default_factory=dict)
+    settings_version: int | None = None

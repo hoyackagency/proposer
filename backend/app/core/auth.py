@@ -47,7 +47,7 @@ from sqlmodel import Session
 
 from app.core import db
 from app.core.config import get_settings
-from app.services import agent_credentials
+from app.services import agent_credentials, oauth_server
 from app.services.api_credentials import (
     KEY_PREFIX,
     bound_membership,
@@ -215,7 +215,8 @@ def get_auth() -> NorthstarAuth:
     return NorthstarAuth(
         AuthSettings(supabase_url=settings.supabase_url, supabase_jwt_secret=settings.supabase_jwt_secret or None),
         connect=_connect,
-        key_resolvers={KEY_PREFIX: resolve_key, agent_credentials.DELEGATED_PREFIX: agent_credentials.resolve_delegated},
+        key_resolvers={KEY_PREFIX: resolve_key, oauth_server.ACCESS_PREFIX: oauth_server.resolve_access,
+                       agent_credentials.DELEGATED_PREFIX: agent_credentials.resolve_delegated},
     )
 
 
@@ -247,11 +248,11 @@ def require_caller(request: Request) -> Principal | None:
     # The organization must have the `proposer` app, for a person and for a machine key alike (AppNotEnabled, 403).
     # The lookup is live, so turning the app off applies to the next request.
     northstar.check_app(principal, APP_KEY)
-    if kind == "org_key":
+    if kind in ("org_key", "oauth"):
         # MCP access is a plan feature, judged on every request (not once at issue time): the plan is read live, so a
         # downgrade, a failed payment or a cancellation stops the key now and a return of the entitlement restores it
         # with no new key. An internal workspace's keys (operator and service keys) are exempt (plan_features).
-        # Only organization keys are the MCP access the plan sells. A key with a person bound (scripts/api_key.py
+        # OAuth grants and organization keys are MCP access. A key with a person bound (scripts/api_key.py
         # --membership) is an integration key (Updraft): it acts as its person and is not MCP access, so it is not
         # judged here (review M7, D-12).
         from app.core import plan_features
@@ -267,6 +268,9 @@ def require_caller(request: Request) -> Principal | None:
         if route not in ("/llm/usage", "/llm/usage/calls") and organization_kind(principal.organization_id) != "internal":
             raise InsufficientRole(INTERNAL_ONLY_REFUSAL)
     template = request.scope["route"].path.removeprefix(get_settings().api_v1_prefix).strip("/")
+    if (delegation and "setup" not in delegation.scopes
+            and (template.startswith("setup/autofill") or template == "setup/interview/answer")):
+        raise InsufficientRole()
     if template in PLANNING_CALCULATOR_ROUTES and not is_internal(principal.organization_id):
         raise InsufficientRole(PLANNING_CALCULATOR_REFUSAL)
     if is_recordings_route(template) and not is_internal(principal.organization_id):
@@ -359,7 +363,7 @@ def require_owner(principal: Principal | None = Caller, request: Request = None)
     if principal is None:
         return None
     if principal.via == "api_key":
-        if request is None or getattr(request.state, "credential_kind", None) != "delegated":
+        if request is None or getattr(request.state, "credential_kind", None) not in ("delegated", "oauth"):
             raise MachineKeyReadOnly()
         route = request.scope["route"].path.removeprefix(get_settings().api_v1_prefix).strip("/")
         if (request.state.membership_role != "owner" or "setup" not in request.state.credential_scopes

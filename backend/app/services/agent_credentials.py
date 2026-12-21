@@ -29,6 +29,7 @@ class Claims:
     membership: UUID
     turn: UUID
     scopes: tuple[str, ...]
+    kind: Literal["delegated", "oauth"] = "delegated"
 
 
 # NorthstarAuth invokes its resolver synchronously, supplying only the bearer. Carry the
@@ -106,17 +107,21 @@ def resolve_delegated(bearer: str) -> ResolvedKey | None:
         role = current.role
         if role == "owner" and "setup" not in claims.scopes:
             role = "member"
+    record_claims(claims)
+    return ResolvedKey(organization_id=claims.organization, person_id=claims.person, role=role)
+
+
+def record_claims(claims: Claims) -> None:
     request = _request.get()
     if request is not None:
         request.state.delegation = claims
-    return ResolvedKey(organization_id=claims.organization, person_id=claims.person, role=role)
 
 
 def classify(principal, delegation) -> CredentialKind:
     if principal.via != "api_key":
         return "person"
     if delegation is not None:
-        return "delegated"
+        return delegation.kind
     return "org_key" if principal.person is None else "membership_key"
 
 
