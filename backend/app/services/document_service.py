@@ -1191,13 +1191,15 @@ def _chart_markdown_links(markdown: str, charts: dict | None, output_dir: Path |
     if "<!-- chart:" not in markdown:
         return markdown
     lines = []
+    described: set[int] = set()
     for line in markdown.split("\n"):
         if not CHART_MARKER_RE.match(line.strip()):
             lines.append(line)
             continue
         image = _chart_image(charts, line)
-        if image is None:
+        if image is None or id(image) in described:
             continue
+        described.add(id(image))
         text = " ".join(f"{image.title.rstrip('. ')}. {image.alt}".replace("*", "").split())
         lines.append(f"*Figure: {text}*")
     return "\n".join(lines)
@@ -1655,6 +1657,7 @@ def _parse_markdown(
         output.append("</table>")
         toc_written = True
 
+    embedded_assets: set[int] = set()
     logo_prefix = True
     for raw_line in lines:
         line = raw_line.rstrip()
@@ -1710,13 +1713,15 @@ def _parse_markdown(
 
         if line.strip().startswith("<!--"):
             placed = visual_placement.placed_for_line(visuals, line)
-            if placed is not None:
+            if placed is not None and id(placed) not in embedded_assets:
+                embedded_assets.add(id(placed))
                 flush_all()
                 output.append(_visual_html(placed, base_dir))
                 block_landed()
                 continue
             image = _chart_image(charts, line)
-            if image is not None:
+            if image is not None and id(image) not in embedded_assets:
+                embedded_assets.add(id(image))
                 flush_all()
                 output.append(_chart_figure_html(image, figure=next_figure(), sentinel=figure_sentinel()))
                 block_landed()
@@ -2074,7 +2079,13 @@ def _section_class_with_compact(class_name: str, heading: str, compact_headings:
 def _inline_markdown(value: str, base_dir: Path) -> str:
     escaped = html.escape(_unescape_markdown_literals(value))
     escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
-    escaped = re.sub(r"\[(.+?)\]\((.+?)\)", lambda match: f'<a href="{html.escape(match.group(2))}">{match.group(1)}</a>', escaped)
+    def link(match):
+        destination = html.unescape(match.group(2))
+        if not re.fullmatch(r"(?:https?://|mailto:|tel:|#)[^\s<>]+", destination, re.IGNORECASE):
+            return match.group(1)
+        return f'<a href="{html.escape(destination)}">{match.group(1)}</a>'
+
+    escaped = re.sub(r"\[(.+?)\]\((.+?)\)", link, escaped)
     escaped = escaped.replace("  ", "<br>")
     return escaped
 
@@ -2807,6 +2818,7 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
         if theme == HOYACK:
             docx_theme.gap(doc)
 
+    embedded_charts: set[int] = set()
     for index, line in enumerate(lines):
         stripped = line.strip()
         if in_signature:
@@ -2828,7 +2840,8 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
         flush_table()
         if CHART_MARKER_RE.match(stripped):
             image = _chart_image(charts, stripped)
-            if image is not None:
+            if image is not None and id(image) not in embedded_charts:
+                embedded_charts.add(id(image))
                 _add_chart_picture(doc, image, theme=theme, figure=figures.next() if figures else None)
             continue
         bullet = re.match(r"^[-*]\s+(.*)$", stripped)

@@ -433,3 +433,16 @@ def test_remote_transcript_reads_only_bounded_responses(monkeypatch):
     monkeypatch.setattr(service.httpx, "stream", stream)
     with pytest.raises(service.FirefliesError, match="size or time"):
         service._post("", {})
+
+
+def test_repeated_markers_embed_one_asset_and_links_use_known_schemes(tmp_path):
+    from types import SimpleNamespace
+
+    from app.services import document_service as docs
+
+    chart = SimpleNamespace(svg="<svg></svg>", caption="Example")
+    rendered = docs._parse_markdown("# Proposal\n# Pricing\n" + "<!-- chart:summary -->\n" * 4,
+                                    tmp_path, charts={"images": {"summary": chart}})
+    assert rendered.count("<svg></svg>") == 1
+    assert "href=" not in docs._inline_markdown("[local](file:///example)", tmp_path)
+    assert 'href="https://example.org"' in docs._inline_markdown("[site](https://example.org)", tmp_path)
