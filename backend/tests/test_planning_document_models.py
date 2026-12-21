@@ -21,9 +21,15 @@ from app.services.planning_documents.catalog import (
 )
 
 
-ALL_KINDS = (
+LEGACY_KINDS = (
     "lean_canvas", "brd", "frd", "nfr", "ux", "backend", "openapi", "database", "jira_plan", "jira_register",
 )
+SERVICE_KINDS = (  # Phase 16 (OD-7)
+    "creative_brief", "service_catalog", "assessment_scope", "service_levels", "raci", "delivery_plan", "governance",
+    "incident_response", "compliance_mapping", "risk_register",
+)
+ALL_KINDS = LEGACY_KINDS + SERVICE_KINDS
+SOFTWARE_KINDS = tuple(kind for kind in LEGACY_KINDS if kind != "openapi")  # openapi is retired (FB-18)
 
 
 def test_catalog_and_profile_defaults() -> None:
@@ -45,20 +51,21 @@ def test_catalog_and_profile_defaults() -> None:
         "profile": "general", "kinds": ["lean_canvas", "brd"], "methodology": "bottom_up", "max_block_hours": None,
     }
     assert profile_defaults("software_development") == {
-        "profile": "software_development", "kinds": list(ALL_KINDS), "methodology": "story_points", "max_block_hours": 100,
+        "profile": "software_development", "kinds": list(SOFTWARE_KINDS), "methodology": "story_points",
+        "max_block_hours": 100,
     }
     assert profile_defaults("planning") == {
         "profile": "planning", "kinds": ["lean_canvas", "brd", "frd", "nfr", "ux"],
         "methodology": "bottom_up", "max_block_hours": None,
     }
     assert profile_defaults("gov") == {
-        "profile": "gov", "kinds": ["brd", "frd", "nfr", "backend", "openapi", "database"],
+        "profile": "gov", "kinds": ["brd", "frd", "nfr", "backend", "database"],
         "methodology": "sfp", "max_block_hours": None,
     }
 
     first = profile_defaults("software_development")
     first["kinds"].clear()
-    assert profile_defaults("software_development")["kinds"] == list(ALL_KINDS)
+    assert profile_defaults("software_development")["kinds"] == list(SOFTWARE_KINDS)
 
 
 def test_feature_off_defaults_and_explicit_settings() -> None:

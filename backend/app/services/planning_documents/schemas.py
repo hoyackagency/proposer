@@ -22,6 +22,7 @@ REFERENCE_LIST_FIELDS = frozenset(
         "component_ids",
         "data",
         "dependencies",
+        "depends_on",
         "from_attributes",
         "missing_documents",
         "requirement_ids",
@@ -1053,6 +1054,217 @@ class ServiceLevelMatrix(PlanningModel):
         return self
 
 
+class CreativeBrief(PlanningModel):
+    objective: NonEmptyStr = NOT_PROVIDED
+    background: NonEmptyStr = NOT_PROVIDED
+    audience: list[NonEmptyStr] = []
+    key_message: NonEmptyStr = NOT_PROVIDED
+    supporting_points: list[NonEmptyStr] = []
+    tone_and_voice: NonEmptyStr = NOT_PROVIDED
+    deliverables: list[NonEmptyStr] = []
+    mandatories: list[NonEmptyStr] = []
+    success_measures: list[SuccessMeasure] = []
+    timeline: NonEmptyStr = NOT_PROVIDED
+    sources: list[SourceRef] = []
+
+
+class ScopeItem(PlanningModel):
+    category: NonEmptyStr
+    description: NonEmptyStr
+    quantity: NonEmptyStr = NOT_PROVIDED
+
+
+class AssessmentScope(PlanningModel):
+    objectives: list[NonEmptyStr] = []
+    assessment_types: list[NonEmptyStr] = []
+    in_scope: list[ScopeItem] = []
+    out_of_scope: list[NonEmptyStr] = []
+    methods: list[NonEmptyStr] = []
+    rules_of_engagement: list[NonEmptyStr] = []
+    access_requirements: list[NonEmptyStr] = []
+    schedule: NonEmptyStr = NOT_PROVIDED
+    deliverables: list[NonEmptyStr] = []
+    assumptions: list[Assumption] = []
+    sources: list[SourceRef] = []
+
+
+class RaciRole(PlanningModel):
+    name: NonEmptyStr
+    party: NonEmptyStr = NOT_PROVIDED
+    description: NonEmptyStr = NOT_PROVIDED
+
+
+class RaciActivity(PlanningModel):
+    activity: NonEmptyStr
+    responsible: list[NonEmptyStr] = Field(min_length=1)
+    accountable: NonEmptyStr
+    consulted: list[NonEmptyStr] = []
+    informed: list[NonEmptyStr] = []
+
+
+class RaciMatrix(PlanningModel):
+    roles: list[RaciRole] = Field(min_length=1)
+    activities: list[RaciActivity] = Field(min_length=1)
+    notes: list[NonEmptyStr] = []
+    sources: list[SourceRef] = []
+
+    @model_validator(mode="after")
+    def activities_name_known_roles(self):
+        names = _unique_values((role.name for role in self.roles), "role")
+        for activity in self.activities:
+            named = [*activity.responsible, activity.accountable, *activity.consulted, *activity.informed]
+            unknown = sorted(set(named) - names)
+            if unknown:
+                raise ValueError(f"{activity.activity!r} names unknown roles: {unknown}; responsible, accountable, "
+                                 "consulted and informed must be names of items in roles")
+        return self
+
+
+class DeliveryPhase(PlanningModel):
+    id: NonEmptyStr
+    name: NonEmptyStr
+    objectives: list[NonEmptyStr] = []
+    activities: list[NonEmptyStr] = Field(min_length=1)
+    deliverables: list[NonEmptyStr] = []
+    exit_criteria: list[NonEmptyStr] = []
+    duration: NonEmptyStr = NOT_PROVIDED
+    depends_on: list[NonEmptyStr] = []
+
+
+class DeliveryPlan(PlanningModel):
+    phases: list[DeliveryPhase] = Field(min_length=1)
+    dependencies: list[NonEmptyStr] = []
+    acceptance_approach: NonEmptyStr = NOT_PROVIDED
+    sources: list[SourceRef] = []
+
+    @model_validator(mode="after")
+    def phase_dependencies_are_consistent(self):
+        ids = _unique_values((phase.id for phase in self.phases), "delivery phase")
+        for phase in self.phases:
+            if phase.id in phase.depends_on:
+                raise ValueError(f"{phase.id} cannot depend on itself")
+            unknown = sorted(set(phase.depends_on) - ids)
+            if unknown:
+                raise ValueError(f"{phase.id} depends on unknown phases: {unknown}; depends_on must be ids of other "
+                                 "items in phases")
+        _reject_cycles({phase.id: phase.depends_on for phase in self.phases}, "delivery phase")
+        return self
+
+
+class GovernanceMeeting(PlanningModel):
+    name: NonEmptyStr
+    cadence: NonEmptyStr = NOT_PROVIDED
+    attendees: list[NonEmptyStr] = []
+    purpose: NonEmptyStr = NOT_PROVIDED
+
+
+class GovernanceReport(PlanningModel):
+    name: NonEmptyStr
+    frequency: NonEmptyStr = NOT_PROVIDED
+    audience: NonEmptyStr = NOT_PROVIDED
+    contents: list[NonEmptyStr] = []
+
+
+class GovernancePlan(PlanningModel):
+    meetings: list[GovernanceMeeting] = []
+    reports: list[GovernanceReport] = []
+    success_measures: list[SuccessMeasure] = []
+    escalation_path: list[NonEmptyStr] = []
+    change_management: NonEmptyStr = NOT_PROVIDED
+    exit_and_handover: NonEmptyStr = NOT_PROVIDED
+    sources: list[SourceRef] = []
+
+
+class SeverityLevel(PlanningModel):
+    level: NonEmptyStr
+    definition: NonEmptyStr
+    examples: list[NonEmptyStr] = []
+    acknowledge_target: NonEmptyStr = NOT_PROVIDED
+    notify_client_target: NonEmptyStr = NOT_PROVIDED
+
+
+class ResponsePhase(PlanningModel):
+    name: NonEmptyStr
+    activities: list[NonEmptyStr] = Field(min_length=1)
+    owner: NonEmptyStr = NOT_PROVIDED
+
+
+class IncidentNotification(PlanningModel):
+    audience: NonEmptyStr
+    trigger: NonEmptyStr = NOT_PROVIDED
+    timing: NonEmptyStr = NOT_PROVIDED
+    channel: NonEmptyStr = NOT_PROVIDED
+
+
+class IncidentPlaybook(PlanningModel):
+    scenario: NonEmptyStr
+    triggers: list[NonEmptyStr] = []
+    steps: list[NonEmptyStr] = Field(min_length=1)
+    escalation: NonEmptyStr = NOT_PROVIDED
+
+
+class IncidentResponseOutline(PlanningModel):
+    severity_levels: list[SeverityLevel] = Field(min_length=1)
+    phases: list[ResponsePhase] = Field(min_length=1)
+    roles: list[Actor] = []
+    notifications: list[IncidentNotification] = []
+    playbooks: list[IncidentPlaybook] = []
+    evidence_and_retention: NonEmptyStr = NOT_PROVIDED
+    post_incident_review: NonEmptyStr = NOT_PROVIDED
+    sources: list[SourceRef] = []
+
+    @model_validator(mode="after")
+    def severity_levels_are_unique(self):
+        _unique_values((level.level for level in self.severity_levels), "severity level")
+        return self
+
+
+class ControlMapping(PlanningModel):
+    framework: NonEmptyStr
+    control_id: NonEmptyStr = NOT_PROVIDED
+    control_name: NonEmptyStr = NOT_PROVIDED
+    how_addressed: NonEmptyStr
+    responsibility: NonEmptyStr = NOT_PROVIDED
+    evidence_artifact: NonEmptyStr = NOT_PROVIDED
+
+
+class ComplianceMapping(PlanningModel):
+    frameworks: list[NonEmptyStr] = Field(min_length=1)
+    controls: list[ControlMapping] = Field(min_length=1)
+    gaps: list[NonEmptyStr] = []
+    assumptions: list[Assumption] = []
+    sources: list[SourceRef] = []
+
+    @model_validator(mode="after")
+    def controls_name_listed_frameworks(self):
+        frameworks = _unique_values(self.frameworks, "framework")
+        for control in self.controls:
+            if control.framework not in frameworks:
+                raise ValueError(f"control {control.control_id} framework {control.framework!r} is not one of "
+                                 "frameworks; a control's framework must be exactly one of frameworks")
+        return self
+
+
+class RiskItem(PlanningModel):
+    id: NonEmptyStr
+    description: NonEmptyStr
+    likelihood: NonEmptyStr = NOT_PROVIDED
+    impact: NonEmptyStr = NOT_PROVIDED
+    mitigation: NonEmptyStr = NOT_PROVIDED
+    owner: NonEmptyStr = NOT_PROVIDED
+    trigger: NonEmptyStr = NOT_PROVIDED
+
+
+class RiskRegister(PlanningModel):
+    risks: list[RiskItem] = Field(min_length=1)
+    sources: list[SourceRef] = []
+
+    @model_validator(mode="after")
+    def risk_ids_are_unique(self):
+        _unique_values((risk.id for risk in self.risks), "risk")
+        return self
+
+
 OPENAPI_METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 CONTENT_MODELS: dict[DocumentKind, type[PlanningModel]] = {
     "lean_canvas": LeanCanvas,
@@ -1065,8 +1277,16 @@ CONTENT_MODELS: dict[DocumentKind, type[PlanningModel]] = {
     "database": DatabaseSpecification,
     "jira_plan": JiraPlan,
     "jira_register": JiraRegister,
+    "creative_brief": CreativeBrief,
     "service_catalog": ServiceCatalog,
+    "assessment_scope": AssessmentScope,
     "service_levels": ServiceLevelMatrix,
+    "raci": RaciMatrix,
+    "delivery_plan": DeliveryPlan,
+    "governance": GovernancePlan,
+    "incident_response": IncidentResponseOutline,
+    "compliance_mapping": ComplianceMapping,
+    "risk_register": RiskRegister,
 }
 
 

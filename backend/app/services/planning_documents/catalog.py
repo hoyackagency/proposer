@@ -13,8 +13,16 @@ DocumentKind = Literal[
     "database",
     "jira_register",
     "jira_plan",
+    "creative_brief",
     "service_catalog",
+    "assessment_scope",
     "service_levels",
+    "raci",
+    "delivery_plan",
+    "governance",
+    "incident_response",
+    "compliance_mapping",
+    "risk_register",
 ]
 DocumentProfile = Literal["general", "software_development", "planning", "gov"]
 BiddingMethodology = Literal["sfp", "story_points", "bottom_up", "mixed"]
@@ -93,7 +101,7 @@ DOCUMENT_CATALOG: dict[DocumentKind, DocumentCatalogEntry] = {
         "dependencies": ("frd", "backend"),
         "description": "A machine-readable API description. No longer offered for new plans; existing documents "
                        "still open.",
-        "retired": False,
+        "retired": True,  # FB-18: kept so stored offerings, proposals and documents still open
     },
     "database": {
         "title": "Database specification with ERD",
@@ -122,6 +130,14 @@ DOCUMENT_CATALOG: dict[DocumentKind, DocumentCatalogEntry] = {
     },
     # Documents service businesses plan with (OD-7): reusable building blocks of the MSP, MSSP, consulting, agency and
     # government templates. None of them carries a price; pricing stays with the pricing method and the quote.
+    "creative_brief": {
+        "title": "Creative brief",
+        "order": 105,
+        "formats": ("markdown", "json"),
+        "dependencies": (),
+        "description": "The goal, audience, key message, tone, deliverables and must-haves of the creative work.",
+        "retired": False,
+    },
     "service_catalog": {
         "title": "Service catalog",
         "order": 110,
@@ -129,6 +145,15 @@ DOCUMENT_CATALOG: dict[DocumentKind, DocumentCatalogEntry] = {
         "dependencies": (),
         "description": "The services offered, what each includes and excludes, coverage hours and how each is counted "
                        "(per user, device or site). No prices.",
+        "retired": False,
+    },
+    "assessment_scope": {
+        "title": "Assessment scope",
+        "order": 115,
+        "formats": ("markdown", "json"),
+        "dependencies": ("service_catalog",),
+        "description": "What is assessed at the start: systems in scope, methods, access needed, rules and what the "
+                       "assessment delivers.",
         "retired": False,
     },
     "service_levels": {
@@ -140,6 +165,58 @@ DOCUMENT_CATALOG: dict[DocumentKind, DocumentCatalogEntry] = {
                        "performance is reported.",
         "retired": False,
     },
+    "raci": {
+        "title": "Roles and responsibilities (RACI)",
+        "order": 125,
+        "formats": ("markdown", "json"),
+        "dependencies": ("service_catalog",),
+        "description": "Who is responsible, accountable, consulted and informed for each activity, on your side and the "
+                       "client's.",
+        "retired": False,
+    },
+    "delivery_plan": {
+        "title": "Delivery plan and milestones",
+        "order": 130,
+        "formats": ("markdown", "json"),
+        "dependencies": ("brd", "creative_brief", "service_catalog", "assessment_scope"),
+        "description": "The phases or milestones of the work, with activities, deliverables and exit criteria.",
+        "retired": False,
+    },
+    "governance": {
+        "title": "Governance and reporting plan",
+        "order": 135,
+        "formats": ("markdown", "json"),
+        "dependencies": ("service_levels", "raci"),
+        "description": "Meetings, reports, measures of success, change control and how the engagement ends or is handed "
+                       "over.",
+        "retired": False,
+    },
+    "incident_response": {
+        "title": "Incident response runbook outline",
+        "order": 140,
+        "formats": ("markdown", "json"),
+        "dependencies": ("service_levels", "raci"),
+        "description": "Severity levels, response phases, roles, who is told and when, and short playbooks for likely "
+                       "incidents.",
+        "retired": False,
+    },
+    "compliance_mapping": {
+        "title": "Compliance mapping",
+        "order": 145,
+        "formats": ("markdown", "json"),
+        "dependencies": ("service_catalog", "raci", "nfr"),
+        "description": "How the services meet the controls of the frameworks the client named, and who is responsible "
+                       "for each.",
+        "retired": False,
+    },
+    "risk_register": {
+        "title": "Risk register",
+        "order": 150,
+        "formats": ("markdown", "json"),
+        "dependencies": ("brd", "delivery_plan"),
+        "description": "Risks to the work, their likelihood and impact, mitigations and owners.",
+        "retired": False,
+    },
 }
 
 PROFILES: dict[DocumentProfile, ProfileDefaults] = {
@@ -149,7 +226,8 @@ PROFILES: dict[DocumentProfile, ProfileDefaults] = {
         "max_block_hours": None,
     },
     "software_development": {
-        "kinds": tuple(DOCUMENT_CATALOG),
+        # Named, not tuple(DOCUMENT_CATALOG): the catalog also holds the service kinds and the retired openapi.
+        "kinds": ("lean_canvas", "brd", "frd", "nfr", "ux", "backend", "database", "jira_plan", "jira_register"),
         "methodology": "story_points",
         "max_block_hours": 100,
     },
@@ -159,7 +237,7 @@ PROFILES: dict[DocumentProfile, ProfileDefaults] = {
         "max_block_hours": None,
     },
     "gov": {
-        "kinds": ("brd", "frd", "nfr", "backend", "openapi", "database"),
+        "kinds": ("brd", "frd", "nfr", "backend", "database"),
         "methodology": "sfp",
         "max_block_hours": None,
     },

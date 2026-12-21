@@ -375,6 +375,136 @@ def valid_contents() -> dict[str, dict]:
             "exclusions": ["Third-party outages"],
             "sources": [SOURCE],
         },
+        "creative_brief": {
+            "objective": "Explain the managed IT service to office managers in one short video.",
+            "background": "Prospects confuse managed IT with break-fix repair.",
+            "audience": ["Office managers at firms of 20 to 100 staff"],
+            "key_message": "One team looks after your computers before they break.",
+            "supporting_points": ["Help desk in business hours", "Monthly patching"],
+            "tone_and_voice": "Plain and reassuring",
+            "deliverables": ["60-second explainer video", "Three social cut-downs"],
+            "mandatories": ["Client logo on the end card"],
+            "success_measures": [{"name": "Video completion", "metric": "Share watched to the end", "target": "not_provided"}],
+            "timeline": "not_provided",
+            "sources": [SOURCE],
+        },
+        "assessment_scope": {
+            "objectives": ["Record the current state of devices, backups and accounts before onboarding."],
+            "assessment_types": ["Configuration review", "Backup restore test"],
+            "in_scope": [
+                {"category": "Endpoints", "description": "Staff laptops and desktops", "quantity": "about 60"},
+                {"category": "Backups", "description": "Nightly file server backup"},
+            ],
+            "out_of_scope": ["Production line controllers"],
+            "methods": ["Remote monitoring agent inventory", "Interview with the office manager"],
+            "rules_of_engagement": ["No changes to production systems during the assessment"],
+            "access_requirements": ["Administrator account for the file server"],
+            "schedule": "First two weeks of the engagement",
+            "deliverables": ["Assessment report with findings by priority"],
+            "assumptions": [{"statement": "Remote access is available from day one."}],
+            "sources": [SOURCE],
+        },
+        "raci": {
+            "roles": [
+                {"name": "Service desk lead", "party": "Provider", "description": "Runs the help desk."},
+                {"name": "Account manager", "party": "Provider"},
+                {"name": "Office manager", "party": "Client"},
+            ],
+            "activities": [
+                {
+                    "activity": "Approve monthly patch window",
+                    "responsible": ["Service desk lead"],
+                    "accountable": "Office manager",
+                    "consulted": ["Account manager"],
+                    "informed": [],
+                },
+                {
+                    "activity": "Monthly service review",
+                    "responsible": ["Account manager"],
+                    "accountable": "Account manager",
+                    "informed": ["Office manager"],
+                },
+            ],
+            "notes": ["The client names one approver for changes."],
+            "sources": [SOURCE],
+        },
+        "delivery_plan": {
+            "phases": [
+                {
+                    "id": "PH-1",
+                    "name": "Onboarding",
+                    "objectives": ["Take over day-to-day support safely."],
+                    "activities": ["Install monitoring agents", "Document current backups"],
+                    "deliverables": ["Onboarding checklist"],
+                    "exit_criteria": ["Every device reports to monitoring"],
+                    "duration": "Four weeks",
+                },
+                {
+                    "id": "PH-2",
+                    "name": "Steady-state service",
+                    "activities": ["Help desk", "Monthly patching"],
+                    "deliverables": ["Monthly service report"],
+                    "depends_on": ["PH-1"],
+                },
+            ],
+            "dependencies": ["Client provides administrator access"],
+            "acceptance_approach": "The office manager signs off the onboarding checklist.",
+            "sources": [SOURCE],
+        },
+        "governance": {
+            "meetings": [
+                {"name": "Monthly service review", "cadence": "Monthly", "attendees": ["Account manager", "Office manager"],
+                 "purpose": "Review tickets and targets."},
+            ],
+            "reports": [
+                {"name": "Service report", "frequency": "Monthly", "audience": "Office manager",
+                 "contents": ["Tickets by priority", "Patch compliance"]},
+            ],
+            "success_measures": [{"name": "Patch compliance", "metric": "Devices patched within the window"}],
+            "escalation_path": ["Service desk lead", "Account manager"],
+            "change_management": "Changes are approved by the office manager before the patch window.",
+            "exit_and_handover": "Documentation and admin credentials are handed back within ten working days.",
+            "sources": [SOURCE],
+        },
+        "incident_response": {
+            "severity_levels": [
+                {"level": "SEV-1", "definition": "Confirmed compromise or loss of data.", "examples": ["Ransomware"],
+                 "acknowledge_target": "not_provided", "notify_client_target": "not_provided"},
+                {"level": "SEV-2", "definition": "Suspicious activity on one device."},
+            ],
+            "phases": [
+                {"name": "Detect and analyse", "activities": ["Confirm the alert", "Set the severity"], "owner": "Service desk lead"},
+                {"name": "Contain and recover", "activities": ["Isolate the device", "Restore from backup"]},
+            ],
+            "roles": [{"name": "Incident lead", "description": "Coordinates the response."}],
+            "notifications": [{"audience": "Office manager", "trigger": "Any SEV-1", "channel": "Phone"}],
+            "playbooks": [
+                {"scenario": "Phishing e-mail clicked", "triggers": ["User report"],
+                 "steps": ["Reset the password", "Check mailbox rules"], "escalation": "Incident lead"},
+            ],
+            "evidence_and_retention": "not_provided",
+            "post_incident_review": "A short written review within five working days.",
+            "sources": [SOURCE],
+        },
+        "compliance_mapping": {
+            "frameworks": ["CIS Controls v8.1"],
+            "controls": [
+                {"framework": "CIS Controls v8.1", "control_id": "7.3", "control_name": "Perform automated operating system patch management",
+                 "how_addressed": "Monthly patching of managed devices.", "responsibility": "Provider",
+                 "evidence_artifact": "Monthly patch compliance report"},
+            ],
+            "gaps": ["No asset inventory of personal devices"],
+            "assumptions": [{"statement": "The client named CIS Controls as its reference."}],
+            "sources": [SOURCE],
+        },
+        "risk_register": {
+            "risks": [
+                {"id": "RISK-001", "description": "Backups have never been test-restored.", "likelihood": "Medium",
+                 "impact": "High", "mitigation": "Restore test in the assessment.", "owner": "Service desk lead"},
+                {"id": "RISK-002", "description": "Administrator access arrives late.", "trigger": "No access by week one"},
+            ],
+            "sources": [SOURCE],
+        },
     }
 
 

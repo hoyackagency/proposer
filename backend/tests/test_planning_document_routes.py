@@ -106,7 +106,9 @@ def test_catalog_list_and_settings_require_ownership_and_apply_explicitly(http) 
         "profile": "software_development", "kinds": ["brd"], "methodology": "mixed", "max_block_hours": 75,
     }
     applied = api.put(f"{base}/settings", json={"apply_profile": True})
-    assert applied.json()["kinds"] == list(DOCUMENT_CATALOG)
+    assert applied.json()["kinds"] == [
+        "lean_canvas", "brd", "frd", "nfr", "ux", "backend", "database", "jira_plan", "jira_register",
+    ]  # the software preset names nine kinds: openapi is retired (FB-18)
     assert applied.json()["methodology"] == "story_points"
     assert applied.json()["max_block_hours"] == 100
     assert api.put(f"{base}/settings", json={"kinds": None}).status_code == 422

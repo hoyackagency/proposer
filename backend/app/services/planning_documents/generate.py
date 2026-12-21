@@ -113,6 +113,10 @@ REFERENCE_RULES = {
     "jira_plan": "Reference rules: requirement_ids of an epic or a task are ids of items in functional_requirements; a "
                  "task's and a delivery block's epic_id is the id of an item in epics; a task's dependencies are ids of "
                  "other items in tasks; a delivery block's task_ids are ids of items in tasks.",
+    "raci": "Reference rules: every responsible, accountable, consulted and informed entry is the exact name of an item "
+            "in roles.",
+    "delivery_plan": "Reference rules: a phase's depends_on entries are ids of other items in phases, with no cycle.",
+    "compliance_mapping": "Reference rules: a control's framework is exactly one of frameworks.",
 }
 # The service documents never price anything: pricing comes from the pricing method and the quote.
 NO_PRICES_RULE = "Never state prices, fees or rates; pricing comes from the quote, not from this document."
@@ -124,6 +128,13 @@ KIND_RULES = {
     "service_levels": f"\nService level rules: {NO_PRICES_RULE} Give one priorities row per priority level, from the most "
                       "to the least urgent. Write response, resolution and availability targets only as the source or "
                       "the owner's guidance in it states them, else not_provided. Never invent service credits.\n",
+    "creative_brief": f"\nCreative brief rules: {NO_PRICES_RULE}\n",
+    "incident_response": "\nIncident response rules: state notification timing and acknowledge targets only as the "
+                         "source or the owner's guidance in it states them, else not_provided.\n",
+    "compliance_mapping": "\nCompliance rules: map only to frameworks the source or the owner's guidance in it names. "
+                          "Write control ids exactly as the framework publishes them, else not_provided. Never say "
+                          "anyone is certified or compliant unless the source says so.\n",
+    "risk_register": "\nRisk register rules: risk ids are unique (RISK-001, RISK-002, ...).\n",
 }
 
 

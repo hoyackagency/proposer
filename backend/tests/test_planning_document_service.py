@@ -198,7 +198,9 @@ def test_settings_change_profile_without_defaults_until_explicitly_applied(
     assert proposal.max_block_hours == 80
 
     update_settings(db_session, proposal.id, apply_profile=True)
-    assert json.loads(proposal.planning_document_kinds_json) == list(DOCUMENT_CATALOG)
+    assert json.loads(proposal.planning_document_kinds_json) == [
+        "lean_canvas", "brd", "frd", "nfr", "ux", "backend", "database", "jira_plan", "jira_register",
+    ]  # the software preset names nine kinds: openapi is retired (FB-18), the service kinds belong to templates
     assert proposal.bidding_methodology == "story_points"
     assert proposal.max_block_hours == 100
 

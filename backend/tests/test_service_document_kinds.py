@@ -148,3 +148,184 @@ def test_catalog_route_lists_service_kinds_with_description_and_retired_flag(api
 @pytest.mark.parametrize("kind", SERVICE_KINDS)
 def test_service_kind_markdown_is_headed_with_its_catalog_title(kind: str) -> None:
     assert render_markdown(kind, valid_contents()[kind]).startswith(f"# {DOCUMENT_CATALOG[kind]['title']}\n")
+
+
+# Task 2: the other eight service kinds, openapi retired, presets without it (OD-7, FB-18).
+
+NEW_KINDS = {
+    "creative_brief": ("Creative brief", 105, ()),
+    "service_catalog": ("Service catalog", 110, ()),
+    "assessment_scope": ("Assessment scope", 115, ("service_catalog",)),
+    "service_levels": ("Service level matrix", 120, ("service_catalog",)),
+    "raci": ("Roles and responsibilities (RACI)", 125, ("service_catalog",)),
+    "delivery_plan": ("Delivery plan and milestones", 130, ("brd", "creative_brief", "service_catalog", "assessment_scope")),
+    "governance": ("Governance and reporting plan", 135, ("service_levels", "raci")),
+    "incident_response": ("Incident response runbook outline", 140, ("service_levels", "raci")),
+    "compliance_mapping": ("Compliance mapping", 145, ("service_catalog", "raci", "nfr")),
+    "risk_register": ("Risk register", 150, ("brd", "delivery_plan")),
+}
+LEGACY_KINDS = ["lean_canvas", "brd", "frd", "nfr", "ux", "backend", "openapi", "database", "jira_plan", "jira_register"]
+SOFTWARE_KINDS = ["lean_canvas", "brd", "frd", "nfr", "ux", "backend", "database", "jira_plan", "jira_register"]
+
+
+@pytest.mark.parametrize("kind", list(NEW_KINDS))
+def test_new_kind_is_catalogued_validates_renders_and_has_no_price_field(kind: str) -> None:
+    entry = DOCUMENT_CATALOG[kind]
+    assert (entry["title"], entry["order"], entry["dependencies"]) == NEW_KINDS[kind]
+    assert entry["formats"] == ("markdown", "json") and entry["retired"] is False and entry["description"]
+    model = validate_content(kind, valid_contents()[kind])
+    assert isinstance(model, CONTENT_MODELS[kind])
+    assert render_markdown(kind, valid_contents()[kind]).startswith(f"# {entry['title']}\n")
+    names = _property_names(CONTENT_MODELS[kind].model_json_schema())
+    assert not [name for name in names if re.search(r"price|fee|rate", name)], kind
+
+
+def test_catalog_lists_every_kind_in_order_with_the_new_kinds_after_the_legacy_ones() -> None:
+    assert list(DOCUMENT_CATALOG) == LEGACY_KINDS + list(NEW_KINDS)
+    orders = [entry["order"] for entry in DOCUMENT_CATALOG.values()]
+    assert orders == sorted(orders) and len(set(orders)) == len(orders)
+
+
+def test_reference_checks_of_the_service_kinds() -> None:
+    raci = deepcopy(valid_contents()["raci"])
+    raci["activities"][0]["consulted"] = ["Nobody we know"]
+    with pytest.raises(ValidationError, match="unknown role"):
+        validate_content("raci", raci)
+    raci = deepcopy(valid_contents()["raci"])
+    raci["activities"][0]["accountable"] = "Ghost"
+    with pytest.raises(ValidationError, match="unknown role"):
+        validate_content("raci", raci)
+    raci = deepcopy(valid_contents()["raci"])
+    raci["roles"].append(deepcopy(raci["roles"][0]))
+    with pytest.raises(ValidationError, match="duplicate role"):
+        validate_content("raci", raci)
+
+    plan = deepcopy(valid_contents()["delivery_plan"])
+    plan["phases"][1]["depends_on"] = ["PH-9"]
+    with pytest.raises(ValidationError, match="unknown phases"):
+        validate_content("delivery_plan", plan)
+    plan = deepcopy(valid_contents()["delivery_plan"])
+    plan["phases"][0]["depends_on"] = [plan["phases"][0]["id"]]
+    with pytest.raises(ValidationError, match="cannot depend on itself"):
+        validate_content("delivery_plan", plan)
+    plan = deepcopy(valid_contents()["delivery_plan"])
+    plan["phases"][0]["depends_on"] = [plan["phases"][1]["id"]]
+    with pytest.raises(ValidationError, match="cycle"):
+        validate_content("delivery_plan", plan)
+    plan = deepcopy(valid_contents()["delivery_plan"])
+    plan["phases"][1]["id"] = plan["phases"][0]["id"]
+    plan["phases"][1]["depends_on"] = []
+    with pytest.raises(ValidationError, match="duplicate delivery phase"):
+        validate_content("delivery_plan", plan)
+
+    mapping = deepcopy(valid_contents()["compliance_mapping"])
+    mapping["controls"][0]["framework"] = "ISO 27001"
+    with pytest.raises(ValidationError, match="not one of frameworks"):
+        validate_content("compliance_mapping", mapping)
+
+    risks = deepcopy(valid_contents()["risk_register"])
+    risks["risks"][1]["id"] = risks["risks"][0]["id"]
+    with pytest.raises(ValidationError, match="duplicate risk"):
+        validate_content("risk_register", risks)
+
+    incident = deepcopy(valid_contents()["incident_response"])
+    incident["phases"] = []
+    with pytest.raises(ValidationError):
+        validate_content("incident_response", incident)
+
+
+def test_generation_rules_of_the_service_kinds() -> None:
+    from app.services.planning_documents.generate import _system
+
+    for kind in ("service_catalog", "service_levels", "creative_brief"):
+        assert NO_PRICES_RULE in _system(kind)
+    assert "notification timing" in _system("incident_response")
+    compliance = _system("compliance_mapping")
+    assert "certified" in compliance and "exactly as" in compliance and "one of frameworks" in compliance
+    assert "exact name of an item in roles" in _system("raci")
+    assert "ids of other items in phases" in _system("delivery_plan")
+    assert "RISK-001" in _system("risk_register")
+    for kind in NEW_KINDS:
+        assert _system(kind).endswith(json.dumps(CONTENT_MODELS[kind].model_json_schema(), sort_keys=True))
+
+
+def test_presets_name_their_kinds_and_none_offers_openapi_or_a_service_kind() -> None:
+    from app.services.planning_documents.catalog import PROFILES, profile_defaults
+
+    assert profile_defaults("software_development") == {
+        "profile": "software_development", "kinds": SOFTWARE_KINDS, "methodology": "story_points", "max_block_hours": 100,
+    }
+    assert profile_defaults("gov") == {
+        "profile": "gov", "kinds": ["brd", "frd", "nfr", "backend", "database"], "methodology": "sfp",
+        "max_block_hours": None,
+    }
+    assert profile_defaults("general")["kinds"] == ["lean_canvas", "brd"]
+    assert profile_defaults("planning")["kinds"] == ["lean_canvas", "brd", "frd", "nfr", "ux"]
+    for profile in PROFILES.values():
+        assert "openapi" not in profile["kinds"]
+        assert not set(profile["kinds"]) & set(NEW_KINDS)
+
+
+def _stored_openapi(db_engine, proposal_id):
+    from app.models import PlanningDocument, PlanningDocumentVersion
+
+    with Session(db_engine) as session:
+        document = PlanningDocument(proposal_id=proposal_id, kind="openapi", title=DOCUMENT_CATALOG["openapi"]["title"])
+        session.add(document)
+        session.commit()
+        content_json, content_sha256 = canonical_content("openapi", valid_contents()["openapi"])
+        session.add(PlanningDocumentVersion(
+            document_id=document.id, version=1, content_json=content_json, content_sha256=content_sha256,
+            channel="agent",
+        ))
+        document.current_version = 1
+        session.add(document)
+        session.commit()
+        return document.id
+
+
+def test_retired_openapi_still_reads_reviews_downloads_and_is_accepted(api, engine) -> None:  # noqa: F811
+    import yaml
+
+    proposal, _ = seed(engine)
+    base = f"/api/v1/proposals/{proposal.id}/planning-documents"
+    catalog = api.get(f"{base}/catalog").json()["items"]
+    openapi = next(item for item in catalog if item["kind"] == "openapi")
+    assert openapi["retired"] is True and openapi["description"] == DOCUMENT_CATALOG["openapi"]["description"]
+    assert [item["kind"] for item in catalog if item["retired"]] == ["openapi"]
+
+    document_id = _stored_openapi(engine, proposal.id)
+    listed = api.get(base)
+    assert listed.status_code == 200 and [row["kind"] for row in listed.json()] == ["openapi"]
+    assert api.get(f"{base}/{document_id}").json()["formats"] == ["markdown", "json", "yaml"]
+    reviewed = api.post(f"{base}/{document_id}/review", json={"channel": "owner"})
+    assert reviewed.status_code == 200, reviewed.text
+    assert reviewed.json()["versions"][0]["status"] == "reviewed" and reviewed.json()["source_id"]
+    as_yaml = api.get(f"{base}/{document_id}/download?format=yaml")
+    assert as_yaml.status_code == 200, as_yaml.text
+    assert yaml.safe_load(as_yaml.text)["openapi"] == "3.1.0"
+
+    accepted = api.put(f"{base}/settings", json={"kinds": ["brd", "openapi"]})
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["kinds"] == ["brd", "openapi"]
+    assert next(item for item in api.get(f"{base}/catalog").json()["items"] if item["kind"] == "openapi")["retired"]
+
+
+def test_offering_whose_planning_names_openapi_still_lists_and_reads(api) -> None:  # noqa: F811
+    created = api.post("/api/v1/offerings", json={
+        "name": "Legacy API work",
+        "description": "An offering saved before OpenAPI was retired",
+        "profile": {
+            "key": "legacy_api",
+            "match_criteria": {"description": "api jobs"},
+            "planning": {"enabled": True, "kinds": ["brd", "openapi"], "methodology": "sfp"},
+        },
+    })
+    assert created.status_code == 201, created.text
+    assert created.json()["profile"]["planning"]["kinds"] == ["brd", "openapi"]
+    listed = api.get("/api/v1/offerings")
+    assert listed.status_code == 200
+    assert [row["profile"]["planning"]["kinds"] for row in listed.json() if row["profile"]["key"] == "legacy_api"] == [
+        ["brd", "openapi"]]
+    read = api.get("/api/v1/offerings/legacy_api")
+    assert read.status_code == 200 and read.json()["profile"]["planning"]["kinds"] == ["brd", "openapi"]
