@@ -119,3 +119,51 @@ def test_patch_writer_stores_facts_and_refuses_too_many(http):
     refused = http.patch("/api/v1/settings/writer", json={**writer, "facts": ["f"] * 51},
                          headers={"If-Match": str(saved.json()["version"])})
     assert refused.status_code == 422
+
+
+# Phase 11 (FB-23): the visual style as an editable workspace default.
+
+def test_a_stored_document_without_visuals_validates_with_the_default_style():
+    from app.schemas.org_settings import VisualsSettings
+    from app.services.visuals.prompts import DEFAULT_STYLE_PROMPT
+    stored = seed_settings(None).model_dump(mode="json")
+    stored.pop("visuals", None)
+    assert OrgSettings.model_validate(stored).visuals.style_prompt == DEFAULT_STYLE_PROMPT
+    assert VisualsSettings.model_validate({}).style_prompt == DEFAULT_STYLE_PROMPT
+    assert "visuals" in GROUPS and GROUPS["visuals"] is VisualsSettings
+    assert NEUTRAL_SETTINGS_VISUALS() == DEFAULT_STYLE_PROMPT
+
+
+def NEUTRAL_SETTINGS_VISUALS() -> str:
+    from app.services.settings_store import DEFAULT_SETTINGS, NEUTRAL_SETTINGS
+    assert DEFAULT_SETTINGS.visuals == NEUTRAL_SETTINGS.visuals
+    return NEUTRAL_SETTINGS.visuals.style_prompt
+
+
+def test_the_visual_style_is_stripped_bounded_and_survives_a_profile_write():
+    from app.schemas.org_settings import VisualsSettings
+    assert VisualsSettings(style_prompt="  Watercolour, soft light.  ").style_prompt == "Watercolour, soft light."
+    assert len(VisualsSettings(style_prompt="w" * 1500).style_prompt) == 1500
+    for bad in ("w" * 1501, "   ", ""):
+        with pytest.raises(ValidationError):
+            VisualsSettings(style_prompt=bad)
+    with pytest.raises(ValidationError):
+        VisualsSettings.model_validate({"style_prompt": "x", "palette": "y"})
+    base = seed_settings(None).model_copy(update={"visuals": VisualsSettings(style_prompt="Watercolour.")})
+    assert from_profile(to_profile(base), base.commercial, base=base).visuals.style_prompt == "Watercolour."
+
+
+def test_patch_visuals_stores_a_style_resets_on_an_empty_body_and_refuses_oversize(http):
+    from app.services.visuals.prompts import DEFAULT_STYLE_PROMPT
+    doc = http.get("/api/v1/settings").json()
+    assert doc["settings"]["visuals"]["style_prompt"] == DEFAULT_STYLE_PROMPT
+    saved = http.patch("/api/v1/settings/visuals", json={"style_prompt": "Ink line drawing, two colours."},
+                       headers={"If-Match": str(doc["version"])})
+    assert saved.status_code == 200 and saved.json()["settings"]["visuals"]["style_prompt"] == "Ink line drawing, two colours."
+    reset = http.patch("/api/v1/settings/visuals", json={}, headers={"If-Match": str(saved.json()["version"])})
+    assert reset.status_code == 200 and reset.json()["settings"]["visuals"]["style_prompt"] == DEFAULT_STYLE_PROMPT
+    big = http.patch("/api/v1/settings/visuals", json={"style_prompt": "w" * 1501},
+                     headers={"If-Match": str(reset.json()["version"])})
+    assert big.status_code == 422
+    history = http.get("/api/v1/settings/history").json()
+    assert history[0]["group"] == "visuals" and history[0]["changes"][0]["field"] == "visuals.style_prompt"
