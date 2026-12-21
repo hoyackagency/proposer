@@ -19,14 +19,26 @@ vi.mock("@supabase/supabase-js", () => ({ createClient: () => supabase }));
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
-/** The gate around a marker, from modules loaded afresh so they read the environment as it is now. */
+/** The gate around a marker, from modules loaded afresh so they read the environment as it is now. The marker shows
+ *  what the gate hands the app's frame about who is signed in, and its Sign out. */
 async function mount() {
   vi.resetModules();
   const { AuthGate } = await import("./AuthGate");
+  const { useAccount, workspaceLine } = await import("./account");
+  function App() {
+    const account = useAccount();
+    return (
+      <>
+        <p>the app</p>
+        {account && <p>{account.email} · {workspaceLine(account)}</p>}
+        {account && <button type="button" onClick={account.signOut}>Sign out</button>}
+      </>
+    );
+  }
   render(
     <ChakraProvider>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <AuthGate><p>the app</p></AuthGate>
+        <AuthGate><App /></AuthGate>
       </QueryClientProvider>
     </ChakraProvider>,
   );
@@ -75,6 +87,8 @@ it("signed in: /session is asked with the token and the chosen workspace, then t
   const [address, init] = fetched.mock.calls[0] as unknown as [string, RequestInit];
   expect(address).toBe("/api/v1/session");
   expect(init.headers).toMatchObject({ Authorization: "Bearer token-1", "X-Organization-Id": "org-1" });
+  await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+  expect(supabase.auth.signOut).toHaveBeenCalled();
 });
 
 it("a member of several workspaces chooses one, and it is sent from then on", async () => {

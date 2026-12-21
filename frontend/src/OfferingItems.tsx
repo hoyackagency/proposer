@@ -3,6 +3,7 @@ import { Badge, Box, Button, FormControl, FormLabel, Heading, HStack, Input, Sta
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, OfferingItemDetail } from "./api/client";
 import { billingLabel, formatMoney, numberOrNull, plainError } from "./quoteFormat";
+import { valueLabel } from "./labels";
 
 type MappingForm = { item_id: string; quantity: string; requirement: "required" | "optional"; scope_note: string; unit_price: string; term_months: string };
 
@@ -67,7 +68,7 @@ export function OfferingItems({ offeringKey }: { offeringKey: string }) {
           <Box>
             <HStack>
               <Text fontWeight="600">{row.item.name}</Text>
-              <Badge colorScheme={row.requirement === "required" ? "blue" : "gray"}>{row.requirement}</Badge>
+              <Badge colorScheme={row.requirement === "required" ? "blue" : "gray"}>{valueLabel(row.requirement)}</Badge>
             </HStack>
             <Text color="gray.600" fontSize="sm">
               {row.quantity} × {formatMoney(row.unit_price ?? row.item.unit_price)} · {billingLabel(row.item.billing)}

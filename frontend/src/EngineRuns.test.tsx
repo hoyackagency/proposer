@@ -157,7 +157,7 @@ it("opens the Risk & Scenarios workspace for a Phase 3 run", async () => {
 it("shows sensitivity runs as non-offerable instead of presenting Adopt", async () => {
   phase3Integration(true);
   expect(await screen.findByText(/this run cannot be adopted or offered/)).toBeTruthy();
-  expect(screen.getAllByText("scenario only").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("Scenario only").length).toBeGreaterThan(0);
   expect(screen.queryByRole("button", { name: "Adopt" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Run comparison" })).toBeNull();
 });
@@ -183,7 +183,7 @@ it("uses summary lineage to hide Adopt for an unopened scenario while viewing th
   vi.spyOn(api, "automaticReview").mockResolvedValue(null as never);
   render(<ChakraProvider><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><EngineRuns proposalId="p" /></QueryClientProvider></ChakraProvider>);
 
-  const badge = await screen.findByText("scenario only");
+  const badge = await screen.findByText("Scenario only");
   const scenarioRow = badge.parentElement!;
   expect(within(scenarioRow).getByRole("button", { name: "View" })).toBeTruthy();
   expect(within(scenarioRow).queryByRole("button", { name: "Adopt" })).toBeNull();

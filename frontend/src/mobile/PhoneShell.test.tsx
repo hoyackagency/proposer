@@ -4,6 +4,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ChakraProvider } from "@chakra-ui/react";
 import { MemoryRouter } from "react-router-dom";
+import { AccountContext } from "../auth/account";
 import { PhoneShell } from "./PhoneShell";
 
 afterEach(() => {
@@ -46,4 +47,24 @@ it("says so while there is no connection", () => {
   onLine.mockReturnValue(true);
   act(() => { window.dispatchEvent(new Event("online")); });
   expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("is branded Northstar Proposer, and keeps who is signed in and the Sign out under More", async () => {
+  const signOut = vi.fn();
+  render(
+    <ChakraProvider>
+      <MemoryRouter initialEntries={["/dashboard"]}>
+        <AccountContext.Provider value={{ email: "ana@acme.test", workspace: "acme", role: "member", signOut }}>
+          <PhoneShell><p>page</p></PhoneShell>
+        </AccountContext.Provider>
+      </MemoryRouter>
+    </ChakraProvider>,
+  );
+  expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Northstar Proposer");
+  expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "More" }));
+  expect(await screen.findByText("ana@acme.test")).toBeTruthy();
+  expect(screen.getByText("acme · member")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+  expect(signOut).toHaveBeenCalled();
 });

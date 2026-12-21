@@ -2,6 +2,7 @@
 import { Badge, Box, Button, HStack, Stack, Table, Tbody, Td, Text, Th, Thead, Tr } from "@chakra-ui/react";
 import { useState } from "react";
 import type { CoverageIssue, EngineRun } from "./api/client";
+import { valueLabel } from "./labels";
 
 const EVIDENCE_COLOR: Record<string, string> = { measured: "green", published: "blue", inferred: "orange", judgment: "purple" };
 const OVERLAP_CODES = new Set(["duplicate_owner", "benchmark_overlap", "excluded_and_owned", "requirement_double_owned"]);
@@ -47,7 +48,7 @@ export function EngineCoverage({ run }: { run: EngineRun }) {
                 <Td>{p.package_class}</Td>
                 <Td>{p.method}</Td>
                 <Td isNumeric>{p.base_hours}</Td>
-                <Td><Badge colorScheme={EVIDENCE_COLOR[p.evidence_status] ?? "gray"}>{p.evidence_status}</Badge></Td>
+                <Td><Badge colorScheme={EVIDENCE_COLOR[p.evidence_status] ?? "gray"}>{valueLabel(p.evidence_status)}</Badge></Td>
                 <Td>
                   <Text fontSize="sm">{p.rationale}</Text>
                   {(p.alternatives_rejected?.length ?? 0) > 0 && (
@@ -100,7 +101,7 @@ export function EngineCoverage({ run }: { run: EngineRun }) {
             <Stack spacing={1}>
               {requirementIssues.map((issue, i) => (
                 <HStack key={`${issue.code}-${issue.scope}-${i}`} spacing={2} align="start">
-                  <Badge colorScheme={SEVERITY_COLOR[issue.severity] ?? "gray"}>{issue.severity}</Badge>
+                  <Badge colorScheme={SEVERITY_COLOR[issue.severity] ?? "gray"}>{valueLabel(issue.severity)}</Badge>
                   <Text fontSize="sm">{issue.message}</Text>
                 </HStack>
               ))}

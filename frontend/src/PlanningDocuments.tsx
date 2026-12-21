@@ -47,6 +47,7 @@ import {
   type PlanningSourceRef,
 } from "./api/client";
 import { exactDecimalProduct, exactDecimalSum, exceedsBlockCap } from "./StoryPointPricing";
+import { valueLabel } from "./labels";
 
 const PROFILES: Array<{ value: DocumentProfile; label: string }> = [
   { value: "general", label: "General" },
@@ -676,7 +677,7 @@ export function PlanningDocuments({ proposalId, onChanged }: Props) {
                         >
                           <HStack justify="space-between" width="100%" align="start">
                             <Text textAlign="left">{document.title}</Text>
-                            <Badge colorScheme={version?.status === "reviewed" ? "green" : "orange"}>{version?.status ?? "draft"}</Badge>
+                            <Badge colorScheme={version?.status === "reviewed" ? "green" : "orange"}>{valueLabel(version?.status ?? "draft")}</Badge>
                           </HStack>
                         </Button>
                       );
@@ -787,7 +788,7 @@ export function PlanningDocuments({ proposalId, onChanged }: Props) {
                                     Current structured Jira version {selectedDocument.current_version}. Story points are not hours and have no universal conversion.
                                   </Text>
                                 </Box>
-                                <Badge colorScheme={selectedVersion?.status === "reviewed" ? "green" : "orange"}>{selectedVersion?.status ?? "draft"}</Badge>
+                                <Badge colorScheme={selectedVersion?.status === "reviewed" ? "green" : "orange"}>{valueLabel(selectedVersion?.status ?? "draft")}</Badge>
                               </HStack>
                               <Stack spacing={2} borderWidth="1px" borderRadius="md" p={3}>
                                 <HStack flexWrap="wrap">
@@ -824,7 +825,7 @@ export function PlanningDocuments({ proposalId, onChanged }: Props) {
                               <Box>
                                 <HStack mb={2}>
                                   <Heading size="xs">Deterministic complexity factors</Heading>
-                                  <Badge colorScheme="gray">not_calibrated</Badge>
+                                  <Badge colorScheme="gray">Not calibrated</Badge>
                                 </HStack>
                                 <Text fontSize="sm" color="gray.600" mb={2}>{complexity.notes[0]}</Text>
                                 <Box overflowX="auto">
@@ -837,7 +838,7 @@ export function PlanningDocuments({ proposalId, onChanged }: Props) {
                                           <Td>{factor.document_kind}</Td>
                                           <Td isNumeric>{factor.weight}</Td>
                                           <Td isNumeric>{factor.score ?? "—"}</Td>
-                                          <Td><Badge colorScheme={factor.status === "provided" ? "blue" : "gray"}>{factor.status}</Badge><Text fontSize="xs" mt={1}>{factor.evidence.note}</Text></Td>
+                                          <Td><Badge colorScheme={factor.status === "provided" ? "blue" : "gray"}>{valueLabel(factor.status)}</Badge><Text fontSize="xs" mt={1}>{factor.evidence.note}</Text></Td>
                                         </Tr>
                                       ))}
                                     </Tbody>

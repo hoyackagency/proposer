@@ -8,6 +8,7 @@ import {
   api, errorDetail, type ComparisonDriver, type ComparisonDriverKind, type ComparisonMetric, type EngineApplicability,
   type EngineComputeBudget, type EngineRiskOutput, type EngineRole, type EngineRun, type EstimateComparison,
 } from "./api/client";
+import { valueLabel } from "./labels";
 
 const DRIVERS: Array<{ value: ComparisonDriverKind; label: string }> = [
   { value: "no_ai", label: "No AI uplift" },
@@ -94,7 +95,7 @@ function Metric({ title, metric }: { title: string; metric: ComparisonMetric }) 
     <Box borderWidth="1px" borderRadius="md" p={2} minW="220px">
       <HStack justify="space-between" align="start">
         <Text fontSize="sm" fontWeight="600">{title}</Text>
-        {metric.status === "not_calculated" && <Badge colorScheme="orange">not calculated</Badge>}
+        {metric.status === "not_calculated" && <Badge colorScheme="orange">Not calculated</Badge>}
       </HStack>
       <Text fontSize="sm">{metric.before ?? "—"} → {metric.after ?? "—"}{dates ? "" : ` ${metric.unit}`}</Text>
       <Text fontSize="sm">Delta: {metric.delta ?? "—"} {metric.unit}</Text>
@@ -113,8 +114,8 @@ function RiskModel({ risk }: { risk: EngineRiskOutput }) {
   return (
     <Stack spacing={3}>
       <HStack spacing={3} wrap="wrap">
-        <Badge colorScheme={risk.converged ? "green" : "orange"}>{risk.converged ? "converged" : "not converged"}</Badge>
-        {risk.use_status === "scenario_only" && <Badge colorScheme="orange">scenario only</Badge>}
+        <Badge colorScheme={risk.converged ? "green" : "orange"}>{risk.converged ? "Converged" : "Not converged"}</Badge>
+        {risk.use_status === "scenario_only" && <Badge colorScheme="orange">Scenario only</Badge>}
         <Text fontSize="sm">Algorithm {risk.algorithm}; seed {risk.seed}; {risk.trials.toLocaleString()} trials</Text>
       </HStack>
       <Text fontSize="xs" color="gray.600">Quantiles {risk.quantile_rule}; allocation {risk.allocation_rule}. Package P80s are not summed.</Text>
@@ -141,7 +142,7 @@ function RiskModel({ risk }: { risk: EngineRiskOutput }) {
               <Td>{label(p.distribution)}{p.rationale ? `: ${p.rationale}` : ""}</Td>
               <Td>{p.p10 ?? "—"} / {p.p50} / {p.p90 ?? "—"}</Td>
               <Td>{p.driver_id ? `${p.driver_id}; loading ${p.loading}` : "independent"}</Td>
-              <Td><Badge>{p.basis.status}</Badge> {p.basis.note}</Td>
+              <Td><Badge>{valueLabel(p.basis.status)}</Badge> {p.basis.note}</Td>
             </Tr>
           ))}</Tbody>
         </Table>
@@ -157,7 +158,7 @@ function RiskModel({ risk }: { risk: EngineRiskOutput }) {
         {risk.model.events.length === 0 && <Text fontSize="sm">No shared risk events.</Text>}
         <Stack spacing={2}>{risk.model.events.map((r) => (
           <Box key={r.risk_id} borderWidth="1px" borderRadius="md" p={2}>
-            <HStack wrap="wrap"><Text fontSize="sm"><b>{r.risk_id}</b> {r.title}</Text><Badge>{label(r.overlap)}</Badge></HStack>
+            <HStack wrap="wrap"><Text fontSize="sm"><b>{r.risk_id}</b> {r.title}</Text><Badge>{valueLabel(r.overlap)}</Badge></HStack>
             <Text fontSize="sm">Probability {r.probability}; triangular impact {r.low_hours} / {r.mode_hours} / {r.high_hours} h</Text>
             <Text fontSize="xs" color="gray.600">Driver {r.driver}; owner {r.owner}; treatment {r.treatment}</Text>
             <Text fontSize="xs" color="gray.600">Allocated once across {allocations(r.allocations)}; basis {r.impact_basis.status}: {r.impact_basis.note}</Text>
@@ -182,7 +183,7 @@ function ComputeBudgets({ budgets }: { budgets: EngineComputeBudget[] }) {
       <Box key={budget.purpose} borderWidth="1px" borderRadius="md" p={2} data-testid={`compute-${budget.purpose}`}>
         <HStack wrap="wrap">
           <Text fontSize="sm" fontWeight="600">{label(budget.purpose)}</Text>
-          <Badge colorScheme={budget.status === "calculated" ? "green" : "orange"}>{label(budget.status)}</Badge>
+          <Badge colorScheme={budget.status === "calculated" ? "green" : "orange"}>{valueLabel(budget.status)}</Badge>
           <Text fontSize="sm">Known subtotal {budget.display_known_subtotal} {budget.currency ?? ""}; allowance {budget.display_allowance} {budget.currency ?? ""}; total {budget.display_total ?? "not calculated"} {budget.currency ?? ""}</Text>
         </HStack>
         <Text fontSize="xs" color="gray.600">Price catalog {budget.catalog_version}. Only implementation compute enters delivery cost.</Text>
@@ -295,8 +296,8 @@ export function EngineScenarios({ proposalId, run, onViewRun }: {
     <Stack spacing={4} mt={4} data-testid="engine-scenarios">
       <HStack wrap="wrap">
         <Text fontWeight="700">Risk &amp; Scenarios</Text>
-        {uncertainty?.use_status === "scenario_only" && <Badge colorScheme="orange">scenario only</Badge>}
-        {scenario && <Badge colorScheme="purple">sensitivity comparison</Badge>}
+        {uncertainty?.use_status === "scenario_only" && <Badge colorScheme="orange">Scenario only</Badge>}
+        {scenario && <Badge colorScheme="purple">Sensitivity comparison</Badge>}
       </HStack>
       {scenario && (
         <Box borderWidth="1px" borderColor="orange.300" bg="orange.50" borderRadius="md" p={3}>
@@ -307,7 +308,7 @@ export function EngineScenarios({ proposalId, run, onViewRun }: {
 
       {ai && (
         <Box>
-          <HStack mb={1}><Text fontWeight="600" fontSize="sm">AI adjustments</Text>{ai.use_status === "scenario_only" && <Badge colorScheme="orange">scenario only</Badge>}</HStack>
+          <HStack mb={1}><Text fontWeight="600" fontSize="sm">AI adjustments</Text>{ai.use_status === "scenario_only" && <Badge colorScheme="orange">Scenario only</Badge>}</HStack>
           {ai.adjustments.length === 0 && <Text fontSize="sm">No AI uplift is applied.</Text>}
           {ai.adjustments.length > 0 && (
             <Table size="sm">
@@ -335,9 +336,9 @@ export function EngineScenarios({ proposalId, run, onViewRun }: {
                     </Td>
                     <Td>
                       {applicability
-                        ? <Badge colorScheme={APPLICABILITY_COLOR[applicability.status]} title={applicability.rationale}>{label(applicability.status)}</Badge>
-                        : <Badge colorScheme={a.use_status === "scenario_only" ? "orange" : "green"}>{label(a.use_status)}</Badge>}
-                      {a.use_status === "scenario_only" && <Badge ml={1} colorScheme="orange">scenario only</Badge>}
+                        ? <Badge colorScheme={APPLICABILITY_COLOR[applicability.status]} title={applicability.rationale}>{valueLabel(applicability.status)}</Badge>
+                        : <Badge colorScheme={a.use_status === "scenario_only" ? "orange" : "green"}>{valueLabel(a.use_status)}</Badge>}
+                      {a.use_status === "scenario_only" && <Badge ml={1} colorScheme="orange">Scenario only</Badge>}
                     </Td>
                     <Td isNumeric>{a.baseline}</Td><Td isNumeric>{a.baseline_eligible}</Td><Td isNumeric>{a.adjustment}</Td><Td isNumeric>{a.resultant}</Td>
                   </Tr>
@@ -402,7 +403,7 @@ export function EngineScenarios({ proposalId, run, onViewRun }: {
         {create.error && <Text fontSize="sm" color="red.600">{errorDetail(create.error)}</Text>}
         {create.data && (
           <HStack mt={2} wrap="wrap" data-testid="comparison-created">
-            <Badge colorScheme="green">comparison created</Badge><Text fontSize="sm">{create.data.id}; scenario run {create.data.scenario_run_id}</Text>
+            <Badge colorScheme="green">Comparison created</Badge><Text fontSize="sm">{create.data.id}; scenario run {create.data.scenario_run_id}</Text>
             {onViewRun && <Button size="xs" variant="outline" onClick={() => onViewRun(create.data.scenario_run_id)}>View scenario run</Button>}
           </HStack>
         )}
@@ -415,7 +416,7 @@ export function EngineScenarios({ proposalId, run, onViewRun }: {
         <Stack spacing={3}>{related.map((comparison) => (
           <Box key={comparison.id} borderWidth="1px" borderRadius="md" p={3} data-testid="comparison-card">
             <HStack wrap="wrap" mb={2}>
-              <Text fontSize="sm" fontWeight="600">{driverText(comparison)}</Text><Badge colorScheme="orange">scenario only</Badge>
+              <Text fontSize="sm" fontWeight="600">{driverText(comparison)}</Text><Badge colorScheme="orange">Scenario only</Badge>
               {onViewRun && <Button size="xs" variant="outline" onClick={() => onViewRun(comparison.scenario_run_id)}>View scenario run</Button>}
             </HStack>
             <Text fontSize="xs" color="gray.600" mb={2}>Comparison {comparison.id}; row {comparison.row_id}; modeled P{comparison.delta.quote_percentile}; base {comparison.base_run_id}; scenario {comparison.scenario_run_id}</Text>

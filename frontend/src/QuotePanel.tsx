@@ -97,7 +97,7 @@ function StandardQuotePanel({ proposal }: { proposal: Proposal }) {
               <Tr key={line.id ?? `labor-${index}`}>
                 <Td>
                   <Text fontWeight="600">{line.name}</Text>
-                  {line.id === null && <Badge colorScheme="gray">from pricing</Badge>}
+                  {line.id === null && <Badge colorScheme="gray">From pricing</Badge>}
                 </Td>
                 <Td>{billingLabel(line.billing)}</Td>
                 <Td isNumeric>{line.quantity} {line.unit}</Td>
