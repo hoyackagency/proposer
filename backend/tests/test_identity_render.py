@@ -476,3 +476,11 @@ def test_chart_source_follows_the_export_identity_and_keeps_authored_sources():
         assert _prepare({**spec, "source": "Customer survey"})["source"] == "Customer survey"
     with identity_scope(ExportIdentity(neutral_identity(), CLIENT_ORG)):
         assert _prepare(spec)["source"] == "Estimate"
+
+
+def test_mixed_case_website_on_cover(tmp_path):
+    from app.services.document_service import _markdown_text_to_print_html
+    link = '<a href="HtTpS://example.org">example.org</a>'
+    html = _markdown_text_to_print_html(f'# Proposal\n\n<p class="cover-url">{link}</p>\n\n# First', tmp_path, 'Proposal')
+    assert link in html
+    assert '&lt;p class="cover-url"' not in html

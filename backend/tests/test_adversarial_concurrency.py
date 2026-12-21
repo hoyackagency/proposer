@@ -937,3 +937,24 @@ def test_an_uncertain_call_quarantines_the_scoped_seat_and_status_and_recovery_s
         assert [(x["profile"], x["slots"], x.get("runtimes")) for x in seats] == [(PROFILE, 1, 1)]
         assert "runtime-a" not in json.dumps(seats)  # no tenant's membership id in the status report
         assert store.scoped_quarantined_keys(s, PROFILE) == [scoped + ":0"]
+
+
+def test_busy_logo_parser_keeps_panel_retryable(env, monkeypatch):
+    engine, _ = env
+    panel = launch(env)
+
+    def busy(*_):
+        raise worker.ParserBusy()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "unchanged", busy)
+        worker.process_panel(engine, panel, transport(Probe()))
+    with Session(engine) as s:
+        waiting = s.get(ReviewPanel, panel)
+        assert waiting.status in ACTIVE
+        started = waiting.started_at
+    worker.process_panel(engine, panel, transport(Probe()))
+    with Session(engine) as s:
+        finished = s.get(ReviewPanel, panel)
+        assert finished.status == "completed"
+        assert finished.started_at == started
