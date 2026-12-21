@@ -22,6 +22,7 @@ from app.models.proposal_source import ProposalDefinitionSnapshot, ProposalSourc
 from app.models.qa_record import QARecord
 from app.models.quote import CatalogItem, OfferingItem, QuoteLine, QuoteVersion
 from app.models.sales_funnel import SalesFunnelHandoff
+from app.models.setup_fill import SetupFill
 from app.models.transcript import Transcript
 from app.models.write_job import WriteJob
 from app.models.offer_template import (CatalogCostVersion, LaborRole, OfferingBlueprint, OfferingCommercial,
@@ -73,6 +74,7 @@ __all__ = [
     "SalesFunnelHandoff",
     "SettingsEvent",
     "SettingsEventImmutable",
+    "SetupFill",
     "Transcript",
     "WriteJob",
     "OfferingTemplateActivation",

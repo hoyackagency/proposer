@@ -87,6 +87,7 @@ def asgi_request(method: str, path: str, chunks, headers: list[tuple[bytes, byte
 
 
 UPLOAD_ROUTES = [
+    pytest.param("POST", f"{API}/setup/autofill", "file", "setup.md", UPLOAD_CAP, "25 MB", id="setup"),
     pytest.param("POST", f"{API}/imports/contract", "file", "c.docx", UPLOAD_CAP, "25 MB", id="contract"),
     pytest.param("POST", f"{API}/imports/extract-text", "file", "c.docx", UPLOAD_CAP, "25 MB", id="extract-text"),
     pytest.param("POST", f"{API}/imports/scan-proposal", "file", "c.docx", UPLOAD_CAP, "25 MB", id="scan-proposal"),

@@ -56,6 +56,8 @@ OUTCOME_ERROR = "error"
 RETRYABLE_OUTCOMES = frozenset({OUTCOME_GATEWAY_ERROR, OUTCOME_RATE_LIMITED, OUTCOME_UNREACHABLE})
 # The most seconds one call spends waiting out the gateway's concurrency limit (HTTP 429) before reporting it.
 RATE_LIMIT_WAIT_BUDGET_SECONDS = 60
+# Includes the full gateway envelope for one setup source window, before JSON or schema validation.
+SETUP_REPLY_MAX_BYTES = 1024 * 1024
 
 
 class HermesError(RuntimeError):
@@ -644,8 +646,33 @@ def _retry_after_seconds(response: httpx.Response) -> int:
         return 1
 
 
+def _post_setup(http: httpx.Client, url: str, body: dict, headers: dict[str, str]) -> httpx.Response:
+    """Bound success and error bodies alike. No HTTP content decoder may expand a chunk before the check."""
+    with http.stream("POST", url, json=body, headers={**headers, "Accept-Encoding": "identity"}) as response:
+        if response.status_code == 429:
+            # Retry-After is all the wait loop needs. Close without reading a single byte.
+            return response
+        if response.headers.get("Content-Encoding", "identity").strip().lower() != "identity":
+            raise HermesError("Unexpected setup reply encoding.", outcome=OUTCOME_BAD_SHAPE)
+        limit_error = "Hermes setup reply exceeded the byte limit."
+        try:
+            length = int(response.headers.get("Content-Length", "0"))
+        except ValueError:
+            raise HermesError("Invalid setup reply length.", outcome=OUTCOME_BAD_SHAPE) from None
+        if length < 0 or length > SETUP_REPLY_MAX_BYTES:
+            raise HermesError(limit_error, outcome=OUTCOME_BAD_SHAPE)
+        # A custom transport may have supplied an already materialized response.
+        chunks = (response.content,) if response.is_stream_consumed else response.iter_raw()
+        content = bytearray()
+        for chunk in chunks:
+            if len(chunk) > SETUP_REPLY_MAX_BYTES - len(content):
+                raise HermesError(limit_error, outcome=OUTCOME_BAD_SHAPE)
+            content.extend(chunk)
+        return httpx.Response(response.status_code, headers=response.headers, content=bytes(content))
+
+
 def _post_waiting_out_429(http: httpx.Client, url: str, body: dict, headers: dict[str, str],
-                          bearer: Callable[[], str] | None = None) -> httpx.Response:
+                          bearer: Callable[[], str] | None = None, *, profile: str) -> httpx.Response:
     """http.post that waits out the gateway's concurrency limit: on a 429 it sleeps Retry-After seconds (doubling on
     each repeat) and posts the same body with the same headers again, so the run starts in the same gateway session.
 
@@ -653,7 +680,10 @@ def _post_waiting_out_429(http: httpx.Client, url: str, body: dict, headers: dic
     last 429 comes back for the caller to report. Any other response, whatever its status, comes back at once."""
     waited = repeats = 0
     while True:
-        response = http.post(url, json=body, headers=headers)
+        if profile == "setup-extractor":
+            response = _post_setup(http, url, body, headers)
+        else:
+            response = http.post(url, json=body, headers=headers)
         if response.status_code != 429:
             return response
         delay = _retry_after_seconds(response) * 2**repeats
@@ -752,7 +782,7 @@ def _post_and_record(http: httpx.Client, url: str, key: str, messages: list[dict
         if reasoning_effort:
             body["model_options"] = {"reasoning": {"enabled": True, "effort": reasoning_effort}}
         try:
-            response = _post_waiting_out_429(http, url, body, headers, bearer=_runtime_bearer())
+            response = _post_waiting_out_429(http, url, body, headers, bearer=_runtime_bearer(), profile=profile)
         except httpx.TimeoutException as exc:
             raise HermesError("Hermes did not answer before the timeout.", outcome=OUTCOME_TIMEOUT) from exc
         except httpx.HTTPError as exc:

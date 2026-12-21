@@ -14,11 +14,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from northstar_auth import Principal
 from pydantic import BaseModel
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import Session, select
 
 from app.core import auth
@@ -224,6 +224,14 @@ def get_org_settings(session: Session, of: Proposal | UUID | None) -> OrgSetting
     return DEFAULT_SETTINGS.model_copy(deep=True)
 
 
+def review_snapshot(session: Session, organization_id: UUID) -> tuple[OrgSettings, int]:
+    """Read the reviewed values and their version from one row. New org rows start at version 1."""
+    row = _row(session, organization_id)
+    if row is None:
+        return starting_settings(session, organization_id), 1
+    return OrgSettings.model_validate(row.settings), row.version
+
+
 def current_version(session: Session, of: Proposal | UUID | None) -> int:
     """The version of the settings row `of` resolves to, following `get_org_settings`: the organization's own row; else
     the null row for an internal organization or none; else 1 (the neutral starting values); 1 when there is no row at
@@ -321,6 +329,41 @@ def carry_identity_history(old: IdentitySettings, new: IdentitySettings) -> Iden
     })
 
 
+def _merged_group(old: OrgSettings, group: str, update: Callable[[BaseModel], dict]) -> OrgSettings:
+    model = GROUPS[group]
+
+    def merge(previous: dict, changes: dict) -> dict:
+        result = previous.copy()
+        for name, value in changes.items():
+            if isinstance(value, dict) and isinstance(previous.get(name), dict):
+                value = merge(previous[name], value)
+            result[name] = value
+        return result
+
+    current = getattr(old, group)
+    patch = dict(update(current.model_copy(deep=True)))
+    if group == "identity":
+        for field in ("logo_light", "logo_dark", "signature_history", "address_history"):
+            patch.pop(field, None)
+    replacement = model.model_validate(merge(current.model_dump(mode="json"), patch))
+    if group == "identity":
+        replacement = carry_identity_history(current, replacement)
+    return old.model_copy(update={group: replacement})
+
+
+def merge_group(session: Session, organization_id: UUID, group: str,
+                update: Callable[[BaseModel], dict], *, actor: Actor) -> OrgSettingsRow:
+    """Apply a reviewed partial update to the locked group in one version and event.
+
+    The callback reads a detached copy, so it can compare the latest values with the reviewed
+    snapshot without mutating the audit baseline. Lists replace whole fields. Missing leaves survive.
+    """
+    def change(old: OrgSettings) -> OrgSettings:
+        return _merged_group(old, group, update)
+
+    return _write(session, organization_id, change, group, expected_version=None, actor=actor)
+
+
 def write_group(session: Session, organization_id: UUID | None, group: str, value: BaseModel, *,
                 expected_version: int | None, actor: Actor) -> OrgSettingsRow:
     """Replaces one group. KeyError for an unknown group, pydantic.ValidationError for a value the document refuses,
@@ -359,8 +402,42 @@ def _remove(path: Path) -> None:
     file_store.discard(path)
 
 
+def lock_version(session: Session, organization_id: UUID) -> int:
+    """Hold the reviewed settings baseline through a multi-group apply, including commercial saves."""
+    row = ensure_org_row(session, organization_id)
+    return session.exec(select(OrgSettingsRow.version).where(
+        OrgSettingsRow.id == row.id).with_for_update()).one()
+
+
+@dataclass
+class LogoPublication:
+    """The outer transaction decides which file is live. Never overwrite the current logo in a savepoint."""
+    candidate: Path | None = None
+    previous: Path | None = None
+
+    def cleanup(self, session: Session, organization_id: UUID) -> None:
+        if self.candidate is None:
+            return
+        # Verify the committed paths under the same lock used by uploads. A concurrent upload
+        # may already have reused a conventional logo-light.png name. If in doubt, keep both.
+        try:
+            with Session(session.get_bind()) as check:
+                row = check.exec(select(OrgSettingsRow).where(
+                    OrgSettingsRow.organization_id == organization_id).with_for_update()).first()
+                identity = row.settings["identity"] if row else {}
+                root = Path(get_settings().client_assets_dir)
+                active = {root / identity[k] for k in ("logo_light", "logo_dark") if identity.get(k)}
+                for path in (self.previous, self.candidate):
+                    if path and path not in active:
+                        _remove(path)
+        except (SQLAlchemyError, OSError, file_store.StorageError):
+            LOGGER.warning("Deferred cleanup of an unreferenced setup logo.")
+
+
 def store_logo(session: Session, *, organization_id: UUID | None, variant: LogoVariant, content: bytes,
-               suffix: LogoSuffix, actor: Actor, expected_version: int) -> OrgSettingsRow:
+               suffix: LogoSuffix, actor: Actor, expected_version: int,
+               identity_update: Callable[[IdentitySettings], dict] | None = None,
+               publication: LogoPublication | None = None) -> OrgSettingsRow:
     """Stores an uploaded logo (content already checked) and points the identity's logo_{variant} at it, as one
     version and one "identity" event, even when the path is the one already stored (a new file under the same name).
 
@@ -370,12 +447,19 @@ def store_logo(session: Session, *, organization_id: UUID | None, variant: LogoV
     is saved. It commits."""
     root = Path(get_settings().client_assets_dir)
     relative = logo_file(organization_id, variant, suffix)
+    if publication is not None:
+        relative = f"branding/{organization_id}/logo-{variant}-{uuid4().hex}{suffix}"
     field = f"logo_{variant}"
     target = root / relative
     replaced: list[str | None] = []
 
     def change(old: OrgSettings) -> OrgSettings:
+        # Validate all accepted identity changes before publishing a file. Record them and the logo together.
+        if identity_update is not None:
+            old = _merged_group(old, "identity", identity_update)
         replaced.append(getattr(old.identity, field))
+        if publication is not None:
+            publication.candidate = target
         before = target.read_bytes() if target.is_file() else None
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
@@ -393,7 +477,10 @@ def store_logo(session: Session, *, organization_id: UUID | None, variant: LogoV
                  unchanged=[{"field": f"identity.{field}", "old": relative, "new": relative}])
     previous = replaced[0] if replaced else None
     if previous and previous != relative and previous.startswith(f"branding/{organization_id or 'default'}/logo-"):
-        _remove(root / previous)
+        if publication is not None:
+            publication.previous = root / previous
+        else:
+            _remove(root / previous)
     return row
 
 

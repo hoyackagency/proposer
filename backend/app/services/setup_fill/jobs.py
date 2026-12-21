@@ -1,0 +1,150 @@
+"""Persist member-private setup proposals. Callers control the transaction boundary."""
+from datetime import UTC, datetime, timedelta
+from pathlib import PureWindowsPath
+
+from fastapi import HTTPException
+from sqlalchemy import func
+from sqlalchemy import text as sql_text
+from sqlmodel import select
+
+from app.core import auth, plan_features
+from app.core.config import get_settings
+from app.core.tenancy import organization_of
+from app.models import Campaign, ContractTemplate, SetupFill
+from app.schemas.setup_fill import SetupFillRead
+from app.services import runtime_resolver
+from app.services.settings_store import get_org_settings
+from app.services.setup_fill import diff, parse, retention, sources
+from app.services.upload_guard import MAX_UPLOAD_BYTES
+
+SETUP_FILL_MODEL_JOBS_PER_DAY = 40
+
+
+def require_model_allowed(session, principal):
+    """The quota spans members. Read only an organization-scoped count outside member visibility."""
+    org = principal.organization_id
+    if not auth.is_internal(org):
+        plan = auth.organization_entitlement(org)
+        if plan is None or plan.key == plan_features.NO_PLAN:
+            raise HTTPException(402, {"code": "plan_required",
+                "message": "Choose a plan to let the assistant read your files. You can still paste a reply from your own AI."})
+    connection = session.connection()
+    if connection.dialect.name == "postgresql":
+        connection.execute(sql_text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                           {"key": f"setup-fill-limit-{org}"})
+    table = SetupFill.__table__
+    count = connection.scalar(select(func.count()).select_from(table).where(
+        table.c.organization_id == org, table.c.path.in_(("model", "website")),
+        func.coalesce(table.c.result_json["inline_only"].as_boolean(), False).is_(False),
+        table.c.created_at >= datetime.now(UTC) - timedelta(days=1)))
+    if count >= SETUP_FILL_MODEL_JOBS_PER_DAY:
+        raise HTTPException(429, {"code": "setup_fill_limit",
+            "message": "You have used today's file reads. Try again tomorrow, or paste a reply from your own AI."})
+
+
+def create(session, principal, membership_id, *, path, source_kind, source_name, sha256, chars, scope, status,
+           source_text=None) -> SetupFill:
+    row = SetupFill(organization_id=principal.organization_id, membership_id=membership_id, status=status, path=path,
+                    source_kind=source_kind, source_name=source_name, source_sha256=sha256, source_chars=chars,
+                    source_text=source_text, scope=scope)
+    session.add(row)
+    session.flush()
+    return row
+
+
+def _finish(session, row, status):
+    row.status = status
+    row.finished_at = row.updated_at = datetime.now(UTC)
+    row.source_text = None
+    session.flush()
+    return row
+
+
+def complete(session, row, sections, warnings):
+    row.result_json = {"sections": [section.model_dump(mode="json") for section in sections]}
+    row.warnings = warnings
+    row.error = None
+    return _finish(session, row, "completed")
+
+
+def fail(session, row, message):
+    retention.discard(row)
+    row.error = message[:500]
+    return _finish(session, row, "failed")
+
+
+def get(session, fill_id) -> SetupFill:
+    org = organization_of(session)
+    member = session.info.get("membership_id")
+    if org and member:
+        row = session.exec(select(SetupFill).where(SetupFill.id == fill_id, SetupFill.organization_id == org,
+                                                   SetupFill.membership_id == member)).first()
+        if row:
+            return row
+    raise HTTPException(404, "Setup fill not found.")
+
+
+def read(row: SetupFill) -> SetupFillRead:
+    public = row.model_dump(include=set(SetupFillRead.model_fields))
+    review = SetupFillRead.model_validate({**public, "sections": row.result_json.get("sections", [])})
+    if retention.expired(row):
+        for section in review.sections:
+            for field in section.fields:
+                if field.path == retention.LOGO:
+                    field.preview = None
+                    field.status = "invalid"
+                    field.default_accept = False
+                    field.invalid_reason = retention.EXPIRED
+    return review
+
+
+def start(session, principal, membership_id, *, text=None, file=None, scope=None) -> SetupFill:
+    if not membership_id or not principal:
+        raise HTTPException(403, "Sign in to your workspace to start setup.")
+    if (text is None) == (file is None):
+        raise HTTPException(422, "Paste a reply or upload one file.")
+    try:
+        scope = diff.normalize_scope(scope)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    name = None
+    if file is not None:
+        path = PureWindowsPath(file.filename or "")
+        name = "".join(c for c in path.name if c.isprintable())[:200]
+        text, digest, chars = sources.text_of(path.name, file.file.read(MAX_UPLOAD_BYTES + 1))
+    else:
+        text, digest, chars = sources.text_of("paste.txt", text.encode("utf-8"))
+    csv = (file is not None and path.suffix.lower() == ".csv") or parse.has_csv_header(text)
+    reader = parse.parse_csv if csv else parse.parse_reply
+    try:
+        document, _ = reader(text.encode("utf-8"))
+    except HTTPException as exc:
+        if (csv or not isinstance(exc.detail, dict) or exc.detail.get("code") != "no_structured_reply"
+                or not get_settings().setup_fill_worker_enabled or not runtime_resolver.gateway_enabled()):
+            raise
+        from app.services.setup_fill import extractor
+        if not text.strip() or "\0" in text or not extractor.groups(scope):
+            raise HTTPException(422, "Choose a supported section and supply text for the assistant to read.") from None
+        require_model_allowed(session, principal)
+        return create(session, principal, membership_id, path="model", source_kind="file" if name else "paste",
+                      source_name=name, sha256=digest, chars=chars, scope=scope, status="queued",
+                      source_text=text[:extractor.MAX_SOURCE])
+    settings = get_org_settings(session, principal.organization_id)
+    # The library's list_contracts adopts files on first use. A review must make no library writes.
+    org = principal.organization_id
+    offerings = contracts = ()
+    if "services" in document:
+        offerings = session.exec(select(Campaign.id, Campaign.offering_key, Campaign.name, Campaign.updated_at).where(
+            Campaign.organization_id == org, Campaign.kind == "offering")).all()
+    if "contracts" in document:
+        contracts = session.exec(select(ContractTemplate.id, ContractTemplate.title, ContractTemplate.version,
+                                        ContractTemplate.updated_at).where(
+            ContractTemplate.organization_id == org, ContractTemplate.archived_at.is_(None))).all()
+    warnings = []
+    sections = diff.propose(document, scope, settings, offerings, contracts, warnings=warnings, csv=csv)
+    if not sections:
+        raise HTTPException(422, "This reply has no setup sections in the selected scope.")
+    row = create(session, principal, membership_id, path="csv" if csv else "structured",
+                 source_kind="file" if name else "paste",
+                 source_name=name, sha256=digest, chars=chars, scope=scope, status="running")
+    return complete(session, row, sections, warnings)
