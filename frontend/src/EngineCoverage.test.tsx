@@ -97,7 +97,7 @@ it("lists requirement issues without a coverage key under the ledger", () => {
   expect(within(list).getByText("requirement R3 in WP-004 is withdrawn")).toBeTruthy();
   expect(within(list).getByText(/R4 is in the SFP package WP-001/)).toBeTruthy();
   expect(within(list).getByText(/R5 is owned by no functional package/)).toBeTruthy();
-  expect(within(list).getAllByText("block")).toHaveLength(3);
+  expect(within(list).getAllByText("Block")).toHaveLength(3);
   expect(within(list).queryByText("test is not covered")).toBeNull();
 });
 

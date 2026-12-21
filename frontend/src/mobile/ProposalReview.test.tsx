@@ -77,7 +77,7 @@ it("shows the quote totals and lines on the Quote tab", async () => {
   expect((await screen.findAllByText("$12,400.00")).length).toBe(2); // contract value and first year
   expect(screen.getByText("Hosting")).toBeTruthy();
   expect(screen.getByText(/Monthly · 1 site × \$200\.00 · 12 periods = \$2,400\.00/)).toBeTruthy();
-  expect(screen.getByText("optional")).toBeTruthy();
+  expect(screen.getByText("Optional")).toBeTruthy();
 });
 
 it("lists proposals as cards that open and change status", async () => {

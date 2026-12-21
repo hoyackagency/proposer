@@ -42,7 +42,7 @@ it("prints the API's totals and marks labor rows as from pricing, with cost only
   expect(await screen.findByText("Due at signing")).toBeTruthy();
   expect(screen.getByText("$1,000.00")).toBeTruthy();
   expect(screen.getAllByText("$7,700.00")).toHaveLength(2);
-  expect(screen.getByText("from pricing")).toBeTruthy();
+  expect(screen.getByText("From pricing")).toBeTruthy();
   expect(screen.getByText("$40.00 · 60%")).toBeTruthy();
   expect(screen.queryByLabelText("Optional: Build")).toBeNull();
 });

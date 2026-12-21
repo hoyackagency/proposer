@@ -21,7 +21,6 @@ import {
   Box,
   Button,
   ChakraProvider,
-  Container,
   Divider,
   FormControl,
   FormHelperText,
@@ -45,8 +44,8 @@ import {
   useToast,
 } from "@chakra-ui/react";
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, BookOpen, Building2, CircleDollarSign, FileSignature, FileText, LayoutDashboard, type LucideIcon, Megaphone, Package, Settings, Trash2, TrendingUp, Users } from "lucide-react";
-import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { CircleDollarSign, FileText, type LucideIcon, Trash2, TrendingUp, Users } from "lucide-react";
+import { BrowserRouter, Link, Navigate, Route, Routes, useNavigate, useParams, useSearchParams } from "react-router-dom";
 // errorDetail: the request helper throws Error(<response body>), which FastAPI writes as {"detail": ...}.
 import { AgentConfig, AgentRun, api, Campaign, CheckReport, CheckSeverity, Client, DashboardBucket, errorDetail, CompanyProfile, ExportBlockedError, ExportCheckInfo, Exhibit, LlmStatus, GeneratedDocument, LayoutStatus, MSATemplate, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal, WriterSettings } from "./api/client";
 import "@fontsource-variable/inter";
@@ -56,7 +55,8 @@ import { theme } from "./theme";
 import { matchesProposalFilter } from "./proposalFilter";
 import { BlockedExportModal, CheckReportModal, DocumentChecks } from "./ExportCheck";
 import { GovSettings, GovEditor, GovDraft, DraftHistory } from "./GovProposal";
-import { NAV_ITEMS } from "./navigation";
+import { DesktopShell } from "./DesktopShell";
+import { inputModeLabel, pricingMethodLabel, valueLabel } from "./labels";
 import { PROPOSAL_STATUSES, proposalStatusColor, titleize } from "./proposalStatus";
 import { usePhoneLayout } from "./mobile/usePhoneLayout";
 import { PhoneShell } from "./mobile/PhoneShell";
@@ -66,26 +66,20 @@ import { ProposalReview } from "./mobile/ProposalReview";
 const queryClient = new QueryClient();
 
 const LIST_PAGE_SIZE = 10;
-// The chart colors of the Northstar tokens (--chart-1 to --chart-5 in styles.css), then a sixth for the one list
-// here that has six entries (the pricing methods).
-const CHART_COLORS = ["hsl(var(--chart-1))", "hsl(var(--chart-2))", "hsl(var(--chart-3))", "hsl(var(--chart-4))", "hsl(var(--chart-5))", "hsl(265 45% 60%)"];
-// A status keeps one color wherever it is drawn, whatever its rank by value: the same meaning as its badge.
+// The chart colors of the Northstar tokens (--chart-1 to --chart-4 in styles.css), then two more for the lists here
+// that run past four entries (top clients, the pricing methods). --chart-5 is left out: it is too pale to read as a
+// bar on the muted track or as a slice on the white card.
+const CHART_COLORS = ["hsl(var(--chart-1))", "hsl(var(--chart-2))", "hsl(var(--chart-3))", "hsl(var(--chart-4))", "hsl(220 14% 34%)", "hsl(265 45% 60%)"];
+// A status keeps one color wherever it is drawn, whatever its rank by value: the same meaning as its badge. Draft, the
+// neutral one, is the mid gray of --chart-4: most of a pipeline is often draft, and it still has to read as a ring.
 const STATUS_CHART_COLORS: Record<string, string> = {
   accepted: "hsl(var(--chart-2))",
   sent: "hsl(var(--chart-1))",
   pending: "hsl(var(--chart-3))",
-  draft: "hsl(var(--chart-5))",
+  draft: "hsl(var(--chart-4))",
   declined: "hsl(var(--destructive))",
 };
-const PRICING_METHOD_LABELS: Record<string, string> = {
-  auto: "Automatic", t_and_m: "Time and materials", fixed_price: "Fixed price", value_pricing: "Value pricing",
-  subscription: "Subscription", license: "License",
-};
 const statusChartColor = (status: string, index: number) => STATUS_CHART_COLORS[status] ?? CHART_COLORS[index % CHART_COLORS.length];
-const NAV_ICONS: Record<string, LucideIcon> = {
-  "/dashboard": LayoutDashboard, "/proposals": FileText, "/clients": Building2, "/campaigns": Megaphone, "/catalog": Package,
-  "/contracts": FileSignature, "/agents": Bot, "/settings": Settings, "/profile": BookOpen,
-};
 
 function usePagedItems<T>(items: T[], pageSize = LIST_PAGE_SIZE) {
   const [page, setPage] = useState(1);
@@ -157,48 +151,29 @@ function AppRoutes() {
 function AppShell() {
   const phone = usePhoneLayout();
   if (phone) return <PhoneShell><AppRoutes /></PhoneShell>;
-  return (
-    <Box className="app-shell">
-      <Box as="aside" className="app-sidebar">
-        <Box className="app-sidebar-brand">
-          <Text className="app-sidebar-name">Northstar</Text>
-          <Text className="app-sidebar-module">Proposer</Text>
-        </Box>
-        <Box as="nav" aria-label="Primary" className="app-sidebar-nav">
-          {NAV_ITEMS.map((item) => {
-            const Icon = NAV_ICONS[item.to] ?? FileText;
-            return (
-              <NavLink key={item.to} to={item.to} className={({ isActive }) => `app-nav-link ${isActive ? "active" : ""}`}>
-                <Icon size={16} aria-hidden />
-                {item.label}
-              </NavLink>
-            );
-          })}
-        </Box>
-      </Box>
-      <Box as="main" className="app-main">
-        <Container maxW="1240px" px={0}>
-          <AppRoutes />
-        </Container>
-      </Box>
-    </Box>
-  );
+  return <DesktopShell><AppRoutes /></DesktopShell>;
 }
 
 function DashboardView() {
   const navigate = useNavigate();
+  const phone = usePhoneLayout();
   const dashboard = useQuery({ queryKey: ["dashboard"], queryFn: api.dashboard });
   const usage = useQuery({ queryKey: ["llm-usage", "7d"], queryFn: () => api.llmUsage({ since: "7d" }) });
   const data = dashboard.data;
   const totals = data?.totals;
   return (
     <Stack spacing={6}>
-      <PageHeader
-        title="Dashboard"
-        description="What is in the pipeline, who it is for, and how the writer has been running."
-        actions={<Button colorScheme="blue" onClick={() => navigate("/proposals")}>Go to proposals</Button>}
-      />
-      <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(4, 1fr)" }} gap={{ base: 2, md: 4 }}>
+      {/* The phone's top bar already names the page, and its tab bar goes to Proposals. */}
+      {!phone && (
+        <PageHeader
+          title="Dashboard"
+          description="What is in the pipeline, who it is for, and how the writer has been running."
+          actions={<Button colorScheme="blue" onClick={() => navigate("/proposals")}>Go to proposals</Button>}
+        />
+      )}
+      {/* Four across only from xl: below that, with the sidebar beside it, a quarter of the page is too narrow for a
+          pipeline figure. minmax(0, 1fr) keeps a long figure from widening its column; .metric-value scales to fit. */}
+      <Grid templateColumns={{ base: "repeat(2, minmax(0, 1fr))", xl: "repeat(4, minmax(0, 1fr))" }} gap={{ base: 2, md: 4 }}>
         <MetricCard label="Pipeline value" value={formatCurrency(totals?.pipeline_value ?? 0)} icon={TrendingUp} emphasis />
         <MetricCard label="Proposals" value={String(totals?.proposal_count ?? 0)} subValue={`${totals?.priced_proposal_count ?? 0} priced`} icon={FileText} />
         <MetricCard label="Clients" value={String(totals?.client_count ?? 0)} icon={Users} />
@@ -209,20 +184,23 @@ function DashboardView() {
           {dashboard.isLoading ? (
             <Text color="gray.600">Loading dashboard...</Text>
           ) : data?.pipeline.length ? (
-            <Grid templateColumns={{ base: "1fr", md: "300px 1fr" }} gap={5} alignItems="center">
-              <DonutChart buckets={data.pipeline} colorOf={statusChartColor} totalValue={totals?.pipeline_value ?? 0} centerLabel="Pipeline" centerValue={formatCurrency(totals?.pipeline_value ?? 0)} />
-              <Stack spacing={3}>
-                {data.pipeline.map((bucket, index) => (
-                  <DashboardLegendRow key={bucket.label} bucket={bucket} color={statusChartColor(bucket.label, index)} total={totals?.pipeline_value ?? 0} />
-                ))}
-              </Stack>
-            </Grid>
+            // Side by side once the panel, not the window, has room for both (a container query in styles.css).
+            <Box className="pipeline-chart">
+              <Box className="pipeline-chart-grid">
+                <DonutChart buckets={data.pipeline} colorOf={statusChartColor} totalValue={totals?.pipeline_value ?? 0} centerLabel="Pipeline" centerValue={formatCurrency(totals?.pipeline_value ?? 0)} />
+                <Stack spacing={3} minW={0}>
+                  {data.pipeline.map((bucket, index) => (
+                    <DashboardLegendRow key={bucket.label} bucket={bucket} color={statusChartColor(bucket.label, index)} total={totals?.pipeline_value ?? 0} />
+                  ))}
+                </Stack>
+              </Box>
+            </Box>
           ) : (
             <Text color="gray.500">No proposal pipeline yet.</Text>
           )}
         </Panel>
         <Panel title="Proposal activity">
-          <Grid templateColumns="1fr 1fr" gap={3}>
+          <Grid templateColumns="repeat(2, minmax(0, 1fr))" gap={3}>
             <MetricCard label="Generated documents" value={String(totals?.generated_document_count ?? 0)} compact />
             <MetricCard label="Proposals with documents" value={String(totals?.generated_proposal_count ?? 0)} compact />
           </Grid>
@@ -230,7 +208,7 @@ function DashboardView() {
             <Text className="panel-subtitle">Pricing mix</Text>
             <Stack spacing={2}>
               {(data?.pricing_methods ?? []).map((bucket, index) => (
-                <DashboardBar key={bucket.label} bucket={{ ...bucket, label: PRICING_METHOD_LABELS[bucket.label] ?? titleize(bucket.label) }} color={CHART_COLORS[index % CHART_COLORS.length]} total={totals?.pipeline_value ?? 0} />
+                <DashboardBar key={bucket.label} bucket={{ ...bucket, label: pricingMethodLabel(bucket.label) }} color={CHART_COLORS[index % CHART_COLORS.length]} total={totals?.pipeline_value ?? 0} />
               ))}
             </Stack>
           </Box>
@@ -270,7 +248,7 @@ function DashboardView() {
                     <Tr key={proposal.id} className="clickable-row" onClick={() => navigate(`/proposals/${proposal.id}`)}>
                       <Td fontWeight="600">{proposal.title}</Td>
                       <Td>{proposal.client}</Td>
-                      <Td><Badge colorScheme={proposalStatusColor(proposal.status)}>{titleize(proposal.status)}</Badge></Td>
+                      <Td><Badge colorScheme={proposalStatusColor(proposal.status)}>{valueLabel(proposal.status)}</Badge></Td>
                       <Td isNumeric>{formatCurrency(proposal.value)}</Td>
                     </Tr>
                   ))}
@@ -289,7 +267,7 @@ function DashboardView() {
           <Text color="red.600">{errorDetail(usage.error)}</Text>
         ) : usage.data ? (
           <Stack spacing={4}>
-            <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(4, 1fr)" }} gap={3}>
+            <Grid templateColumns={{ base: "repeat(2, minmax(0, 1fr))", xl: "repeat(4, minmax(0, 1fr))" }} gap={3}>
               <MetricCard label="Calls" value={usage.data.totals.calls.toLocaleString()} compact />
               <MetricCard label="Total tokens" value={usage.data.totals.total_tokens.toLocaleString()} compact />
               <MetricCard label="Latency p50" value={`${(usage.data.totals.latency_ms.p50 / 1000).toFixed(1)} s`} subValue={`p95 ${(usage.data.totals.latency_ms.p95 / 1000).toFixed(1)} s`} compact />
@@ -1118,7 +1096,7 @@ function CampaignManager() {
                 >
                   <HStack justify="space-between">
                     <Text fontWeight="700">{campaign.name}</Text>
-                    {!campaign.is_active && <Badge colorScheme="gray">inactive</Badge>}
+                    {!campaign.is_active && <Badge colorScheme="gray">Inactive</Badge>}
                   </HStack>
                   <Text color="gray.600" fontSize="sm">
                     {campaign.default_pricing_method} · ${campaign.default_billing_rate}/hr
@@ -1340,7 +1318,7 @@ function ContractManager() {
                 >
                   <HStack justify="space-between">
                     <Text fontWeight="700">{template.label}</Text>
-                    {template.is_default && <Badge colorScheme="green">default</Badge>}
+                    {template.is_default && <Badge colorScheme="green">Default</Badge>}
                   </HStack>
                   <Text color="gray.600" fontSize="sm">{template.filename}</Text>
                 </Box>
@@ -2308,11 +2286,11 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     <Stack spacing={5}>
       <Panel title={proposal.data?.title ?? "Proposal"}>
         <HStack spacing={3} flexWrap="wrap">
-          <Badge colorScheme={proposalStatusColor(proposal.data?.status)}>{proposal.data?.status}</Badge>
+          <Badge colorScheme={proposalStatusColor(proposal.data?.status)}>{valueLabel(proposal.data?.status)}</Badge>
           <Badge>v{proposal.data?.version}</Badge>
-          <Badge>{proposal.data?.input_mode}</Badge>
+          <Badge>{inputModeLabel(proposal.data?.input_mode)}</Badge>
           <Badge>{proposal.data?.msa_template ?? "MSA-2026.md"}</Badge>
-          <Badge>{proposal.data?.pricing_method ?? "auto"}</Badge>
+          <Badge>{pricingMethodLabel(proposal.data?.pricing_method)}</Badge>
         </HStack>
       </Panel>
       <Panel title="Interactive Discovery">
@@ -2576,22 +2554,22 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           </Panel>
           {latestRun && (
             <HStack spacing={3}>
-              <Badge colorScheme={latestRun.status === "completed" ? "green" : "orange"}>{latestRun.status}</Badge>
+              <Badge colorScheme={latestRun.status === "completed" ? "green" : "orange"}>{valueLabel(latestRun.status)}</Badge>
               <Badge>{latestRun.model_used}</Badge>
             </HStack>
           )}
           {!latestRun && latestWriterRun.data && (
             <HStack spacing={3}>
-              <Badge colorScheme={latestWriterRun.data.status === "completed" ? "green" : "orange"}>{latestWriterRun.data.status}</Badge>
+              <Badge colorScheme={latestWriterRun.data.status === "completed" ? "green" : "orange"}>{valueLabel(latestWriterRun.data.status)}</Badge>
               <Badge>{latestWriterRun.data.model_used}</Badge>
-              <Badge>saved draft</Badge>
+              <Badge>Saved draft</Badge>
             </HStack>
           )}
           {latestDocument && (
             <Box className="download-box">
               <Text fontWeight="600">{latestDocument.filename}</Text>
               {latestDocument.superseded_by ? (
-                <Badge>superseded</Badge>
+                <Badge>Superseded</Badge>
               ) : (
                 <a {...fileLink(api.downloadUrl(proposalId, latestDocument.id))} target="_blank" rel="noreferrer">
                   Open generated file
@@ -3046,7 +3024,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                       <Td>{call.effective_model ?? call.requested_model}</Td>
                       <Td isNumeric>{call.total_tokens != null ? call.total_tokens.toLocaleString() : "unknown"}</Td>
                       <Td isNumeric>{(call.latency_ms / 1000).toFixed(1)} s</Td>
-                      <Td title={call.error ?? undefined}><Badge colorScheme={call.outcome === "ok" ? "green" : "red"}>{call.outcome}</Badge></Td>
+                      <Td title={call.error ?? undefined}><Badge colorScheme={call.outcome === "ok" ? "green" : "red"}>{call.outcome === "ok" ? "OK" : valueLabel(call.outcome)}</Badge></Td>
                       <Td>{new Date(call.started_at.endsWith("Z") || /[+-]\d\d:\d\d$/.test(call.started_at) ? call.started_at : `${call.started_at}Z`).toLocaleString()}</Td>
                     </Tr>
                   ))}
@@ -3228,7 +3206,7 @@ function PdfPreviewLink({ proposalId, document }: { proposalId: string; document
     <Box className="pdf-preview-link-box">
       <Text fontWeight="600">{document.filename}</Text>
       {document.superseded_by ? (
-        <Badge>superseded</Badge>
+        <Badge>Superseded</Badge>
       ) : (
         <Button as="a" {...fileLink(api.downloadUrl(proposalId, document.id))} target="_blank" rel="noreferrer" colorScheme="blue">
           Open PDF Preview
@@ -3323,7 +3301,7 @@ function PlanningTableView({ table }: { table: PlanningPricingTable }) {
           <Badge colorScheme="green">{usd(table.fixed_fee)} fixed fee</Badge>
           <Badge>{table.timeline_weeks} week{table.timeline_weeks === 1 ? "" : "s"}</Badge>
           {table.audit_flags.map((flag) => (
-            <Badge key={flag} colorScheme="orange">{flag}</Badge>
+            <Badge key={flag} colorScheme="orange">{valueLabel(flag)}</Badge>
           ))}
         </HStack>
       </HStack>
@@ -3585,7 +3563,7 @@ function LayoutStatusLine({ status }: { status: LayoutStatus }) {
   const declined = status.declined.map((item) => `${item.item} - ${item.reason}`).join("\n");
   return (
     <Text fontSize="sm" mt={3}>
-      layout kit <Badge colorScheme={LAYOUT_COLORS[status.state]}>{status.state}</Badge>
+      layout kit <Badge colorScheme={LAYOUT_COLORS[status.state]}>{valueLabel(status.state)}</Badge>
       {status.prepared_at && ` prepared ${status.prepared_at}`}
       {` ${counts.candidates} charts · ${counts.tightened} tightened · ${counts.fillers} fillers · ${counts.pull_lines} pull lines`}
       {status.declined.length > 0 && <span title={declined}>{` · ${status.declined.length} declined`}</span>}

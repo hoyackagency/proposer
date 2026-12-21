@@ -17,6 +17,7 @@
   --sidebar-border: 228 16% 20%;
   --sidebar-accent: 228 18% 17%;
   --sidebar-ring: 230 82% 70%;
+  --ring: 230 76% 55%;
   --chart-1: 230 76% 55%;
   --chart-2: 158 55% 38%;
   --chart-3: 35 85% 48%;
@@ -31,8 +32,9 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* The desktop frame: a dark sidebar and the page beside it, as northstar-fe's AppShell. The phone layout
-   (mobile/PhoneShell) has its own frame. */
+/* The tablet and desktop frame (DesktopShell.tsx), as northstar-fe's AppShell: from 1024px a dark sidebar and the
+   page beside it; below that a slim top bar whose menu opens the same sidebar as a drawer, so the page keeps the
+   width. The phone layout (mobile/PhoneShell) has its own frame. */
 .app-shell {
   display: flex;
   min-height: 100dvh;
@@ -41,12 +43,66 @@ body {
 .app-sidebar {
   position: sticky;
   top: 0;
-  display: flex;
-  flex-direction: column;
+  display: none;
   flex: 0 0 16rem;
   height: 100dvh;
+}
+
+/* The sidebar's content; the drawer shows the same. */
+.app-sidebar-inner {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  height: 100%;
+  min-height: 0;
   background: hsl(var(--sidebar));
   color: hsl(var(--sidebar-foreground));
+}
+
+.app-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.app-top-bar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  min-height: 4rem;
+  padding: 0 1rem;
+  border-bottom: 1px solid hsl(var(--border));
+  background: hsl(var(--card) / .95);
+  backdrop-filter: blur(8px);
+}
+
+.app-top-bar-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.app-top-bar-section {
+  font-family: var(--chakra-fonts-body);
+  font-size: .875rem;
+  font-weight: 500;
+  color: hsl(var(--muted-foreground));
+}
+
+@media (min-width: 1024px) {
+  .app-sidebar {
+    display: flex;
+  }
+
+  .app-top-bar {
+    display: none;
+  }
 }
 
 .app-sidebar-brand {
@@ -67,7 +123,36 @@ body {
   font-weight: 600;
   letter-spacing: .16em;
   text-transform: uppercase;
-  color: hsl(var(--sidebar-foreground) / .4);
+  color: hsl(var(--sidebar-foreground) / .55);
+}
+
+/* Who is signed in, under the brand. */
+.app-sidebar-account {
+  margin-top: .75rem;
+}
+
+.app-sidebar-account-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: .75rem;
+  line-height: 1.25rem;
+  color: hsl(var(--sidebar-foreground) / .55);
+}
+
+.app-sidebar-footer {
+  padding: 1rem;
+  border-top: 1px solid hsl(var(--sidebar-border));
+}
+
+.app-sign-out {
+  width: 100%;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 500;
+  cursor: pointer;
 }
 
 .app-sidebar-nav {
@@ -109,9 +194,14 @@ body {
 }
 
 .app-main {
-  flex: 1;
   min-width: 0;
-  padding: 2rem;
+  padding: 1.5rem;
+}
+
+@media (min-width: 1024px) {
+  .app-main {
+    padding: 2rem;
+  }
 }
 
 .page-header {
@@ -308,6 +398,9 @@ body {
 }
 
 .metric-card {
+  /* The card is the container its figure is sized against (below): a tile's width, not the window's, decides how large
+     the number can be, so a long figure shrinks instead of widening the row. */
+  container-type: inline-size;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -338,7 +431,11 @@ body {
 .metric-value {
   margin-top: .75rem;
   font-family: var(--font-display);
-  font-size: 1.875rem;
+  /* 30px on a wide tile, down to 20px: at 11% of the card, an eleven-character figure such as $26,337,462 still fits
+     beside the icon on the narrowest four-across tile (1280px with the sidebar). */
+  font-size: clamp(1.25rem, 11cqi, 1.875rem);
+  /* Only a figure too long even at 20px breaks inside itself, rather than running out of its tile. */
+  overflow-wrap: anywhere;
   font-weight: 600;
   line-height: 1.2;
   letter-spacing: -.02em;
@@ -347,7 +444,7 @@ body {
 
 .metric-card.compact .metric-value {
   margin-top: .375rem;
-  font-size: 1.5rem;
+  font-size: clamp(1rem, 11cqi, 1.5rem);
 }
 
 .metric-subvalue {
@@ -372,6 +469,24 @@ body {
 .metric-card.emphasis .metric-icon {
   background: hsl(var(--primary) / .1);
   color: hsl(var(--primary));
+}
+
+/* The pipeline donut and its legend: stacked, and side by side once the panel (not the window) is wide enough. */
+.pipeline-chart {
+  container-type: inline-size;
+}
+
+.pipeline-chart-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+  align-items: center;
+}
+
+@container (min-width: 32rem) {
+  .pipeline-chart-grid {
+    grid-template-columns: 240px minmax(0, 1fr);
+  }
 }
 
 .donut-wrap {
@@ -579,9 +694,17 @@ body {
     padding: 12px;
   }
 
-  .metric-value {
+  .metric-card.compact {
+    padding: 12px;
+  }
+
+  /* Two tiles across a phone: the icon would leave the figure too little room. */
+  .metric-icon {
+    display: none;
+  }
+
+  .metric-card:not(.compact) .metric-value {
     font-size: 20px;
-    overflow-wrap: anywhere;
   }
 
   .proposal-preview-frame {

@@ -19,6 +19,7 @@ import {
   reviewInProgress,
   RevisionEditRecord,
 } from "./api/client";
+import { valueLabel } from "./labels";
 
 // One-pass review: one round of 16 reviewers, then one master revision by the writer. "revising" is
 // the master revision; "redrafting" is a legacy state that stays readable.
@@ -131,7 +132,7 @@ function Concern({ finding, decision, onAnswer, onSaved }: { finding: ReviewFind
   const save = useMutation({ mutationFn: async () => { await onAnswer?.(answer); }, onSuccess: () => onSaved?.() });
   const tag = decision ? DECISION[decision.decision] : undefined;
   return <Box borderWidth="1px" borderRadius="md" p={3}>
-    <HStack flexWrap="wrap"><Badge colorScheme={finding.severity === "low" ? "gray" : "orange"}>{finding.severity}</Badge><Text fontWeight="600">{label(finding.category)}</Text>{tag && <Badge colorScheme={tag.color}>{tag.text}</Badge>}{finding.source_unverified && <Badge colorScheme="yellow" data-testid="source-not-verified">source not verified</Badge>}</HStack>
+    <HStack flexWrap="wrap"><Badge colorScheme={finding.severity === "low" ? "gray" : "orange"}>{valueLabel(finding.severity)}</Badge><Text fontWeight="600">{label(finding.category)}</Text>{tag && <Badge colorScheme={tag.color}>{tag.text}</Badge>}{finding.source_unverified && <Badge colorScheme="yellow" data-testid="source-not-verified">Source not verified</Badge>}</HStack>
     <Text mt={2}>{finding.explanation}</Text>
     <Text fontSize="sm" mt={2}><strong>{finding.location}:</strong> {finding.claim}</Text>
     {finding.source_quote && <Text fontSize="sm"><strong>{finding.source_location}:</strong> {finding.source_quote}</Text>}
@@ -202,8 +203,8 @@ function Claim({ cluster, decision, members, decisions, onAnswer }: {
   const headline = cluster.quote ?? (cluster.explanation || members.find(f => f.stable_key === cluster.representative)?.claim) ?? cluster.explanation;
   return <Box borderWidth="1px" borderRadius="md" p={3} data-testid="review-claim">
     <HStack flexWrap="wrap">
-      <Badge colorScheme={cluster.severity === "low" ? "gray" : "orange"}>{cluster.severity}</Badge>
-      {cluster.material && <Badge colorScheme="red">material</Badge>}
+      <Badge colorScheme={cluster.severity === "low" ? "gray" : "orange"}>{valueLabel(cluster.severity)}</Badge>
+      {cluster.material && <Badge colorScheme="red">Material</Badge>}
       {tag && <Badge colorScheme={tag.color}>{tag.text}</Badge>}
       <Text fontSize="sm" color="gray.600">{plural(cluster.reviewers, "reviewer")} · {plural(cluster.members.length, "finding")}</Text>
     </HStack>
@@ -230,8 +231,8 @@ function OwnerClaim({ claim, onSave, readOnly }: { claim: OwnerNeededClaim; onSa
   const dirty = answer.trim() !== (claim.answer ?? "").trim();
   return <Box borderLeftWidth="3px" borderColor="orange.300" pl={3} data-testid="owner-claim">
     <HStack flexWrap="wrap">
-      {claim.severity && <Badge colorScheme="orange">{claim.severity}</Badge>}
-      {claim.section && <Badge>{label(claim.section)}</Badge>}
+      {claim.severity && <Badge colorScheme="orange">{valueLabel(claim.severity)}</Badge>}
+      {claim.section && <Badge>{valueLabel(claim.section)}</Badge>}
       {!readOnly && !legacy && <Badge colorScheme={status.color} data-testid="answer-status">{status.text}</Badge>}
       <Text fontWeight="600">{claim.summary}</Text>
     </HStack>
@@ -431,7 +432,7 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
         {!auto.terminal && PROGRESS[auto.status] && <Text fontSize="sm">{PROGRESS[auto.status]} Exports wait until it finishes (usually 5-10 minutes once the panel starts, plus any time queued behind other reviews).</Text>}
         {auto.status === "disabled" && <Text fontSize="sm">Automatic review was off when this draft was written, so it is final and is not reviewed later, even after automatic review is switched on. You can start a review manually.</Text>}
         {auto.terminal && auto.panel_id && auto.verdict && <Text fontSize="sm">
-          Round 1 (informational): <Badge colorScheme={verdictColor(auto.verdict)} data-testid="verdict-badge">{auto.verdict}</Badge>{auto.score !== null ? ` · ${auto.score}/100` : ""}
+          Round 1 (informational): <Badge colorScheme={verdictColor(auto.verdict)} data-testid="verdict-badge">{valueLabel(auto.verdict)}</Badge>{auto.score !== null ? ` · ${auto.score}/100` : ""}
           {auto.valid_reviews != null && auto.expected_reviews != null ? ` · ${auto.valid_reviews}/${auto.expected_reviews} valid reviews` : ""}
           {auto.coverage_complete === false ? " · coverage incomplete" : ""}
         </Text>}
@@ -453,7 +454,7 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
       {panelList.length > 1 && <FormControl><FormLabel>Review history</FormLabel><select className="select" value={shown?.id ?? ""} onChange={e => setShownId(e.target.value)}>{panelList.map((p, i) => <option key={p.id} value={p.id}>Review {panelList.length - i} · {p.status}</option>)}</select></FormControl>}
       {shown && <>
         <HStack flexWrap="wrap">
-          <Badge>{shown.status}</Badge>
+          <Badge>{valueLabel(shown.status)}</Badge>
           {active(shown) && <Button size="sm" onClick={() => cancel.mutate(shown.id)} isLoading={cancel.isPending} isDisabled={shown.cancel_requested}>{shown.cancel_requested ? "Cancellation requested" : "Cancel review"}</Button>}
           <Button as="a" size="sm" {...fileLink(api.reviewReportUrl(proposalId, shown.id))}>Download full report</Button>
         </HStack>
@@ -471,7 +472,7 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
           const membersOf = (c: ReviewCluster) => r.findings.filter(f => c.members.includes(f.stable_key));
           const models = [...new Set(r.jobs.map(j => j.expected_model))];
           return <Box key={r.id} borderWidth="1px" borderRadius="md" p={3}>
-            <HStack flexWrap="wrap"><Heading as="h3" size="sm">Round {r.number}</Heading><Badge colorScheme={verdictColor(r.verdict)}>{r.verdict}</Badge><Badge>{r.score === null ? "Scoring pending" : `${r.score}/100`}</Badge></HStack>
+            <HStack flexWrap="wrap"><Heading as="h3" size="sm">Round {r.number}</Heading><Badge colorScheme={verdictColor(r.verdict)}>{valueLabel(r.verdict)}</Badge><Badge>{r.score === null ? "Scoring pending" : `${r.score}/100`}</Badge></HStack>
             <Text mt={2}>{r.jobs.filter(j => j.status === "completed").length}/{r.jobs.length} reviews complete · {r.jobs.filter(j => j.status === "failed").length} failed</Text>
             {r.report.dropped_findings !== undefined && <Text data-testid="citation-checks" fontSize="sm" mt={1}>Findings dropped as unverified: {r.report.dropped_findings} · Citation locations corrected: {r.report.corrected_locations ?? 0} · Sources not verified: {r.report.source_unverified ?? 0}</Text>}
             <Box overflowX="auto" mt={3}><table style={{ width: "100%", borderCollapse: "collapse", minWidth: 500 }}><caption style={{ textAlign: "left" }}>Reviewer coverage · each cell lists its shots</caption><thead><tr><th scope="col" style={{ textAlign: "left" }}>Perspective</th>{models.map(m => <th scope="col" key={m} style={{ textAlign: "left", padding: 8 }}>{m}</th>)}</tr></thead><tbody>{[...new Set(r.jobs.map(j => j.role))].map(role => <tr key={role}><th scope="row" style={{ textAlign: "left" }}>{role.toUpperCase()}</th>{models.map(m => <td key={m} style={{ padding: 8, verticalAlign: "top" }}>{r.jobs.filter(j => j.role === role && j.expected_model === m).map(j => <Text key={j.id} fontSize="sm">{j.shot}: {j.status === "completed" ? [...j.attempts].reverse().find(a => a.status === "completed")?.result?.verdict ?? j.status : j.status}</Text>)}</td>)}</tr>)}</tbody></table></Box>
