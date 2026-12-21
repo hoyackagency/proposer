@@ -21,7 +21,7 @@ Add this entry to your MCP configuration in mcp.json and sign in when prompted.
 
 {"mcpServers":{"northstar":{"url":"{address}"}}}
 
-If you prefer a key, get one from Settings → MCP access. Use an Authorization header with Bearer followed by the key. Keep it out of shared files.
+Workspace owners can create a key in Settings → Proposals → MCP access. Use an Authorization header with Bearer followed by the key. Keep it out of shared files.
 
 Disconnect
-In NorthStar, open Settings → MCP access → Connected apps and revoke access. If you used a key instead, revoke that key under MCP access.
+In NorthStar, open Settings → Proposals. Members and viewers can open Connected apps directly. Owners can find Connected apps under MCP access. Choose Disconnect beside the app, then confirm with Disconnect app. Owners can also revoke a key under MCP access.

@@ -166,3 +166,30 @@ def test_access_revocation_is_limited_to_that_token(http, user):
         assert http.post(AS + "/revoke", headers=HEADERS, data=data).status_code == 200
     assert http.get("/api/v1/session", headers=bearer(tokens)).status_code == 401
     assert http.post(AS + "/token", headers=HEADERS, data=refresh(client, tokens)).status_code == 200
+
+
+def test_unredeemed_consent_is_not_connected_and_expired_code_allows_cleanup(http, user, db_session):
+    client = register(http)
+    exchange(http, client)
+    assert http.get(BASE + "/grants").json() == []
+    row = db_session.get(OAuthClient, client["client_id"])
+    row.last_used_at = now() - timedelta(days=31)
+    db_session.commit()
+    assert service.purge_unused_clients(db_session) == 0
+    code = db_session.exec(select(OAuthCode)).one()
+    code.expires_at = now() - timedelta(seconds=1)
+    db_session.commit()
+    assert http.get(BASE + "/grants").json() == []
+    assert service.purge_unused_clients(db_session) == 1
+
+
+def test_connection_remains_until_last_token_expires(http, user, db_session):
+    client, _ = issue(http)
+    row = db_session.get(OAuthClient, client)
+    row.last_used_at = now() - timedelta(days=31)
+    for kind in ("access", "refresh"):
+        token = db_session.exec(select(OAuthToken).where(OAuthToken.kind == kind)).one()
+        token.expires_at = now() - timedelta(seconds=1)
+        db_session.commit()
+        assert len(http.get(BASE + "/grants").json()) == int(kind == "access")
+        assert service.purge_unused_clients(db_session) == int(kind == "refresh")

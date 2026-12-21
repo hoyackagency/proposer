@@ -76,6 +76,9 @@ def test_docs_and_forwarding(enabled):
         guide = client.get("/docs/connect")
         for text in (PUBLIC + "/mcp", "ChatGPT", "claude.ai", "Claude Desktop", "Claude Code", "Cursor"):
             assert text in guide.text
+        assert "Settings → Proposals" in guide.text
+        assert "Members and viewers can open Connected apps directly" in guide.text
+        assert "Owners can find Connected apps under MCP access" in guide.text
         assert "test-secret" not in guide.text
         for path in ("/docs", "/docs/skill"):
             assert client.get(path).status_code == 401

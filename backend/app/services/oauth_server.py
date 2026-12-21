@@ -426,9 +426,17 @@ def resolve_access(bearer):
     return ResolvedKey(organization_id=claims.organization, person_id=claims.person, role=role)
 
 
+def _has_live_token(at):
+    # A refresh token keeps a connection usable after the access token expires.
+    return select(OAuthToken.id).where(
+        OAuthToken.organization_id == OAuthGrant.organization_id, OAuthToken.grant_id == OAuthGrant.id,
+        OAuthToken.expires_at > at, OAuthToken.revoked_at.is_(None), OAuthToken.replaced_by.is_(None),
+    ).exists()
+
+
 def list_grants(session, org, person, owner):
     query = select(OAuthGrant, OAuthClient.name).join(OAuthClient).where(
-        OAuthGrant.organization_id == org, OAuthGrant.revoked_at.is_(None))
+        OAuthGrant.organization_id == org, OAuthGrant.revoked_at.is_(None), _has_live_token(now()))
     if not owner:
         query = query.where(OAuthGrant.person_id == person)
     return session.exec(query.order_by(OAuthGrant.created_at.desc())).all()
@@ -443,8 +451,16 @@ def revoke_grant(session, org, person, owner, grant_id):
 
 
 def purge_unused_clients(session):
-    cutoff = now() - timedelta(days=30)
-    active = select(OAuthGrant.client_id).where(OAuthGrant.revoked_at.is_(None))
+    at = now()
+    cutoff = at - timedelta(days=30)
+    # Pending approvals are not connected apps. Preserve the client while its
+    # code can still be exchanged, even before the first token is issued.
+    pending = select(OAuthCode.code_hash).where(
+        OAuthCode.organization_id == OAuthGrant.organization_id, OAuthCode.grant_id == OAuthGrant.id,
+        OAuthCode.used_at.is_(None), OAuthCode.expires_at > at,
+    ).exists()
+    active = select(OAuthGrant.client_id).where(
+        OAuthGrant.revoked_at.is_(None), _has_live_token(at) | pending)
     return session.execute(delete(OAuthClient).where(
         OAuthClient.kind == "dcr", func.coalesce(OAuthClient.last_used_at, OAuthClient.created_at) < cutoff,
         OAuthClient.client_id.not_in(active)).execution_options(synchronize_session=False)).rowcount

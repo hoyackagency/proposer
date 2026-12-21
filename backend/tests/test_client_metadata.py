@@ -99,3 +99,71 @@ def test_assertion_replay_and_audience(http, user, monkeypatch):
     valid = signed()
     assert exchange(http, code, **valid).status_code == 200
     assert exchange(http, _code(http), **valid).json()["error"] == "invalid_client"
+
+
+def _issuer_key(kid):
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public = jwt.algorithms.RSAAlgorithm.to_jwk(private.public_key(), as_dict=True)
+
+    def assertion():
+        claims = {"iss": CLIENT, "sub": CLIENT, "aud": ISSUER + "/token",
+                  "jti": str(uuid4()), "exp": int(time.time()) + 60}
+        return {"client_assertion_type": cm.ASSERTION,
+                "client_assertion": jwt.encode(claims, private, algorithm="RS256", headers={"kid": kid})}
+
+    return {**public, "kid": kid, "alg": "RS256"}, assertion
+
+
+def test_first_rotation_is_immediate_and_later_misses_share_a_cooldown(http, user, monkeypatch):
+    from datetime import timedelta
+
+    first, sign_first = _issuer_key("first")
+    second, sign_second = _issuer_key("second")
+    third, sign_third = _issuer_key("third")
+    replies = iter([[first], [second], [third]])
+    calls = []
+
+    def fetch_keys(url):
+        if url == CLIENT:
+            return DOCUMENT
+        calls.append(url)
+        return {"keys": next(replies)}
+
+    start = cm.now()
+    monkeypatch.setattr(cm, "fetch_document", fetch_keys)
+    monkeypatch.setattr(cm, "now", lambda: start)
+    assert exchange(http, _code(http), **sign_first()).status_code == 200
+    assert exchange(http, _code(http), **sign_second()).status_code == 200
+    assert exchange(http, _code(http), **sign_second()).status_code == 200
+    code = _code(http)
+    for signed in (sign_first, sign_third):
+        assert exchange(http, code, **signed()).json() == {"error": "invalid_client"}
+    assert calls == [JWKS, JWKS]
+    monkeypatch.setattr(cm, "now", lambda: start + timedelta(seconds=61))
+    assert exchange(http, code, **sign_third()).status_code == 200
+    assert calls == [JWKS, JWKS, JWKS]
+
+
+@pytest.mark.parametrize("response", [None, {"keys": []}, {"keys": [{"d": "invalid"}]}])
+def test_failed_rotation_throttles_retries_and_preserves_cached_key(http, user, monkeypatch, response):
+    first, sign_first = _issuer_key("first")
+    _, sign_second = _issuer_key("second")
+    calls = []
+
+    def fetch_keys(url):
+        if url == CLIENT:
+            return DOCUMENT
+        calls.append(url)
+        if len(calls) == 1:
+            return {"keys": [first]}
+        if response is None:
+            raise ValueError("Temporary failure")
+        return response
+
+    monkeypatch.setattr(cm, "fetch_document", fetch_keys)
+    assert exchange(http, _code(http), **sign_first()).status_code == 200
+    code = _code(http)
+    for _ in range(2):
+        assert exchange(http, code, **sign_second()).json() == {"error": "invalid_client"}
+    assert exchange(http, code, **sign_first()).status_code == 200
+    assert calls == [JWKS, JWKS]

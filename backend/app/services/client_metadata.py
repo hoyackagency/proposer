@@ -102,21 +102,51 @@ def resolve_client(session, issuer, client_id, redirect_uri=None):
     return row
 
 
-def _key(session, client, kid, algorithm):
+def _cached_keys(client, algorithm):
     cache = client.cached_metadata
     if ("private_key_jwt" not in cache["methods"] or not client.jwks_uri
             or (cache.get("alg") and cache["alg"] != algorithm)):
         raise ValueError
-    keys = cache.get("keys", [])
-    age = now().timestamp() - cache.get("checked_at", 0)
-    if age >= 86400 or (not any(k.get("kid") == kid for k in keys) and age >= 60):
-        keys = fetch_document(client.jwks_uri).get("keys")
-        if (not isinstance(keys, list) or not 1 <= len(keys) <= 32 or not all(isinstance(k, dict) for k in keys)
-                or any(any(part in key for part in ("d", "p", "q", "k")) for key in keys)):
-            raise ValueError
-        client.cached_metadata = {**cache, "keys": keys, "checked_at": now().timestamp()}
-        session.add(client)
-        session.commit()
+    return cache.get("keys", []) if now().timestamp() - cache.get("checked_at", 0) < 86400 else []
+
+
+def _refresh_keys(session, client, kid, algorithm):
+    # Recheck under the row lock. Reserve one fetch per client across processes, even if
+    # the network or validation fails. Release the database lock before making the request.
+    session.refresh(client, with_for_update=True)
+    current = _cached_keys(client, algorithm)
+    if any(key.get("kid") == kid for key in current):
+        return current
+    cache = client.cached_metadata
+    started = now().timestamp()
+    if started < cache.get("jwks_retry_after", 0):
+        raise ValueError
+    uri = client.jwks_uri
+    reservation = {**cache, "jwks_retry_after": started + 60}
+    client.cached_metadata = reservation
+    session.commit()
+
+    keys = fetch_document(uri).get("keys")
+    if (not isinstance(keys, list) or not 1 <= len(keys) <= 32 or not all(isinstance(k, dict) for k in keys)
+            or any(any(part in key for part in ("d", "p", "q", "k")) for key in keys)):
+        raise ValueError
+    session.refresh(client, with_for_update=True)
+    if client.jwks_uri != uri or client.cached_metadata != reservation:
+        # A new client document or a later fetch superseded this request.
+        raise ValueError
+    updated = {**reservation, "keys": keys, "checked_at": now().timestamp()}
+    if not current and any(key.get("kid") == kid for key in keys):
+        # A normal initial load or TTL renewal does not use up the first rotation refresh.
+        del updated["jwks_retry_after"]
+    client.cached_metadata = updated
+    session.commit()
+    return keys
+
+
+def _key(session, client, kid, algorithm):
+    keys = _cached_keys(client, algorithm)
+    if not any(key.get("kid") == kid for key in keys):
+        keys = _refresh_keys(session, client, kid, algorithm)
     matches = [key for key in keys if key.get("kid") == kid]
     if len(matches) != 1:
         raise ValueError
