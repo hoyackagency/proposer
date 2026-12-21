@@ -470,7 +470,8 @@ def test_layout_editor_soul_carries_the_proposed_approach_exception(spec):
     the shared 'only facts in the request' rule still stands for prices, hours, dates and commitments."""
     text = _soul(spec, "layout-editor").lower()
     assert "only facts in the request" in text
-    assert "hoyack's proposed approach for this engagement; confirmed at kickoff" in text
+    # Phase 11: the soul is shared by every workspace, so it names "the vendor"; the renderer prints the workspace's name.
+    assert "the vendor's proposed approach for this engagement; confirmed at kickoff" in text
     for phrase in ("low, medium or high", "18 words", "70 percent", "verbatim", "never a number"):
         assert phrase in text, phrase
 
