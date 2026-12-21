@@ -5,6 +5,7 @@ import { Alert, AlertIcon, Box, Button, Container, FormControl, FormLabel, Headi
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Session } from "@supabase/supabase-js";
 import { api, HttpError, type SessionInfo } from "../api/client";
+import { AccountContext, type Account } from "./account";
 import { arrivedOnSpentLink, arrivedToChoosePassword, getSupabase, storeOrganizationId, supabaseConfigured, UNAUTHORIZED_EVENT } from "./supabase";
 
 const MIN_PASSWORD_LENGTH = 12; // the Supabase project has a minimum of its own, which is the one enforced
@@ -139,15 +140,14 @@ function SignedIn({ session, children }: { session: Session; children: ReactNode
       </Card>
     );
   }
-  return (
-    <>
-      <HStack justify="flex-end" spacing={3} px={4} pt={2} fontSize="sm" color="gray.600">
-        <Text>{who.data?.person?.email ?? session.user.email}{who.data?.organization ? ` · ${who.data.organization.slug} · ${who.data.role}` : ""}</Text>
-        <Button variant="link" size="sm" onClick={signOut}>Sign out</Button>
-      </HStack>
-      {children}
-    </>
-  );
+  // The app's frame shows who this is and the Sign out (the desktop sidebar, the phone's "More" sheet).
+  const account: Account = {
+    email: who.data?.person?.email ?? session.user.email ?? null,
+    workspace: who.data?.organization?.slug ?? null,
+    role: who.data?.organization ? who.data.role ?? null : null,
+    signOut,
+  };
+  return <AccountContext.Provider value={account}>{children}</AccountContext.Provider>;
 }
 
 export function AuthGate({ children }: { children: ReactNode }) {

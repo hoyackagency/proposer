@@ -303,13 +303,13 @@ it("shows deterministic complexity missing states, Jira detail, rate evidence an
   await openJiraWorkspace();
 
   const frd = screen.getByTestId("complexity-frd");
-  expect(within(frd).getByText("not_provided")).toBeTruthy();
+  expect(within(frd).getByText("Not provided")).toBeTruthy();
   expect(within(frd).getByText("—")).toBeTruthy();
   expect(within(frd).getByText(/no complexity score was inferred/)).toBeTruthy();
   const jira = screen.getByTestId("complexity-jira_plan");
   expect(within(jira).getByText("3")).toBeTruthy();
   expect(within(jira).getByText(/2 Jira tasks \+ 1 task dependencies = 3/)).toBeTruthy();
-  expect(screen.getAllByText("not_calibrated").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("Not calibrated").length).toBeGreaterThan(0);
 
   expect(screen.getByText("EPIC-A — Coherent outcome A")).toBeTruthy();
   expect(screen.getByText("10 story points × 4 hours/point = 40 hours")).toBeTruthy();
@@ -379,7 +379,7 @@ it("derives unauthored epic blocks and distinguishes a provided zero from a miss
   expect(within(block).getByText("15 story points · 100 hours")).toBeTruthy();
   expect(within(block).getByText(/AC-103: Outcome A is accepted end to end/)).toBeTruthy();
   const factor = screen.getByTestId("complexity-frd");
-  expect(within(factor).getByText("provided")).toBeTruthy();
+  expect(within(factor).getByText("Provided")).toBeTruthy();
   expect(within(factor).getByText("0")).toBeTruthy();
-  expect(within(factor).queryByText("not_provided")).toBeNull();
+  expect(within(factor).queryByText("Not provided")).toBeNull();
 });

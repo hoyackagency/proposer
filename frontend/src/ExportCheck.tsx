@@ -2,6 +2,7 @@
 import { Badge, Box, Button, HStack, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Stack, Text } from "@chakra-ui/react";
 import { useEffect, useState } from "react";
 import { CheckFinding, CheckReport, LayoutLeft, LayoutReport } from "./api/client";
+import { valueLabel } from "./labels";
 
 const GROUPS: Array<["block" | "warn", string, string]> = [["block", "Blocking", "red"], ["warn", "Warnings", "orange"]];
 const LEFT_SCOPES: Array<[NonNullable<LayoutLeft["scope"]>, string]> = [
@@ -16,7 +17,7 @@ export function LayoutReportBlock({ layout }: { layout?: LayoutReport | null }) 
   return (
     <Box borderWidth="1px" borderColor="gray.200" borderRadius="md" p={2}>
       <HStack spacing={2} wrap="wrap">
-        <Badge colorScheme={KIT_COLORS[layout.kit_state]}>layout kit {layout.kit_state}</Badge>
+        <Badge colorScheme={KIT_COLORS[layout.kit_state]}>Layout kit {valueLabel(layout.kit_state).toLowerCase()}</Badge>
         <Text fontSize="xs" color="gray.600">
           {layout.renders} renders · {layout.pages.length} pages · {layout.repairs.length} repairs · {layout.left.length} pages left under 75%
         </Text>
@@ -91,7 +92,7 @@ export function ReportBadges({ report }: { report?: CheckReport | null }) {
   const warnings = report.findings.filter((finding) => finding.severity === "warn").length;
   return (
     <HStack spacing={2}>
-      {report.forced && <Badge colorScheme="red">forced</Badge>}
+      {report.forced && <Badge colorScheme="red">Forced</Badge>}
       {warnings > 0 && <Badge colorScheme="yellow">{warnings} warning{warnings === 1 ? "" : "s"}</Badge>}
     </HStack>
   );

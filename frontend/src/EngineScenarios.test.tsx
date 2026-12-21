@@ -176,8 +176,8 @@ it("shows AI baseline, eligible, adjustment and resultant hours with applicabili
   expect(within(row).getByText("100")).toBeTruthy();
   expect(within(row).getAllByText("60", { selector: "td" })).toHaveLength(2);
   expect(within(row).getByText("-40")).toBeTruthy();
-  expect(within(row).getByText("reviewed scenario")).toBeTruthy();
-  expect(within(row).getAllByText("scenario only").length).toBeGreaterThan(0);
+  expect(within(row).getByText("Reviewed scenario")).toBeTruthy();
+  expect(within(row).getAllByText("Scenario only").length).toBeGreaterThan(0);
   expect(within(row).getByText(/Adjusted eligible 20 h; unaffected 40 h/)).toBeTruthy();
   await userEvent.click(screen.getByText("Assumption evidence"));
   expect(screen.getByText(/Synthetic test; 2026; judgment; hypothesis/)).toBeTruthy();
@@ -189,7 +189,7 @@ it("shows quote semantics, simulation controls, distributions, shared risks and 
   expect(await screen.findByText(/Quote quote.v1, modeled P80/)).toBeTruthy();
   expect(screen.getByText(/calibration not validated; measured coverage not assessed/)).toBeTruthy();
   expect(screen.getByText(/Algorithm splitmix64-acklam-v1; seed 42; 10,000 trials/)).toBeTruthy();
-  expect(screen.getByText("converged")).toBeTruthy();
+  expect(screen.getByText("Converged")).toBeTruthy();
   expect(screen.getByText(/P80 relative spread 0.018/)).toBeTruthy();
   expect(screen.getByText(/split lognormal: measured spread/)).toBeTruthy();
   expect(screen.getByText("D-1; loading 0.5")).toBeTruthy();
@@ -230,7 +230,7 @@ it("renders comparison deltas with independent units and not-calculated reasons"
   expect(screen.getByText("2026-01-10 → 2026-01-12")).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Internal compute & cost deltas" }));
   expect(screen.getByText("base: no labor cost rates")).toBeTruthy();
-  expect(screen.getAllByText("not calculated").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("Not calculated").length).toBeGreaterThan(0);
 });
 
 const driverCases: Array<{
