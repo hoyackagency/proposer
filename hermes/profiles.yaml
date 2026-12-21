@@ -143,6 +143,18 @@ profiles:
     soul: souls/commitment-auditor.md
     extra_env: []
     stale_timeout_seconds: 2400
+  # Extract supported setup facts for the owner's review.
+  setup-extractor:
+    kind: specialist
+    roles: [setup]
+    model: qwen4:35b-a3b-q4_K_M
+    provider: ollama
+    base_url: http://host.docker.internal:11435/p/setup-extractor/v1
+    reasoning_effort: max
+    max_turns: 4
+    soul: souls/setup-extractor.md
+    extra_env: []
+    stale_timeout_seconds: 2400
   layout-editor:
     kind: specialist
     roles: [layout]

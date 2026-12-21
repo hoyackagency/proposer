@@ -28,6 +28,7 @@ FALLBACK_ROLES: dict[str, str] = {
     "revision": "revision-editor",
     "auditor": "commitment-auditor",
     "layout": "layout-editor",
+    "setup": "setup-extractor",
     "art": "art-director",
     "judge": "cover-judge",
 }
@@ -68,6 +69,7 @@ CALLER_ROLES: dict[str, tuple[str, ...]] = {
     "review.answers": ("revision",),
     "review.audit": ("auditor",),
     "layout.kit": ("layout",),
+    "setup.extract": ("setup",),
     "visuals.scenes": ("art",),
     "visuals.judge": ("judge",),
 }
@@ -177,5 +179,5 @@ def profile_for(role: str, request=None, *, session: Session) -> str:
 
 
 def writer_family_profiles() -> frozenset[str]:
-    """The profiles the writer-family roles (every role but art) default to, never an art or reviewer profile."""
-    return frozenset(profile for role, profile in ROLES.items() if role != "art") - NON_WRITER_PROFILES
+    """Default writer profiles exclude extraction, artwork and review."""
+    return frozenset(profile for role, profile in ROLES.items() if role not in {"art", "setup"}) - NON_WRITER_PROFILES

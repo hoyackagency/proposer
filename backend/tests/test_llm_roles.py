@@ -50,7 +50,7 @@ def test_the_pinned_non_writer_profiles_match_the_yaml():
     assert llm_roles.NON_WRITER_PROFILES == llm_roles.FALLBACK_NON_WRITER_PROFILES == frozenset(
         name for name, profile in declared.profiles.items() if profile.kind in {"art", "reviewer"})
     family = llm_roles.writer_family_profiles()
-    assert family == frozenset(ROLES.values()) - {ROLES["art"], ROLES["judge"]}
+    assert family == frozenset(ROLES.values()) - {ROLES["art"], ROLES["judge"], ROLES["setup"]}
     assert all(declared.profiles[name].kind == "specialist" for name in family)
 
 
@@ -376,3 +376,9 @@ def test_cover_judge_not_writer_family():
     assert ROLES["judge"] == "cover-judge" == llm_roles.FALLBACK_ROLES["judge"]
     assert "cover-judge" not in llm_roles.writer_family_profiles()
     assert "cover-judge" in llm_roles.NON_WRITER_PROFILES
+
+
+def test_setup_extraction_is_not_a_writer_override():
+    assert llm_roles.CALLER_ROLES["setup.extract"] == ("setup",)
+    assert ROLES["setup"] == "setup-extractor"
+    assert "setup-extractor" not in llm_roles.writer_family_profiles()

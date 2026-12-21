@@ -1722,3 +1722,12 @@ def test_every_declared_profile_renders_a_non_empty_soul(env):
     for change in changes:
         assert change.soul.strip(), change.profile
         assert not change.soul.lstrip().startswith(bootstrap.PLACEHOLDER), change.profile
+
+
+def test_setup_extractor_is_a_specialist_without_extra_credentials():
+    profile = harness.load().profiles["setup-extractor"]
+    assert profile.kind == "specialist" and list(profile.roles) == ["setup"]
+    assert not profile.extra_env
+    instructions = (REPO / "hermes/souls/setup-extractor.md").read_text()
+    for requirement in ("verbatim", "200 characters", "internal costs", "rate floors", "only JSON"):
+        assert requirement in instructions
