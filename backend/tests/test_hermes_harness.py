@@ -508,3 +508,79 @@ def test_gateway_run_cap_covers_three_concurrent_panels(spec):
     live_reviewers_per_panel = 8  # the saved panel config's concurrency on the live machine (schema default is 3)
     cap = spec.root.config["gateway"]["api_server"]["max_concurrent_runs"]
     assert cap >= 3 * live_reviewers_per_panel + 3
+
+
+def _chat_declaration(tmp_path, **changes):
+    path = tmp_path / "profiles.yaml"
+    profile = {
+        "kind": "specialist", "roles": [], "provider": "custom", "base_url": "https://model.test",
+        "model": "chat", "reasoning_effort": "high", "max_turns": 16, "soul": "souls/chat.md",
+        "extra_env": ["NORTHSTAR_TOOLS_KEY"],
+        "mcp_servers": {"northstar": {
+            "url": "http://bridge.test/mcp", "timeout": 120,
+            "headers": {"Authorization": "Bearer ${NORTHSTAR_TOOLS_KEY}"},
+        }},
+        **changes,
+    }
+    path.write_text(json.dumps({
+        "hermes_version": "0.21.6",
+        "root": {"config": {}, "message_cap": 1048576, "api_server": {"env": ["API_SERVER_KEY"]}},
+        "profiles": {"northstar-chat": profile},
+    }))
+    return path
+
+
+def test_chat_mcp_replaces_all_existing_servers_without_enabling_native_tools(tmp_path):
+    profile = harness.load(_chat_declaration(tmp_path)).profiles["northstar-chat"]
+    existing = {"mcp_servers": {"old": {"command": "old"}}, "platform_toolsets": {"api_server": ["web"]}}
+    expected = {"northstar": {"url": "http://bridge.test/mcp", "timeout": 120,
+                              "headers": {"Authorization": "Bearer ${NORTHSTAR_TOOLS_KEY}"}}}
+    config = harness.render_config(profile, existing)
+    assert config["platform_toolsets"] == {"cli": [], "api_server": []}
+    assert config["mcp_servers"] == expected
+    assert existing["mcp_servers"] == {"old": {"command": "old"}}
+    config["mcp_servers"]["northstar"]["headers"].clear()
+    assert harness.render_config(profile, config)["mcp_servers"] == expected
+    with pytest.raises(TypeError):
+        profile.mcp_servers["new"] = profile.mcp_servers["northstar"]
+
+
+def test_mcp_plain_reference_and_no_auth_are_supported(tmp_path):
+    servers = {"one": {"url": "https://example.test/mcp", "headers": {"X-Token": "${NORTHSTAR_TOOLS_KEY}"}},
+               "two": {"url": "http://host.docker.internal:7000/mcp"}}
+    profile = harness.load(_chat_declaration(tmp_path, mcp_servers=servers)).profiles["northstar-chat"]
+    assert harness.render_config(profile, None)["mcp_servers"] == servers
+
+
+@pytest.mark.parametrize("change", [
+    {"roles": ["writer"]}, {"kind": "reviewer"}, {"kind": "art"}, {"extra_env": []},
+    {"mcp_servers": []}, {"mcp_servers": None}, {"mcp_servers": {"northstar": "malformed"}},
+])
+def test_refuse_mcp_on_proposer_profiles_and_invalid_declarations(tmp_path, change):
+    with pytest.raises(ValueError, match="northstar-chat"):
+        harness.load(_chat_declaration(tmp_path, **change))
+
+
+@pytest.mark.parametrize("value", [
+    {"command": "bad"}, {"args": []}, {"env": {}}, {"url": "file:///tmp/local"}, {"url": "https:///nohost"},
+    {"url": "https://user:literal@bridge.test"}, {"url": "https://bridge.test?key=literal"},
+    {"url": "http://bridge.test:bad"}, {"url": "https://bridge.test/${SECRET}"}, {"url": None},
+    {"timeout": True}, {"timeout": 0}, {"timeout": -1}, {"timeout": "120"}, {"headers": []},
+    {"headers": {"Authorization": "Bearer literal"}}, {"headers": {"Authorization": "Bearer ${OTHER}"}},
+    {"headers": {"Authorization": "Bearer ${NORTHSTAR_TOOLS_KEY} literal"}},
+    {"headers": {"X-Token": "Bearer ${NORTHSTAR_TOOLS_KEY}"}}, {"headers": {"X-Token": None}},
+    {"headers": {"X-A\nB": "${NORTHSTAR_TOOLS_KEY}"}},
+])
+def test_refuse_unsafe_mcp_server_without_printing_header_or_url_values(tmp_path, value):
+    servers = {"northstar": {"url": "http://bridge.test/mcp", **value}}
+    with pytest.raises(ValueError, match="northstar-chat") as error:
+        harness.load(_chat_declaration(tmp_path, mcp_servers=servers))
+    assert "literal" not in str(error.value)
+
+
+def test_shipped_profiles_keep_native_tools_and_mcp_disabled(spec):
+    for profile in spec.profiles.values():
+        assert not profile.mcp_servers
+        config = harness.render_config(profile, {"mcp_servers": {"old": {"url": "http://old.test"}}})
+        assert "mcp_servers" not in config
+        assert config["platform_toolsets"] == {"cli": [], "api_server": []}

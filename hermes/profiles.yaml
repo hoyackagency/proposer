@@ -1,7 +1,9 @@
 # Proposer's Hermes harness, declared. hermes/bootstrap.py builds or checks a Hermes root from this file.
 #
 # Every profile gets the same hardening from hermes/harness.py render_config: memory and user profile off,
-# platform_toolsets cli and api_server empty, x_search and mobile_device disabled, no mcp_servers or fallback_* keys.
+# platform_toolsets cli and api_server empty, x_search and mobile_device disabled, no fallback providers.
+# Only a specialist without Proposer roles may declare mcp_servers. Use an HTTP(S) URL and reference
+# header values from extra_env, for example Authorization: "Bearer ${NORTHSTAR_TOOLS_KEY}".
 # Rendering merges over a profile's existing config.yaml, so keys this file does not model are kept.
 #
 # Secrets never live here. extra_env lists key NAMES only; the bootstrap reads their values from the

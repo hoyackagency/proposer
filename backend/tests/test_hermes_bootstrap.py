@@ -1731,3 +1731,24 @@ def test_setup_extractor_is_a_specialist_without_extra_credentials():
     instructions = (REPO / "hermes/souls/setup-extractor.md").read_text()
     for requirement in ("verbatim", "200 characters", "internal costs", "rate floors", "only JSON"):
         assert requirement in instructions
+
+
+def test_chat_mcp_token_is_required_and_stays_in_the_chat_env_only(env, capsys):
+    declaration = yaml.safe_load(SPEC)
+    alpha = declaration["profiles"]["alpha"]
+    alpha.update(roles=[], extra_env=["NORTHSTAR_TOOLS_KEY"], mcp_servers={"northstar": {
+        "url": "http://bridge.test/mcp", "headers": {"Authorization": "Bearer ${NORTHSTAR_TOOLS_KEY}"}, "timeout": 120,
+    }})
+    env["spec"].write_text(yaml.safe_dump(declaration))
+    assert plan(env)["alpha"].missing_keys == ["NORTHSTAR_TOOLS_KEY"]
+    env["secrets"].write_text(env["secrets"].read_text() + "NORTHSTAR_TOOLS_KEY=synthetic-chat-token\n")
+    assert run(env, "--apply") == 0
+    profiles = env["root"] / "profiles"
+    config = (profiles / "alpha/config.yaml").read_text()
+    assert yaml.safe_load(config)["mcp_servers"] == alpha["mcp_servers"]
+    assert "synthetic-chat-token" not in config
+    assert read_env(profiles / "alpha/.env")["NORTHSTAR_TOOLS_KEY"] == "synthetic-chat-token"
+    assert "NORTHSTAR_TOOLS_KEY" not in read_env(profiles / "beta/.env")
+    assert plan(env)["alpha"].kind == "ok"
+    captured = capsys.readouterr()
+    assert "synthetic-chat-token" not in captured.out + captured.err
