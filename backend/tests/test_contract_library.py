@@ -113,3 +113,156 @@ def test_saving_a_contract_makes_no_bucket_call(owner_client, refusing_bucket):
     created = _create(owner_client, body_markdown="w" * 6_000)
     assert created.status_code == 200, created.text
     assert created.json()["characters"] == 6_000
+
+
+# Task 2 ------------------------------------------------------------------------------------------------------------
+
+
+def _detail(client, contract_id):
+    return client.get(f"/api/v1/contracts/{contract_id}").json()
+
+
+def test_edit_rename_kind_default_and_order(owner_client, refusing_bucket):
+    created = _create(owner_client).json()
+    url = f"/api/v1/contracts/{created['id']}"
+    renamed = owner_client.patch(url, json={"title": "Advisory Agreement"})
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["title"] == "Advisory Agreement" and renamed.json()["filename"] == "Consulting Agreement.md"
+    assert renamed.json()["version"] == 1
+    edited = owner_client.patch(url, json={"body_markdown": "# Advisory Agreement\n\nNew terms."}).json()
+    assert edited["version"] == 2 and _detail(owner_client, created["id"])["body_markdown"].endswith("New terms.")
+    unchanged = owner_client.patch(url, json={"body_markdown": "# Advisory Agreement\n\nNew terms."}).json()
+    assert unchanged["version"] == 2
+    moved = owner_client.patch(url, json={"kind": "nda", "include_by_default": True, "position": 7}).json()
+    assert (moved["kind"], moved["kind_label"], moved["include_by_default"], moved["position"]) == (
+        "nda", "Non-disclosure agreement (NDA)", True, 7)
+    assert _refused_fields(owner_client.patch(url, json={"kind": "other"})) == {"kind"}
+    assert _refused_fields(owner_client.patch(url, json={"body_markdown": "x" * 300_001})) == {"body_markdown"}
+    second = _create(owner_client, title="Second").json()
+    assert _refused_fields(owner_client.patch(f"/api/v1/contracts/{second['id']}",
+                                              json={"title": "advisory agreement"})) == {"title"}
+    assert owner_client.patch(url, json={"title": "ADVISORY agreement"}).status_code == 200  # its own name, recased
+    assert [item["title"] for item in owner_client.get("/api/v1/contracts").json()] == ["Second", "ADVISORY agreement"]
+
+
+def test_preview_fills_placeholders_from_the_workspace_and_a_client(owner_client, signed_in, db_session):
+    from app.models import Client
+    from tests.identity_fixtures import with_contract
+
+    fields = owner_client.get("/api/v1/settings").json()["settings"]["contract"]["msa_field_defaults"]
+    with_contract(db_session, ACME, msa_field_defaults={**fields, "governing_law_state": "Oregon"})
+    created = _create(owner_client, body_markdown="Governed by the laws of {{governing_law_state}}.").json()
+    preview = owner_client.get(f"/api/v1/contracts/{created['id']}/preview")
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["content"] == "Governed by the laws of Oregon." and preview.json()["is_sample"] is True
+    own = Client(company_name="Own Client", organization_id=ACME)
+    theirs = Client(company_name="Their Client", organization_id=GLOBEX)
+    db_session.add_all([own, theirs])
+    db_session.commit()
+    for_client = owner_client.get(f"/api/v1/contracts/{created['id']}/preview", params={"client_id": str(own.id)})
+    assert for_client.json()["client"] == "Own Client" and for_client.json()["is_sample"] is False
+    refused = owner_client.get(f"/api/v1/contracts/{created['id']}/preview", params={"client_id": str(theirs.id)})
+    assert refused.status_code == 404
+
+
+def test_delete_removes_an_unused_contract_and_archives_a_named_one(owner_client, db_session):
+    from tests.identity_fixtures import with_contract
+    from tests.settings_fixtures import make_proposal
+
+    unused = _create(owner_client, title="Unused").json()
+    deleted = owner_client.delete(f"/api/v1/contracts/{unused['id']}")
+    assert deleted.json() == {"status": "deleted", "id": unused["id"], "references": 0}
+    assert owner_client.get(f"/api/v1/contracts/{unused['id']}").status_code == 404
+
+    named = _create(owner_client, include_by_default=True).json()
+    proposal = make_proposal(db_session, ACME)
+    proposal.msa_template = named["filename"]
+    db_session.add(proposal)
+    db_session.commit()
+    with_contract(db_session, ACME, default_msa_template=named["filename"])
+    archived = owner_client.delete(f"/api/v1/contracts/{named['id']}")
+    assert archived.json() == {"status": "archived", "id": named["id"], "references": 2}
+    kept = _detail(owner_client, named["id"])
+    assert kept["archived"] is True and kept["include_by_default"] is False and kept["body_markdown"]
+    assert owner_client.get("/api/v1/contracts").json() == []
+    # The name is free again, under a new file name: the archived contract keeps its own.
+    again = _create(owner_client).json()
+    assert again["filename"] == "Consulting Agreement 2.md"
+
+
+@pytest.fixture
+def acme_files(tmp_path):
+    from app.services.msa_template_service import template_directory
+
+    directory = template_directory(ACME)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "MSA-2026.md").write_text("Intro line\n# Master Services Agreement\n\nTerms.\n", encoding="utf-8")
+    (directory / "Consulting-Terms.md").write_text("No heading here.\n", encoding="utf-8")
+    return directory
+
+
+def test_existing_files_are_adopted_on_the_first_list(owner_client, acme_files):
+    listed = owner_client.get("/api/v1/contracts").json()
+    by_file = {item["filename"]: item for item in listed}
+    assert set(by_file) == {"MSA-2026.md", "Consulting-Terms.md"}
+    assert by_file["MSA-2026.md"]["title"] == "Master Services Agreement"
+    assert by_file["Consulting-Terms.md"]["title"] == "Consulting Terms"
+    assert {item["kind"] for item in listed} == {"msa"}
+    assert by_file["MSA-2026.md"]["include_by_default"] is True             # the settings default (MSA-2026.md)
+    assert by_file["Consulting-Terms.md"]["include_by_default"] is False
+    assert by_file["MSA-2026.md"]["source_filename"] == "MSA-2026.md"
+    assert _detail(owner_client, by_file["Consulting-Terms.md"]["id"])["body_markdown"] == "No heading here."
+    (acme_files / "Later.md").write_text("# Later\n", encoding="utf-8")
+    assert len(owner_client.get("/api/v1/contracts").json()) == 2             # adopted once only
+    assert sorted(path.name for path in acme_files.iterdir()) == ["Consulting-Terms.md", "Later.md", "MSA-2026.md"]
+
+
+def test_adoption_waits_for_the_bucket_and_retries(owner_client, acme_files, monkeypatch, caplog):
+    pull_tree = file_store.pull_tree
+    monkeypatch.setattr(file_store, "pull_tree", _refuse)
+    with caplog.at_level("WARNING"):
+        refused = owner_client.get("/api/v1/contracts")
+    assert refused.status_code == 200 and refused.json() == []
+    assert "contracts.adopt_failed" in caplog.text and "Terms." not in caplog.text
+    monkeypatch.setattr(file_store, "pull_tree", pull_tree)
+    assert len(owner_client.get("/api/v1/contracts").json()) == 2
+
+
+def test_members_cannot_edit_or_delete(owner_client, signed_in):
+    created = _create(owner_client).json()
+    member = signed_in(person("member"))
+    assert member.patch(f"/api/v1/contracts/{created['id']}", json={"title": "Mine"}).status_code == 403
+    assert member.delete(f"/api/v1/contracts/{created['id']}").status_code == 403
+    assert member.get(f"/api/v1/contracts/{created['id']}/preview").status_code == 200
+
+
+def test_file_name_lookups(owner_client, db_session, acme_files, monkeypatch):
+    from app.services import contract_library
+
+    owner_client.get("/api/v1/contracts")                                    # adopts MSA-2026.md and Consulting-Terms.md
+    created = _create(owner_client).json()
+    archived = _create(owner_client, title="Old Terms").json()
+    proposal_named = archived["filename"]
+    from tests.settings_fixtures import make_proposal
+    proposal = make_proposal(db_session, ACME)
+    proposal.msa_template = proposal_named
+    db_session.add(proposal)
+    db_session.commit()
+    assert owner_client.delete(f"/api/v1/contracts/{archived['id']}").json()["status"] == "archived"
+    (acme_files / "File Only.md").write_text("# File only\n", encoding="utf-8")
+
+    for name in ("publish", "materialize", "pull_tree", "discard"):
+        monkeypatch.setattr(file_store, name, _refuse)
+    calls = []
+    monkeypatch.setattr(file_store, "stored", lambda path: calls.append(path) or False)
+    db_session.expire_all()
+    assert contract_library.text_for_filename(db_session, ACME, created["filename"]) == CONSULTING["body_markdown"]
+    assert contract_library.text_for_filename(db_session, ACME, proposal_named) is not None  # archived included
+    assert contract_library.text_for_filename(db_session, ACME, "Unknown.md") is None
+    assert contract_library.text_for_filename(db_session, GLOBEX, created["filename"]) is None
+    assert contract_library.contract_exists(db_session, ACME, created["filename"]) is True
+    assert calls == []                                                       # a library name needs no bucket call
+    assert contract_library.contract_exists(db_session, ACME, "File Only.md") is True
+    assert contract_library.contract_exists(db_session, ACME, "Unknown.md") is False
+    assert contract_library.contract_exists(db_session, GLOBEX, created["filename"]) is False
+    assert contract_library.contract_exists(db_session, ACME, "none") is False
