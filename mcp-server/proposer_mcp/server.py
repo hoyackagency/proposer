@@ -58,11 +58,12 @@ Drive the NorthStar proposal-writing app for your workspace. Typical authoring f
    not retry before resets_at), plan_required means the workspace has no plan, and payment_required means a
    payment failed; for the last two tell the owner to fix it in Settings → Billing, and do not retry until it is
    fixed. A write answered 409 with the code generation_in_progress means another write of the workspace is still
-   running: wait for it to finish (get_write_job) and then ask again. This key works only while the workspace's
-   plan includes MCP access: a 403 feature_not_in_plan (or a 402 payment_required) on every call means the plan
-   changed, so tell the owner and stop. Adversarial review and graphical covers depend on the plan as well;
-   where the plan lacks them generate_visuals and the review calls answer 403 feature_not_in_plan, and a draft is
-   settled with no review.
+   running: wait for it to finish (get_write_job) and then ask again. MCP access comes with every plan, so this key
+   works while the workspace has a plan or trial in force: a 403 feature_not_in_plan with feature mcp_access on every
+   call means the workspace has no plan now (it ended or was canceled), and a 402 payment_required means a payment
+   failed; tell the owner to fix it in Settings → Billing, and stop. Adversarial review and graphical covers depend
+   on the plan as well; where the plan lacks them generate_visuals and the review calls answer 403
+   feature_not_in_plan, and a draft is settled with no review.
    Every new draft gets one
    automatic adversarial review (16 reviewers: CEO, CFO, COO and CTO lenses across four models).
    The writer then makes one master revision within what your workspace offers (its offerings, catalog and terms),
