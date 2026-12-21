@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
@@ -18,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.core.config import get_settings
-from app.models import Proposal, ProposalSource
+from app.models import Proposal, ProposalSource, QARecord
 from app.models.conch import ConchSubmission
 from app.services import conch_import_service
 from app.services.conch_client import ConchClient, ConchError, validate_job_id
@@ -129,6 +130,59 @@ def add_note(session: Session, proposal_id: UUID, title: str, text: str,
     session.commit()
     session.refresh(source)
     return source
+
+
+EARLIER_INPUT_TITLE = "Earlier input"
+MOVED_TO_SOURCES = "moved-to-sources"  # QARecord.source of a meeting_notes row whose text was moved into the brief
+_BLANK_RUNS = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)+")
+
+
+def _interview_blocks(session: Session, proposal_id: UUID) -> list[str]:
+    """The "Discovery interview" block the old web Writer prepended to every free-text write, built from today's answers
+    (ProposalWorkspace.tsx: answered records other than meeting_notes, "Q: question\\nA: answer", blank-line joined, then
+    Writer.tsx: "Discovery interview\\n" + that, trimmed). The page read the records in the database's own order; the
+    creation order is tried as well, so a block is found whichever order the page saw."""
+    base = select(QARecord).where(QARecord.proposal_id == proposal_id, QARecord.question_key != "meeting_notes")
+    blocks: list[str] = []
+    for records in (session.exec(base).all(),
+                    session.exec(base.order_by(QARecord.created_at, QARecord.id)).all()):
+        discovery = "\n\n".join(f"Q: {record.question or record.question_key}\nA: {record.answer}"
+                                for record in records if isinstance(record.answer, str) and record.answer).strip()
+        if discovery and "Discovery interview\n" + discovery not in blocks:
+            blocks.append("Discovery interview\n" + discovery)
+    return blocks
+
+
+def adopt_earlier_input(session: Session, proposal_id: UUID) -> tuple[ProposalSource | None, bool]:
+    """Move earlier free-text input into the brief, once, on request (FB-31).
+
+    The text is the meeting_notes answer (unless already moved) with every copy of the current interview block removed,
+    plus proposal.notes when the answer does not already contain it. It becomes one unselected "Earlier input" note for
+    the person to review; the meeting_notes row is kept (MCP free-text writes use it) and marked moved, and notes is
+    cleared so no text the person cannot see keeps reaching the writer. Nothing to move: (None, False), nothing written.
+    """
+    proposal = _proposal(session, proposal_id)
+    record = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id,
+                                                 QARecord.question_key == "meeting_notes")).first()
+    moving = record is not None and record.source != MOVED_TO_SOURCES and isinstance(record.answer, str)
+    text = strip_nul_bytes(record.answer) if moving else ""
+    for block in _interview_blocks(session, proposal_id):
+        text = text.replace(block, "")
+    text = _BLANK_RUNS.sub("\n\n", text).strip()
+    notes = strip_nul_bytes(proposal.notes or "").strip()
+    if notes and notes not in text:
+        text = f"{text}\n\n{notes}" if text else notes
+    if not text:
+        return None, False
+    source = add_note(session, proposal_id, EARLIER_INPUT_TITLE, text, selected=False, commit=False)
+    if moving:
+        record.source = MOVED_TO_SOURCES
+        session.add(record)
+    proposal.notes = None
+    session.add(proposal)
+    session.commit()
+    session.refresh(source)
+    return source, True
 
 
 def import_existing_recording(session: Session, client: ConchClient, proposal_id: UUID, job_id: str) -> ProposalSource:

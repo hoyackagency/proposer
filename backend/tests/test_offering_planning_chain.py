@@ -81,7 +81,7 @@ def writer(monkeypatch):
     """The proposal writer replaced by one that records its request and definition and saves a completed run."""
     seen = []
 
-    def write(session, proposal_id, request, *, definition=None, on_run_created=None):
+    def write(session, proposal_id, request, *, definition=None, on_run_created=None, **_options):
         seen.append({"request": request, "definition": definition})
         run = AgentRun(proposal_id=proposal_id, agent_name="proposal_writer", status="running",
                        input_json=json.dumps({"offering_key": "x"}))
@@ -334,7 +334,8 @@ def test_gated_or_skipped_write_keeps_legacy_writer_input(engine, scripted, writ
     assert writer[0]["definition"] is None
 
 
-def test_supplied_snapshot_skips_chain(engine, scripted, writer):
+def test_supplied_snapshot_runs_the_chain(engine, scripted, writer):
+    """A brief write (Phase 12 OD-6) runs the chain like a free-text write; tests/test_brief_planning_chain.py has the rest."""
     from app.services.proposal_definition import compose_definition, create_snapshot
 
     proposal = seed(engine)
@@ -347,9 +348,9 @@ def test_supplied_snapshot_skips_chain(engine, scripted, writer):
         snapshot = create_snapshot(session, proposal.id, compose_definition(session, proposal.id).definition_hash)
         snapshot_id = snapshot.id
     recorded = recorded_chain(engine, background_write(engine, proposal.id, {"definition_snapshot_id": str(snapshot_id)}))
-    assert (recorded["status"], recorded["reason"]) == ("skipped", "definition_snapshot_supplied")
-    assert scripted["calls"] == []
-    assert writer[0]["definition"].snapshot_id == snapshot_id
+    assert recorded["status"] == "priced", recorded
+    assert "jira_plan" in scripted["calls"]
+    assert writer[0]["definition"].snapshot_id != snapshot_id  # a fresh snapshot with the reviewed documents
 
 
 def test_chain_prices_cheapest_row_when_no_target(engine, scripted):
@@ -411,7 +412,7 @@ def test_sync_route_skips_chain(engine, scripted, writer, monkeypatch):
 
 
 def test_background_writer_failure_still_records_chain(engine, scripted, monkeypatch):
-    def failing(session, proposal_id, request, *, definition=None, on_run_created=None):
+    def failing(session, proposal_id, request, *, definition=None, on_run_created=None, **_options):
         run = AgentRun(proposal_id=proposal_id, agent_name="proposal_writer", status="running", input_json="{}")
         session.add(run)
         session.commit()

@@ -175,9 +175,13 @@ def _error(exc: BaseException) -> str:
 
 
 def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: float,
-                       now: Callable[[], float] = time.monotonic) -> ChainResult:
+                       now: Callable[[], float] = time.monotonic,
+                       definition: DefinitionInput | None = None) -> ChainResult:
     """Run the chain for ``proposal_id``; never raises. ``session`` only supplies the database: every step opens a
-    session of its own, so a failed step can't leave the caller's session in a failed transaction."""
+    session of its own, so a failed step can't leave the caller's session in a failed transaction.
+
+    ``definition`` is a brief write's snapshot (the person's selected sources and interview answers): generation reads
+    it instead of freezing the saved free-text notes (input_definition)."""
     bind = session.get_bind()
     started = now()
     state: dict = {"documents": [], "reviewed": [], "skipped": [], "engine_run_id": None}
@@ -229,9 +233,9 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
         def generate(own: Session) -> AgentRun:
             from app.services.planning_documents.generate import generate_documents
 
-            definition = input_definition(own, proposal_id, include_smartform=True)
-            request = PlanningGenerateRequest(definition_snapshot_id=definition.snapshot_id, kinds=kinds)
-            return generate_documents(own, proposal_id, request, definition=definition, should_stop=over_budget,
+            source = definition or input_definition(own, proposal_id, include_smartform=True)
+            request = PlanningGenerateRequest(definition_snapshot_id=source.snapshot_id, kinds=kinds)
+            return generate_documents(own, proposal_id, request, definition=source, should_stop=over_budget,
                                       optional_kinds=optional, engine_check=methodology == "story_points")
 
         run = step("generate", generate)
