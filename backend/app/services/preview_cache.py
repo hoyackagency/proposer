@@ -20,13 +20,15 @@ Rows (their columns hashed, so a change is seen whether or not a column like upd
      column (approvals, picks, skips, captions, statuses).
   10. ``org_settings``: the proposal's organization's row and the null (seed) row, every column (identity, signature,
      logos, document and contract defaults, commercial terms, validity: every settings group).
+  11. ``contract_template``: the organization's library contract whose file name the proposal's MSA choice names (Phase
+     13 contract library), every column including the text.
 Files (size and modification time; the render may fetch them from the bucket, so they are read again after a render):
-  11. the identity's light and dark logo, the client's logo, and every MSA template in the organization's template
-      directory.
+  12. the identity's light and dark logo, the client's logo, and every MSA template file in the organization's template
+      directory (the file chain used when no library contract matches).
 Code and time:
-  12. ``CACHE_SCHEMA`` (this module), charts ``RENDER_VERSION`` and ``STATIC_VERSION``, and ``PROPOSER_GIT_COMMIT`` (the
+  13. ``CACHE_SCHEMA`` (this module), charts ``RENDER_VERSION`` and ``STATIC_VERSION``, and ``PROPOSER_GIT_COMMIT`` (the
       image's commit), so a release never serves HTML an older build rendered.
-  13. the UTC date (validity dates and the cover date), and the ``fonts`` mode (``url`` or ``data``).
+  14. the UTC date (validity dates and the cover date), and the ``fonts`` mode (``url`` or ``data``).
 
 Anything missed is bounded by ``preview_cache_ttl_seconds`` (30 minutes by default): an older entry is rendered again
 and logged ``stale``. Entries live under ``<preview_cache_dir or client_assets_dir/preview>/<organization>/<proposal>/
@@ -60,6 +62,7 @@ from sqlmodel import Session, select
 
 from app.core.config import get_settings
 from app.models import Client, PricingModel, Proposal, QARecord
+from app.models.contract_template import ContractTemplate
 from app.models.engine_run import EngineRun
 from app.models.org_settings import OrgSettingsRow
 from app.models.quote import QuoteLine, QuoteVersion
@@ -114,7 +117,7 @@ def _code_version() -> list:
 
 
 def _database_part(session: Session, proposal: Proposal) -> list:
-    """Sources 1 to 10 of the module docstring, read through the caller's (tenancy-scoped) session."""
+    """Sources 1 to 11 of the module docstring, read through the caller's (tenancy-scoped) session."""
     from app.services.proposal_writer_service import _latest_writer_run
 
     pid = proposal.id
@@ -140,7 +143,18 @@ def _database_part(session: Session, proposal: Proposal) -> list:
         ["proposal_visual_request", _rows(session, ProposalVisualRequest, ProposalVisualRequest.proposal_id == pid,
                                           order_by=(ProposalVisualRequest.id,))],
         ["org_settings", _rows(session, OrgSettingsRow, settings_rows, order_by=(OrgSettingsRow.id,))],
+        ["contract_template", _contract_rows(session, proposal)],
     ]
+
+
+def _contract_rows(session: Session, proposal: Proposal) -> list:
+    """Source 11: the library contract the MSA section reads (the organization's row with the proposal's file name)."""
+    if not proposal.msa_template:
+        return []
+    from app.services.contract_library import _of_organization
+
+    return _rows(session, ContractTemplate, _of_organization(proposal.organization_id),
+                 ContractTemplate.filename == proposal.msa_template, order_by=(ContractTemplate.id,))
 
 
 def _stat(path: Path | None) -> list | None:
@@ -154,7 +168,7 @@ def _stat(path: Path | None) -> list | None:
 
 
 def _files_part(session: Session, proposal: Proposal) -> list:
-    """Source 11: the files the render reads, by size and modification time."""
+    """Source 12: the files the render reads, by size and modification time."""
     from app.services import client_assets
     from app.services.identity import identity_for, logo_paths
     from app.services.msa_template_service import template_directory

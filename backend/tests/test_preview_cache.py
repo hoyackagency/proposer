@@ -93,11 +93,31 @@ def test_fingerprint_is_stable_and_follows_every_input(offered, bound, fake_rend
     assert preview_cache.fingerprint(s, proposal.id, "data") != final  # the fonts mode is part of it
 
 
+def test_fingerprint_follows_the_library_contract_the_msa_reads(offered, fake_render) -> None:
+    """Phase 13 contract library: the MSA section reads the organization's contract with the proposal's file name."""
+    from app.models.contract_template import ContractTemplate
+
+    s, proposal, _run, _tmp = offered
+    before = preview_cache.fingerprint(s, proposal.id, "url")
+    contract = ContractTemplate(title="Library MSA", kind="msa", filename=proposal.msa_template,
+                                body_markdown="# **Master Services Agreement**\n\nLibrary text one.")
+    s.add(contract)
+    s.commit()
+    added = preview_cache.fingerprint(s, proposal.id, "url")
+    assert added != before
+    contract.body_markdown = "# **Master Services Agreement**\n\nLibrary text two."
+    s.add(contract)
+    s.commit()
+    assert preview_cache.fingerprint(s, proposal.id, "url") not in (before, added)
+    html, _etag, _state = preview_cache.preview_html(s, proposal.id, "url")
+    assert "Library text two." in html
+
+
 def test_fingerprint_names_its_sources() -> None:
     doc = preview_cache.__doc__
     for source in ("proposal", "client", "qarecord", "pricingmodel", "agentrun", "engine_run", "quote_line",
                    "quote_version", "proposal_visual_slot", "proposal_visual_candidate", "proposal_visual_request",
-                   "org_settings", "RENDER_VERSION", "STATIC_VERSION", "fonts"):
+                   "org_settings", "contract_template", "RENDER_VERSION", "STATIC_VERSION", "fonts"):
         assert source in doc
 
 
