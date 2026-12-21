@@ -344,3 +344,30 @@ def test_every_import_route_refuses_more_than_25_mb(client) -> None:
     for url in (CONTRACT, EXTRACT, SCAN):
         res = post(client, url, "big.txt", big)
         assert res.status_code == 413 and "25 MB" in res.json()["detail"]
+
+
+def test_pypdf_limits_are_lowered_on_pypdf_7_and_pypdf_6(monkeypatch) -> None:
+    """pypdf 7 (what the image installs) takes its limits through overwrite_configuration and refuses to read a
+    PdfReader once the pypdf 6 module constants are changed; pypdf 6 has only the constants."""
+    from pypdf import filters
+
+    from app.services import pdf_worker
+
+    class Configuration:
+        pass
+
+    current = Configuration()
+    for name in pdf_worker._PYPDF_LIMITS:
+        setattr(current, name, 75_000_000)
+    seen: dict = {}
+    monkeypatch.setattr(pypdf, "get_configuration", lambda: current, raising=False)
+    monkeypatch.setattr(pypdf, "overwrite_configuration", lambda **values: seen.update(values), raising=False)
+    for name in pdf_worker._PYPDF_LEGACY_LIMITS:
+        monkeypatch.setattr(filters, name, 75_000_000, raising=False)
+    pdf_worker.tighten_pypdf_limits()
+    assert seen == dict.fromkeys(pdf_worker._PYPDF_LIMITS, pdf_worker.STREAM_LIMIT)
+    assert all(getattr(filters, name) == 75_000_000 for name in pdf_worker._PYPDF_LEGACY_LIMITS)  # untouched on 7
+
+    monkeypatch.delattr(pypdf, "overwrite_configuration")
+    pdf_worker.tighten_pypdf_limits()
+    assert all(getattr(filters, name) == pdf_worker.STREAM_LIMIT for name in pdf_worker._PYPDF_LEGACY_LIMITS)

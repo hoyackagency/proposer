@@ -28,7 +28,20 @@ CONTENT_LIMIT = 150_000_000
 CPU_SECONDS = 90
 LIGATURES = str.maketrans({"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl",
                            "ﬅ": "st", "ﬆ": "st"})
+# pypdf 7 keeps its decompression limits in a Configuration (pypdf.overwrite_configuration); pypdf 6 kept them as
+# module constants in pypdf.filters, which pypdf 7 refuses to read (DeprecationError on every PdfReader). The image
+# installs the newest pypdf the pyproject allows, so both are handled.
 _PYPDF_LIMITS = (
+    "maximum_declared_stream_length",
+    "array_based_stream_maximum_output_length",
+    "zlib_maximum_output_length",
+    "lzw_maximum_output_length",
+    "run_length_maximum_output_length",
+    "jbig2_maximum_output_length",
+    "brotli_maximum_output_length",
+    "image_maximum_buffer_size",
+)
+_PYPDF_LEGACY_LIMITS = (
     "MAX_DECLARED_STREAM_LENGTH",
     "MAX_ARRAY_BASED_STREAM_OUTPUT_LENGTH",
     "ZLIB_MAX_OUTPUT_LENGTH",
@@ -42,14 +55,32 @@ class _TooLarge(Exception):
     pass
 
 
+def tighten_pypdf_limits() -> None:
+    """Lower pypdf's per-stream decompression limits to STREAM_LIMIT, the way the installed pypdf takes them."""
+    try:
+        from pypdf import get_configuration, overwrite_configuration
+    except ImportError:  # pypdf 6: module constants
+        from pypdf import filters
+
+        for name in _PYPDF_LEGACY_LIMITS:
+            value = getattr(filters, name, None)
+            if isinstance(value, int) and value > 0:
+                setattr(filters, name, min(value, STREAM_LIMIT))
+        return
+    current = get_configuration()
+    overwrites = {}
+    for name in _PYPDF_LIMITS:
+        value = getattr(current, name, None)
+        if isinstance(value, int) and value > 0:
+            overwrites[name] = min(value, STREAM_LIMIT)
+    overwrite_configuration(**overwrites)
+
+
 def read(data: bytes, mode: str, max_pages: int, max_chars: int) -> dict:
-    from pypdf import PasswordType, PdfReader, filters
+    from pypdf import PasswordType, PdfReader
     from pypdf.errors import LimitReachedError
 
-    for name in _PYPDF_LIMITS:  # pypdf documents these module limits as the place to tighten or relax them
-        value = getattr(filters, name, None)
-        if isinstance(value, int) and value > 0:
-            setattr(filters, name, min(value, STREAM_LIMIT))
+    tighten_pypdf_limits()
     content = 0
 
     def page_text(page) -> str:
