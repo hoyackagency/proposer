@@ -172,3 +172,33 @@ class ProposalImportRequest(BaseModel):
     bid_context: BidContext = Field(default_factory=BidContext)
     gov_attach_msa: bool = False
     msa_template: str | None = Field(default=None, description=OMIT)
+
+
+class ProposalContractsWrite(BaseModel):
+    """The contracts a proposal includes, in order (phase 13, FB-33). Ids come from the contract library (GET
+    /contracts); an empty list includes none. `refresh` names contracts already on the list whose frozen text is dropped,
+    so the next export prints their newest version."""
+
+    contract_ids: list[UUID]
+    refresh: list[UUID] = Field(default_factory=list)
+
+
+class ProposalContractItem(BaseModel):
+    contract_id: UUID
+    title: str
+    kind: str
+    kind_label: str
+    filename: str
+    position: int
+    version: int                       # the library's current version
+    snapshot_version: int | None       # the version a saved export froze; None: nothing frozen yet
+    outdated: bool                     # a newer library version exists than the frozen one
+    archived: bool
+    missing: list[str]                 # placeholders with no value
+    placeholders: list[str]            # client fields printed as generic words
+
+
+class ProposalContractsRead(BaseModel):
+    items: list[ProposalContractItem]
+    # A proposal with no list that still names a single MSA file (the legacy path); None otherwise.
+    legacy_msa_template: str | None = None

@@ -10,7 +10,8 @@ from app.api.deps import SessionDep
 from app.core.tenancy import organization_of
 from app.models import AgentRun, GeneratedDocument, Proposal, QARecord
 from app.schemas.defaults_snapshot import SettingsDrift
-from app.schemas.proposal import ProposalCreate, ProposalImportRequest, ProposalRead, ProposalUpdate
+from app.schemas.proposal import (ProposalContractsRead, ProposalContractsWrite, ProposalCreate, ProposalImportRequest,
+                                  ProposalRead, ProposalUpdate)
 from app.schemas.qa import QARecordCreate, QARecordRead
 from app.services.commercial import apply_support_default
 from app.services.creation_defaults import CREATION_DEFAULT_FIELDS, apply_creation_defaults, sent_fields
@@ -19,7 +20,7 @@ from app.services.document_storage import files_to_remove, remove
 from app.services.msa_template_service import resolve_msa_path
 from app.services.offering_binding import (PLANNING_FIELDS, bind_offering, read_many_with_offering, read_with_offering,
                                            resolve_offering)
-from app.services import defaults_snapshot, file_store, proposal_sources, quote, quote_view
+from app.services import defaults_snapshot, file_store, proposal_contracts, proposal_sources, quote, quote_view
 from app.services.import_service import strip_nul_bytes
 from app.services.proposal_service import proposal_detail
 
@@ -189,39 +190,40 @@ def settings_drift(proposal_id: UUID, session: SessionDep) -> SettingsDrift:
 
 @router.get("/{proposal_id}/msa-fields")
 def get_msa_fields(proposal_id: UUID, session: SessionDep) -> dict:
-    """How the attached MSA will be filled: values for every placeholder and the ones still missing."""
-    from app.models import Client
-    from app.schemas.proposal_writer import ProposalDraft
-    from app.services import document_service, engagement_binding
-    from app.services.engine_pricing import bind_standard
-    from app.services.identity import identity_for, identity_scope
-    from app.services.msa_fields import binds_schedules, drop_unknown_address, fill_msa, msa_values_and_gaps, used_keys
-    from app.services.msa_template_service import read_msa_template
-    from app.services.quote import has_quote
-
+    """How the attached MSA will be filled: values for every placeholder and the ones still missing. With a contract
+    list, the first included MSA answers; without one, the single file msa_template names (library text first)."""
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
-    if document_service._msa_hidden(proposal):
+    msa = next((entry for entry in proposal_contracts.included_contracts(session, proposal) if entry.kind == "msa"),
+               None)
+    if msa is None:
         return {"template": None, "binds_schedules": False, "values": {}, "missing": [], "placeholders": []}
-    text = read_msa_template(proposal.msa_template, proposal.organization_id)
-    draft = document_service.latest_proposal_draft(session, proposal_id) if proposal.proposal_template != "gov" else None
-    draft = bind_standard(session, proposal, draft)
-    if isinstance(draft, ProposalDraft) and has_quote(proposal):
-        # The quote block's deposit reads the bound schedule, as the export does; without lines nothing changes.
-        draft = engagement_binding.bind(session, proposal, draft, charts=False)
-    with identity_scope(identity_for(session, proposal=proposal)):
-        values, gaps = msa_values_and_gaps(proposal, session.get(Client, proposal.client_id),
-                                          draft if isinstance(draft, ProposalDraft) else None)
-    used = used_keys(text)
-    _, missing = fill_msa(drop_unknown_address(text, gaps), values)
-    return {
-        "template": proposal.msa_template,
-        "binds_schedules": binds_schedules(text),
-        "values": {key: value for key, value in values.items() if key in used},
-        "missing": missing,
-        "placeholders": [key for key in gaps if key in used],
-    }
+    values, gaps = proposal_contracts.field_context(session, proposal)
+    return {"template": msa.filename, **proposal_contracts.fields_for(msa.body, values, gaps)}
+
+
+@router.get("/{proposal_id}/contracts", response_model=ProposalContractsRead)
+def get_proposal_contracts(proposal_id: UUID, session: SessionDep) -> ProposalContractsRead:
+    """The contracts the proposal includes, in order, with each one's version state and unfilled placeholders."""
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    return proposal_contracts.read(session, proposal)
+
+
+@router.put("/{proposal_id}/contracts", response_model=ProposalContractsRead)
+def put_proposal_contracts(proposal_id: UUID, payload: ProposalContractsWrite,
+                           session: SessionDep) -> ProposalContractsRead:
+    """Replace the proposal's contracts with this ordered list (any number up to 20; [] includes none). Kept contracts
+    keep the text a saved export froze unless named in `refresh`. msa_template follows the first MSA."""
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    proposal_contracts.set_contracts(session, proposal, payload.contract_ids, payload.refresh)
+    session.commit()
+    session.refresh(proposal)
+    return proposal_contracts.read(session, proposal)
 
 
 @router.patch("/{proposal_id}", response_model=ProposalRead)

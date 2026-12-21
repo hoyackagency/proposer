@@ -170,16 +170,40 @@ def update_contract(session: Session, row: ContractTemplate, payload: ContractUp
 
 
 def references(session: Session, contract: ContractTemplate) -> int:
-    """How many things still name the contract's file: the organization's proposals (every one, private ones included:
-    the count runs below the session's tenancy scope) and the workspace default."""
+    """How many things still name the contract: the organization's proposals naming its file or listing it (every
+    one, private ones included: the counts run below the session's tenancy scope), its offerings listing it as a
+    default contract, and the workspace default."""
+    from app.models import Campaign, ProposalContract
+
     proposals = Proposal.__table__
     organization = (proposals.c.organization_id.is_(None) if contract.organization_id is None
                     else proposals.c.organization_id == contract.organization_id)
-    count = session.connection().execute(
+    connection = session.connection()
+    count = connection.execute(
         core_select(func.count()).select_from(proposals)
         .where(organization, proposals.c.msa_template == contract.filename)).scalar_one()
+    listed = ProposalContract.__table__
+    count += connection.execute(
+        core_select(func.count()).select_from(listed).where(listed.c.contract_id == contract.id)).scalar_one()
+    campaigns = Campaign.__table__
+    own_campaigns = (campaigns.c.organization_id.is_(None) if contract.organization_id is None
+                     else campaigns.c.organization_id == contract.organization_id)
+    lists = connection.execute(core_select(campaigns.c.default_contract_ids_json).where(
+        own_campaigns, campaigns.c.default_contract_ids_json.is_not(None))).scalars().all()
+    count += sum(1 for value in lists if str(contract.id) in _ids_of(value))
     default = get_org_settings(session, contract.organization_id).contract.default_msa_template
     return int(count) + (1 if default == contract.filename else 0)
+
+
+def _ids_of(value: str | None) -> set[str]:
+    """The contract ids of an offering's stored default list (``campaign.default_contract_ids_json``)."""
+    import json
+
+    try:
+        items = json.loads(value or "[]")
+    except ValueError:
+        return set()
+    return {str(item) for item in items} if isinstance(items, list) else set()
 
 
 def delete_contract(session: Session, row: ContractTemplate) -> tuple[str, int]:

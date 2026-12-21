@@ -17,6 +17,7 @@ from app.models.org_settings import OrgSettingsRow, SettingsEvent, SettingsEvent
 from app.models.planning_document import PlanningDocument, PlanningDocumentVersion
 from app.models.pricing_model import PricingModel
 from app.models.proposal import Proposal
+from app.models.proposal_contract import ProposalContract
 from app.models.proposal_source import ProposalDefinitionSnapshot, ProposalSource
 from app.models.qa_record import QARecord
 from app.models.quote import CatalogItem, OfferingItem, QuoteLine, QuoteVersion
@@ -59,6 +60,7 @@ __all__ = [
     "PlanningDocumentVersion",
     "PricingModel",
     "Proposal",
+    "ProposalContract",
     "ProposalDefinitionSnapshot",
     "ProposalSource",
     "ProposalVisualCandidate",
