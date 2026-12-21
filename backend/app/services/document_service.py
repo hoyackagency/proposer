@@ -58,7 +58,9 @@ from app.services.layout.registry import variety_seed
 from app.services.layout.repair import REPAGINATED_NOTE, TEXT_RULE, Redraw, filler_candidates, run_layout_pass, table_figures
 from app.services.layout.table_measure import measure_tables
 from app.services.layout.report import KitState
-from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
+from app.services.msa_template_service import (
+    DEFAULT_MSA_FILENAME, library_session, library_text, read_msa_template, resolve_msa_path,
+)
 from app.services.proposal_writer_service import executive_signature
 from app.services.proposal_writer_service import _latest_writer_run, latest_proposal_draft
 
@@ -2125,7 +2127,9 @@ def _deterministic_executive_summary_markdown(client: Client | None, qa: list[QA
 
 
 def _msa_markdown(msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None, proposal: Proposal | None = None, draft: ProposalDraft | None = None) -> str:
-    filled = _fill_msa_template(read_msa_template(msa_template, proposal.organization_id if proposal else None), proposal, client, draft)
+    template = read_msa_template(msa_template, proposal.organization_id if proposal else None,
+                                 session=library_session(proposal))
+    filled = _fill_msa_template(template, proposal, client, draft)
     return _upwork_safe_text(_populate_msa_customer_fields(filled, client), proposal, client)
 
 
@@ -2169,10 +2173,13 @@ def _schedules_bound(proposal: Proposal | None) -> bool:
     """True when the attached MSA has a Statement of Work that takes the exhibit tables as schedules."""
     if proposal is None or _msa_hidden(proposal):
         return False
-    if not file_store.materialize(resolve_msa_path(proposal.msa_template, proposal.organization_id)):
-        return False
     from app.services.msa_fields import binds_schedules
 
+    library = library_text(proposal.msa_template, proposal.organization_id, library_session(proposal))
+    if library is not None:
+        return binds_schedules(library.strip())
+    if not file_store.materialize(resolve_msa_path(proposal.msa_template, proposal.organization_id)):
+        return False
     return binds_schedules(read_msa_template(proposal.msa_template, proposal.organization_id))
 
 
@@ -2531,11 +2538,15 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
             kept_start, kept_level = len(doc.paragraphs), level
         _add_section_heading(doc, text, level=level, toc=toc)
 
-    msa_path = resolve_msa_path(msa_template, proposal.organization_id if proposal else None)
-    if not file_store.materialize(msa_path):
-        doc.add_paragraph("MSA template not found.")
-        return
-    filled = _fill_msa_template(msa_path.read_text(encoding="utf-8"), proposal, client, draft)
+    organization_id = proposal.organization_id if proposal else None
+    template = library_text(msa_template, organization_id, library_session(proposal))  # a library contract
+    if template is None:
+        msa_path = resolve_msa_path(msa_template, organization_id)
+        if not file_store.materialize(msa_path):
+            doc.add_paragraph("MSA template not found.")
+            return
+        template = msa_path.read_text(encoding="utf-8")
+    filled = _fill_msa_template(template, proposal, client, draft)
     msa_text = _upwork_safe_text(_populate_msa_customer_fields(filled, client), proposal, client)
     for raw_line in msa_text.splitlines():
         line = _clean_markdown(raw_line)
