@@ -47,7 +47,7 @@ import {
   type PlanningSourceRef,
 } from "./api/client";
 import { exactDecimalProduct, exactDecimalSum, exceedsBlockCap } from "./StoryPointPricing";
-import { valueLabel } from "./labels";
+import { biddingMethodologyLabel, valueLabel } from "./labels";
 
 const PROFILES: Array<{ value: DocumentProfile; label: string }> = [
   { value: "general", label: "General" },
@@ -55,12 +55,8 @@ const PROFILES: Array<{ value: DocumentProfile; label: string }> = [
   { value: "planning", label: "Planning" },
   { value: "gov", label: "Government" },
 ];
-const METHODOLOGIES: Array<{ value: BiddingMethodology; label: string }> = [
-  { value: "sfp", label: "Simple Function Points (SFP)" },
-  { value: "story_points", label: "Story points" },
-  { value: "bottom_up", label: "Bottom-up" },
-  { value: "mixed", label: "Mixed" },
-];
+const METHODOLOGIES: Array<{ value: BiddingMethodology; label: string }> = (["sfp", "story_points", "bottom_up", "mixed"] as const)
+  .map((value) => ({ value, label: biddingMethodologyLabel(value) }));
 const FORMAT_LABELS: Record<PlanningDownloadFormat, string> = {
   markdown: "Markdown",
   json: "JSON",

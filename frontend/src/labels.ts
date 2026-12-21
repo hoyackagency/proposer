@@ -7,6 +7,11 @@ export const PRICING_METHOD_LABELS: Record<string, string> = {
   subscription: "Subscription", license: "License",
 };
 
+/** The bidding methodologies by name; the planning settings and an engine run's Methodology badge use the same words. */
+const BIDDING_METHODOLOGY_LABELS: Record<string, string> = {
+  sfp: "Simple Function Points (SFP)", story_points: "Story points", bottom_up: "Bottom-up", mixed: "Mixed",
+};
+
 /** Where a proposal's discovery came from. */
 const INPUT_MODE_LABELS: Record<string, string> = {
   interactive: "Interactive", imported: "Imported", "sales-funnel-hub": "Sales Funnel Hub",
@@ -21,6 +26,10 @@ export function valueLabel(value: string | null | undefined): string {
 
 export function pricingMethodLabel(value: string | null | undefined): string {
   return PRICING_METHOD_LABELS[value ?? "auto"] ?? valueLabel(value);
+}
+
+export function biddingMethodologyLabel(value: string | null | undefined): string {
+  return (value && BIDDING_METHODOLOGY_LABELS[value]) || valueLabel(value);
 }
 
 export function inputModeLabel(value: string | null | undefined): string {

@@ -45,6 +45,9 @@ body {
   top: 0;
   display: none;
   flex: 0 0 16rem;
+  /* A flex item is never narrower than its content unless told so: without this, a long email in the account lines
+     (which do not wrap) widens the sidebar instead of ellipsizing. */
+  min-width: 0;
   height: 100dvh;
 }
 
@@ -54,6 +57,7 @@ body {
   flex-direction: column;
   flex: 1;
   height: 100%;
+  min-width: 0;
   min-height: 0;
   background: hsl(var(--sidebar));
   color: hsl(var(--sidebar-foreground));

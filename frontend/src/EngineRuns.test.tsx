@@ -224,3 +224,16 @@ it("shows story-point methodology and task-level delivery-block pricing detail",
   expect(within(pricing).getByText(/AC-101: Task 1 satisfies its reviewed outcome/)).toBeTruthy();
   expect(within(pricing).getByText(/Task-specific rate reviewed with actual delivery evidence/)).toBeTruthy();
 });
+
+it("names a methodology other than story points in words, not its stored value", async () => {
+  const run = {
+    id: "r", proposal_id: "p", created_at: "2026-01-01T00:00:00Z", created_by: "u", status: "complete", reason: null,
+    p70_hours: "100", adopted: true, scenario_only: false,
+    outputs: { client: { hours: { P70: "100" }, menu: [row("ok")], recommended: null, target_date: null, bidding_methodology: "bottom_up" } },
+  } as EngineRun;
+  setup({ run });
+
+  expect(await screen.findByText("Methodology")).toBeTruthy();
+  expect(screen.getByText("Bottom-up", { selector: "span" })).toBeTruthy();
+  expect(screen.queryByText("bottom_up")).toBeNull();
+});

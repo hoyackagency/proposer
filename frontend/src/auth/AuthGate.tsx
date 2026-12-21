@@ -23,7 +23,7 @@ function Card({ title, children }: { title: string; children: ReactNode }) {
     <Container maxW="420px" py={16}>
       <Stack spacing={5}>
         <Box>
-          <Heading size="lg">Hoyack Proposer</Heading>
+          <Heading size="lg">Northstar Proposer</Heading>
           <Text color="gray.600">{title}</Text>
         </Box>
         {children}
