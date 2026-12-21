@@ -96,10 +96,11 @@ def add_document(session: Session, proposal_id: UUID, filename: str, data: bytes
 
 
 def add_note(session: Session, proposal_id: UUID, title: str, text: str,
-             supersedes_id: UUID | None = None, selected: bool | None = None) -> ProposalSource:
+             supersedes_id: UUID | None = None, selected: bool | None = None, *, commit: bool = True) -> ProposalSource:
     """A new note starts selected (R9) unless the caller asks otherwise; a revision keeps its predecessor's choice.
 
-    selected=False is for text that needs review first, e.g. the legacy discovery input imported as a note."""
+    selected=False is for text that needs review first, e.g. the legacy discovery input imported as a note.
+    commit=False leaves the note in the caller's transaction (create_proposal stores the scope with the proposal)."""
     proposal = _proposal(session, proposal_id)
     title = strip_nul_bytes(title or "").strip()
     text = strip_nul_bytes(text or "").strip()
@@ -125,6 +126,8 @@ def add_note(session: Session, proposal_id: UUID, title: str, text: str,
     proposal.source_backed = True
     session.add(source)
     session.add(proposal)
+    if not commit:
+        return source
     session.commit()
     session.refresh(source)
     return source
