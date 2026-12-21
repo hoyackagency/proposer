@@ -32,6 +32,7 @@ from app.schemas.adversarial import (
     VerifiedReviewResult,
 )
 from app.services import hermes_client, llm_ledger
+from app.services.upload_guard import ParserBusy
 from app.services.identity import bound_for_proposal
 from app.services.adversarial import store
 from app.services.adversarial.packet import (
@@ -1039,6 +1040,11 @@ def _process_panel(engine, panel_id, transport_factory, reviser, auditor):
         if not lease_lost.is_set():
             finish(engine, panel_id, finish_error)
             _log_panel_timing(engine, panel_id, panel_started)
+    except ParserBusy:
+        # Rebuilding the packet may need a logo decoder slot. Keep the durable panel active
+        # for the next worker poll, with the original deadline and completed jobs intact.
+        LOG.info("Review panel %s waiting for a document parser slot", panel_id)
+        return
     except Exception as exc:
         if isinstance(exc, ProposalGone) or _panel_gone(engine, panel_id):
             # The proposal was deleted under the step and its panel went with it: nothing is left to settle.

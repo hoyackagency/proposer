@@ -1731,7 +1731,7 @@ def _parse_markdown(
         if cover_open and re.fullmatch(
             r'<p class="cover-contact">[^<>]*</p>|'
             r'<p class="cover-prepared"><strong>[^<>]*</strong></p>|'
-            r'<p class="cover-url"><a href="https?://[^"<>]+">[^<>]*</a></p>', line.strip()
+            r'<p class="cover-url"><a href="(?i:https?)://[^"<>]+">[^<>]*</a></p>', line.strip()
         ):
             flush_all()
             output.append(line.strip())
