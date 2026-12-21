@@ -39,6 +39,7 @@ from app.models.visual import (ProposalVisualCandidate as Candidate, ProposalVis
                                ProposalVisualRequest as Request, ProposalVisualSlot as Slot)
 from app.services import llm_ledger
 from app.services.hermes_client import HermesError
+from app.services.settings_store import get_org_settings
 from app.services.visuals import art_direction, automatic, guard, images, service, slots, storage
 from app.services.visuals import judge as judge_module
 from app.services.visuals.comfy import ComfyClient, ComfyCreditsExhausted, ComfyError, ComfySubmitFailed
@@ -219,6 +220,7 @@ def _write_scenes(engine, deps: Deps, request_id, proposal_id, requested) -> Non
             except (ValueError, RuntimeError) as exc:  # RuntimeError: the art profile is not attested
                 error = str(exc)
         if error is None:
+            scene_direction = get_org_settings(session, proposal).visuals.scene_direction
             client = session.get(Client, proposal.client_id)
             client_view = SimpleNamespace(**{name: getattr(client, name, None) for name in CLIENT_FIELDS})
             rows = service.slot_rows(session, proposal_id)
@@ -230,7 +232,7 @@ def _write_scenes(engine, deps: Deps, request_id, proposal_id, requested) -> Non
     scenes_started = time.perf_counter()
     try:
         with llm_ledger.attribution("visuals.scenes", proposal_id=proposal_id, visual_request_id=request_id):
-            scenes = deps.write_scenes(client_view, draft, requested, approved, cfg,
+            scenes = deps.write_scenes(client_view, draft, requested, approved, cfg, scene_direction=scene_direction,
                                        timeout=get_settings().visuals_art_direction_timeout_seconds)
     except (HermesError, art_direction.ArtDirectionError) as exc:
         _finish_request(engine, request_id, str(exc), deps.now(), retry=True)

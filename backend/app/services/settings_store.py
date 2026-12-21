@@ -27,12 +27,12 @@ from app.core.tenancy import organization_of
 from app.models import AgentConfig, OrgSettingsRow, Proposal, SettingsEvent
 from app.schemas.company_profile import CompanyProfile
 from app.schemas.org_settings import (
-    GROUPS, CommercialSettings, HourlyTerms, IdentitySettings, OrgSettings, PlanningTemplatesSettings, from_profile,
+    GROUPS, CommercialSettings, HourlyTerms, IdentitySettings, OrgSettings, PlanningTemplatesSettings, VisualsSettings, from_profile,
 )
 from app.services import file_store
 from app.services.org_settings_seed import (
     NEUTRAL_PROFILE, neutral_contract, neutral_identity, seed_commercial, seed_contract, seed_document_defaults,
-    seed_identity, seed_settings,
+    seed_identity, seed_settings, signature_visuals,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -61,7 +61,7 @@ DEFAULT_SETTINGS: OrgSettings = seed_settings(None)
 # (blank) identity and contract, and the seed's document defaults.
 NEUTRAL_SETTINGS: OrgSettings = from_profile(NEUTRAL_PROFILE, seed_commercial(None).model_copy(
     update={"default_billing_rate": None}), base=seed_settings(None).model_copy(
-    update={"identity": neutral_identity(), "contract": neutral_contract()}))
+    update={"identity": neutral_identity(), "contract": neutral_contract(), "visuals": VisualsSettings()}))
 
 
 class VersionConflict(Exception):
@@ -198,13 +198,34 @@ def _row(session: Session, organization_id: UUID | None) -> OrgSettingsRow | Non
     return session.exec(select(OrgSettingsRow).where(OrgSettingsRow.organization_id == organization_id)).first()
 
 
+def default_visual_preset(organization_id: UUID | None) -> Literal["signature", "neutral"]:
+    if organization_id is None or auth.organization_kind(organization_id) == "internal":
+        return "signature"
+    return "neutral"
+
+
+def _default_visuals(organization_id: UUID | None) -> VisualsSettings:
+    return signature_visuals() if default_visual_preset(organization_id) == "signature" else VisualsSettings()
+
+
+def resolved_settings(row: OrgSettingsRow) -> OrgSettings:
+    """Resolve the old generic seed without modifying stored JSON, versions or history.
+    An explicit direction distinguishes an owner's deliberate Neutral selection from a legacy default.
+    A customized legacy style keeps its palette with neutral direction.
+    """
+    settings = OrgSettings.model_validate(row.settings)
+    if "scene_direction" not in settings.visuals.model_fields_set and settings.visuals == VisualsSettings():
+        settings.visuals = _default_visuals(row.organization_id)
+    return settings
+
+
 def starting_settings(session: Session, organization_id: UUID) -> OrgSettings:
     """What an organization with no row starts from. An internal organization copies the null row (the defaults when
     there is none); a client, a partner or an organization of unknown kind (sign-in off, an id core does not know)
     starts from the neutral defaults, never from the internal values."""
     if auth.organization_kind(organization_id) == "internal":
         null = _row(session, None)
-        initial = OrgSettings.model_validate(null.settings) if null else DEFAULT_SETTINGS.model_copy(deep=True)
+        initial = resolved_settings(null) if null else DEFAULT_SETTINGS.model_copy(deep=True)
         # Workspace-authored guidance is never inherited from an installation's unscoped settings.
         initial.planning_templates = PlanningTemplatesSettings()
         if initial.document_defaults.document_profile.startswith("ws_"):
@@ -218,7 +239,7 @@ def get_org_settings(session: Session, of: Proposal | UUID | None) -> OrgSetting
     organization_id = organization_for(session, of)
     row = _row(session, organization_id)
     if row is not None:
-        return OrgSettings.model_validate(row.settings)
+        return resolved_settings(row)
     if organization_id is not None:
         return starting_settings(session, organization_id)
     return DEFAULT_SETTINGS.model_copy(deep=True)
@@ -229,7 +250,7 @@ def review_snapshot(session: Session, organization_id: UUID) -> tuple[OrgSetting
     row = _row(session, organization_id)
     if row is None:
         return starting_settings(session, organization_id), 1
-    return OrgSettings.model_validate(row.settings), row.version
+    return resolved_settings(row), row.version
 
 
 def current_version(session: Session, of: Proposal | UUID | None) -> int:
@@ -283,7 +304,7 @@ def _write(session: Session, organization_id: UUID | None, change: Callable[[Org
         raise VersionConflict(row)
     from app.services.planning_documents.templates import check_settings_write
 
-    old = OrgSettings.model_validate(row.settings)
+    old = resolved_settings(row)
     try:
         new = change(old)
         check_settings_write(old, new)
@@ -295,7 +316,14 @@ def _write(session: Session, organization_id: UUID | None, change: Callable[[Org
     if not changes:
         session.rollback()
         return row
-    row.settings = new.model_dump(mode="json")
+    document = new.model_dump(mode="json")
+    # A change to a different group must not silently migrate a legacy cover preference.
+    if settings_group != "visuals" and old.visuals == new.visuals:
+        if "visuals" in row.settings:
+            document["visuals"] = row.settings["visuals"]
+        else:
+            document.pop("visuals")
+    row.settings = document
     row.version += 1
     row.updated_by = actor.id
     row.updated_at = datetime.now(timezone.utc)
@@ -372,6 +400,12 @@ def write_group(session: Session, organization_id: UUID | None, group: str, valu
     replacement = GROUPS[group].model_validate(value.model_dump(mode="json"))
 
     def change(old: OrgSettings) -> OrgSettings:
+        if group == "visuals":
+            # Older clients only send style_prompt. Merge into the locked version, and reserve {} for reset.
+            patch = value.model_dump(exclude_unset=True)
+            if patch:
+                return _merged_group(old, group, lambda _: patch)
+            return old.model_copy(update={"visuals": _default_visuals(organization_id)})
         updated = carry_identity_history(old.identity, replacement) if group == "identity" else replacement
         return old.model_copy(update={group: updated})
 

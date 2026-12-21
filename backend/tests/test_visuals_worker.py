@@ -32,7 +32,7 @@ class Clock:
         self.t += timedelta(**delta)
 
 
-def scenes_for(client, draft, requested, approved, cfg, *, timeout):
+def scenes_for(client, draft, requested, approved, cfg, *, timeout, scene_direction):
     return {key: (SCENE, "One record for every job" if key.startswith("concept") else None) for key in requested}
 
 
@@ -174,9 +174,9 @@ def test_worker_drops_retired_keys_from_stored_request(world) -> None:
     db, comfy, clock, deps = world
     asked: list[list[str]] = []
 
-    def recording(client, draft, requested, approved, cfg, *, timeout):
+    def recording(client, draft, requested, approved, cfg, *, timeout, scene_direction):
         asked.append(list(requested))
-        return scenes_for(client, draft, requested, approved, cfg, timeout=timeout)
+        return scenes_for(client, draft, requested, approved, cfg, timeout=timeout, scene_direction=scene_direction)
 
     deps.write_scenes = recording
     s, p = db.session, db.proposal
@@ -520,3 +520,25 @@ def test_request_marked_failed_with_credits_message(world) -> None:
     db.session.expire_all()
     assert service.active_request(db.session, db.proposal.id) is None
     assert service.state(db.session, db.proposal)["request"]["error"] == worker.CREDITS_MESSAGE  # what the panel's status line, the MCP hint and the pool runner print
+
+
+def test_scene_writer_and_renderer_receive_the_same_workspace_direction(world):
+    from app.schemas.org_settings import VisualsSettings
+    from app.services import settings_store
+
+    db, comfy, _, deps = world
+    visuals = VisualsSettings(style_prompt="Ink on cream paper.", scene_direction="Trace the work between each depot.")
+    settings_store.write_group(db.session, db.proposal.organization_id, "visuals", visuals,
+                               expected_version=None, actor=settings_store.SIGN_IN_OFF)
+    directions = []
+
+    def record(*args, **kwargs):
+        directions.append(kwargs["scene_direction"])
+        return scenes_for(*args, **kwargs)
+
+    deps.write_scenes = record
+    service.start_generation(db.session, db.proposal)
+    worker.tick(db.engine, deps)
+    assert directions == [visuals.scene_direction]
+    assert len(comfy.submitted) == 2
+    assert all(prompt.startswith(visuals.style_prompt) and visuals.scene_direction in prompt for prompt in comfy.submitted)

@@ -116,3 +116,18 @@ def test_apply_valid_rows_of_mixed_csv(member):
     response = member.post(url, json={"accept": [valid["path"]]})
     assert response.status_code == 200, response.text
     assert response.json()["past_performance"][0]["status"] == "created"
+
+
+def test_visual_style_autofill_keeps_the_existing_scene_direction(member):
+    original = member.get(SETTINGS).json()
+    direction = "Use one focal point where the routes meet."
+    change = member.patch(SETTINGS + "/visuals", json={"scene_direction": direction},
+                          headers={"If-Match": str(original["version"])})
+    assert change.status_code == 200
+    doc = example("master")
+    url, _ = review(member, doc)
+    result = member.post(url, json={"accept": ["proposal.visual_style"]})
+    assert result.status_code == 200
+    assert member.get(SETTINGS).json()["settings"]["visuals"] == {
+        "style_prompt": doc["proposal"]["visual_style"], "scene_direction": direction,
+    }

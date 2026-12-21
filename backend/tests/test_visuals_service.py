@@ -310,7 +310,8 @@ def test_queued_prompt_starts_with_the_workspace_style_then_the_scene_then_the_f
     from app.services.visuals import prompts
     s, p = visual_db.session, visual_db.proposal
     style = "Loose watercolour wash with ink outlines; muted greens."
-    settings_store.write_group(s, p.organization_id, "visuals", VisualsSettings(style_prompt=style),
+    direction = "Follow a curving road from the depot to the repair site."
+    settings_store.write_group(s, p.organization_id, "visuals", VisualsSettings(style_prompt=style, scene_direction=direction),
                                expected_version=settings_store.current_version(s, p), actor=settings_store.SIGN_IN_OFF)
     monkeypatch.setattr(get_settings(), "comfyui_model", "")
     for provider in ("cloud", "local"):
@@ -319,13 +320,13 @@ def test_queued_prompt_starts_with_the_workspace_style_then_the_scene_then_the_f
         for candidate in queued:
             assert candidate.model == "qwen_image_2.1_bf16.safetensors"
             assert candidate.resolution == "2K"
-            assert candidate.prompt.split("\n\n") == [style, f"Scene: {SCENE}", prompts.QWEN_SUFFIX]
+            assert candidate.prompt.split("\n\n") == [style, f"Scene: {SCENE} {direction}", prompts.QWEN_SUFFIX]
 
     monkeypatch.setattr(get_settings(), "comfy_provider", "cloud")
     monkeypatch.setattr(get_settings(), "comfyui_model", "gemini-3-pro-image-preview")
     [gemini] = service.queue_candidates(s, p.id, "cover", SCENE, service.VisualConfig(candidates_per_slot=1, resolution="4K"))
     assert gemini.model == "gemini-3-pro-image-preview" and gemini.resolution == "4K"
-    assert gemini.prompt.split("\n\n") == [style, f"Scene: {SCENE}", prompts.COMPOSITION["wide"], prompts.NEGATIVES]
+    assert gemini.prompt.split("\n\n") == [style, f"Scene: {SCENE} {direction}", prompts.COMPOSITION["wide"], prompts.NEGATIVES]
 
 
 def test_the_default_style_names_no_vendor_and_fixes_no_hex_colour() -> None:
@@ -334,3 +335,20 @@ def test_the_default_style_names_no_vendor_and_fixes_no_hex_colour() -> None:
     assert prompts.STYLE_PRESETS["editorial_illustration"] == prompts.DEFAULT_STYLE_PROMPT
     assert not re.search(r"#[0-9A-Fa-f]{6}", prompts.DEFAULT_STYLE_PROMPT)
     assert "hoyack" not in prompts.DEFAULT_STYLE_PROMPT.lower()
+
+def test_manual_regeneration_uses_current_direction_without_changing_saved_scene(visual_db):  # noqa: F811
+    from app.schemas.org_settings import VisualsSettings
+    from app.services import settings_store
+    from app.services.visuals import prompts
+
+    session, proposal = visual_db.session, visual_db.proposal
+    service.update_slot(session, proposal, "cover", scene=SCENE)
+    direction = "Link the sites with a ribbon of reflected light."
+    settings_store.write_group(session, proposal.organization_id, "visuals", VisualsSettings(scene_direction=direction),
+                               expected_version=None, actor=settings_store.SIGN_IN_OFF)
+    queued = service.regenerate(session, proposal, "cover", actor="owner")
+    for candidate in queued:
+        assert candidate.scene == SCENE
+        assert candidate.prompt.count(direction) == 1
+        assert candidate.prompt.startswith(prompts.SIGNATURE_STYLE_PROMPT)
+        assert candidate.prompt.split("\n\n")[1] == f"Scene: {SCENE} {direction}"

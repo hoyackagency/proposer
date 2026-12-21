@@ -6,15 +6,33 @@ a frame (WS5 spike), so the image pipeline trims and crops instead.
 
 from app.services.visuals import slots
 
-# The style every workspace starts from (FB-23): settings visuals.style_prompt, which the owner may edit. It names no
-# vendor and fixes no palette.
+# Keep the original neutral style verbatim so we can recognize unmodified legacy settings.
 DEFAULT_STYLE_PROMPT = (
     "Minimal editorial illustration in a premium consulting-report style: soft gradients, clean geometric shapes, "
     "gentle depth, crisp edges, subtle glow. A limited palette of two or three calm brand-like colours on a deep "
     "background, with white highlights. Calm, confident, uncluttered."
 )
 
-# VisualConfig.style keys (the visual_art_director agent config); the one preset is the default style.
+DEFAULT_SCENE_DIRECTION = (
+    "Show the work in its real setting. Use concrete objects and a clear focal point to show how the work gets done."
+)
+
+# Approved opening paragraph from docs/qwen-image-convert.md. The palette belongs to this preset alone.
+SIGNATURE_STYLE_PROMPT = (
+    "Minimal editorial illustration in a premium consulting-report style: soft gradients, clean geometric shapes, "
+    "gentle depth, crisp edges, subtle glow. Limited palette: deep navy (#0B1B3F) background, electric blue "
+    "(#4463F4), white, and a touch of warm amber (#F5A524). Calm, confident, uncluttered."
+)
+SIGNATURE_SCENE_DIRECTION = (
+    "Show the workflow through concrete objects in the client's world. Trace the flow of work between them "
+    "with luminous electric blue connections. Use a single warm amber highlight at the focal point."
+)
+SAMPLE_SCENE = (
+    "A row of neighbourhood bicycle shops at dusk with bicycles on repair stands, a central parts depot "
+    "and a delivery van. Curving routes lead from the depot to each shop."
+)
+
+# Legacy VisualConfig.style keys, independent of the workspace presets.
 STYLE_PRESETS: dict[str, str] = {
     "editorial_illustration": DEFAULT_STYLE_PROMPT,
 }
@@ -49,14 +67,17 @@ QWEN_SUFFIX = (
 )
 
 
-def build(slot_key: str, scene: str, style: str, *, qwen: bool = False) -> str:
+def build(slot_key: str, scene: str, style: str, *, qwen: bool = False, scene_direction: str = "") -> str:
     """The workspace's style text, then the scene, then the fixed composition and negatives (or the Qwen suffix),
     which always come after the editable text. A preset key (VisualConfig.style) stands for its text; blank style text
     is the default."""
     slot = slots.get(slot_key)
     text = STYLE_PRESETS.get(style, style)
     text = " ".join(text.split()) or DEFAULT_STYLE_PROMPT
-    paragraphs = [text, f"Scene: {' '.join(scene.split())}"]
+    # Direction is part of the scene, including for an owner's manual scene or a judge retry.
+    # Keep Qwen's three paragraphs and fixed suffix independent of editable line breaks.
+    description = " ".join((scene + " " + scene_direction).split())
+    paragraphs = [text, f"Scene: {description}"]
     if qwen:
         paragraphs.append(QWEN_SUFFIX)
     else:
