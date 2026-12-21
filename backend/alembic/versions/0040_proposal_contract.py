@@ -18,6 +18,7 @@ the offering follows the workspace's "include on new proposals" contracts, ``[]`
 Downgrade drops the table (and its rows) and the column.
 """
 import sqlalchemy as sa
+
 from alembic import op
 
 revision = "0040"

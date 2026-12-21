@@ -12,7 +12,15 @@ from sqlmodel import select
 from app.core.config import get_settings
 from app.models import Client, Proposal, ProposalContract
 from app.services import file_store
-from tests.settings_fixtures import ACME, GLOBEX, http, make_proposal, owner_client, person, signed_in  # noqa: F401
+from tests.settings_fixtures import (  # noqa: F401
+    ACME,
+    GLOBEX,
+    http,
+    make_proposal,
+    owner_client,
+    person,
+    signed_in,
+)
 
 MSA = {"title": "Consulting Agreement", "kind": "msa",
        "body_markdown": "# Consulting Agreement\n\nA {{client_entity_type}} under {{mystery_field}}."}

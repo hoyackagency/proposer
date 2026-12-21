@@ -199,7 +199,12 @@ def field_context(session: Session, proposal: Proposal) -> tuple[dict[str, str],
 def fields_for(body: str, values: dict[str, str], gaps: list[str]) -> dict:
     """How one contract's text is filled: the values it uses, the placeholders with no value, the client fields printed
     as generic words, and whether it binds the SOW schedules."""
-    from app.services.msa_fields import binds_schedules, drop_unknown_address, fill_msa, used_keys
+    from app.services.msa_fields import (
+        binds_schedules,
+        drop_unknown_address,
+        fill_msa,
+        used_keys,
+    )
 
     used = used_keys(body)
     _, missing = fill_msa(drop_unknown_address(body, gaps), values)
