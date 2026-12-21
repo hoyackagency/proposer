@@ -114,9 +114,16 @@ REFERENCE_RULES = {
                  "task's and a delivery block's epic_id is the id of an item in epics; a task's dependencies are ids of "
                  "other items in tasks; a delivery block's task_ids are ids of items in tasks.",
 }
+# The service documents never price anything: pricing comes from the pricing method and the quote.
+NO_PRICES_RULE = "Never state prices, fees or rates; pricing comes from the quote, not from this document."
 # Appended to the system prompt per kind: rules the schema alone leaves to the model's judgment.
 KIND_RULES = {
     "database": "\nDatabase rules: each entity has exactly one primary key (a composite key flags every member attribute with primary_key; do not also list it under keys).\n",
+    "service_catalog": f"\nService catalog rules: {NO_PRICES_RULE} unit says how a service is counted (per user, per device, "
+                       "per site) only as the source states it, else not_provided.\n",
+    "service_levels": f"\nService level rules: {NO_PRICES_RULE} Give one priorities row per priority level, from the most "
+                      "to the least urgent. Write response, resolution and availability targets only as the source or "
+                      "the owner's guidance in it states them, else not_provided. Never invent service credits.\n",
 }
 
 

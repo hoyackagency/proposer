@@ -988,6 +988,71 @@ class ComplexityAnalysis(PlanningModel):
         return self
 
 
+# Documents for service businesses (OD-7). None of these models has a price, fee or rate field: pricing stays with the
+# pricing method, the quote and the story-point engine.
+
+
+class CatalogService(PlanningModel):
+    name: NonEmptyStr
+    description: NonEmptyStr
+    category: NonEmptyStr = NOT_PROVIDED
+    inclusions: list[NonEmptyStr] = []
+    exclusions: list[NonEmptyStr] = []
+    coverage: NonEmptyStr = NOT_PROVIDED
+    unit: NonEmptyStr = NOT_PROVIDED
+    tier: NonEmptyStr = NOT_PROVIDED
+    evidence: EvidenceBasis | None = None
+
+
+class ServiceCatalog(PlanningModel):
+    services: list[CatalogService] = Field(min_length=1)
+    assumptions: list[Assumption] = []
+    sources: list[SourceRef] = []
+
+    @model_validator(mode="after")
+    def service_names_are_unique(self):
+        _unique_values((service.name for service in self.services), "service")
+        return self
+
+
+class PriorityLevel(PlanningModel):
+    level: NonEmptyStr
+    name: NonEmptyStr = NOT_PROVIDED
+    definition: NonEmptyStr
+    examples: list[NonEmptyStr] = []
+    response_target: NonEmptyStr = NOT_PROVIDED
+    resolution_target: NonEmptyStr = NOT_PROVIDED
+    update_frequency: NonEmptyStr = NOT_PROVIDED
+
+
+class AvailabilityTarget(PlanningModel):
+    service: NonEmptyStr
+    target: NonEmptyStr = NOT_PROVIDED
+    measurement_window: NonEmptyStr = NOT_PROVIDED
+
+
+class EscalationStep(PlanningModel):
+    step: int = Field(ge=1)
+    contact_role: NonEmptyStr
+    trigger: NonEmptyStr = NOT_PROVIDED
+
+
+class ServiceLevelMatrix(PlanningModel):
+    priorities: list[PriorityLevel] = Field(min_length=1)
+    availability_targets: list[AvailabilityTarget] = []
+    coverage_hours: NonEmptyStr = NOT_PROVIDED
+    escalation_path: list[EscalationStep] = []
+    measurement_and_reporting: NonEmptyStr = NOT_PROVIDED
+    service_credits: NonEmptyStr = NOT_PROVIDED
+    exclusions: list[NonEmptyStr] = []
+    sources: list[SourceRef] = []
+
+    @model_validator(mode="after")
+    def priority_levels_are_unique(self):
+        _unique_values((priority.level for priority in self.priorities), "priority level")
+        return self
+
+
 OPENAPI_METHODS = ("get", "put", "post", "delete", "options", "head", "patch", "trace")
 CONTENT_MODELS: dict[DocumentKind, type[PlanningModel]] = {
     "lean_canvas": LeanCanvas,
@@ -1000,6 +1065,8 @@ CONTENT_MODELS: dict[DocumentKind, type[PlanningModel]] = {
     "database": DatabaseSpecification,
     "jira_plan": JiraPlan,
     "jira_register": JiraRegister,
+    "service_catalog": ServiceCatalog,
+    "service_levels": ServiceLevelMatrix,
 }
 
 

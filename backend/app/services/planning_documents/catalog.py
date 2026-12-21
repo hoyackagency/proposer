@@ -13,6 +13,8 @@ DocumentKind = Literal[
     "database",
     "jira_register",
     "jira_plan",
+    "service_catalog",
+    "service_levels",
 ]
 DocumentProfile = Literal["general", "software_development", "planning", "gov"]
 BiddingMethodology = Literal["sfp", "story_points", "bottom_up", "mixed"]
@@ -23,6 +25,8 @@ class DocumentCatalogEntry(TypedDict):
     order: int
     formats: tuple[str, ...]
     dependencies: tuple[DocumentKind, ...]
+    description: str  # one plain line, shown to customers as a tip
+    retired: bool  # no longer offered for new plans; stored documents still read, review and download
 
 
 class ProfileDefaults(TypedDict):
@@ -37,60 +41,104 @@ DOCUMENT_CATALOG: dict[DocumentKind, DocumentCatalogEntry] = {
         "order": 10,
         "formats": ("markdown", "json"),
         "dependencies": (),
+        "description": "A one-page summary of the problem, customers, solution and how the business makes money.",
+        "retired": False,
     },
     "brd": {
         "title": "Business requirements document (BRD)",
         "order": 20,
         "formats": ("markdown", "json"),
         "dependencies": ("lean_canvas",),
+        "description": "What the client's business needs from the work: goals, scope, exclusions, constraints and how "
+                       "success is measured.",
+        "retired": False,
     },
     "frd": {
         "title": "Functional requirements document (FRD)",
         "order": 30,
         "formats": ("markdown", "json"),
         "dependencies": ("brd",),
+        "description": "What the solution must do, step by step, with acceptance criteria for each requirement.",
+        "retired": False,
     },
     "nfr": {
         "title": "Nonfunctional requirements document (NFR)",
         "order": 40,
         "formats": ("markdown", "json"),
         "dependencies": ("brd", "frd"),
+        "description": "Quality targets such as performance, security, availability and compliance, and how each is "
+                       "checked.",
+        "retired": False,
     },
     "ux": {
         "title": "User experience (UX) document",
         "order": 50,
         "formats": ("markdown", "json"),
         "dependencies": ("brd", "frd"),
+        "description": "Who uses the solution, their journeys and the screens or views they need.",
+        "retired": False,
     },
     "backend": {
         "title": "Backend specification",
         "order": 60,
         "formats": ("markdown", "json"),
         "dependencies": ("frd", "nfr"),
+        "description": "The server-side components, integrations, jobs and controls, traced to the requirements.",
+        "retired": False,
     },
     "openapi": {
         "title": "OpenAPI specification",
         "order": 70,
         "formats": ("markdown", "json", "yaml"),
         "dependencies": ("frd", "backend"),
+        "description": "A machine-readable API description. No longer offered for new plans; existing documents "
+                       "still open.",
+        "retired": False,
     },
     "database": {
         "title": "Database specification with ERD",
         "order": 80,
         "formats": ("markdown", "json", "svg"),
         "dependencies": ("frd", "nfr", "backend"),
+        "description": "The data the solution stores, with entities, keys, relationships and a diagram.",
+        "retired": False,
     },
     "jira_plan": {
         "title": "Jira plan",
         "order": 90,
         "formats": ("markdown", "json", "csv"),
         "dependencies": ("brd", "frd", "nfr", "ux", "backend", "openapi", "database"),
+        "description": "Epics, tasks and story points grouped into delivery blocks; used to price automatically when "
+                       "story points are on.",
+        "retired": False,
     },
     "jira_register": {
         "title": "Jira register",
         "order": 100,
         "formats": ("markdown", "json", "csv"),
         "dependencies": ("jira_plan",),
+        "description": "A flat task list made from the Jira plan, ready to import.",
+        "retired": False,
+    },
+    # Documents service businesses plan with (OD-7): reusable building blocks of the MSP, MSSP, consulting, agency and
+    # government templates. None of them carries a price; pricing stays with the pricing method and the quote.
+    "service_catalog": {
+        "title": "Service catalog",
+        "order": 110,
+        "formats": ("markdown", "json"),
+        "dependencies": (),
+        "description": "The services offered, what each includes and excludes, coverage hours and how each is counted "
+                       "(per user, device or site). No prices.",
+        "retired": False,
+    },
+    "service_levels": {
+        "title": "Service level matrix",
+        "order": 120,
+        "formats": ("markdown", "json"),
+        "dependencies": ("service_catalog",),
+        "description": "Priority levels with response and resolution targets, availability targets, escalation and how "
+                       "performance is reported.",
+        "retired": False,
     },
 }
 

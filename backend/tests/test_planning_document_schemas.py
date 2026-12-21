@@ -319,6 +319,62 @@ def valid_contents() -> dict[str, dict]:
         },
         "jira_plan": jira_plan,
         "jira_register": {"plan": jira_plan},
+        "service_catalog": {
+            "services": [
+                {
+                    "name": "Help desk",
+                    "description": "Remote support for staff by phone, e-mail and portal.",
+                    "category": "Support",
+                    "inclusions": ["Password resets", "Software how-to questions"],
+                    "exclusions": ["On-site visits"],
+                    "coverage": "Business hours, Monday to Friday 08:00-18:00",
+                    "unit": "per user",
+                    "tier": "Standard",
+                    "evidence": EVIDENCE,
+                },
+                {
+                    "name": "Endpoint patching",
+                    "description": "Monthly operating system and application updates for managed devices.",
+                    "category": "Endpoint management",
+                    "inclusions": ["Operating system updates", "Common third-party applications"],
+                    "exclusions": ["Line-of-business application upgrades"],
+                    "coverage": "Maintenance window, Sunday 22:00-02:00",
+                    "unit": "per device",
+                },
+            ],
+            "assumptions": [{"statement": "The client has about 60 staff on one site.", "evidence": EVIDENCE}],
+            "sources": [SOURCE],
+        },
+        "service_levels": {
+            "priorities": [
+                {
+                    "level": "P1",
+                    "name": "Critical",
+                    "definition": "The whole office cannot work.",
+                    "examples": ["Internet outage", "Email down for everyone"],
+                    "response_target": "30 minutes",
+                    "resolution_target": "4 hours",
+                    "update_frequency": "Every hour",
+                },
+                {
+                    "level": "P2",
+                    "name": "High",
+                    "definition": "One team or a key system is impaired.",
+                    "examples": ["Shared printer offline"],
+                    "response_target": "2 hours",
+                },
+            ],
+            "availability_targets": [{"service": "Help desk", "target": "not_provided"}],
+            "coverage_hours": "Business hours, Monday to Friday 08:00-18:00",
+            "escalation_path": [
+                {"step": 1, "contact_role": "Service desk lead", "trigger": "Response target missed"},
+                {"step": 2, "contact_role": "Account manager"},
+            ],
+            "measurement_and_reporting": "Monthly report of tickets by priority against targets.",
+            "service_credits": "not_provided",
+            "exclusions": ["Third-party outages"],
+            "sources": [SOURCE],
+        },
     }
 
 
