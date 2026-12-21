@@ -27,15 +27,15 @@ def upgrade():
         sa.Column("warnings", sa.JSON(), nullable=False),
         sa.Column("error", sa.String(500)),
         sa.Column("attempts", sa.Integer(), nullable=False),
-        sa.Column("waiting_since", sa.DateTime()),
-        sa.Column("started_at", sa.DateTime()),
-        sa.Column("finished_at", sa.DateTime()),
-        sa.Column("applied_at", sa.DateTime()),
+        sa.Column("waiting_since", sa.DateTime(timezone=True)),
+        sa.Column("started_at", sa.DateTime(timezone=True)),
+        sa.Column("finished_at", sa.DateTime(timezone=True)),
+        sa.Column("applied_at", sa.DateTime(timezone=True)),
         sa.Column("apply_result_json", sa.JSON()),
         sa.Column("attachment", sa.LargeBinary()),
         sa.Column("attachment_type", sa.String(40)),
-        sa.Column("created_at", sa.DateTime(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
     )
     for field in ("organization_id", "membership_id"):
         op.create_index(f"ix_setup_fill_{field}", "setup_fill", [field])
