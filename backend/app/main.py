@@ -62,6 +62,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from app.core.db import engine
     from app.services.adversarial.worker import run_worker
     stop = threading.Event()
+    if settings.setup_fill_website_enabled:
+        from app.services.setup_fill.retention import run_cleanup
+        threading.Thread(target=run_cleanup, args=(engine, stop), daemon=True, name="setup-logo-expiry").start()
     if settings.setup_fill_worker_enabled and runtime_resolver.gateway_enabled():
         from app.services.setup_fill.worker import run_worker as run_setup_worker
         threading.Thread(target=run_setup_worker, args=(engine, stop), daemon=True, name="setup-fill-worker").start()

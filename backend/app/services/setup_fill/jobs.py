@@ -14,7 +14,7 @@ from app.models import Campaign, ContractTemplate, SetupFill
 from app.schemas.setup_fill import SetupFillRead
 from app.services import runtime_resolver
 from app.services.settings_store import get_org_settings
-from app.services.setup_fill import diff, parse, sources
+from app.services.setup_fill import diff, parse, retention, sources
 from app.services.upload_guard import MAX_UPLOAD_BYTES
 
 SETUP_FILL_MODEL_JOBS_PER_DAY = 40
@@ -68,6 +68,7 @@ def complete(session, row, sections, warnings):
 
 
 def fail(session, row, message):
+    retention.discard(row)
     row.error = message[:500]
     return _finish(session, row, "failed")
 
@@ -85,7 +86,16 @@ def get(session, fill_id) -> SetupFill:
 
 def read(row: SetupFill) -> SetupFillRead:
     public = row.model_dump(include=set(SetupFillRead.model_fields))
-    return SetupFillRead.model_validate({**public, "sections": row.result_json.get("sections", [])})
+    review = SetupFillRead.model_validate({**public, "sections": row.result_json.get("sections", [])})
+    if retention.expired(row):
+        for section in review.sections:
+            for field in section.fields:
+                if field.path == retention.LOGO:
+                    field.preview = None
+                    field.status = "invalid"
+                    field.default_accept = False
+                    field.invalid_reason = retention.EXPIRED
+    return review
 
 
 def start(session, principal, membership_id, *, text=None, file=None, scope=None) -> SetupFill:
