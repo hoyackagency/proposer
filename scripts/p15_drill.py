@@ -42,6 +42,8 @@ def docker(*args):
 class Drill:
     def __init__(self, path):
         self.path = path
+        self.fixture = path / "fixture"
+        self.fixture.mkdir(mode=0o700)
         self.api = secrets.token_hex()
         self.token = secrets.token_hex()
         self.stub = None
@@ -93,8 +95,8 @@ class Drill:
         (home / "state/profile-overrides.yaml").unlink(missing_ok=True)
         files = self.path / "secrets"
         files.mkdir(exist_ok=True)
-        (self.path / "key").write_text(self.token)
-        (self.path / "tools.json").write_text('["ping"]')
+        (self.fixture / "key").write_text(self.token)
+        (self.fixture / "tools.json").write_text('["ping"]')
         (files / "hermes_api_key").write_text(f"API_SERVER_KEY={self.api}\n")
         (files / "hermes_profile_secrets").write_text(
             f"OPENAI_API_KEY={api}\nOPENAI_BASE_URL={url}\nNORTHSTAR_TOOLS_KEY={self.token}\n"
@@ -113,7 +115,7 @@ class Drill:
             "--user",
             f"{os.getuid()}:{os.getgid()}",
             "-v",
-            f"{self.path}:/fixture",
+            f"{self.fixture}:/fixture",
             "-v",
             f"{HERE}/p15_spike_stub.py:/stub.py:ro",
             IMAGE,
@@ -223,7 +225,7 @@ class Drill:
         return result["choices"][0]["message"]["content"]
 
     def check(self, name):
-        log = self.path / "calls.jsonl"
+        log = self.fixture / "calls.jsonl"
         before = log.stat().st_size if log.exists() else 0
         arg, expected = (
             ("word hello", "pong hello")
@@ -290,7 +292,7 @@ def main():
             d.wait()
             if not d.check("ping"):
                 raise RuntimeError("Cannot establish baseline after restart")
-        (d.path / "tools.json").write_text('["ping","echo"]')
+        (d.fixture / "tools.json").write_text('["ping","echo"]')
         time.sleep(60)
         added = [d.check("echo") for _ in range(2)]
         print("new tool refresh", any(added), flush=True)

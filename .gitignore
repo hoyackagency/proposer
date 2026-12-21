@@ -54,3 +54,6 @@ backend/hoyack_proposer_backend.egg-info/
 temp/
 .playwright-mcp/
 .superpowers/
+
+# Temporary synthetic Phase 15 drill state.
+/.phase15-*/

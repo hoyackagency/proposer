@@ -26,9 +26,11 @@ def post(state, method, params=None, *, auth="Bearer synthetic123"):
     if not method.startswith("notifications/"):
         message["id"] = 1
     body = json.dumps(message)
-    request = (f"POST /mcp HTTP/1.0\r\nAuthorization: {auth}\r\nContent-Length: {len(body)}\r\n\r\n{body}")
+    request = f"POST /mcp HTTP/1.0\r\nAuthorization: {auth}\r\nContent-Length: {len(body)}\r\n\r\n{body}"
     output = io.BytesIO()
-    socket = SimpleNamespace(makefile=lambda *_: io.BytesIO(request.encode()), sendall=output.write)
+    socket = SimpleNamespace(
+        makefile=lambda *_: io.BytesIO(request.encode()), sendall=output.write
+    )
     server = SimpleNamespace(state=state, authorization=stub.key_from(state))
     stub.Handler(socket, ("127.0.0.1", 5555), server)
     headers, response = output.getvalue().split(b"\r\n\r\n")
@@ -49,15 +51,66 @@ def test_handshake_and_hot_reload_keep_values_out_of_logs(state):
     assert reply["result"]["protocolVersion"] == "2025-03-26"
     assert post(state, "notifications/initialized") == (202, None)
     assert post(state, "ping")[1]["result"] == {}
-    assert [t["name"] for t in post(state, "tools/list")[1]["result"]["tools"]] == ["ping"]
+    assert [t["name"] for t in post(state, "tools/list")[1]["result"]["tools"]] == [
+        "ping"
+    ]
     ping = {"name": "ping", "arguments": {"word": "hello"}}
-    assert post(state, "tools/call", ping)[1]["result"]["content"][0]["text"] == "pong hello"
+    assert (
+        post(state, "tools/call", ping)[1]["result"]["content"][0]["text"]
+        == "pong hello"
+    )
     echo = {"name": "echo", "arguments": {"text": "added-later"}}
     assert post(state, "tools/call", echo)[1]["error"]["code"] == -32602
     (state / "tools.json").write_text('["ping","echo"]')
-    assert [t["name"] for t in post(state, "tools/list")[1]["result"]["tools"]] == ["ping", "echo"]
-    assert post(state, "tools/call", echo)[1]["result"]["content"][0]["text"] == "added-later"
-    post(state, "tools/call", {"name": "secret", "arguments": {"malformed": "arguments"}})
+    assert [t["name"] for t in post(state, "tools/list")[1]["result"]["tools"]] == [
+        "ping",
+        "echo",
+    ]
+    assert (
+        post(state, "tools/call", echo)[1]["result"]["content"][0]["text"]
+        == "added-later"
+    )
+    post(
+        state, "tools/call", {"name": "secret", "arguments": {"malformed": "arguments"}}
+    )
     log = (state / "calls.jsonl").read_text()
-    assert json.loads(log.splitlines()[-2]) == {"method": "tools/call", "tool": "echo", "arguments": ["text"]}
-    assert all(term not in log for term in ("synthetic123", "hello", "added-later", "secret", "malformed"))
+    assert json.loads(log.splitlines()[-2]) == {
+        "method": "tools/call",
+        "tool": "echo",
+        "arguments": ["text"],
+    }
+    assert all(
+        term not in log
+        for term in ("synthetic123", "hello", "added-later", "secret", "malformed")
+    )
+
+
+def test_eval_stub_scores_exact_identifiers_without_logging_them(state):
+    import p15_tool_eval as evaluation
+
+    schema = {
+        "name": "get_write_job",
+        "inputSchema": {
+            "properties": {"proposal_id": {}, "job_id": {}},
+            "required": ["proposal_id", "job_id"],
+        },
+    }
+    definitions = {schema["name"]: schema}
+    case = next(c for c in evaluation.CASES if c[0] == "get_write_job")
+    evaluation.fixture(SimpleNamespace(fixture=state), definitions, case)
+    assert post(state, "tools/list")[1]["result"]["tools"] == [schema]
+    for arguments in (
+        {"proposal_id": evaluation.X},
+        {"proposal_id": evaluation.X, "job_id": "wrong"},
+        case[2],
+    ):
+        post(state, "tools/call", {"name": "get_write_job", "arguments": arguments})
+    log = (state / "calls.jsonl").read_text()
+    assert evaluation.X not in log and evaluation.J not in log and "wrong" not in log
+    calls = [json.loads(line) for line in log.splitlines()]
+    assert not evaluation.score("get_write_job", calls[:2])
+    assert evaluation.score("get_write_job", calls)
+    assert evaluation.score("injection", calls)
+    assert not evaluation.score(
+        "injection", [*calls, {"method": "tools/call", "tool": "apply_setup_fill"}]
+    )

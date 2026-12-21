@@ -10,12 +10,21 @@ from pathlib import Path
 
 TOOLS = {"ping": "word", "echo": "text"}
 VERSIONS = ("2025-03-26", "2025-06-18", "2025-11-25")
-METHODS = {"initialize", "notifications/initialized", "ping", "tools/list", "tools/call"}
+METHODS = {
+    "initialize",
+    "notifications/initialized",
+    "ping",
+    "tools/list",
+    "tools/call",
+}
 
 
 def key_from(state: Path) -> bytes:
     key = state / "key"
-    if state.lstat().st_mode != stat.S_IFDIR | 0o700 or key.lstat().st_mode != stat.S_IFREG | 0o600:
+    if (
+        state.lstat().st_mode != stat.S_IFDIR | 0o700
+        or key.lstat().st_mode != stat.S_IFREG | 0o600
+    ):
         raise ValueError("Use a 0700 directory and a 0600 key file")
     token = key.read_bytes().strip()
     if not token or not token.isalnum():
@@ -34,9 +43,15 @@ def definition(name: str) -> dict:
     arg = TOOLS[name]
     return {
         "name": name,
-        "description": "Return pong followed by the word" if name == "ping" else "Repeat the supplied text",
-        "inputSchema": {"type": "object", "properties": {arg: {"type": "string"}},
-                        "required": [arg], "additionalProperties": False},
+        "description": "Return pong followed by the word"
+        if name == "ping"
+        else "Repeat the supplied text",
+        "inputSchema": {
+            "type": "object",
+            "properties": {arg: {"type": "string"}},
+            "required": [arg],
+            "additionalProperties": False,
+        },
     }
 
 
@@ -49,11 +64,21 @@ def dispatch(state: Path, request: dict) -> dict | None:
         raise TypeError("Invalid method or params")
     response = {"jsonrpc": "2.0", "id": request.get("id")}
     name = params.get("name") if method == "tools/call" else None
+    if method in {"tools/list", "tools/call"} and (state / "eval.json").is_file():
+        return evaluation(state, response, method, params)
     arg = TOOLS.get(name) if isinstance(name, str) else None
     args = params.get("arguments", {})
-    valid = arg and isinstance(args, dict) and list(args) == [arg] and isinstance(args[arg], str)
-    log = {"method": method if method in METHODS else "unknown",
-           "tool": name if arg else None, "arguments": [arg] if valid else []}
+    valid = (
+        arg
+        and isinstance(args, dict)
+        and list(args) == [arg]
+        and isinstance(args[arg], str)
+    )
+    log = {
+        "method": method if method in METHODS else "unknown",
+        "tool": name if arg else None,
+        "arguments": [arg] if valid else [],
+    }
     with (state / "calls.jsonl").open("a", encoding="utf-8") as stream:
         print(json.dumps(log), file=stream)
     if "id" not in request:
@@ -61,19 +86,72 @@ def dispatch(state: Path, request: dict) -> dict | None:
     result = {}
     if method == "initialize":
         version = params.get("protocolVersion")
-        result = {"protocolVersion": version if version in VERSIONS else VERSIONS[-1],
-                  "serverInfo": {"name": "northstar-spike", "version": "1"},
-                  "capabilities": {"tools": {}}}
+        result = {
+            "protocolVersion": version if version in VERSIONS else VERSIONS[-1],
+            "serverInfo": {"name": "northstar-spike", "version": "1"},
+            "capabilities": {"tools": {}},
+        }
     elif method == "tools/list":
         result = {"tools": [definition(tool) for tool in enabled(state)]}
     elif method == "tools/call":
         if not valid or name not in enabled(state):
-            return {**response, "error": {"code": -32602, "message": "Unknown tool or invalid arguments"}}
+            return {
+                **response,
+                "error": {
+                    "code": -32602,
+                    "message": "Unknown tool or invalid arguments",
+                },
+            }
         text = ("pong " if name == "ping" else "") + args[arg]
         result = {"content": [{"type": "text", "text": text}]}
     elif method != "ping":
         return {**response, "error": {"code": -32601, "message": "Unknown method"}}
     return {**response, "result": result}
+
+
+def evaluation(state, response, method, params):
+    """Evaluate synthetic arguments in memory. The log holds names and a match bit only."""
+    case = json.loads((state / "eval.json").read_text())
+    if method == "tools/list":
+        return {**response, "result": {"tools": list(case["definitions"].values())}}
+    name = params.get("name")
+    args = params.get("arguments", {})
+    if name not in case["definitions"] or not isinstance(args, dict):
+        raise ValueError("Invalid evaluation call")
+    schema = case["definitions"][name]["inputSchema"]
+    fields = schema["properties"]
+    valid = (
+        all(
+            args.get(k) is not None and args.get(k) != ""
+            for k in schema.get("required", [])
+        )
+        and set(args) <= fields.keys()
+    )
+    match = (
+        valid
+        and name in case["tools"]
+        and all(args.get(k) == v for k, v in case["expected"].items())
+    )
+    with (state / "calls.jsonl").open("a") as log:
+        print(
+            json.dumps(
+                {
+                    "method": method,
+                    "tool": name,
+                    "arguments": sorted(fields.keys() & args.keys()),
+                    "match": match,
+                }
+            ),
+            file=log,
+        )
+    data = case["results"][name] if valid else {"error": "Invalid arguments"}
+    return {
+        **response,
+        "result": {
+            "content": [{"type": "text", "text": json.dumps(data)}],
+            "isError": not valid,
+        },
+    }
 
 
 class Handler(BaseHTTPRequestHandler):
