@@ -317,3 +317,87 @@ def preview_html(session: Session, proposal_id: UUID, fonts: Fonts = "url") -> t
         stored = entry_path(organization_id, proposal.id, _key(database, files_after, fonts))
         _store(stored, html)
     return html, etag_of(html), state
+
+
+# ---- warm-up -----------------------------------------------------------------------------------------------------------
+
+_WARM_LOCK = threading.Condition()
+_PENDING: dict[UUID, UUID | None] = {}   # proposal -> organization, in arrival order; one entry per proposal
+_RUNNING: set[UUID] = set()
+_WARM_THREAD: threading.Thread | None = None
+
+
+def warm(organization_id: UUID | None, proposal_id: UUID) -> bool:
+    """Queue one background render of the proposal's preview (data fonts, the web's mode), to run after the caller's
+    commit. A proposal already waiting is not queued twice (True only when this call queued it). Never raises."""
+    global _WARM_THREAD
+    try:
+        if not get_settings().preview_warmup_enabled:
+            return False
+        with _WARM_LOCK:
+            if proposal_id in _PENDING:
+                return False
+            _PENDING[proposal_id] = organization_id
+            if _WARM_THREAD is None or not _WARM_THREAD.is_alive():
+                _WARM_THREAD = threading.Thread(target=_warm_loop, daemon=True, name="preview-warm")
+                _WARM_THREAD.start()
+            _WARM_LOCK.notify_all()
+        return True
+    except Exception:  # noqa: BLE001 - a warm-up never fails the write that asked for it
+        LOGGER.warning("documents.preview.warm enqueue_failed proposal_id=%s", proposal_id, exc_info=True)
+        return False
+
+
+def _warm_loop() -> None:
+    while True:
+        with _WARM_LOCK:
+            while not _PENDING:
+                _WARM_LOCK.wait()
+            proposal_id = next(iter(_PENDING))
+            organization_id = _PENDING.pop(proposal_id)
+            _RUNNING.add(proposal_id)
+        try:
+            _warm_one(organization_id, proposal_id)
+        finally:
+            with _WARM_LOCK:
+                _RUNNING.discard(proposal_id)
+                _WARM_LOCK.notify_all()
+
+
+def _warm_one(organization_id: UUID | None, proposal_id: UUID) -> str:
+    """Render one preview into the cache in a session of its own, held to the proposal's organization (and, for a
+    private proposal, to its member, as the write worker holds it). Logs one documents.preview.warm line."""
+    from app.core import db, tenancy
+
+    started, state = time.perf_counter(), "error"
+    try:
+        with Session(db.engine) as session:
+            proposal = session.get(Proposal, proposal_id)
+            if proposal is None:
+                state = "gone"
+            elif organization_id is not None and proposal.organization_id != organization_id:
+                state = "skipped"  # never render one organization's proposal for another's request
+            else:
+                if proposal.organization_id is not None:
+                    tenancy.scope(session, proposal.organization_id, proposal.membership_id,
+                                  private_only=proposal.membership_id is not None)
+                _html, _etag, state = preview_html(session, proposal_id, "data")
+    except Exception:  # noqa: BLE001 - logged, never raised
+        state = "error"
+        LOGGER.warning("documents.preview.warm failed proposal_id=%s", proposal_id, exc_info=True)
+    finally:
+        LOGGER.info("documents.preview.warm cache=%s ms=%d proposal_id=%s", state,
+                    round((time.perf_counter() - started) * 1000), proposal_id)
+    return state
+
+
+def wait_idle(timeout: float = 30.0) -> bool:
+    """True once no warm-up is queued or running (tests and scripts)."""
+    deadline = time.monotonic() + timeout
+    with _WARM_LOCK:
+        while _PENDING or _RUNNING:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            _WARM_LOCK.wait(left)
+    return True

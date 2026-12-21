@@ -187,3 +187,146 @@ def test_the_cache_lives_under_the_configured_directory(offered, fake_render) ->
 
     assert Settings.model_fields["preview_cache_ttl_seconds"].default == 1800
     assert Settings.model_fields["preview_warmup_enabled"].default is True
+
+
+# ---- Task 2: data fonts in the fingerprint, warm-up after writes ---------------------------------------------------------
+
+@pytest.fixture
+def file_engine(tmp_path, monkeypatch):
+    """A file database: the warm-up thread opens its own connection, which one in-memory connection can't share."""
+    import app.core.db as db
+    from sqlmodel import SQLModel
+
+    from tests.settings_fixtures import seed_hoyack_settings
+
+    engine = db.make_engine(f"sqlite:///{tmp_path / 'warm.db'}")
+    SQLModel.metadata.create_all(engine)
+    seed_hoyack_settings(engine)
+    monkeypatch.setattr(db, "engine", engine)
+    yield engine
+    preview_cache.wait_idle(30)
+    engine.dispose()
+
+
+@pytest.fixture
+def warming(monkeypatch):
+    monkeypatch.setattr(get_settings(), "preview_warmup_enabled", True)
+    yield
+    assert preview_cache.wait_idle(30)
+
+
+def _engine_proposal(engine, organization_id=None) -> Proposal:
+    from sqlmodel import Session
+
+    with Session(engine, expire_on_commit=False) as s:
+        return _org_proposal(s, organization_id)
+
+
+def test_warm_renders_in_the_background_with_data_fonts_and_the_next_request_hits(file_engine, warming, caplog) -> None:
+    import logging
+
+    from sqlmodel import Session
+
+    proposal = _engine_proposal(file_engine, ACME)
+    caplog.set_level(logging.INFO, logger="app.services.preview_cache")
+    assert preview_cache.warm(ACME, proposal.id) is True
+    assert preview_cache.wait_idle(30)
+    warm_lines = [m for m in caplog.messages if m.startswith("documents.preview.warm ")]
+    assert len(warm_lines) == 1 and warm_lines[0].startswith("documents.preview.warm cache=miss ms=")
+    assert warm_lines[0].endswith(f"proposal_id={proposal.id}")
+    with Session(file_engine) as s:
+        html, _etag, state = preview_cache.preview_html(s, proposal.id, "data")
+    assert state == "hit" and "data:font" in html
+    with Session(file_engine) as s:
+        assert preview_cache.preview_html(s, proposal.id, "url")[2] == "miss"  # the fonts mode is part of the key
+
+
+def test_warm_coalesces_per_proposal_and_runs_in_the_organization_session(file_engine, warming, monkeypatch) -> None:
+    import threading
+
+    from app.core import tenancy
+
+    first, other = _engine_proposal(file_engine, ACME), _engine_proposal(file_engine, GLOBEX)
+    started, release, calls = threading.Event(), threading.Event(), []
+
+    def fake(session, proposal_id, fonts="url"):
+        calls.append((proposal_id, fonts, tenancy.organization_of(session)))
+        started.set()
+        release.wait(10)
+        return "<html></html>", '"e"', "miss"
+
+    monkeypatch.setattr(preview_cache, "preview_html", fake)
+    assert preview_cache.warm(ACME, first.id) is True
+    assert started.wait(10)  # the first warm-up is rendering now
+    assert preview_cache.warm(ACME, first.id) is True   # queued behind it (the data may have changed again)
+    assert preview_cache.warm(ACME, first.id) is False  # coalesced with the one waiting
+    assert preview_cache.warm(GLOBEX, other.id) is True
+    release.set()
+    assert preview_cache.wait_idle(30)
+    assert calls == [(first.id, "data", ACME), (first.id, "data", ACME), (other.id, "data", GLOBEX)]
+
+
+def test_warm_never_renders_for_another_organization(file_engine, warming, monkeypatch) -> None:
+    proposal = _engine_proposal(file_engine, ACME)
+    calls = []
+    monkeypatch.setattr(preview_cache, "preview_html", lambda *a, **k: calls.append(a) or ("", '""', "miss"))
+    preview_cache.warm(GLOBEX, proposal.id)
+    assert preview_cache.wait_idle(30) and calls == []
+
+
+def test_a_warm_failure_is_logged_and_never_raised(file_engine, warming, monkeypatch, caplog) -> None:
+    import logging
+
+    proposal = _engine_proposal(file_engine)
+    caplog.set_level(logging.INFO, logger="app.services.preview_cache")
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("render exploded")
+
+    monkeypatch.setattr(preview_cache, "preview_html", broken)
+    assert preview_cache.warm(None, proposal.id) is True
+    assert preview_cache.wait_idle(30)
+    assert any(m.startswith("documents.preview.warm failed") for m in caplog.messages)
+    assert any(m.startswith("documents.preview.warm cache=error ms=") for m in caplog.messages)
+    monkeypatch.setattr(preview_cache, "preview_html", lambda *a, **k: ("<html></html>", '"e"', "miss"))
+    assert preview_cache.warm(None, proposal.id) is True  # the thread survived
+    assert preview_cache.wait_idle(30)
+    assert any(m.startswith("documents.preview.warm cache=miss") for m in caplog.messages)
+
+
+def test_warmup_switched_off_schedules_nothing(file_engine, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "preview_warmup_enabled", False)
+    proposal = _engine_proposal(file_engine)
+    calls = []
+    monkeypatch.setattr(preview_cache, "_warm_one", lambda *a: calls.append(a))
+    assert preview_cache.warm(None, proposal.id) is False
+    assert preview_cache.wait_idle(5) and calls == []
+
+
+@pytest.fixture
+def warm_calls(monkeypatch):
+    calls = []
+    monkeypatch.setattr(preview_cache, "warm", lambda organization_id, proposal_id: calls.append((organization_id, proposal_id)) or True)
+    return calls
+
+
+def test_engine_adopt_and_offer_each_schedule_one_warmup(offered, fake_render, warm_calls) -> None:
+    s, proposal, run, _tmp = offered
+    service.adopt(s, proposal.id, run.id)
+    assert warm_calls == [(proposal.organization_id, proposal.id)]
+    service.set_offer(s, proposal.id, run.id, _other_row(run, "R2@30"))
+    assert warm_calls == [(proposal.organization_id, proposal.id)] * 2
+
+
+def test_draft_patch_schedules_one_warmup_after_it_commits(bound, warm_calls, monkeypatch) -> None:
+    http, s, proposal, draft, _tmp = bound
+    run = AgentRun(proposal_id=proposal.id, agent_name="proposal_writer", status="completed",
+                   output_json=draft.model_dump_json())
+    s.add(run)
+    s.commit()
+    response = http.patch(f"/api/v1/proposals/{proposal.id}/agents/draft", json={"executive_summary": "Edited summary."})
+    assert response.status_code == 200, response.text
+    assert warm_calls == [(proposal.organization_id, proposal.id)]
+    assert http.patch(f"/api/v1/proposals/{proposal.id}/agents/draft",
+                      json={"exhibits": [{"title": "bad"}]}).status_code in (404, 409, 422)
+    assert len(warm_calls) == 1  # a refused edit schedules nothing

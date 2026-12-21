@@ -624,12 +624,14 @@ def execute(engine, job_id: UUID) -> None:
         if job is None or job.status != "running":
             return
         proposal_id, kind = job.proposal_id, job.kind
+        organization_id = None
         first_attempt = not job.requeues
         LOG.info("write_job.started job=%s proposal_id=%s kind=%s", job_id, proposal_id, kind)
         try:
             proposal = session.get(Proposal, proposal_id)
             if proposal is None:
                 raise ValueError("Proposal not found")
+            organization_id = proposal.organization_id
             if proposal.membership_id is not None:
                 from app.core import tenancy
 
@@ -671,6 +673,12 @@ def execute(engine, job_id: UUID) -> None:
     LOG.info("write_job.%s job=%s proposal_id=%s agent_run_id=%s", "failed" if failed else "completed", job_id,
              proposal_id, run_id)
     _finish(engine, job_id, "failed" if failed else "completed", error=run_error if failed else None, run_id=run_id)
+    if not failed:
+        # FB-32: the new draft's preview is rendered in the background now (committed above), so it is cached before
+        # the person opens it.
+        from app.services import preview_cache
+
+        preview_cache.warm(organization_id, proposal_id)
 
 
 def run_write_worker(engine, stop: threading.Event, *, poll_seconds: float = 2.0) -> None:
