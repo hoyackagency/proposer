@@ -200,7 +200,7 @@ class Drill:
             )
             print(profile, result, flush=True)
             if not result.startswith("RESULT ") or json.loads(result[7:]) != sorted(
-                "mcp_northstar_" + x for x in allowed
+                "mcp__northstar__" + x for x in allowed
             ):
                 raise RuntimeError("Unexpected tool list")
         data = self.call("/p/proposal-writer/v1/toolsets")
