@@ -217,6 +217,60 @@ def in_export_voice(text: str, identity: ExportIdentity | None = None) -> str:
     return _VOICE_RE.sub(voice, text)
 
 
+SEED_VENDOR = "Hoyack"
+NEUTRAL_VENDOR = "the vendor"
+# The structural form of the vendor in block labels and delimiters ("HOYACK OFFER" -> "VENDOR OFFER"). Never the
+# workspace's own name: owner-entered text stays out of the labels a prompt's blocks are delimited by (T-11-08).
+NEUTRAL_VENDOR_LABEL = "VENDOR"
+_VENDOR_WORD_RE = re.compile(r"\bHoyack\b")
+_VENDOR_LABEL_RE = re.compile(r"\bHOYACK\b")
+_VENDOR_ATTRIBUTIVE_RE = re.compile(r"\bHoyack\s+(?=[A-Za-z])")
+
+
+def vendor_name(identity: ExportIdentity | None = None) -> str:
+    """The noun Proposer's own prompt templates call the vendor by: "Hoyack" under the seed identity; else the legal
+    name; else Prepared by unless it is the neutral seed ("Proposal team"); else "the vendor"."""
+    from app.services.org_settings_seed import NEUTRAL_PROFILE
+
+    settings = (identity if identity is not None else current_identity()).settings
+    legal_name = " ".join(settings.legal_name.split())
+    if legal_name == seed_identity().legal_name:
+        return SEED_VENDOR
+    if legal_name:
+        return legal_name
+    prepared_by = " ".join((settings.prepared_by or "").split())
+    if prepared_by and prepared_by != NEUTRAL_PROFILE.prepared_by:
+        return prepared_by
+    return NEUTRAL_VENDOR
+
+
+def vendor_text(text: str, identity: ExportIdentity | None = None, *, attributive: bool = False) -> str:
+    """One of Proposer's own prompt templates with the vendor named for the bound identity (Phase 11, 11-03).
+
+    Under the seed the text is returned as is (byte for byte). Otherwise "Hoyack" (and so "Hoyack's") becomes
+    vendor_name(), "The vendor" when it opens a sentence or a list item, and the label form "HOYACK" becomes "VENDOR".
+    `attributive` is for templates that use the name as a modifier ("a Hoyack proposal", "Hoyack Proposal Writer"):
+    with no name the modifier is dropped instead of reading "the vendor". Only template text may be passed: client,
+    discovery, campaign or draft text is never rewritten."""
+    if not text or ("Hoyack" not in text and "HOYACK" not in text):
+        return text
+    name = vendor_name(identity)
+    if name == SEED_VENDOR:
+        return text
+    text = _VENDOR_LABEL_RE.sub(NEUTRAL_VENDOR_LABEL, text)
+    if attributive and name == NEUTRAL_VENDOR:
+        text = _VENDOR_ATTRIBUTIVE_RE.sub("", text)
+
+    def noun(match: re.Match[str]) -> str:
+        if name != NEUTRAL_VENDOR:
+            return name
+        before = match.string[:match.start()].rstrip(" \t*_")
+        opening = not before or before[-1] in ".!?\n>|" or before == "-" or before.endswith("\n-")
+        return "The vendor" if opening else name
+
+    return _VENDOR_WORD_RE.sub(noun, text)
+
+
 def _uploaded(value: str | None) -> Path | None:
     """An uploaded logo's file: the setting is its path under client_assets_dir (app.services.settings_store.store_logo).
     A value that leads outside that directory is no logo, and so is a stored SVG: uploads are PNG only now, and an SVG

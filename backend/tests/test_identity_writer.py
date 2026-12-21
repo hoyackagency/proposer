@@ -183,3 +183,35 @@ def test_run_proposal_writer_binds_the_proposals_identity(db_session, monkeypatc
     assert seen == [ACME]
     assert summary.endswith(render_signature(other_identity().signature)) and "Brandon Cross" not in summary
     assert current_identity().organization_id is None
+
+
+# Phase 11 (11-03): the vendor noun Proposer's own prompt templates use.
+def test_vendor_name_follows_the_bound_identity():
+    from app.services.identity import vendor_name
+    from tests.identity_fixtures import identity
+
+    assert vendor_name() == "Hoyack"
+    with identity_scope(_other()):
+        assert vendor_name() == "Northwind Consulting, LLC"
+    assert vendor_name(ExportIdentity(identity(legal_name="", prepared_by="Nora West"), CLIENT_ORG)) == "Nora West"
+    assert vendor_name(_neutral()) == "the vendor"  # a blank legal name and the neutral Prepared by
+    assert vendor_name(ExportIdentity(identity(legal_name="  ", prepared_by="Proposal team"), CLIENT_ORG)) == "the vendor"
+
+
+def test_vendor_text_rewrites_the_template_only_off_the_seed():
+    from app.services.identity import vendor_text
+
+    template = "Hoyack offers this. Keep Hoyack's style; the HOYACK OFFER block says what Hoyack offers."
+    assert vendor_text(template) == template  # the seed: byte for byte
+    assert vendor_text(template, _other()) == (
+        "Northwind Consulting, LLC offers this. Keep Northwind Consulting, LLC's style; the VENDOR OFFER block says what "
+        "Northwind Consulting, LLC offers.")
+    assert vendor_text(template, _neutral()) == (
+        "The vendor offers this. Keep the vendor's style; the VENDOR OFFER block says what the vendor offers.")
+    assert vendor_text("- Hoyack can deliver.\n- Protect both Hoyack and the client.", _neutral()) == (
+        "- The vendor can deliver.\n- Protect both the vendor and the client.")
+    # A modifier is dropped when there is no name; a name is kept.
+    assert vendor_text("a founder-led Hoyack proposal", _neutral(), attributive=True) == "a founder-led proposal"
+    assert vendor_text("Hoyack Proposal Writer", _other(), attributive=True) == "Northwind Consulting, LLC Proposal Writer"
+    # Word boundaries: other words are left alone.
+    assert vendor_text("Hoyacks and xHoyack stay.", _neutral()) == "Hoyacks and xHoyack stay."
