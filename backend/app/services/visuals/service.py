@@ -288,6 +288,15 @@ def slot_row(session, proposal_id, key: str) -> ProposalVisualSlot:
     return row
 
 
+def _style_text(session, proposal, cfg: VisualConfig) -> str:
+    """The workspace's visual style (settings visuals.style_prompt, FB-23); the config's preset when there is no
+    proposal to resolve the workspace from."""
+    if proposal is None:
+        return cfg.style
+    from app.services.settings_store import get_org_settings
+    return get_org_settings(session, proposal).visuals.style_prompt
+
+
 def queue_candidates(session, proposal_id, key: str, scene: str, cfg: VisualConfig) -> list[ProposalVisualCandidate]:
     """Queue cfg.candidates_per_slot candidates for one slot as one batch (one shared batch_id). The caller commits."""
     proposal = session.get(Proposal, proposal_id)
@@ -297,7 +306,7 @@ def queue_candidates(session, proposal_id, key: str, scene: str, cfg: VisualConf
     settings = get_settings()
     local = not settings.comfyui_cloud
     model = settings.comfyui_model.strip() or (COMFYUI_LOCAL_MODEL if local else cfg.image_model)
-    prompt = prompts.build(key, scene, cfg.style, local=local)
+    prompt = prompts.build(key, scene, _style_text(session, proposal, cfg), local=local)
     batch_id = uuid4()
     queued = []
     for _ in range(cfg.candidates_per_slot):

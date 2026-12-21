@@ -23,9 +23,35 @@ def _domain_stem(website: str | None) -> str | None:
     return stem if len(stem) >= 3 else None
 
 
-def name_terms(client) -> list[str]:
-    """Names a scene must not contain: Hoyack plus the client's company, legal and contact names and domain stem."""
+def _workspace_identity(client):
+    """The identity settings of the client's workspace, read through the client's session; None for a client in no
+    session (or none)."""
+    from sqlalchemy import inspect
+
+    session = getattr(inspect(client, raiseerr=False), "session", None) if client is not None else None
+    if session is None:
+        return None
+    from app.services.settings_store import get_org_settings
+    return get_org_settings(session, getattr(client, "organization_id", None)).identity
+
+
+def workspace_terms(identity) -> list[str]:
+    """The workspace's own names a scene must not contain: its legal name and its prepared_by (the neutral default
+    "Proposal team" is not a name)."""
+    from app.services.profile_defaults import NEUTRAL_PROFILE
+
+    terms = []
+    for value in (getattr(identity, "legal_name", None), getattr(identity, "prepared_by", None)):
+        if value and value.strip() and value.strip() != NEUTRAL_PROFILE.prepared_by:
+            terms.append(" ".join(value.split()))
+    return terms
+
+
+def name_terms(client, workspace=None) -> list[str]:
+    """Names a scene must not contain: Hoyack, the workspace's legal name and prepared_by (`workspace`, else read from
+    the client's workspace), and the client's company, legal and contact names and domain stem."""
     terms = ["Hoyack"]
+    terms += workspace_terms(workspace if workspace is not None else _workspace_identity(client))
     if client is not None:
         for value in (getattr(client, "company_name", None), getattr(client, "legal_name", None), getattr(client, "contact_name", None)):
             if value and value.strip():
@@ -47,7 +73,7 @@ def _mentions(text: str, term: str) -> bool:
     return re.search(r"(?<!\w)" + r"\W+".join(words) + r"(?!\w)", text, re.IGNORECASE) is not None
 
 
-def check_scene(text: str | None, client) -> list[str]:
+def check_scene(text: str | None, client, *, workspace=None) -> list[str]:
     value = " ".join((text or "").split())
     problems: list[str] = []
     if len(value) < SCENE_MIN:
@@ -60,7 +86,7 @@ def check_scene(text: str | None, client) -> list[str]:
         problems.append("the scene contains quotation marks or backticks")
     if _ADDRESS.search(value):
         problems.append("the scene contains a web address or email")
-    for term in name_terms(client):
+    for term in name_terms(client, workspace):
         if _mentions(value, term):
             problems.append(f"the scene names {term!r}")
     return problems

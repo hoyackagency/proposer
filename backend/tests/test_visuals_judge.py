@@ -105,3 +105,9 @@ def test_proposal_context_reads_client_draft_and_style(monkeypatch) -> None:
     ctx = judge.proposal_context(FakeSession(), SimpleNamespace(client_id=1, title="T", project_name="P", organization_id=None))
     assert ctx["company_name"] == "Acme" and ctx["title"] == "T" and len(ctx["executive_summary"]) <= 1500
     assert ctx["style"] == "editorial illustration"
+
+
+def test_the_cover_judge_prompt_names_no_vendor_and_fixes_no_palette() -> None:
+    import re
+    assert "Hoyack" not in judge.SYSTEM and not re.search(r"#[0-9A-Fa-f]{6}", judge.SYSTEM)
+    assert "workspace" in judge.SYSTEM

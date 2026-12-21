@@ -1694,3 +1694,31 @@ def test_dockerfile_takes_no_token_argument():
         assert "SPINE_READ_TOKEN" not in str(build.get("args", "")), f"{name} passes the token as a build argument"
         if build.get("dockerfile") == "backend/Dockerfile":
             assert build.get("secrets") == ["spine_token"], f"{name} does not mount the secret spine_token"
+
+
+# Phase 11 (criterion 8, FB-23): the souls are shared by every workspace's runtime, so none names the internal vendor;
+# the request names the vendor (prepared_by). The visual souls fix no palette: the style comes from the request.
+SOULS = REPO / "hermes" / "souls"
+HEX_COLOUR = __import__("re").compile(r"#[0-9A-Fa-f]{3}(?:[0-9A-Fa-f]{3})?\b")
+
+
+def test_no_soul_names_the_internal_vendor():
+    named = sorted(p.name for p in SOULS.glob("*.md") if "hoyack" in p.read_text().lower())
+    assert named == []
+
+
+@pytest.mark.parametrize("name", ["art-director.md", "cover-judge.md"])
+def test_the_visual_souls_fix_no_palette(name):
+    text = (SOULS / name).read_text()
+    assert not HEX_COLOUR.search(text)
+    for colour in ("navy", "electric blue", "amber"):
+        assert colour not in text.lower()
+    assert "request" in text  # the style and palette come from the request
+
+
+def test_every_declared_profile_renders_a_non_empty_soul(env):
+    changes = bootstrap.plan_profiles(env["root"], harness.load(), env["key"], env["secrets"])
+    assert changes
+    for change in changes:
+        assert change.soul.strip(), change.profile
+        assert not change.soul.lstrip().startswith(bootstrap.PLACEHOLDER), change.profile

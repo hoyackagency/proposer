@@ -300,3 +300,35 @@ def test_state_has_picked_by_judgement_budget(visual_db) -> None:
     s.add(row)
     s.commit()
     assert service.state(s, p)["slots"][0]["judgement"]["kept_earlier_pick"] is False
+
+
+def test_queued_prompt_starts_with_the_workspace_style_then_the_scene_then_the_fixed_rules(visual_db, monkeypatch) -> None:
+    """FB-23: the workspace's style text leads; composition and negatives follow and cannot be edited away."""
+    from app.core.config import get_settings
+    from app.schemas.org_settings import VisualsSettings
+    from app.services import settings_store
+    from app.services.visuals import prompts
+    s, p = visual_db.session, visual_db.proposal
+    style = "Loose watercolour wash with ink outlines; muted greens."
+    settings_store.write_group(s, p.organization_id, "visuals", VisualsSettings(style_prompt=style),
+                               expected_version=settings_store.current_version(s, p), actor=settings_store.SIGN_IN_OFF)
+    monkeypatch.setattr(get_settings(), "comfy_provider", "cloud")
+    queued = service.regenerate(s, p, "cover", SCENE)
+    blocks = queued[0].prompt.split("\n\n")
+    assert blocks[0] == style and blocks[1] == f"Scene: {SCENE}"
+    assert blocks[2] == prompts.COMPOSITION["wide"] and blocks[3] == prompts.NEGATIVES
+    monkeypatch.setattr(get_settings(), "comfy_provider", "local")
+    s.commit()
+    for candidate in queued:
+        candidate.status = "failed"
+    s.commit()
+    local = service.regenerate(s, p, "cover", SCENE).pop().prompt.split("\n\n")
+    assert local[0] == style and local[1] == f"Scene: {SCENE}" and local[2] == prompts.LOCAL_SUFFIX
+
+
+def test_the_default_style_names_no_vendor_and_fixes_no_hex_colour() -> None:
+    import re
+    from app.services.visuals import prompts
+    assert prompts.STYLE_PRESETS["editorial_illustration"] == prompts.DEFAULT_STYLE_PROMPT
+    assert not re.search(r"#[0-9A-Fa-f]{6}", prompts.DEFAULT_STYLE_PROMPT)
+    assert "hoyack" not in prompts.DEFAULT_STYLE_PROMPT.lower()

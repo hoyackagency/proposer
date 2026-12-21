@@ -100,7 +100,7 @@ def test_writer_run_renders_selected_and_pinned_experience(session, monkeypatch)
 def test_context_carries_policies_and_library(session) -> None:
     p = seed(session, experience_json='{"excluded": ["sage-expertise"]}')
     context = pws._proposal_context(p, session.get(Client, p.client_id), [], None, ProposalWriterRequest(), session=session)
-    assert "Hoyack policies" in context and "pharma-dea-automation" in context and "- sage-expertise:" not in context
+    assert xp.RULES_HEADING in context and "pharma-dea-automation" in context and "- sage-expertise:" not in context
     assert "experience_json" not in context
 
 
@@ -195,3 +195,27 @@ def test_prompt_asks_for_zero_to_four_fitting_ids_and_lists_tags_and_client_type
 def test_no_fitting_entry_and_no_pin_gives_no_section() -> None:
     assert xp.apply_experience(draft([]), PROFILE, {}).relevant_experience == []
     assert [e.id for e in xp.apply_experience(draft([]), PROFILE, {"pinned": ["b"]}).relevant_experience] == ["b"]  # pins stay
+
+
+def test_facts_follow_the_rules_under_a_non_overriding_heading() -> None:
+    profile = PROFILE.model_copy(update={"policies": ["No warranty."], "facts": ["ISO 27001 certified since 2021.", "Team of 12 engineers."]})
+    block = xp.prompt_block(profile, {})
+    assert xp.FACTS_HEADING in block
+    rules_at, facts_at = block.index(xp.RULES_HEADING), block.index(xp.FACTS_HEADING)
+    assert rules_at < facts_at
+    assert block.index("- ISO 27001 certified since 2021.") > facts_at and block.index("- Team of 12 engineers.") > facts_at
+    assert "never override" in xp.FACTS_HEADING
+    assert "Hoyack" not in block
+
+
+def test_no_facts_means_no_facts_heading() -> None:
+    block = xp.prompt_block(PROFILE, {})
+    assert xp.FACTS_HEADING not in block and "Hoyack" not in block
+
+
+def test_the_rules_heading_is_neutral_and_keeps_its_priority() -> None:
+    heading = xp.RULES_HEADING
+    assert "always follow" in heading and "override" in heading and "Hoyack" not in heading
+    block = xp.prompt_block(PROFILE.model_copy(update={"policies": ["No warranty."]}), {})
+    assert block.startswith(heading) and "- No warranty." in block
+    assert "the app renders" in block.lower()
