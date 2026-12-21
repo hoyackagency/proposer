@@ -9,6 +9,10 @@ import pytest
 
 from app.models.engine_run import EngineRun
 from app.services.charts import data
+from app.services.identity import ExportIdentity, identity_scope
+from app.services.org_settings_seed import neutral_identity
+from tests.identity_fixtures import other_identity
+from tests.settings_fixtures import ACME, CLIENT_ORG
 from app.services.engine_pricing import _view
 from app.services.engine_runs.pipeline import run_engines
 from tests.engine_run_fixtures import synthetic_input
@@ -91,6 +95,19 @@ def test_specs_are_client_safe() -> None:
     for spec in (data.cone_spec(view, run), data.heatmap_spec(view, run), data.timeline_spec(view)):
         assert spec["source"] == "Hoyack estimate" and spec["title"] and spec["caption"] and spec["alt"]
         assert spec["width"] == 624
+
+
+def test_the_source_caption_follows_the_workspace() -> None:
+    """Criterion 8: a client workspace's charts are captioned with its own name, or "Estimate" when it has none; the
+    seed keeps its caption."""
+    view, run = build()
+    specs = lambda: (data.cone_spec(view, run), data.heatmap_spec(view, run), data.timeline_spec(view))  # noqa: E731
+    assert {spec["source"] for spec in specs()} == {data.SOURCE}
+    with identity_scope(ExportIdentity(other_identity(), ACME)):
+        assert {spec["source"] for spec in specs()} == {f"{other_identity().legal_name} estimate"}
+    with identity_scope(ExportIdentity(neutral_identity(), CLIENT_ORG)):
+        assert {spec["source"] for spec in specs()} == {"Estimate"}
+        assert not [spec for spec in specs() if "Hoyack" in json.dumps(spec)]
 
 
 def test_no_milestones_or_hours_omit() -> None:

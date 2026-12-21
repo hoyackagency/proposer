@@ -29,11 +29,12 @@ from .tools import (
 )
 
 INSTRUCTIONS = """\
-Drive the Hoyack proposal-writing app. Typical authoring flow:
-1. Pick or create a client (list_clients / create_client) and a campaign (list_campaigns).
-   A campaign carries the voice, win themes, deliverables, and pricing assumptions the
-   writer applies, so attach one to every proposal.
-2. Create a proposal (create_proposal) with the client_id and campaign_ids.
+Drive the NorthStar proposal-writing app for your workspace. Typical authoring flow:
+1. Pick or create a client (list_clients / create_client). Attach a campaign or offering if the workspace has one
+   (list_campaigns, list_offerings): it carries the voice, win themes, deliverables, and pricing assumptions the
+   writer applies. The workspace owner creates campaigns and offerings in the app; if there are none, write without
+   one and tell the owner they can add them there.
+2. Create a proposal (create_proposal) with the client_id and any campaign_ids.
    Quote lines (standard proposals): a quote line is one priced thing besides the hours-based price, such as a
    recurring service, one-time fee, good, license or usage item. Start from the catalog (list_catalog_items) or an
    offering's items (apply_offering_items), or add a line directly (add_quote_line; scope_ref, the scope statement the
@@ -42,28 +43,30 @@ Drive the Hoyack proposal-writing app. Typical authoring flow:
    automatic review is running, line and terms changes are refused (409), so wait until get_review_status is
    terminal. unit_cost is internal and never client-facing; freeze_quote saves a numbered version.
 3. Provide discovery: answer the interview (interview_status / answer_interview_question),
-   paste notes via write_proposal_from_input, add them as a notes source (add_note_source), or pull a real meeting
-   from Fireflies (list_meetings -> import_meeting_to_proposal).
+   paste notes via write_proposal_from_input, or add them as a notes source (add_note_source). Meeting tools
+   (list_meetings -> import_meeting_to_proposal) are for internal workspaces only: a client or partner workspace gets
+   403, so use notes there.
 4. Optionally enrich with run_cross_examination and run_pain_chain.
 5. Generate the draft (write_proposal_from_input or write_proposal). Writes are background jobs: the call
    returns a job at once; poll get_write_job(proposal_id, job_id) every 30-60 seconds until status is
    completed or failed (a second write for the same proposal returns 409 while one is running). If status is failed,
    report error to the owner, do not poll get_review_status, and submit the write again only after fixing the cause.
    If held is set, a model switch is pending; tell the owner, and do not resubmit.
-   Plan limits you will meet. Founder Edition allows five generations in any rolling 24 hours and one generation
-   at a time per workspace. A write or regenerate_section answered 402 has gone past the plan, and the code says how:
+   Plan limits you will meet. The workspace's plan sets how many generations it may start in any rolling 24 hours,
+   and one generation runs at a time per workspace. A write or regenerate_section answered 402 has gone past the plan, and the code says how:
    generation_limit_reached means the allowance is used (the message and resets_at say when the next one opens; do
    not retry before resets_at), plan_required means the workspace has no plan, and payment_required means a
    payment failed; for the last two tell the owner to fix it in Settings → Billing, and do not retry until it is
    fixed. A write answered 409 with the code generation_in_progress means another write of the workspace is still
    running: wait for it to finish (get_write_job) and then ask again. This key works only while the workspace's
    plan includes MCP access: a 403 feature_not_in_plan (or a 402 payment_required) on every call means the plan
-   changed, so tell the owner and stop. Adversarial review and graphical covers are Founder Edition features too;
+   changed, so tell the owner and stop. Adversarial review and graphical covers depend on the plan as well;
    where the plan lacks them generate_visuals and the review calls answer 403 feature_not_in_plan, and a draft is
    settled with no review.
    Every new draft gets one
    automatic adversarial review (16 reviewers: CEO, CFO, COO and CTO lenses across four models).
-   The writer then makes one master revision within what Hoyack offers, and that revision
+   The writer then makes one master revision within what your workspace offers (its offerings, catalog and terms),
+   and that revision
    becomes the final draft. There is no second review.
    - Poll get_review_status(proposal_id) until terminal is true (one review plus one master
      revision, usually 15-30 minutes once the panel starts, though the master revision alone may
@@ -124,8 +127,9 @@ the owner names a candidate (the owner can also pick in the Proposer UI). retry_
 it only on the owner's ask, never as part of the automatic flow. update_proposal(include_visuals=false) turns it off.
 Standard proposals carry up to five charts and an Engagement at a Glance page; include_charts / include_glance on
 update_proposal turn them off.
-Source-backed proposals (Conch recordings): recordings are uploaded and started only by the owner in the Proposer UI;
-no tool here can upload, start, cancel or retry one. Once transcripts exist: list_recordings, list_sources (text is
+Source-backed proposals (meeting recordings, internal workspaces only: a client or partner workspace gets 403 from
+the recording tools and uses notes or documents instead): recordings are uploaded and started only by the owner in the
+app; no tool here can upload, start, cancel or retry one. Once transcripts exist: list_recordings, list_sources (text is
 cut to 2,000 characters; chars is the full length), review_source (reviewed, then selected) after reading each
 transcript, get_definition_preview (the full writer input and its definition_hash), create_definition_snapshot with
 that hash, then write_proposal_from_input(definition_snapshot_id=...) instead of input_text. add_note_source adds
@@ -161,8 +165,8 @@ activation and cost entry (cost versions, labor roles) are owner actions made th
 available through MCP; never tell anyone a draft offering is published. Costs, margins and simulation results are
 internal, never client figures. If these tools answer 404 "Offer templates are not enabled.", the feature is off on
 this deployment: report that and stop.
-Use list_msa_templates to choose a contract, and manage reusable settings with the
-campaign and agent-config tools.
+Use list_msa_templates to choose a contract. Offerings, campaigns and contract templates are set up by the workspace
+owner in the app; the agent-config tools are for internal workspaces only.
 """
 
 

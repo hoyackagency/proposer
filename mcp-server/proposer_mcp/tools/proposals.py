@@ -65,7 +65,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         hide_scope_limitations and proposal_template to use the organization's defaults.
         bid_context supplies optional buyer instructions, requirements, and verified experience.
         gov_attach_msa explicitly includes the selected MSA in new Gov drafts.
-        upwork_safe masks Hoyack contact details in exports.
+        upwork_safe masks your contact details in exports.
         hide_scope_limitations omits the Scope Limitations section and its table-of-contents
         entry from exports and previews; the draft keeps its scope limitations either way.
         """

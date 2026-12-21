@@ -1,7 +1,7 @@
 """Automatic adversarial review: status polling and the Markdown report.
 
 Every new writer draft gets one automatic review (16 reviewers: CEO, CFO, COO and CTO lenses
-across four models). The writer then makes one master revision within what Hoyack offers, and
+across four models). The writer then makes one master revision within what your workspace offers, and
 that revision becomes the final draft. There is no second review. Status and report tools only read;
 the owner can answer owner_needed claims and apply the answers in one bounded pass.
 """
@@ -49,7 +49,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         a draft until the owner sends it.
         commitment_flags is the number of the writer's own sentences that the commitment auditor
         (a second structured call through the writer's model, after the edit guard) judged to add a
-        price, payment term, discount, guarantee, quantity, scope or other commitment Hoyack has not
+        price, payment term, discount, guarantee, quantity, scope or other commitment your company has not
         offered; each one was removed before saving (for a prose section, that section's whole
         edit). If the auditor fails, times out or answers invalidly, nothing is saved:
         revision_status is failed with error "commitment audit unavailable" and the reviewed draft
@@ -84,7 +84,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         panel_id comes from get_review_status. The report lists each reviewer's status, the findings
         with severity, evidence and required fix, the review round's verdict and score
         (informational), and the master revision: findings applied, findings declined as outside
-        Hoyack's offer (with the offer basis), findings that need the owner, the edited sections,
+        your company's offer (with the offer basis), findings that need the owner, the edited sections,
         and "New wording to check before sending" (the sentences the writer wrote itself, for the
         owner to read before the proposal is sent). Each owner-answer pass gets its own section
         ("Owner-answer pass N": status, decisions per claim, edits, new wording, commitment audit,

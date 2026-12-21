@@ -15,11 +15,13 @@ from app.services.engagement import (
 )
 from app.services.engine_pricing_render import money, team
 from app.services.engine_runs.calendar import end_date, working_weeks
+from app.services.identity import current_identity, export_name
 
 ENGINE_KINDS = ("heatmap", "timeline", "cone")
 SCHEDULE_KINDS = ("phases", "hours", "investment")
 KINDS = ENGINE_KINDS + SCHEDULE_KINDS
 WIDTH = 624
+# The seed's source caption. Specs built before captions followed the export identity carry it, and render maps it.
 SOURCE = "Hoyack estimate"
 CONE_PERCENTILES = (10, 20, 30, 50, 70, 80, 90)
 MONTE_CARLO_CONE_OMISSION = "Monte Carlo uncertainty does not use the legacy maturity cone"
@@ -61,6 +63,13 @@ MILESTONE_TITLE = "{n} checkpoints take the work from {start} to {end} in {weeks
 
 class ChartOmitted(Exception):
     """A chart cannot be drawn; .args[0] is the client-safe reason."""
+
+
+def source_caption() -> str:
+    """Every chart's source caption under the current export identity: "<workspace name> estimate" (the seed keeps
+    "Hoyack estimate"), or "Estimate" when the workspace has no name."""
+    name = export_name(current_identity())
+    return f"{name} estimate" if name else "Estimate"
 
 
 def row_height(kind: str, rows: int) -> int:
@@ -149,7 +158,7 @@ def cone_spec(view, run) -> dict:
     return {
         "kind": "cone", "title": "Estimated effort and finish date",
         "caption": caption, "alt": alt,
-        "source": SOURCE, "width": WIDTH, "height": CONE_HEIGHT, "priced": percentile, "points": points,
+        "source": source_caption(), "width": WIDTH, "height": CONE_HEIGHT, "priced": percentile, "points": points,
     }
 
 
@@ -204,7 +213,7 @@ def heatmap_spec(view, run) -> dict:
                "Calibration is not validated; measured coverage is not assessed.")
     return {
         "kind": "heatmap", "title": title, "caption": caption, "alt": alt,
-        "source": SOURCE, "width": WIDTH, "height": row_height("heatmap", len(out_rows)),
+        "source": source_caption(), "width": WIDTH, "height": row_height("heatmap", len(out_rows)),
         "months": [{"label": f"{e:%b %Y}", "end": e.isoformat()} for e in ends],
         "rows": out_rows, "target_index": target_index,
     }
@@ -231,7 +240,7 @@ def timeline_spec(view) -> dict:
         "caption": "Each bar runs from the end of the previous milestone to that milestone's estimated completion.",
         "alt": f"Start {view.start_date}; " + "; ".join(f"{b['id']} ends {b['end']}" for b in bars)
                + f"; final completion {view.row['end_date']}.",
-        "source": SOURCE, "width": WIDTH, "height": row_height("timeline", len(bars)),
+        "source": source_caption(), "width": WIDTH, "height": row_height("timeline", len(bars)),
         "start": view.start_date, "bars": bars, "final": view.row["end_date"], "target": target,
     }
 
@@ -254,7 +263,7 @@ def story_points_spec(view) -> dict:
         "kind": "story_points", "title": "Story points and hours by delivery block",
         "caption": "Each delivery block shows its story-point estimate and the hours derived from its task-specific rates.",
         "alt": "; ".join(f"{block['id']}: {block['story_points_label']}, {block['hours_label']}" for block in blocks) + ".",
-        "source": SOURCE, "width": WIDTH, "height": 82 + 42 * len(blocks), "blocks": blocks,
+        "source": source_caption(), "width": WIDTH, "height": 82 + 42 * len(blocks), "blocks": blocks,
     }
 
 
@@ -296,7 +305,7 @@ def phases_spec(schedule: EngagementSchedule) -> dict:
         "caption": PLANNED_CAPTION if schedule.phase_basis == "planned" else DERIVED_CAPTION,
         "alt": (f"{_plural(len(bars), 'milestone')} over {_num(weeks)} weeks; {_title_label(largest.id)} is the largest at "
                 f"{_num(largest.hours)} hours."),
-        "source": SOURCE, "width": WIDTH, "height": row_height("phases", len(bars)),
+        "source": source_caption(), "width": WIDTH, "height": row_height("phases", len(bars)),
         "axis": "weeks", "total_weeks": weeks, "bars": bars,
         "bands": [{"start": round(b.start_week, 2), "end": round(b.end_week, 2), "label": b.label} for b in schedule.bands],
     }
@@ -312,7 +321,7 @@ def hours_spec(schedule: EngagementSchedule) -> dict:
         "caption": "Hours of effort planned for each milestone.",
         "alt": (f"{_plural(len(bars), 'milestone')} totalling {_num(schedule.total_hours)} hours; "
                 f"{_title_label(largest.id)} is the largest at {_num(largest.hours)} hours."),
-        "source": SOURCE, "width": WIDTH, "height": row_height("hours", len(bars)), "bars": bars,
+        "source": source_caption(), "width": WIDTH, "height": row_height("hours", len(bars)), "bars": bars,
     }
 
 
@@ -344,7 +353,7 @@ def _weekly_investment_spec(schedule: EngagementSchedule, height: int) -> dict:
         "title": WEEKLY_PAYMENT_TITLE.format(n=len(schedule.invoices), months=len(points), pct=largest["share"]),
         "alt": (f"{_plural(len(schedule.invoices), 'weekly billing')} totalling {total_label} over "
                 f"{_plural(len(points), 'month')}, the first month {points[0]['amount_label']} and the last {points[-1]['amount_label']}."),
-        "source": SOURCE, "width": WIDTH, "height": height, "axis": "weeks", "total": schedule.total_price,
+        "source": source_caption(), "width": WIDTH, "height": height, "axis": "weeks", "total": schedule.total_price,
         "total_label": total_label, "points": points,
         "total_weeks": round(max(schedule.timeline_weeks, schedule.invoices[-1].week), 2),
     }
@@ -389,7 +398,7 @@ def investment_spec(schedule: EngagementSchedule, *, height: int = 300) -> dict:
         "kind": "investment", "title": title, "caption": GROUPED_INVESTMENT_CAPTION if hidden else INVESTMENT_CAPTION,
         "alt": (f"{_plural(len(schedule.invoices), 'invoice')} totalling {total_label}, the first of "
                 f"{first['amount_label']} and the last of {last['amount_label']}."),
-        "source": SOURCE, "width": WIDTH, "height": height, "holdback": holdback,
+        "source": source_caption(), "width": WIDTH, "height": height, "holdback": holdback,
         "axis": "dates" if dated else "weeks", "total": schedule.total_price, "total_label": total_label, "points": points,
         "total_weeks": round(max(schedule.timeline_weeks, schedule.invoices[-1].week), 2),
     }
@@ -450,7 +459,7 @@ def stacked_spec(schedule: EngagementSchedule, *, height: int = STACKED_HEIGHT) 
         "title": title,
         "caption": "Each segment is a milestone's share of the total investment.",
         "alt": f"{_plural(len(parts), 'part')} of the {total_label} investment; {leader}.",
-        "source": SOURCE, "width": WIDTH, "height": height,
+        "source": source_caption(), "width": WIDTH, "height": height,
         "total": schedule.total_price, "total_label": total_label, "parts": parts,
     }
 
@@ -474,7 +483,7 @@ def kpi_spec(pairs: list[dict], assumption: str) -> dict:
         "caption": "Each pair shows the measure today and the target this engagement works toward.",
         "alt": (f"{_plural(len(bars), 'measure')} today and at target; {bars[0]['label']} moves from {bars[0]['current_label']} "
                 f"to {bars[0]['target_label']}. Assumption: {assumption.strip()}"),
-        "source": SOURCE, "width": WIDTH, "height": row_height("kpi_before_after", len(bars)),
+        "source": source_caption(), "width": WIDTH, "height": row_height("kpi_before_after", len(bars)),
         "assumption": assumption.strip(), "bars": bars,
     }
 
@@ -493,7 +502,7 @@ def riskmap_spec(risks: list[dict]) -> dict:
         "kind": "risk_heatmap", "title": RISKMAP_TITLE.format(hot=hot, n=len(points)),
         "caption": "Likelihood runs left to right, impact bottom to top; each dot is one risk.",
         "alt": f"{len(points)} risks rated for likelihood and impact; {hot} in the high-likelihood, high-impact corner.",
-        "source": SOURCE, "width": WIDTH, "height": RISKMAP_HEIGHT, "levels": list(LEVELS), "points": points,
+        "source": source_caption(), "width": WIDTH, "height": RISKMAP_HEIGHT, "levels": list(LEVELS), "points": points,
     }
 
 
@@ -511,7 +520,7 @@ def phase_gate_spec(rows: list[dict]) -> dict:
         "kind": "phase_gate", "title": PHASE_GATE_TITLE.format(n=len(phases)),
         "caption": "Each phase closes at a gate; the criteria under it are what the client signs off.",
         "alt": f"{_plural(len(phases), 'phase')}, each closing at a gate: " + "; ".join(f"{p['label']} ends at {p['gate']}" for p in phases) + ".",
-        "source": SOURCE, "width": WIDTH, "height": PHASE_GATE_HEIGHT, "phases": phases,
+        "source": source_caption(), "width": WIDTH, "height": PHASE_GATE_HEIGHT, "phases": phases,
     }
 
 
@@ -529,5 +538,5 @@ def milestone_spec(schedule: EngagementSchedule) -> dict:
         "title": MILESTONE_TITLE.format(n=len(points), start=_title_label(points[0]["label"]), end=_title_label(points[-1]["label"]), weeks=_num(weeks)),
         "caption": "Each dot is a milestone at its estimated completion week.",
         "alt": (f"{_plural(len(points), 'milestone')} from {_title_label(points[0]['label'])} to {_title_label(points[-1]['label'])} over {_num(weeks)} weeks."),
-        "source": SOURCE, "width": WIDTH, "height": MILESTONE_HEIGHT, "weeks": weeks, "points": points,
+        "source": source_caption(), "width": WIDTH, "height": MILESTONE_HEIGHT, "weeks": weeks, "points": points,
     }

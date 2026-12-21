@@ -1,8 +1,9 @@
-"""Read and review tools for a proposal's Conch recordings and sources, and a tool to add a notes source.
+"""Read and review tools for a proposal's meeting recordings and sources, and a tool to add a notes source.
 
-Recordings are uploaded and started only by the owner in the Proposer UI (the Start button runs GPU work). This module
+Meeting recordings are for internal workspaces only (the API answers 403 to a client or partner workspace). Recordings
+are uploaded and started only by the owner in the Proposer UI (the Start button runs GPU work). This module
 has no tool that uploads, imports, starts, cancels, retries or reconciles a recording. A notes source is plain text
-the caller supplies (a SOW, call notes); adding one starts no model or Conch work. Path arguments are UUIDs so a
+the caller supplies (a SOW, call notes); adding one starts no model or recording work. Path arguments are UUIDs so a
 value cannot carry path text to another route.
 """
 
@@ -28,8 +29,9 @@ def _truncate(row: Any) -> Any:
 def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
     def list_recordings(proposal_id: UUID) -> Any:
-        """List the proposal's Conch recordings with their processing status. Read only: recordings are uploaded and
-        started only by the owner in the Proposer UI."""
+        """List the proposal's meeting recordings with their processing status. Internal workspaces only: a client or
+        partner workspace gets 403 (meeting recordings are not part of its plan), so skip this tool there. Read only:
+        recordings are uploaded and started only by the owner in the app."""
         return client.get(f"/proposals/{str(proposal_id)}/recordings")
 
     @mcp.tool()
@@ -47,7 +49,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         source-backed. Omit selected and a new note starts selected, or a revision keeps its predecessor's choice;
         pass selected=false for text to review before it reaches the definition. To revise a note, pass the latest
         version's id as supersedes_id (the old version is deselected; 409 if it was already revised). Starts no model
-        or Conch work. Then get_definition_preview and create_definition_snapshot."""
+        or recording work. Then get_definition_preview and create_definition_snapshot."""
         body: dict[str, Any] = {"title": title, "text": text}
         body.update(compact(supersedes_id=str(supersedes_id) if supersedes_id else None, selected=selected))
         return client.post(f"/proposals/{str(proposal_id)}/sources/notes", json=body)

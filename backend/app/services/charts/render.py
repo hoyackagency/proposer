@@ -15,8 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.core.config import get_settings
-from app.services.charts.data import SOURCE, ChartOmitted, _short
-from app.services.identity import current_identity, export_name
+from app.services.charts.data import SOURCE, ChartOmitted, _short, source_caption
 from app.services.design_tokens import chart_theme, font_face_css
 
 LOGGER = logging.getLogger(__name__)
@@ -66,8 +65,7 @@ def _title_lines(title: str) -> list[str]:
 def _prepare(spec: dict) -> dict:
     """A copy of the spec with its title wrapped and the height grown by the extra title line (the key and the page see this one)."""
     if spec.get("source") == SOURCE:
-        provider = export_name(current_identity()) or "Proposal"
-        spec = {**spec, "source": f"{provider} estimate"}
+        spec = {**spec, "source": source_caption()}
     lines = _title_lines(spec["title"])
     return {**spec, "title_lines": lines, "height": spec["height"] + TITLE_LINE_PX * (len(lines) - 1)}
 
