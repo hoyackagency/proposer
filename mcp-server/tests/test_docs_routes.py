@@ -130,10 +130,6 @@ def test_docs_files_are_declared_package_data() -> None:
     assert (docs_routes.DOCS_DIR / "USAGE.md").is_file() and (docs_routes.DOCS_DIR / "SKILL.md").is_file()
 
 
-# get_company_profile / update_company_profile (tools/reference.py) are reworded by plan 11-02, not here.
-REWORDED_ELSEWHERE = {"get_company_profile", "update_company_profile"}
-
-
 def test_instructions_and_served_docs_name_no_vendor_and_mark_meetings_internal() -> None:
     """OD-2 / criterion 8: what an outside agent reads names no vendor, does not call MCP a Founder Edition feature,
     says meeting tools are for internal workspaces, and leaves campaign and offering setup to the owner in the app."""
@@ -152,7 +148,7 @@ def test_instructions_and_served_docs_name_no_vendor_and_mark_meetings_internal(
     assert "internal workspace" in served["/docs.md"] and "internal workspace" in served["/docs/skill.md"]
 
     tools = {info.name: info.description or "" for info in build_server(LibraryClient())._tool_manager.list_tools()}
-    assert not [name for name, text in tools.items() if "Hoyack" in text and name not in REWORDED_ELSEWHERE]
+    assert not [name for name, text in tools.items() if "Hoyack" in text]
     for name in ("list_recordings", "list_meetings", "get_meeting", "import_meeting_to_proposal"):
         assert "nternal workspaces only" in tools[name], name
     assert "masks your contact details" in tools["create_proposal"]
