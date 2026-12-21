@@ -149,3 +149,15 @@ def test_website_model_requires_plan_but_identity_does_not(enabled, monkeypatch)
     response = enabled.post(ROOT, data={"url": URL, "scope": "business.identity"})
     assert response.status_code == 200
     assert "This site shows little text without a browser." in response.text
+
+
+def test_only_queued_website_jobs_use_the_model_quota(enabled, monkeypatch):
+    from app.services.setup_fill import jobs
+
+    monkeypatch.setattr(get_settings(), "setup_fill_website_enabled", True)
+    monkeypatch.setattr(jobs, "SETUP_FILL_MODEL_JOBS_PER_DAY", 1)
+    mock(monkeypatch, lambda _: httpx.Response(200, headers={"Content-Type": "text/html"}, text="<title>Co</title>Short"))
+    assert enabled.post(ROOT, data={"url": URL, "scope": "business.identity"}).status_code == 200
+    assert enabled.post(ROOT, data={"url": URL, "scope": "master"}).status_code == 202
+    assert enabled.post(ROOT, data={"url": URL, "scope": "master"}).status_code == 429
+    assert enabled.post(ROOT, data={"url": URL, "scope": "business.identity"}).status_code == 200

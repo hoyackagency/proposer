@@ -125,8 +125,7 @@ def _change(old, chosen, report, signer):
     return patch
 
 
-def _save(session, org, selected, actor, logo=None):
-    initial_version = settings_store.current_version(session, org) if logo else None
+def _save(session, org, selected, actor, logo=None, publication=None, initial_version=None):
     expected = initial_version
     result = ApplyResult()
     signer = None
@@ -152,7 +151,8 @@ def _save(session, org, selected, actor, logo=None):
         try:
             if logo_field:
                 settings_store.store_logo(session, organization_id=org, variant="light", content=logo_png(logo),
-                                          suffix=".png", actor=actor, expected_version=expected, identity_update=change)
+                                          suffix=".png", actor=actor, expected_version=expected, identity_update=change,
+                                          publication=publication)
                 report.fields.append(AppliedField(path=LOGO, status="written", message="Saved."))
             elif chosen or group == "contract":
                 saved = settings_store.merge_group(session, org, group, change, actor=actor)
@@ -220,11 +220,26 @@ def apply(session, fill, accept, edits, actor) -> ApplyResult:
     ).values(applied_at=now, updated_at=now))
     if claimed.rowcount != 1:
         raise HTTPException(409, "fill_not_ready")
-    with Session(bind=session.connection(), info=session.info, join_transaction_mode="create_savepoint") as writes:
-        result = _save(writes, fill.organization_id, selected, actor, fill.attachment if LOGO in accept else None)
-        writes.commit()
-    fill.attachment = fill.attachment_type = None
-    fill.apply_result_json = result.model_dump(mode="json")
-    session.add(fill)
-    session.commit()
-    return result
+    org = fill.organization_id
+    publication = settings_store.LogoPublication()
+    try:
+        with Session(bind=session.connection(), info=session.info, join_transaction_mode="create_savepoint") as writes:
+            baseline = None
+            if LOGO in accept:
+                baseline = settings_store.lock_version(writes, org)
+                # Release this savepoint into the outer apply transaction. Its row lock survives
+                # even when a no-op commercial edit rolls back its own later savepoint.
+                writes.commit()
+            result = _save(writes, org, selected, actor, fill.attachment if LOGO in accept else None,
+                           publication, baseline)
+            writes.commit()
+        fill.attachment = fill.attachment_type = None
+        fill.apply_result_json = result.model_dump(mode="json")
+        session.add(fill)
+        session.commit()
+        return result
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        publication.cleanup(session, org)

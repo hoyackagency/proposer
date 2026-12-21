@@ -138,7 +138,7 @@ def test_list_proposals_compare_stored_ids_titles_and_normalized_names():
     doc["facts"] = {"rules": ["A rule", "One more"], "facts": ["A fact", "New fact"]}
     result = {s.id: s.fields for s in diff.propose(doc, [], settings, [offering], [contract])}
     for field in result["experience.past_performance"]:
-        assert field.status == "duplicate" and field.current["id"] == "existing"
+        assert field.status == "duplicate" and field.current == {"id": "existing", "title": "Old  Survey"}
         assert not field.default_accept and "existing" in field.note
     for field in result["services.offerings"]:
         assert field.status == "duplicate" and field.current["key"] == "legacy_key"

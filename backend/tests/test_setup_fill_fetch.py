@@ -149,3 +149,15 @@ def test_failover_only_uses_checked_addresses(monkeypatch):
     mock(monkeypatch, request)
     page = fetch.fetch_page(fetch.check_url(URL), monotonic() + 20)
     assert page.html == "<p>OK</p>" and calls == [PUBLIC, "8.8.8.8"]
+
+
+def test_reader_hides_paths_and_queries_without_silencing_other_requests(monkeypatch, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger="httpx")
+    mock(monkeypatch, lambda _: httpx.Response(200, headers={"content-type": "text/html"}, text="Ok"))
+    fetch.fetch_page(fetch.check_url(URL + "private-path?data=sensitive"), monotonic() + 10)
+    assert "sensitive" not in caplog.text and "private-path" not in caplog.text
+    with fetch.new_client() as client:
+        client.get(URL + "outside-setup")
+    assert "outside-setup" in caplog.text

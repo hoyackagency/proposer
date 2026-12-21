@@ -155,3 +155,67 @@ def test_site_logo_can_never_replace_more_recent_settings(member, site):
     result = member.post(f"{ROOT}/{site['id']}/apply", json={"accept": [LOGO]}).json()
     assert result["groups"][0]["fields"][0]["status"] == "changed_since_review"
     assert not member.get(SETTINGS).json()["settings"]["identity"]["logo_light"]
+
+
+def test_rolled_back_apply_preserves_previous_logo(member, site, db_session, monkeypatch, tmp_path):
+
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from app.services import file_store, settings_store
+    from app.services.setup_fill import apply
+    from tests.settings_fixtures import CLIENT_ORG, OLIVE
+
+    monkeypatch.setattr(get_settings(), "client_assets_dir", tmp_path)
+    files = {}
+    monkeypatch.setattr(file_store, "publish", lambda path: files.update({path: path.read_bytes()}))
+    monkeypatch.setattr(file_store, "discard", lambda path: files.pop(path, None))
+    # Save a previous PNG and review the new candidate against that exact settings version.
+    previous = io.BytesIO()
+    Image.new("RGB", (2, 2), "#FFC100").save(previous, "PNG")
+    saved = settings_store.store_logo(db_session, organization_id=CLIENT_ORG, variant="light",
+                                      content=previous.getvalue(), suffix=".png", actor=OLIVE, expected_version=1)
+    old = tmp_path / saved.settings["identity"]["logo_light"]
+    row = db_session.get(SetupFill, UUID(site["id"]))
+    fields = row.result_json["sections"][0]["fields"]
+    logo = next(field for field in fields if field["path"] == LOGO)
+    logo["current"] = {"logo_light": old.relative_to(tmp_path).as_posix(), "version": saved.version}
+    flag_modified(row, "result_json")
+    db_session.commit()
+    original = apply._save
+
+    def failed(*args, **kwargs):
+        result = original(*args, **kwargs)
+        assert result.groups[0].status == "written"
+        raise RuntimeError("Simulated failure after storing a logo")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(apply, "_save", failed)
+        with pytest.raises(RuntimeError, match="Simulated failure"):
+            apply.apply(db_session, row, [LOGO], {}, OLIVE)
+    db_session.rollback()
+    assert old.read_bytes() == previous.getvalue()
+    assert files == {old: previous.getvalue()}
+    assert row.applied_at is None and row.attachment
+    assert apply.apply(db_session, row, [LOGO], {}, OLIVE).groups[0].status == "written"
+    new = tmp_path / settings_store.get_org_settings(db_session, CLIENT_ORG).identity.logo_light
+    assert new != old and not old.exists()
+    assert files == {new: new.read_bytes()}
+
+
+def test_logo_review_cannot_mix_a_previous_image_and_the_next_version(db_session, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services import settings_store
+    from app.services.setup_fill import website
+    from tests.settings_fixtures import CLIENT_ORG
+
+    values = settings_store.NEUTRAL_SETTINGS.model_dump(mode="json")
+    first = SimpleNamespace(settings=values, version=1)
+    later = SimpleNamespace(settings={**values, "identity": {**values["identity"], "logo_light": "manual.png"}}, version=2)
+    reads = iter([first, later])
+    monkeypatch.setattr(settings_store, "_row", lambda *_: next(reads))
+    review = website._review(db_session, SimpleNamespace(organization_id=CLIENT_ORG), ["business.identity"],
+                             {"legal_name": "Sample"}, {}, {}, {"preview": "png"})
+    logo = next(item for item in review[0].fields if item.path == LOGO)
+    assert logo.current == {"logo_light": values["identity"]["logo_light"], "version": 1}
+    assert next(reads) is later

@@ -35,6 +35,7 @@ def require_model_allowed(session, principal):
     table = SetupFill.__table__
     count = connection.scalar(select(func.count()).select_from(table).where(
         table.c.organization_id == org, table.c.path.in_(("model", "website")),
+        func.coalesce(table.c.result_json["inline_only"].as_boolean(), False).is_(False),
         table.c.created_at >= datetime.now(UTC) - timedelta(days=1)))
     if count >= SETUP_FILL_MODEL_JOBS_PER_DAY:
         raise HTTPException(429, {"code": "setup_fill_limit",

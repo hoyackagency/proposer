@@ -84,7 +84,7 @@ def _matching(section, item, index, supplied_id, settings, offerings, contracts)
         return [{"id": str(row.id), "version": row.version, "title": row.title, "updated_at": row.updated_at.isoformat()}
                 for row in contracts if _normalized(row.title) == title]
     derived = _slug(item["title"], set())
-    return [entry.model_dump(mode="json") for entry in settings.writer.past_performance
+    return [{"id": entry.id, "title": entry.title} for entry in settings.writer.past_performance
             if entry.id in (supplied_id, derived) or _normalized(entry.title) == title]
 
 

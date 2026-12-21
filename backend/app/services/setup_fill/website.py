@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from app.core.config import get_settings
 from app.schemas.setup_fill import SETUP_FORMAT, SETUP_VERSION, SetupFieldRead
 from app.services import runtime_resolver
-from app.services.settings_store import current_version, get_org_settings
+from app.services.settings_store import review_snapshot
 from app.services.setup_fill import brand, diff, extractor, fetch, jobs
 from app.services.setup_fill.sections import for_scope
 from app.services.upload_guard import ParserBusy, run_parse_worker
@@ -102,7 +102,7 @@ def read_site(page, deadline, include_brand, warnings):
 
 
 def _review(session, principal, scope, identity, evidence, originals, logo):
-    settings = get_org_settings(session, principal.organization_id)
+    settings, version = review_snapshot(session, principal.organization_id)
     doc = {"format": SETUP_FORMAT, "version": SETUP_VERSION, "business": {"identity": identity}}
     sections = diff.propose(doc, scope, settings)
     for field in sections[0].fields:
@@ -115,7 +115,7 @@ def _review(session, principal, scope, identity, evidence, originals, logo):
         existing = settings.identity.logo_light
         sections[0].fields.append(SetupFieldRead(
             path="business.identity.logo", label="Company logo", proposed="Company logo",
-            current={"logo_light": existing, "version": current_version(session, principal.organization_id)},
+            current={"logo_light": existing, "version": version},
             preview="data:image/png;base64," + logo["preview"], confidence="high", evidence="Website logo",
             status="differs" if existing else "empty", default_accept=not existing))
     return sections
@@ -165,4 +165,7 @@ def start(session, principal, membership_id, url, scope):
         row.result_json = {"sections": [item.model_dump(mode="json") for item in sections]}
         row.warnings = warnings
         return row
-    return jobs.complete(session, row, sections, warnings)
+    jobs.complete(session, row, sections, warnings)
+    # This marker survives apply, unlike transient source_text and the worker status.
+    row.result_json = {**row.result_json, "inline_only": True}
+    return row

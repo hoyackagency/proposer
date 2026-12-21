@@ -3,6 +3,7 @@ Sales-Funnel-Hub's services/urls.py and services/deliveries.py (1d3cf72).
 Every environment checks all resolved addresses on every hop.
 """
 import ipaddress
+import logging
 import re
 import socket
 import ssl
@@ -128,6 +129,16 @@ def _is_public(address: str) -> bool:
 # keeps answering a byte at a time never makes any one of them long, so the limit on the
 # whole attempt is kept one layer down, where every wait on the socket is made.
 _deadline: ContextVar[float | None] = ContextVar("setup_website_deadline", default=None)
+
+
+# HTTPX logs the full URL at INFO, and httpcore can log redirect headers at DEBUG.
+# Exclude just the website read in this context. Other concurrent requests keep their logging.
+def _outside_website_read(_record):
+    return _deadline.get() is None
+
+
+for _logger in ("httpx", "httpcore.connection", "httpcore.http11", "httpcore.http2"):
+    logging.getLogger(_logger).addFilter(_outside_website_read)
 
 
 def _time_left(timeout: float | None, out_of_time: type[Exception]) -> float | None:
