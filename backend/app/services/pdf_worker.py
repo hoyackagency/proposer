@@ -1,8 +1,6 @@
-"""Reads the text layer of an uploaded PDF in its own process, under hard memory and CPU limits.
-
-upload_guard.run_pdf_worker runs this file as ``python -I pdf_worker.py MODE MAX_PAGES MAX_CHARS MAX_MEMORY_BYTES``
-with the PDF on stdin, and it prints one JSON object. It imports only the standard library and pypdf, so it runs the
-same from the repository and from the image, and nothing it does can grow the API process.
+"""Reads the text layer of an uploaded PDF. Runs only inside parse_worker.py, the memory- and CPU-limited child process
+upload_guard.run_parse_worker starts: nothing here can grow the API process. It imports only the standard library and
+pypdf.
 
 Modes:
 - ``pages`` (the contract upload and the shared pdf_text): {"pages": [raw text per page]}, or {"error": code} with
@@ -13,19 +11,16 @@ Modes:
   password (permissions only) is read; one that needs a password is {"error": "password"}.
 Both: {"error": "too_large"} past a limit below, {"error": "unreadable"} for a file pypdf cannot read.
 
-Limits, from the outside in: the address space (MAX_MEMORY_BYTES) and CPU time (CPU_SECONDS) of this process; pypdf's
-own per-stream decompression limits, lowered to STREAM_LIMIT; the decoded content of all pages together
-(CONTENT_LIMIT, checked before each page's text is extracted); and the page and character limits of the mode.
+Limits, from the outside in: the child's address space and CPU time (parse_worker); pypdf's own per-stream
+decompression limits, lowered to STREAM_LIMIT; the decoded content of all pages together (CONTENT_LIMIT, checked
+before each page's text is extracted); and the page and character limits of the mode. pypdf's warnings (one per bad
+line of a font map, say) are never formatted: parse_worker switches logging off before pypdf is imported.
 """
 
-import json
-import resource
-import sys
 from io import BytesIO
 
 STREAM_LIMIT = 20_000_000
 CONTENT_LIMIT = 150_000_000
-CPU_SECONDS = 90
 LIGATURES = str.maketrans({"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl",
                            "ﬅ": "st", "ﬆ": "st"})
 # pypdf 7 keeps its decompression limits in a Configuration (pypdf.overwrite_configuration); pypdf 6 kept them as
@@ -124,29 +119,3 @@ def read(data: bytes, mode: str, max_pages: int, max_chars: int) -> dict:
         return {"error": "too_large"}
     except Exception:  # noqa: BLE001 - pypdf raises many types on a damaged file; all of them mean unreadable
         return {"error": "unreadable"}
-
-
-def _limit(kind: int, value: int) -> None:
-    """Set the soft and hard limit to value (never above a hard limit the process already has)."""
-    hard = resource.getrlimit(kind)[1]
-    if hard != resource.RLIM_INFINITY:
-        value = min(value, hard)
-    resource.setrlimit(kind, (value, value))
-
-
-def main() -> int:
-    mode = sys.argv[1]
-    max_pages, max_chars, max_memory = (int(arg) for arg in sys.argv[2:5])
-    _limit(resource.RLIMIT_AS, max_memory)
-    _limit(resource.RLIMIT_CPU, CPU_SECONDS)
-    data = sys.stdin.buffer.read()
-    try:
-        result = read(data, mode, max_pages, max_chars)
-    except MemoryError:
-        result = {"error": "too_large"}
-    sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode("utf-8"))
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

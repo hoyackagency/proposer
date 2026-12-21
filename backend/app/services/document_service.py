@@ -152,10 +152,14 @@ def _logo_files() -> tuple[Path | None, Path | None]:
     """The export identity's (light, dark) logos (identity.logo_paths: an uploaded file, else the bundled Hoyack file
     under Hoyack's legal name only), an uploaded one fetched from the bucket first and left out when it is not there.
     The bundled light logo is named as today even when the checkout lacks the file."""
+    from app.services.image_guard import export_logo
+
     light, dark = logo_paths(current_identity())
 
     def present(path: Path | None) -> Path | None:
-        return path if path is not None and (path == Path(LOGO_PATH) or file_store.materialize(path)) else None
+        if path is None or path == Path(LOGO_PATH):
+            return path
+        return export_logo(path) if file_store.materialize(path) else None
 
     return present(light), present(dark)
 
@@ -436,6 +440,21 @@ def render_preview_html(session: Session, proposal_id: UUID, fonts: Literal["url
         return _render_preview_html(session, proposal_id, fonts)
 
 
+def _client_logo_uri(client: Client | None) -> str | None:
+    """Only the client record can supply the image. Never resolve a path from the draft or contract."""
+    from app.services.image_guard import LOGO_MAX_BYTES, ImageRejected, logo_png
+
+    path = client_assets.logo_path(client) if client else None
+    if not path or not file_store.materialize(path):
+        return None
+    try:
+        with path.open("rb") as stream:
+            png = logo_png(stream.read(LOGO_MAX_BYTES))
+    except (ImageRejected, OSError):
+        return None
+    return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+
+
 def _render_preview_html(session: Session, proposal_id: UUID, fonts: Literal["url", "data"] = "url") -> str:
     gov = _gov_export_context(session, proposal_id)
     if gov:
@@ -456,7 +475,7 @@ def _render_preview_html(session: Session, proposal_id: UUID, fonts: Literal["ur
     output_dir.mkdir(parents=True, exist_ok=True)
     markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir, visuals=visuals)
     return _markdown_text_to_print_html(markdown, output_dir, f"{_slug(proposal.title)}-{proposal.version}", preview=True,
-                                        charts=_draft_charts(draft), visuals=visuals, header=_print_header(proposal, client),
+                                        client_logo_uri=_client_logo_uri(client), charts=_draft_charts(draft), visuals=visuals, header=_print_header(proposal, client),
                                         contract_headings=_contract_headings(proposal),
                                         fonts=design_tokens.font_face_css(fonts), tiles=_print_tiles(proposal, client, draft))
 
@@ -559,6 +578,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
         toc_cache: dict[str, dict[str, int]] = {}
         printed: dict[str, dict[str, int]] = {}
         cover_fit = CoverFit()
+        client_logo_uri = _client_logo_uri(client)
 
         def render(overrides: LayoutOverrides) -> tuple[Path, LayoutMeasure]:
             """Print the document with these overrides, answering the PDF and its measure. A measuring render (sentinels)
@@ -570,7 +590,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
             cover_fit.render(_markdown_to_print_html(
                 markdown_path, toc_pages=printed[key], charts=_glance_fit_charts(charts, draft, overrides.glance_fit_level, mask=mask),
                 visuals=visuals, title=title, header=header, fonts=fonts, tiles=tiles, layout=overrides,
-                contract_headings=contract_headings), html_path, target)
+                contract_headings=contract_headings, client_logo_uri=client_logo_uri), html_path, target)
             digits = _extract_pdf_toc_pages(target, _toc_items(proposal, draft))
             if not overrides.sentinels:
                 toc_cache[key] = digits
@@ -776,8 +796,10 @@ def _render_markdown(
     logo_alt = "Hoyack" if logo == Path(LOGO_PATH) else html.escape(identity.settings.legal_name)
     website, link = identity.settings.website or "", cover_url(identity)
     client_logo = client_assets.logo_path(client) if client else None
-    client_logo_ref = (_markdown_asset_ref(client_logo, output_dir)
-                       if client_logo and file_store.materialize(client_logo) else None)
+    from app.services.image_guard import export_logo
+
+    client_logo = export_logo(client_logo) if client_logo and file_store.materialize(client_logo) else None
+    client_logo_ref = _markdown_asset_ref(client_logo, output_dir) if client_logo else None
     lines = []
     if client_logo_ref:
         lines.extend([f'<p align="center"><img src="{client_logo_ref}" alt="Client Logo" width="260" /></p>', ""])
@@ -1044,12 +1066,13 @@ def _first_heading_page(pages: list[str], marker: str) -> int | None:
 def _markdown_to_print_html(markdown_path: Path, toc_pages: dict[str, int] | None = None, charts: dict | None = None,
                             visuals=None, title: str | None = None, *, header: tuple[str, str] | None = None,
                             fonts: str | None = None, tiles: list[tuple[str, str]] | None = None,
-                            layout: LayoutOverrides | None = None, contract_headings=(MSA_SECTION_HEADING,)) -> str:
+                            layout: LayoutOverrides | None = None, contract_headings=(MSA_SECTION_HEADING,),
+                            client_logo_uri: str | None = None) -> str:
     """The print HTML for a Markdown file; its <title> is title, or the file's stem."""
     markdown = markdown_path.read_text(encoding="utf-8")
     return _markdown_text_to_print_html(markdown, markdown_path.parent, title or markdown_path.stem, toc_pages=toc_pages,
                                         charts=charts, visuals=visuals, header=header, fonts=fonts,
-                                        tiles=tiles, layout=layout, contract_headings=contract_headings)
+                                        tiles=tiles, layout=layout, contract_headings=contract_headings, client_logo_uri=client_logo_uri)
 
 
 def _print_header(proposal: Proposal, client: Client | None) -> tuple[str, str]:
@@ -1194,6 +1217,7 @@ def _markdown_text_to_print_html(
     tiles: list[tuple[str, str]] | None = None,
     layout: LayoutOverrides | None = None,
     contract_headings=(MSA_SECTION_HEADING,),
+    client_logo_uri: str | None = None,
 ) -> str:
     """The print HTML (and, with preview=True, the in-app preview). header=(proposal title, client name), both already
     Upwork-safe, fills the running header; fonts is the @font-face CSS: the embedded data URIs unless the caller passes
@@ -1209,7 +1233,7 @@ def _markdown_text_to_print_html(
         compact_headings = _compact_headings_for_markdown(markdown, tiles=bool(tiles))
     preview_band = " · ".join(part for part in (header_left, header_right) if part) if preview else None
     body = _parse_markdown(markdown, base_dir, toc_pages=toc_pages, compact_headings=compact_headings, charts=charts,
-                           visuals=visuals, preview_band=preview_band, tiles=tiles, layout=layout, contract_headings=contract_headings)
+                           visuals=visuals, preview_band=preview_band, tiles=tiles, layout=layout, contract_headings=contract_headings, client_logo_uri=client_logo_uri)
     # A figure the layout pass adds is a chart figure too: it brings the chart CSS even when the document drew no chart.
     figures = bool(charts and charts.get("images")) or bool(layout is not None and any(insert.kind for insert in layout.inserts))
     css = design_tokens.print_css(preview=preview, charts=figures,
@@ -1304,6 +1328,7 @@ def _parse_markdown(
     tiles: list[tuple[str, str]] | None = None,
     layout: LayoutOverrides | None = None,
     contract_headings=(MSA_SECTION_HEADING,),
+    client_logo_uri: str | None = None,
 ) -> str:
     if layout is not None and layout.remove_spans:
         markdown = _apply_remove_spans(markdown, layout.remove_spans)
@@ -1630,6 +1655,7 @@ def _parse_markdown(
         output.append("</table>")
         toc_written = True
 
+    logo_prefix = True
     for raw_line in lines:
         line = raw_line.rstrip()
         if in_msa and line.strip() == '#':
@@ -1667,18 +1693,20 @@ def _parse_markdown(
             flush_list()
             continue
 
-        image_match = re.fullmatch(r'<p align="center"><img src="([^"]+)" alt="([^"]*)" width="([^"]+)" /></p>', line.strip())
-        if image_match:
+        # The renderer puts its own logo markers before the first title. A marker never supplies a path.
+        image_match = re.fullmatch(r'<p align="center"><img src="[^"]+" alt="([^"]*)" width="(260|520)" /></p>', line.strip())
+        if logo_prefix and image_match:
             flush_all()
-            src, alt, _width = image_match.groups()
-            logo_class = "client-logo" if alt == "Client Logo" else "logo"  # the cover's own logo: alt is a legal name
-            if logo_class == "logo":
+            alt, width = image_match.groups()
+            if width == "260":
+                logo_class, uri = "client-logo", client_logo_uri
+            else:
                 src = _band_logo_src()
-                if src is None:
-                    continue
-            output.append(f'<img class="{logo_class}" src="{_asset_uri(src, base_dir)}" '
-                          f'alt="{html.escape(html.unescape(alt))}">')
+                logo_class, uri = "logo", _asset_uri(src, base_dir) if src else None
+            if uri:
+                output.append(f'<img class="{logo_class}" src="{uri}" alt="{html.escape(html.unescape(alt))}">')
             continue
+        logo_prefix = False
 
         if line.strip().startswith("<!--"):
             placed = visual_placement.placed_for_line(visuals, line)
@@ -1694,11 +1722,14 @@ def _parse_markdown(
                 block_landed()
             continue
 
-        raw_paragraph = re.fullmatch(r'<p class="([a-z0-9-]+)">(.+)</p>', line.strip())
-        if raw_paragraph:
+        # Permit only the three cover forms generated above. User text anywhere else takes the escaped prose path.
+        if cover_open and re.fullmatch(
+            r'<p class="cover-contact">[^<>]*</p>|'
+            r'<p class="cover-prepared"><strong>[^<>]*</strong></p>|'
+            r'<p class="cover-url"><a href="https?://[^"<>]+">[^<>]*</a></p>', line.strip()
+        ):
             flush_all()
-            class_name, content = raw_paragraph.groups()
-            output.append(f'<p class="{html.escape(class_name)}">{content}</p>')
+            output.append(line.strip())
             block_landed()
             continue
 
@@ -2120,8 +2151,9 @@ def _render_html_to_pdf(html_path: Path, pdf_path: Path) -> None:
             html_path.resolve().as_uri(),
         ],
         check=True,
-        capture_output=True,
-        text=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=120,
     )
 
 
@@ -2436,18 +2468,9 @@ def _docx_safe_image(path: Path) -> Path | None:
     """
     if path.suffix.lower() in DOCX_NATIVE_IMAGE_SUFFIXES:
         return path
-    converted = path.with_suffix(".docx.png")
-    if converted.exists() and converted.stat().st_mtime >= path.stat().st_mtime:
-        return converted
-    try:
-        from PIL import Image
+    from app.services.image_guard import export_logo
 
-        with Image.open(path) as image:
-            image.convert("RGBA").save(converted, format="PNG")
-        return converted
-    except Exception as exc:
-        LOGGER.warning("could not convert %s for DOCX embedding: %s", path, exc)
-        return None
+    return export_logo(path)
 
 
 def _add_picture_safely(doc: Document, path: Path, **size: object):
@@ -2474,18 +2497,20 @@ def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None, co
     # The band is navy: only the identity's dark (white-text) logo goes on it (identity.logo_paths). Without it the band
     # carries no logo rather than dark text on navy; Word cannot embed an SVG, so an SVG one is left out (logged).
     _light, dark = _logo_files()
-    logo = _docx_safe_image(dark) if dark is not None else None
+    logo = dark  # _logo_files normalized uploaded images
     docx_theme.add_cover_band(doc, logo=logo, title=title,
                               version=proposal.version, with_art=cover is not None)
     if cover is not None:
         _add_visual_picture(doc, cover, DECORATIVE)
     client_logo = client_assets.logo_path(client) if client else None
+    from app.services.image_guard import export_logo
+
     if client_logo is not None:
         file_store.materialize(client_logo)  # a logo stored by another container
     identity = current_identity()
     url = "" if proposal.upwork_safe else (identity.settings.website or "")
     docx_theme.add_cover_body(doc, client_name=client_name,
-                              client_logo=_docx_safe_image(client_logo) if client_logo and client_logo.exists() else None,
+                              client_logo=export_logo(client_logo) if client_logo and client_logo.exists() else None,
                               lines=[f"Prepared by: {prepared_by(proposal)}",
                                      *cover_lines(identity, upwork_safe=proposal.upwork_safe)], url_line=url,
                               date_line=f"Prepared {datetime.now().strftime('%B %-d, %Y')}",

@@ -12,10 +12,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.body_limit import BodyTooLarge, UploadBodyLimit, body_too_large_response
 from app.api.deps import install_refusal_handler
 from app.api.routes import api_router
 from app.core import auth
-from app.services import file_store, runtime_resolver
+from app.services import file_store, runtime_resolver, upload_guard
 from app.core.config import get_settings
 from app.core.db import init_db
 from app.core.logging import configure as configure_logging
@@ -110,6 +111,20 @@ def _storage_unavailable(_request, error: file_store.StorageError) -> JSONRespon
     return JSONResponse({"detail": "File storage is unavailable; try again shortly"}, status_code=502)
 
 
+@app.exception_handler(BodyTooLarge)
+def _body_too_large(_request, error: BodyTooLarge) -> JSONResponse:
+    """An upload route's body passed its cap while it was read (app.api.body_limit)."""
+    return body_too_large_response(error)
+
+
+@app.exception_handler(upload_guard.ParserBusy)
+def _parser_busy(_request, error: upload_guard.ParserBusy) -> JSONResponse:
+    """Every document-reading child process is busy (upload_guard.PARSE_MAX_CONCURRENT): try again shortly."""
+    LOGGER.warning("upload.parser_busy")
+    return JSONResponse({"detail": str(error)}, status_code=503,
+                        headers={"Retry-After": str(upload_guard.PARSE_RETRY_AFTER_SECONDS)})
+
+
 def _json_safe(value):
     """JSON cannot carry Infinity or NaN at any depth of an echoed input."""
     if isinstance(value, float) and not math.isfinite(value):
@@ -134,6 +149,8 @@ async def _validation_error(request: Request, exc: RequestValidationError):
 # Staging plan 4: a request under /proposals/<id>/ calls Hermes on that proposal owner's runtime (gateway mode only;
 # without RUNTIME_GATEWAY_URL the binding is never read).
 app.add_middleware(runtime_resolver.ProposalBindingMiddleware, prefix=settings.api_v1_prefix)
+# Upload routes refuse a body over their cap before it is spooled to disk (inside CORS, so a 413 carries its headers).
+app.add_middleware(UploadBodyLimit, prefix=settings.api_v1_prefix)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,

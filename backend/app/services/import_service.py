@@ -9,9 +9,11 @@ from docx.table import Table
 from docx.text.paragraph import Paragraph
 
 from app.services.pdf_worker import LIGATURES as _LIGATURES
+from app.services import upload_guard
 from app.services.upload_guard import (
     MAX_UPLOAD_BYTES,
     PDF_MAX_PAGES,
+    WORD_TOO_MANY_STYLES,
     WORD_UNREADABLE,
     CellCount,
     TextBudget,
@@ -21,12 +23,14 @@ from app.services.upload_guard import (
     docx_table_rows,
     iter_docx_blocks,
     pdf_page_texts,
+    read_word,
     run_pdf_worker,
+    scan_docx_parts,
 )
 
 TEXT_EXTENSIONS = {".txt", ".md", ".markdown", ".csv", ".json", ".log"}
-# Text read out of one .docx by extract_import_text: as much as a plain-text upload of MAX_UPLOAD_BYTES can carry.
-IMPORT_MAX_CHARS = 25_000_000
+# Limit the decoded result in the API even when the source archive is small.
+IMPORT_MAX_CHARS = 2_000_000
 # A PDF brief (a proposal source) is read up to PDF_MAX_PAGES pages and PDF_MAX_CHARS characters and cut there; the
 # contract upload and pdf_text refuse past those limits instead. Either way pypdf runs only in upload_guard's child
 # process, so a hostile or huge file cannot hold or grow a request (the upload is capped at 25 MB).
@@ -39,7 +43,7 @@ def extract_import_text(filename: str, data: bytes) -> str:
     document sources). ValueError with a plain message when it cannot be read or is past a limit (upload_guard)."""
     suffix = Path(filename).suffix.lower()
     if suffix == ".docx":
-        return strip_nul_bytes(_docx_text(data)).strip()
+        return strip_nul_bytes(read_word(data, mode="docx_text", max_chars=IMPORT_MAX_CHARS)["text"]).strip()
     if suffix == ".pdf":
         return strip_nul_bytes(_pdf_brief_text(data)).strip()
     if suffix in TEXT_EXTENSIONS:
@@ -74,12 +78,19 @@ def _pdf_brief_text(data: bytes) -> str:
 
 
 def open_docx(data: bytes):
-    """The python-docx Document for uploaded bytes, after upload_guard.check_docx has bounded what it can unpack."""
+    """The python-docx Document for uploaded bytes, after upload_guard.check_docx has bounded what it can unpack and
+    upload_guard.scan_docx_parts how many elements it can build. Called only in the parse child (parse_worker.py):
+    the API process reads Word files through upload_guard.read_word."""
     check_docx(data)
+    scan_docx_parts(data)
     try:
         return Document(BytesIO(data))
     except Exception as exc:  # python-docx and lxml raise many types on a damaged file; the message stays plain
         raise UploadRejected(WORD_UNREADABLE) from exc
+
+
+# The Word walks below run in the parse child (parse_worker.py, mode docx_text and docx_markdown), never in the API
+# process: extract_import_text and contract_markdown reach them through upload_guard.read_word.
 
 
 def _docx_text(data: bytes, *, max_chars: int = IMPORT_MAX_CHARS) -> str:
@@ -144,7 +155,7 @@ def contract_markdown(filename: str, data: bytes) -> ContractExtract:
     warnings: list[str] = []
     title = ""
     if suffix == ".docx":
-        title, body = _read_contract(_docx_markdown, data)
+        title, body = _read_contract(_docx_contract_markdown, data)
     elif suffix == ".pdf":
         title, body = _read_contract(_pdf_contract_markdown, data)
         warnings.append(PDF_WARNING)
@@ -175,6 +186,12 @@ def _read_contract(reader, data: bytes) -> tuple[str, str]:
             f"The contract text is longer than the {CONTRACT_MAX_CHARS:,}-character limit. "
             "Split it into separate contracts."
         ) from exc
+
+
+def _docx_contract_markdown(data: bytes, *, max_chars: int) -> tuple[str, str]:
+    """A contract .docx as (title, Markdown), read by _docx_markdown in the parse child (upload_guard.read_word)."""
+    result = read_word(data, mode="docx_markdown", max_chars=max_chars)
+    return result["title"], result["body"]
 
 
 def _decode_text(data: bytes) -> str:
@@ -265,7 +282,9 @@ class _StyleNames:
             styles = document.styles.element
         except Exception:  # noqa: BLE001 - no readable styles part: every paragraph reads as unstyled
             return
-        for style in styles.iterchildren(qn("w:style")):
+        for count, style in enumerate(styles.iterchildren(qn("w:style")), 1):
+            if count > upload_guard.DOCX_MAX_STYLES:
+                raise UploadRejected(WORD_TOO_MANY_STYLES)
             kind = style.get(qn("w:type"))
             name_element = style.find(qn("w:name"))
             name = (name_element.get(qn("w:val")) or "") if name_element is not None else ""
@@ -329,12 +348,16 @@ class _Numbering:
             numbering = self._document.part.numbering_part.element
         except (AttributeError, KeyError, NotImplementedError, ValueError):
             return self._nums
-        for num in numbering.iterchildren(qn("w:num")):
+        for count, num in enumerate(numbering.iterchildren(qn("w:num")), 1):
+            if count > upload_guard.DOCX_MAX_LISTS:
+                raise UploadRejected(WORD_TOO_MANY_STYLES)
             num_id = num.get(qn("w:numId"))
             abstract = num.find(qn("w:abstractNumId"))
             if num_id is not None and num_id not in self._nums:
                 self._nums[num_id] = abstract.get(qn("w:val")) if abstract is not None else None
-        for abstract in numbering.iterchildren(qn("w:abstractNum")):
+        for count, abstract in enumerate(numbering.iterchildren(qn("w:abstractNum")), 1):
+            if count > upload_guard.DOCX_MAX_LISTS:
+                raise UploadRejected(WORD_TOO_MANY_STYLES)
             abstract_id = abstract.get(qn("w:abstractNumId"))
             if abstract_id is None or abstract_id in self._levels:
                 continue

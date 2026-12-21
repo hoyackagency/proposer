@@ -285,15 +285,27 @@ def test_a_document_in_neither_place_is_a_404(bucket, dirs, db_session):
     assert TestClient(app).get(f"/api/v1/proposals/{proposal.id}/documents/{document.id}").status_code == 404
 
 
+def _png(color: str) -> bytes:
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (40, 20), color).save(out, format="PNG")
+    return out.getvalue()
+
+
 def test_a_logo_is_stored_and_goes_with_its_client(bucket, dirs):
+    from PIL import Image
+
     http = TestClient(app)
     client_id = http.post("/api/v1/clients", json={"company_name": "Acme"}).json()["id"]
-    png = ("logo.png", io.BytesIO(b"\x89PNG fake"), "image/png")
+    png = ("logo.png", io.BytesIO(_png("navy")), "image/png")
     assert http.post(f"/api/v1/clients/{client_id}/logo", files={"logo": png}).status_code == 200
-    assert bucket.objects == {f"client-assets/{client_id}.png": b"\x89PNG fake"}
+    assert list(bucket.objects) == [f"client-assets/{client_id}.png"]  # stored as the PNG the upload was re-encoded to
+    stored = Image.open(io.BytesIO(bucket.objects[f"client-assets/{client_id}.png"]))
+    assert (stored.format, stored.size, stored.getpixel((0, 0))) == ("PNG", (40, 20), (0, 0, 128))
 
     bucket.down = True
-    png = ("logo.png", io.BytesIO(b"\x89PNG newer"), "image/png")
+    png = ("logo.png", io.BytesIO(_png("teal")), "image/png")
     assert http.post(f"/api/v1/clients/{client_id}/logo", files={"logo": png}).status_code == 502
     bucket.down = False
 

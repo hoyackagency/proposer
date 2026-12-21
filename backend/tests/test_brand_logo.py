@@ -33,7 +33,7 @@ from tests.test_charts_binding import fake_render  # noqa: F401
 from tests.test_engagement_binding import standard_bound  # noqa: F401
 from tests.visual_fixtures import gradient_png, visual_db  # noqa: F401
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+PNG = gradient_png(48, 24)
 SVG = b'<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>'
 URL = "/api/v1/settings/identity/logo"
 
@@ -186,9 +186,9 @@ def test_logo_upload_stores_under_the_organization_and_bumps_the_version(owner_c
 
 def test_a_logo_uploaded_again_is_a_new_version(owner_client, assets_dir):
     first = _put(owner_client).json()["version"]
-    again = _put(owner_client, content=PNG + b"\x01")
+    again = _put(owner_client, content=gradient_png(49, 24))
     assert again.status_code == 200 and again.json()["version"] == first + 1
-    assert (assets_dir / "branding" / str(ACME) / "logo-light.png").read_bytes() == PNG + b"\x01"
+    assert (assets_dir / "branding" / str(ACME) / "logo-light.png").read_bytes() == gradient_png(49, 24)
 
 
 def test_a_variant_with_the_other_suffix_replaces_the_old_file(owner_client, assets_dir, monkeypatch):

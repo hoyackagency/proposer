@@ -6,6 +6,8 @@ The API key is read from settings (FIREFLIES_API_KEY in .env), matching the rest
 
 from __future__ import annotations
 
+import json
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -67,22 +69,31 @@ def _api_key() -> str:
 
 def _post(query: str, variables: dict[str, Any]) -> dict[str, Any]:
     settings = get_settings()
+    limit = 4 * 1024 * 1024
+    deadline = time.monotonic() + 60
     try:
-        response = httpx.post(
-            settings.fireflies_graphql_url,
-            headers={"Authorization": f"Bearer {_api_key()}", "Content-Type": "application/json"},
-            json={"query": query, "variables": variables},
-            timeout=60,
-        )
+        with httpx.stream(
+            "POST", settings.fireflies_graphql_url,
+            headers={"Authorization": f"Bearer {_api_key()}", "Content-Type": "application/json",
+                     "Accept-Encoding": "identity"},
+            json={"query": query, "variables": variables}, timeout=60,
+        ) as response:
+            if response.status_code == 401:
+                raise FirefliesError("Fireflies rejected the API key (401). Check FIREFLIES_API_KEY.")
+            if response.status_code >= 400:
+                raise FirefliesError(f"Fireflies returned {response.status_code}.")
+            if response.headers.get("content-encoding", "identity").lower() != "identity":
+                raise FirefliesError("Fireflies returned an unsupported encoding.")
+            data = bytearray()
+            for chunk in response.iter_raw():
+                if len(data) + len(chunk) > limit or time.monotonic() > deadline:
+                    raise FirefliesError("The Fireflies response exceeded the size or time limit.")
+                data.extend(chunk)
+        payload = json.loads(data)
     except httpx.HTTPError as exc:
         raise FirefliesError(f"Could not reach Fireflies: {exc}") from exc
-
-    if response.status_code == 401:
-        raise FirefliesError("Fireflies rejected the API key (401). Check FIREFLIES_API_KEY.")
-    if response.status_code >= 400:
-        raise FirefliesError(f"Fireflies returned {response.status_code}: {response.text[:300]}")
-
-    payload = response.json()
+    except (ValueError, RecursionError) as exc:
+        raise FirefliesError("Fireflies returned an unreadable response.") from exc
     if payload.get("errors"):
         messages = "; ".join(err.get("message", str(err)) for err in payload["errors"])
         raise FirefliesError(f"Fireflies GraphQL error: {messages}")

@@ -4,14 +4,13 @@ from pathlib import Path
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from app.services.import_scan_service import scan_proposal_text
 from app.services.import_service import (
     CONTRACT_ACCEPTED_SUFFIXES,
     CONTRACT_SUFFIXES,
     contract_markdown,
     extract_import_text,
 )
-from app.services.upload_guard import MAX_UPLOAD_BYTES
+from app.services.upload_guard import MAX_UPLOAD_BYTES, run_parse_worker
 
 router = APIRouter(prefix="/imports", tags=["imports"])
 
@@ -78,4 +77,14 @@ def scan_proposal(file: UploadFile = File(...)) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not text.strip():
         raise HTTPException(status_code=400, detail=f"{filename} contained no readable text.")
-    return {"filename": filename, "report": scan_proposal_text(text).as_dict()}
+    refusal = "This proposal is too long or has too many headings or figures. Scan a smaller section."
+    if len(text) > 400_000:
+        raise HTTPException(422, refusal)
+    try:
+        result = run_parse_worker(text.encode("utf-8"), {"mode": "scan", "max_chars": 400_000},
+                                  too_complex=refusal, not_now="Cannot scan this proposal right now.")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    if "report" not in result:
+        raise HTTPException(422, refusal)
+    return {"filename": filename, "report": result["report"]}
