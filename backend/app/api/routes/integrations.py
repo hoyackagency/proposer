@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from app.api.deps import SessionDep
 from app.models import Proposal
 from app.services.fireflies_service import FirefliesError, get_meeting, list_recent_meetings
-from app.services.transcript_service import store_transcript
+from app.services.transcript_service import TRANSCRIPT_MAX_CHARS, store_transcript
 
 router = APIRouter(prefix="/integrations/fireflies", tags=["integrations"])
 
@@ -55,6 +55,8 @@ def fireflies_import(payload: FirefliesImportRequest, session: SessionDep) -> di
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     text = meeting.get("transcript_text") or ""
+    if len(text) > TRANSCRIPT_MAX_CHARS:
+        raise HTTPException(422, f"The transcript exceeds {TRANSCRIPT_MAX_CHARS:,} characters.")
     if not text.strip():
         raise HTTPException(status_code=422, detail="Meeting has no transcript text to import.")
 

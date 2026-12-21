@@ -8,7 +8,7 @@ from sqlalchemy import func
 from sqlmodel import select
 
 from app.api.deps import SessionDep
-from app.services import client_assets, file_store
+from app.services import client_assets, file_store, image_guard
 from app.core.config import get_settings
 from app.core.tenancy import organization_of
 from app.models import Client, Proposal
@@ -97,7 +97,10 @@ def delete_client(client_id: UUID, session: SessionDep) -> Response:
 
 
 @router.post("/{client_id}/logo", response_model=ClientRead)
-async def upload_client_logo(client_id: UUID, session: SessionDep, logo: UploadFile = File(...)) -> Client:
+def upload_client_logo(client_id: UUID, session: SessionDep, logo: UploadFile = File(...)) -> Client:
+    """Store a client's logo: a PNG, JPG, JPEG or WEBP image under 2.5 MB and at most image_guard.LOGO_MAX_PIXELS
+    pixels (checked from its header before it is decoded). It is decoded once, here, and stored as a PNG of at most
+    image_guard.LOGO_MAX_SIDE pixels a side, so an export never decodes the uploaded file."""
     client = session.get(Client, client_id)
     if client is None:
         raise HTTPException(status_code=404, detail="Client not found")
@@ -106,13 +109,18 @@ async def upload_client_logo(client_id: UUID, session: SessionDep, logo: UploadF
     if suffix not in client_assets.LOGO_SUFFIXES:
         raise HTTPException(status_code=400, detail="Client logo must be a PNG, JPG, JPEG, or WEBP file")
 
-    content = await logo.read()
-    if len(content) > 2_500_000:
+    content = logo.file.read(image_guard.LOGO_MAX_BYTES + 1)  # at most one byte past the limit is read
+    if len(content) >= image_guard.LOGO_MAX_BYTES:
         raise HTTPException(status_code=400, detail="Client logo must be smaller than 2.5MB")
+    try:
+        content = image_guard.logo_png(content)
+    except image_guard.ImageRejected as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
+    previous = client_assets.logo_path(client)
     output_dir = client_assets.logo_directory(client)
     output_dir.mkdir(parents=True, exist_ok=True)
-    path = output_dir / f"{client_id}{suffix}"
+    path = output_dir / f"{client_id}.png"
     path.write_bytes(content)
     try:
         file_store.publish(path)
@@ -124,5 +132,13 @@ async def upload_client_logo(client_id: UUID, session: SessionDep, logo: UploadF
     client.updated_at = datetime.now(timezone.utc)
     session.add(client)
     session.commit()
+    if previous and previous != path and previous.stem == str(client_id) and previous.suffix in client_assets.LOGO_SUFFIXES:
+        try:
+            base = Path(get_settings().client_assets_dir).resolve()
+            if previous.resolve().parent in (base, output_dir.resolve()) and previous.resolve() != path.resolve():
+                previous.unlink(missing_ok=True)
+                file_store.discard(previous)
+        except (OSError, RuntimeError, file_store.StorageError):
+            pass
     session.refresh(client)
     return client

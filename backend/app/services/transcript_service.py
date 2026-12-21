@@ -1,3 +1,4 @@
+from io import StringIO
 from uuid import UUID
 
 from sqlmodel import Session
@@ -5,6 +6,8 @@ from sqlmodel import Session
 from app.models import QARecord, Transcript
 from app.services.proposal_questions import DISCOVERY_QUESTIONS
 
+TRANSCRIPT_MAX_CHARS = 400_000
+ANSWER_LINE_CHARS = 2000
 
 KEYWORDS = {
     "what_need_to_accomplish": ["need", "build", "accomplish", "goal", "outcome"],
@@ -33,11 +36,21 @@ def extract_qa_from_transcript(session: Session, proposal_id: UUID, transcript: 
     if _looks_like_finishing_touches_notes(transcript.content):
         return _extract_finishing_touches_notes(session, proposal_id)
 
-    lines = [line.strip() for line in transcript.content.splitlines() if line.strip()]
+    lines = StringIO(transcript.content, newline=None)
     records: list[QARecord] = []
     for question in DISCOVERY_QUESTIONS:
         keywords = KEYWORDS[question["question_key"]]
-        matches = [line for line in lines if any(keyword in line.lower() for keyword in keywords)]
+        lines.seek(0)
+        matches = []
+        for line in lines:
+            line = line.strip()
+            normalized = line.lower()
+            first = min((pos for key in keywords if (pos := normalized.find(key)) >= 0), default=None)
+            if first is not None:
+                start = max(0, min(first - ANSWER_LINE_CHARS // 2, len(line) - ANSWER_LINE_CHARS))
+                matches.append(line[start:start + ANSWER_LINE_CHARS])
+                if len(matches) == 3:
+                    break
         if not matches:
             continue
         answer = " ".join(matches[:3])

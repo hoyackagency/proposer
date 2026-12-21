@@ -21,6 +21,7 @@ from app.schemas.org_settings import (
     SettingsEventRead,
 )
 from app.services import contract_library, file_store
+from app.services.image_guard import LOGO_MAX_BYTES, ImageRejected, logo_png
 from app.services.msa_template_service import NO_MSA
 from app.services.settings_store import (
     VersionConflict,
@@ -187,7 +188,6 @@ def update_settings_group(group: str, request: Request, response: Response, sess
     return _document(row, principal, request)
 
 
-LOGO_MAX_BYTES = 2_500_000  # a logo must be smaller than this
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _LOGO_TYPE = "The logo must be a PNG file."
 _LOGO_SIZE = "The logo must be smaller than 2.5 MB."
@@ -222,6 +222,10 @@ def upload_identity_logo(request: Request, response: Response, session: SessionD
     refusal = _logo_refusal(suffix, content)
     if refusal is not None:
         return _refusal(*refusal)
+    try:
+        content = logo_png(content)
+    except ImageRejected:
+        return _refusal(400, "Upload a readable PNG no larger than 16,777,216 pixels.", "logo_type")
     try:
         row = store_logo(session, organization_id=_organization(principal), variant=variant, content=content,
                          suffix=suffix, actor=actor_of(principal), expected_version=expected)

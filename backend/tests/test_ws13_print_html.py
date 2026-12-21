@@ -22,7 +22,7 @@ from tests.test_engagement_binding import standard_bound  # noqa: F401
 from tests.test_engine_pricing_standard import offered  # noqa: F401
 from tests.test_gov import generate, seed, session  # noqa: F401
 from tests.test_msa_2026 import api, bound  # noqa: F401
-from tests.visual_fixtures import place_all, visual_db  # noqa: F401
+from tests.visual_fixtures import gradient_png, place_all, visual_db  # noqa: F401
 
 HEADER = ("LMI Ops", "Lighting Maintenance Inc.")
 
@@ -88,7 +88,7 @@ def test_band_has_no_logo_without_the_dark_one(standard_bound) -> None:
 
 def test_cover_band_uses_the_dark_logo_when_it_sits_beside_the_light_one(standard_bound) -> None:
     s, p, tmp_path = standard_bound
-    dark = b"\x89PNG\r\n\x1a\n dark logo stand-in"
+    dark = gradient_png(150, 40)
     (docs.LOGO_PATH.parent / "logo-dark.png").write_bytes(dark)
     html = _html(s, p, tmp_path)
     assert f'<img class="logo" src="data:image/png;base64,{base64.b64encode(dark).decode()}" alt="Hoyack">' in html

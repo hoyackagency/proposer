@@ -11,6 +11,11 @@ written (and, in at least one real case, a stated formula that does not compute)
 
 import re
 from dataclasses import dataclass, field
+from itertools import islice
+
+MAX_HEADINGS = 1000
+MAX_FIGURES = 5000
+
 
 def _heading_re(level: int) -> re.Pattern:
     return re.compile(r"^#{%d} (?!#)(.*)$" % level, re.MULTILINE)
@@ -107,6 +112,8 @@ def _flag_figures(where: str, body: str) -> list[dict]:
     """
     flagged = []
     for match in _FIGURE_RE.finditer(body):
+        if len(flagged) >= MAX_FIGURES:
+            raise ValueError("Too many figures")
         figure = match.group(0).strip()
         # Percentages are frequently thresholds or accuracy targets rather than
         # pricing. Tagging the kind keeps currency high-signal so the operator
@@ -138,7 +145,9 @@ def _normalize(heading: str) -> str:
 
 
 def _split_at_level(text: str, level: int) -> list[tuple[str, str]]:
-    matches = list(_heading_re(level).finditer(text))
+    matches = list(islice(_heading_re(level).finditer(text), MAX_HEADINGS + 1))
+    if len(matches) > MAX_HEADINGS:
+        raise ValueError("Too many headings")
     sections = []
     for index, match in enumerate(matches):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
@@ -247,4 +256,6 @@ def scan_proposal_text(text: str) -> ScanReport:
         else:
             report.sections[destination] = body
             report.flagged_figures.extend(_flag_figures(destination, body))
+        if len(report.flagged_figures) > MAX_FIGURES:
+            raise ValueError("Too many figures")
     return report

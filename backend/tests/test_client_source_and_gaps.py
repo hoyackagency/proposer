@@ -85,7 +85,13 @@ def test_delete_client_removes_logo_file(session, tmp_path, monkeypatch) -> None
     client = Client(company_name="Logo Co")
     session.add(client); session.commit()
     cid = client.id
-    up = api(session).post(f"/api/v1/clients/{cid}/logo", files={"logo": ("l.png", b"\x89PNGdata", "image/png")})
+    from io import BytesIO
+
+    from PIL import Image
+
+    png = BytesIO()
+    Image.new("RGB", (10, 10), "red").save(png, format="PNG")
+    up = api(session).post(f"/api/v1/clients/{cid}/logo", files={"logo": ("l.png", png.getvalue(), "image/png")})
     assert up.status_code == 200
     logo = tmp_path / "assets" / f"{cid}.png"
     assert logo.exists()

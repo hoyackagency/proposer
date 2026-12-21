@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 from uuid import UUID
-from sqlmodel import Session, select
+from sqlmodel import Session, func, select
 from app.models.client import CLIENT_INTERNAL_FIELDS
 from app.models import (
     AgentRun,
@@ -154,13 +154,17 @@ def _build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: 
     # The reviewed run's discovery: a source-backed run's definition snapshot in place of meeting_notes.
     run = _revision_run(session, revision_id)
     qa = writer_qa_records(session, proposal.id, run if run is not None and run.proposal_id == proposal.id else None)
-    transcripts = list(
-        session.exec(
-            select(Transcript)
-            .where(Transcript.proposal_id == proposal.id)
-            .order_by(Transcript.id)
-        ).all()
-    )
+    # Check sizes before loading the text. Never send a partial transcript history to reviewers.
+    sizes = session.exec(
+        select(Transcript.id, func.length(Transcript.content)).where(Transcript.proposal_id == proposal.id)
+        .order_by(Transcript.id).limit(101)
+    ).all()
+    if len(sizes) > 100 or sum(length for _, length in sizes) > 2_000_000:
+        raise ValueError("This proposal has too much transcript material for one review.")
+    transcripts = list(session.exec(
+        select(Transcript).where(Transcript.proposal_id == proposal.id,
+                                 Transcript.id.in_([key for key, _ in sizes])).order_by(Transcript.id)
+    ).all()) if sizes else []
     prices = list(
         session.exec(
             select(PricingModel)
