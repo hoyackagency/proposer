@@ -17,7 +17,10 @@ def resolve_terms(proposal, profile: CompanyProfile, draft=None) -> PaymentTerms
     elif getattr(model, "payment_terms", None) is not None:
         terms = model.payment_terms
     else:
-        from app.services.engagement import pricing_terms_paragraph, terms_from_pricing_text
+        from app.services.engagement import (
+            pricing_terms_paragraph,
+            terms_from_pricing_text,
+        )
 
         pricing = getattr(draft, "pricing", "") or ""
         if getattr(model, "pricing_method", None) and not getattr(draft, "engine_run_id", None) and pricing_terms_paragraph(pricing):
@@ -57,7 +60,12 @@ def _msa_gaps(proposal, client, draft) -> tuple[list[str], list[str]]:
     from app.services import file_store
     from app.services.document_service import _msa_hidden
     from app.services.msa_fields import fill_msa, msa_values_and_gaps, used_keys
-    from app.services.msa_template_service import library_session, library_text, read_msa_template, resolve_msa_path
+    from app.services.msa_template_service import (
+        library_session,
+        library_text,
+        read_msa_template,
+        resolve_msa_path,
+    )
 
     if _msa_hidden(proposal):
         return [], []

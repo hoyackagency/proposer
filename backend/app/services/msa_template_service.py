@@ -11,7 +11,6 @@ if TYPE_CHECKING:
 from app.schemas.msa_template import MSATemplateRead
 from app.services import file_store
 
-
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DOCS_DIR = REPO_ROOT / "docs"
 DEFAULT_MSA_FILENAME = "MSA-2026.md"
@@ -53,7 +52,9 @@ def library_session(row) -> "Session | None":
     (``app.core.db.session_of``); None for a row held by no session, which then reads today's file chain."""
     if row is None:
         return None
-    from app.core.db import session_of  # lazily: keeps this module light for the startup pull
+    from app.core.db import (
+        session_of,  # lazily: keeps this module light for the startup pull
+    )
 
     try:
         return session_of(row)
@@ -66,7 +67,9 @@ def library_text(filename: str | None, organization_id: UUID | None, session: "S
     no session, no such row, or "none". No bucket call; contract text is never logged."""
     if session is None or not filename or filename.strip().lower() == NO_MSA:
         return None
-    from app.services import contract_library  # lazily: contract_library imports this module
+    from app.services import (
+        contract_library,  # lazily: contract_library imports this module
+    )
 
     with session.no_autoflush:  # a render never flushes the caller's pending changes
         return contract_library.text_for_filename(session, organization_id, filename)

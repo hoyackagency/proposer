@@ -1,8 +1,9 @@
-"""Read-only reference tools: dashboard and contract (MSA) templates."""
+"""Read-only reference tools: dashboard, the contract library and the older contract (MSA) templates."""
 
 from __future__ import annotations
 
 from typing import Any
+from uuid import UUID
 
 from ..client import ProposerClient, ProposerError
 
@@ -91,3 +92,32 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """
         params = {"client_id": client_id} if client_id else None
         return client.get(f"/msa-templates/{filename}/preview", params=params)
+
+    @mcp.tool()
+    def list_contracts() -> list:
+        """List the workspace's contract library: each contract's id, title (its name), kind, kind_label, filename,
+        version, include_by_default, position and size in characters.
+
+        A contract is one of five kinds: msa (master services agreement), sow_terms (statement of work terms), nda
+        (non-disclosure agreement), terms (terms and conditions) and dpa (data processing agreement).
+        include_by_default true means the contract is included on new proposals. The filename never changes once a
+        contract is created (a rename changes only the title); a proposal names its contract by that filename.
+        Archived contracts are not listed. Creating, editing and deleting contracts is done by the workspace owner
+        in the app."""
+        return client.get("/contracts")
+
+    @mcp.tool()
+    def get_contract(contract_id: UUID) -> dict:
+        """Get one contract of the library by its id, with its full text in body_markdown (placeholders such as
+        {{governing_law_state}} are not filled; use preview_contract for that). An archived contract is still
+        returned, with archived true."""
+        return client.get(f"/contracts/{contract_id}")
+
+    @mcp.tool()
+    def preview_contract(contract_id: UUID, client_id: UUID | None = None) -> dict:
+        """Preview a contract with its placeholders filled from the workspace's contract details and a client.
+
+        Pass a client_id to fill that client's name and address, or omit it to use a sample client. Useful for
+        catching placeholders that print blank before a proposal is written."""
+        params = {"client_id": str(client_id)} if client_id else None
+        return client.get(f"/contracts/{contract_id}/preview", params=params)
