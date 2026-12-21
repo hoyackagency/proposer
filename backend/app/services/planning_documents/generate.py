@@ -14,6 +14,7 @@ from app.models import AgentRun, PlanningDocument, Proposal
 from app.schemas.planning_document import PlanningGenerateRequest
 from app.services import hermes_client, llm_ledger
 from app.services import proposal_writer_service as pws
+from app.services.planning_documents import templates
 from app.services.planning_documents.catalog import DOCUMENT_CATALOG, DocumentKind
 from app.services.planning_documents.engine_check import plan_check
 from app.services.planning_documents.repair import repair_content
@@ -138,14 +139,24 @@ KIND_RULES = {
 }
 
 
-def _system(kind: DocumentKind, max_block_hours=None, engine: bool = False, rate: Decimal | None = None) -> str:
-    """The system prompt: shared rules, this kind's rules, then the schema last (the scripted gateway reads its title)."""
+def _guidance_block(guidance: str) -> str:
+    """A planning template's guidance for this document (FB-16): it shapes the document, never its facts."""
+    if not guidance:
+        return ""
+    return ("\nWorkspace guidance for this document (follow it where the source supports it; it never adds facts, and "
+            f"the rules above still apply):\n{guidance}\n")
+
+
+def _system(kind: DocumentKind, max_block_hours=None, engine: bool = False, rate: Decimal | None = None,
+            guidance: str = "") -> str:
+    """The system prompt: shared rules, this kind's rules, the template's guidance, then the schema last (the scripted
+    gateway reads its title)."""
     head, schema_label = SYSTEM.rsplit("JSON schema:", 1)
     if kind == "jira_plan":
         rules = _jira_rules(max_block_hours, engine, rate)
     else:
         rules = KIND_RULES.get(kind, "") + (f"\n{REFERENCE_RULES[kind]}\n" if kind in REFERENCE_RULES else "")
-    return head + rules + "JSON schema:" + schema_label + json.dumps(
+    return head + rules + _guidance_block(guidance) + "JSON schema:" + schema_label + json.dumps(
         CONTENT_MODELS[kind].model_json_schema(), sort_keys=True)
 
 
@@ -267,6 +278,8 @@ def generate_documents(
     except Exception as exc:
         return _fail(session, run, exc)
 
+    # The proposal's planning template names and guides its documents; read once per run (FB-16).
+    names = templates.document_names(session, proposal)
     generated: dict[DocumentKind, dict] = {}
     with llm_ledger.scope(
         caller="planning.documents", proposal_id=proposal_id, agent_run_id=run.id
@@ -277,6 +290,8 @@ def generate_documents(
             replied = False
             try:
                 entry = DOCUMENT_CATALOG[kind]
+                named = names.get(kind)
+                title = named.title if named is not None else entry["title"]
                 if kind == "jira_register":
                     if "jira_plan" not in generated:
                         raise ValueError("jira_register requires jira_plan to be generated in the same job")
@@ -287,7 +302,7 @@ def generate_documents(
                     }
                     prompt = json.dumps({
                         "document_kind": kind,
-                        "document_title": entry["title"],
+                        "document_title": title,
                         "definition_snapshot_id": str(definition.snapshot_id),
                         "frozen_source": definition.text,
                         "upstream_documents": upstream,
@@ -296,7 +311,8 @@ def generate_documents(
                     rate = get_settings().planning_hours_per_story_point if story_points else None
                     content = hermes_client.chat_json(
                         str(config["hermes_profile"]),
-                        _system(kind, proposal.max_block_hours, story_points, rate),
+                        _system(kind, proposal.max_block_hours, story_points, rate,
+                                named.guidance if named is not None else ""),
                         prompt,
                         CONTENT_MODELS[kind],
                         timeout=get_settings().hermes_timeout_seconds,
@@ -315,9 +331,14 @@ def generate_documents(
                     document = PlanningDocument(
                         proposal_id=proposal_id,
                         kind=kind,
-                        title=entry["title"],
+                        title=title,
                         selected=True,
                     )
+                    session.add(document)
+                    session.commit()
+                    session.refresh(document)
+                elif document.title != title:
+                    document.title = title  # the template changed since it was generated; it takes the new name
                     session.add(document)
                     session.commit()
                     session.refresh(document)

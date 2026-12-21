@@ -43,9 +43,10 @@ JIRA_CSV_FIELDS = (
 )
 
 
-def render_markdown(kind: DocumentKind, content: Any) -> str:
+def render_markdown(kind: DocumentKind, content: Any, title: str | None = None) -> str:
+    """Markdown headed with ``title`` (the document's own title, which a planning template may set) or the catalog's."""
     model = _validated(kind, content)
-    lines = [f"# {DOCUMENT_CATALOG[kind]['title']}", ""]
+    lines = [f"# {title or DOCUMENT_CATALOG[kind]['title']}", ""]
     if isinstance(model, JiraRegister):
         _render_jira_register(lines, model.rows)
     elif isinstance(model, JiraPlan):

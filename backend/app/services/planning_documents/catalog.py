@@ -1,5 +1,7 @@
 import json
-from typing import Literal, TypedDict
+from typing import Annotated, Literal, TypedDict
+
+from pydantic import Field
 
 
 DocumentKind = Literal[
@@ -24,7 +26,16 @@ DocumentKind = Literal[
     "compliance_mapping",
     "risk_register",
 ]
-DocumentProfile = Literal["general", "software_development", "planning", "gov"]
+# A planning template key (FB-16): the ready-made templates are data (app/data/planning_templates.yaml, resolved by
+# templates.py) and a workspace's own keys start with ws_. The API field keeps its name, document_profile. Every JSON
+# schema derived from this alias (OpenAPI, the MCP tools, the setup file) names the keys instead of a bare pattern.
+TEMPLATE_KEY_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
+DocumentProfile = Annotated[str, Field(
+    pattern=TEMPLATE_KEY_PATTERN,
+    description="A planning template key: general, msp, mssp, consulting, agency, software_development or gov, or the "
+                "key of one of the workspace's own templates (starting with ws_). GET /planning-templates lists them.",
+    examples=["general", "msp", "mssp"],
+)]
 BiddingMethodology = Literal["sfp", "story_points", "bottom_up", "mixed"]
 
 
@@ -35,12 +46,6 @@ class DocumentCatalogEntry(TypedDict):
     dependencies: tuple[DocumentKind, ...]
     description: str  # one plain line, shown to customers as a tip
     retired: bool  # no longer offered for new plans; stored documents still read, review and download
-
-
-class ProfileDefaults(TypedDict):
-    kinds: tuple[DocumentKind, ...]
-    methodology: BiddingMethodology
-    max_block_hours: int | None
 
 
 DOCUMENT_CATALOG: dict[DocumentKind, DocumentCatalogEntry] = {
@@ -219,39 +224,8 @@ DOCUMENT_CATALOG: dict[DocumentKind, DocumentCatalogEntry] = {
     },
 }
 
-PROFILES: dict[DocumentProfile, ProfileDefaults] = {
-    "general": {
-        "kinds": ("lean_canvas", "brd"),
-        "methodology": "bottom_up",
-        "max_block_hours": None,
-    },
-    "software_development": {
-        # Named, not tuple(DOCUMENT_CATALOG): the catalog also holds the service kinds and the retired openapi.
-        "kinds": ("lean_canvas", "brd", "frd", "nfr", "ux", "backend", "database", "jira_plan", "jira_register"),
-        "methodology": "story_points",
-        "max_block_hours": 100,
-    },
-    "planning": {
-        "kinds": ("lean_canvas", "brd", "frd", "nfr", "ux"),
-        "methodology": "bottom_up",
-        "max_block_hours": None,
-    },
-    "gov": {
-        "kinds": ("brd", "frd", "nfr", "backend", "database"),
-        "methodology": "sfp",
-        "max_block_hours": None,
-    },
-}
-
-
-def profile_defaults(profile: DocumentProfile) -> dict:
-    defaults = PROFILES[profile]
-    return {
-        "profile": profile,
-        "kinds": list(defaults["kinds"]),
-        "methodology": defaults["methodology"],
-        "max_block_hours": defaults["max_block_hours"],
-    }
+# The planning templates (presets of kinds, methodology and cap, with names and guidance per document) are data:
+# app/data/planning_templates.yaml, loaded and resolved by templates.py.
 
 
 def planning_settings(proposal) -> dict:
