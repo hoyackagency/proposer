@@ -198,6 +198,10 @@ def _documents(engine) -> dict[UUID, tuple[str, UUID | None]]:
 
 RESTRICT_FKS_OFFER_TEMPLATES = ("offering_commercial_offering_id_fkey", "offering_version_offering_id_fkey")
 CASCADE_FKS_OFFER_TEMPLATES = ("catalog_cost_version_catalog_item_id_fkey",)
+# 0040_proposal_contract: a bid's contract rows go with their proposal; a contract a row names is archived, never
+# deleted, so that key keeps the default (no action).
+CASCADE_FKS_0040 = ("proposal_contract_proposal_id_fkey",)
+NO_ACTION_FK_0040 = "proposal_contract_contract_id_fkey"
 OFFER_TEMPLATE_TABLES = ("offering_template_activation", "offering_commercial", "offering_version",
                          "catalog_cost_version", "labor_role")
 
@@ -252,13 +256,13 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
     assert _documents(postgres) == documents  # a second run changes nothing
 
     actions = _delete_actions(postgres)
-    assert len(actions) == 59
+    assert len(actions) == 61
     cascades = (CASCADE_FKS + CASCADE_FKS_0009 + CASCADE_FKS_0010 + CASCADE_FKS_0011 + CASCADE_FKS_0012 +
                 CASCADE_FKS_0013 + CASCADE_FKS_0014 + CASCADE_FKS_0015 + CASCADE_FKS_0017 + CASCADE_FKS_0019 +
-                CASCADE_FKS_OFFER_TEMPLATES)
+                CASCADE_FKS_OFFER_TEMPLATES + CASCADE_FKS_0040)
     set_null = SET_NULL_FKS + SET_NULL_FKS_0011 + SET_NULL_FKS_0015 + SET_NULL_FKS_0016 + SET_NULL_FKS_0019
     assert actions == {**{name: "c" for name in cascades}, **{name: "n" for name in set_null}, RESTRICT_FK: "r",
-                       RESTRICT_FK_0021: "r", "fk_proposal_membership_client": "a",
+                       RESTRICT_FK_0021: "r", "fk_proposal_membership_client": "a", NO_ACTION_FK_0040: "a",
                        **{name: "r" for name in RESTRICT_FKS_OFFER_TEMPLATES}}
     with postgres.begin() as connection:  # the live rows cascade: proposal_a's agentrun, panel and round go with it
         connection.execute(text("DELETE FROM proposal WHERE id = :id"), {"id": ids["proposal_a"]})
@@ -538,7 +542,7 @@ def test_0016_offerings_up_down(postgres) -> None:
             "SELECT kind, offering_key, planning_json, review_gate_default FROM campaign")).one()
     assert tuple(row) == ("campaign", None, "{}", False)
     inspector = inspect(postgres)
-    for name, later in (("campaign", {"organization_id"}), ("proposal", {"quote_terms_json", "organization_id", "membership_id", "defaults_snapshot", "valid_until", "owner_membership_id"})):  # later: added after 0016
+    for name, later in (("campaign", {"organization_id", "default_contract_ids_json"}), ("proposal", {"quote_terms_json", "organization_id", "membership_id", "defaults_snapshot", "valid_until", "owner_membership_id"})):  # later: added after 0016
         assert {c["name"] for c in inspector.get_columns(name)} == {
             c.name for c in SQLModel.metadata.tables[name].columns} - later
     assert {actions for actions in [_delete_actions(postgres)[n] for n in SET_NULL_FKS_0016]} == {"n"}
