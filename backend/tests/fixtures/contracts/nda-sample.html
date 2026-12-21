@@ -1,0 +1,40 @@
+<!doctype html>
+<!--
+  Source of nda-sample.pdf (tests/test_contract_import.py, Phase 13 contract upload). Two Letter pages, a title line,
+  numbered article headings, paragraphs that wrap over several lines and a page-number footer on each page.
+  Regenerate (snap Chromium reads only files under $HOME):
+    chromium --headless --no-pdf-header-footer --print-to-pdf=nda-sample.pdf nda-sample.html
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Mutual Non-Disclosure Agreement</title>
+<style>
+  @page { size: Letter; margin: 1in; }
+  body { margin: 0; font-family: "DejaVu Serif", serif; font-size: 12pt; line-height: 1.4; }
+  .page { position: relative; height: 8.5in; width: 4.5in; page-break-after: always; }
+  .page:last-child { page-break-after: auto; }
+  h1 { font-size: 16pt; margin: 0 0 18pt; }
+  h2 { font-size: 13pt; margin: 14pt 0 6pt; }
+  p { margin: 0 0 10pt; }
+  .footer { position: absolute; bottom: 0; left: 0; right: 0; text-align: center; font-size: 10pt; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Mutual Non-Disclosure Agreement</h1>
+  <h2>1. Definitions</h2>
+  <p>Confidential Information means any business, technical or financial information that one party discloses to the
+  other party, whether in writing, orally or by inspection, and that is marked confidential or would reasonably be
+  understood to be confidential given its nature and the circumstances of the disclosure.</p>
+  <div class="footer">1</div>
+</div>
+<div class="page">
+  <h2>2. Obligations</h2>
+  <p>The receiving party shall hold the Confidential Information in strict confidence, shall use it only to evaluate
+  the proposed engagement and shall not disclose it to any third party without the prior written consent of the
+  disclosing party.</p>
+  <div class="footer">Page 2 of 2</div>
+</div>
+</body>
+</html>
