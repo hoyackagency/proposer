@@ -3,7 +3,7 @@ import { Badge, Box, Button, FormControl, FormHelperText, HStack, Stack, Switch,
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api, errorDetail, reviewInProgress, type AgentRun } from "./api/client";
-import { valueLabel } from "./labels";
+import { biddingMethodologyLabel, valueLabel } from "./labels";
 import { EngineCalculations } from "./EngineCalculations";
 import { EngineChecks } from "./EngineChecks";
 import { EngineCoverage } from "./EngineCoverage";
@@ -169,7 +169,7 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
               {viewedDetail.data.outputs.client?.bidding_methodology && (
                 <HStack mt={3}>
                   <Text fontSize="sm" fontWeight="600">Methodology</Text>
-                  <Badge colorScheme="purple">{viewedDetail.data.outputs.client.bidding_methodology === "story_points" ? "Story points" : viewedDetail.data.outputs.client.bidding_methodology}</Badge>
+                  <Badge colorScheme="purple">{biddingMethodologyLabel(viewedDetail.data.outputs.client.bidding_methodology)}</Badge>
                 </HStack>
               )}
               <Box mt={4}>

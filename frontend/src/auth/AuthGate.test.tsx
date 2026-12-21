@@ -67,6 +67,7 @@ it("nobody signed in: the sign-in form, and nothing of the app", async () => {
   vi.stubGlobal("fetch", fetched);
   await mount();
   await screen.findByLabelText(/Email/);
+  expect(screen.getByRole("heading", { name: "Northstar Proposer" })).toBeTruthy();
   expect(screen.queryByText("the app")).toBeNull();
   await userEvent.type(screen.getByLabelText(/Email/), "ana@acme.test");
   await userEvent.type(screen.getByLabelText(/Password/), "correct horse battery");
