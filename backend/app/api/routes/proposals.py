@@ -20,9 +20,10 @@ from app.services.document_storage import files_to_remove, remove
 from app.services.msa_template_service import resolve_msa_path
 from app.services.offering_binding import (PLANNING_FIELDS, bind_offering, read_many_with_offering, read_with_offering,
                                            resolve_offering)
-from app.services import defaults_snapshot, file_store, proposal_contracts, proposal_sources, quote, quote_view
+from app.services import contract_library, defaults_snapshot, proposal_contracts, proposal_sources, quote, quote_view
 from app.services.import_service import strip_nul_bytes
 from app.services.proposal_service import proposal_detail
+from app.services.settings_store import organization_for
 
 LOGGER = logging.getLogger(__name__)
 router = APIRouter(prefix="/proposals", tags=["proposals"])
@@ -39,23 +40,27 @@ def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRea
                                              "prepared_by": "Applicant", "include_visuals": False,
                                              "proposal_template": "default"})
         sent |= {"msa_template", "upwork_safe", "include_visuals", "proposal_template"}
+    offering = None
     if payload.offering_key is not None:
-        _resolve_offering_or_422(session, payload.offering_key)  # before anything is written
+        offering = _resolve_offering_or_422(session, payload.offering_key)  # before anything is written
     scope = strip_nul_bytes(payload.scope or "").strip()  # blank means no scope
     unset = {name for name in CREATION_DEFAULT_FIELDS if getattr(payload, name, None) is None}
     proposal = Proposal.model_validate(
-        payload.model_dump(exclude={"bid_context", "planning_document_kinds", "offering_key", "scope"} | unset)
+        payload.model_dump(exclude={"bid_context", "planning_document_kinds", "offering_key", "scope", "contract_ids"}
+                           | unset)
     )
     proposal.bid_context_json = payload.bid_context.model_dump_json()
     proposal.planning_document_kinds_json = json.dumps(payload.planning_document_kinds)
     apply_creation_defaults(session, proposal, sent=sent)
-    _validate_msa_template(proposal.msa_template, organization_of(session))
+    contracts = _creation_contracts(session, proposal, sent, payload.contract_ids, offering)
     apply_support_default(session, proposal, sent="support_annual_percent" in payload.model_fields_set)
     defaults_snapshot.stamp_new_proposal(session, proposal)
     session.add(proposal)
+    # One transaction: the proposal, its contracts (rows added after the proposal is flushed) and its selected "Scope
+    # of work" note (which makes it source-backed).
+    session.flush()
+    proposal_contracts.seed_contracts(session, proposal, contracts)
     if scope:
-        # One transaction: the proposal and its selected "Scope of work" note (which makes it source-backed).
-        session.flush()
         proposal_sources.add_note(session, proposal.id, SCOPE_SOURCE_TITLE, scope, commit=False)
     session.commit()
     session.refresh(proposal)
@@ -91,10 +96,12 @@ def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Prop
     for name in sent:
         setattr(proposal, name, getattr(payload, name))
     apply_creation_defaults(session, proposal, sent=sent)
-    _validate_msa_template(proposal.msa_template, organization_of(session))
+    contracts = _creation_contracts(session, proposal, sent, None, None)
     apply_support_default(session, proposal, sent=False)
     defaults_snapshot.stamp_new_proposal(session, proposal)
     session.add(proposal)
+    session.flush()
+    proposal_contracts.seed_contracts(session, proposal, contracts)
     session.commit()
     session.refresh(proposal)
 
@@ -232,6 +239,9 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     data = payload.model_dump(exclude_unset=True)
+    contract_ids = data.pop("contract_ids", None)
+    if contract_ids:
+        proposal_contracts.refuse_private(session, proposal)
     if proposal.membership_id is not None:
         invariant = {"msa_template": "none", "upwork_safe": True, "gov_attach_msa": False,
                      "include_visuals": False, "proposal_template": "default"}
@@ -258,8 +268,15 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
         data["payment_terms_json"] = json.dumps(terms) if terms else None
     if "msa_fields" in data:
         data["msa_fields_json"] = json.dumps(data.pop("msa_fields") or {})
-    if "msa_template" in data:
-        _validate_msa_template(data["msa_template"], organization_of(session))
+    if contract_ids is not None:
+        # The list wins over a legacy msa_template sent with it: msa_template is its mirror.
+        data.pop("msa_template", None)
+        proposal_contracts.set_contracts(session, proposal, contract_ids)
+    elif data.get("msa_template") is not None and proposal_contracts.has_list(session, proposal):
+        _validate_msa_template(session, data["msa_template"], organization_of(session))
+        proposal_contracts.map_legacy_msa_template(session, proposal, data.pop("msa_template"))
+    elif "msa_template" in data:
+        _validate_msa_template(session, data["msa_template"], organization_of(session))
     status_before = proposal.status
     freeze_error = None
     if (data.get("status") in ("sent", "accepted") and data["status"] != status_before
@@ -362,21 +379,35 @@ def _explicit(payload, *, null_is_sent: bool = False) -> set[str]:
             and (null_is_sent or getattr(payload, name, None) is not None)}
 
 
-def _resolve_offering_or_422(session: Session, key: str) -> None:
+def _resolve_offering_or_422(session: Session, key: str):
     try:
-        resolve_offering(session, key)
+        return resolve_offering(session, key)
     except (LookupError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-def _validate_msa_template(filename: str | None, organization_id: UUID | None = None) -> None:
+def _creation_contracts(session: Session, proposal: Proposal, sent: set[str], contract_ids, offering):
+    """A new proposal's starting contracts (proposal_contracts.creation_contracts), with msa_template set to their
+    mirror; without a list the single msa_template is validated as before."""
+    contracts = proposal_contracts.creation_contracts(
+        session, organization_for(session, proposal.organization_id), sent_contract_ids=contract_ids,
+        sent_msa_template=proposal.msa_template if "msa_template" in sent else None, offering=offering,
+        private=bool(session.info.get("private_only")))
+    if contracts is None:
+        _validate_msa_template(session, proposal.msa_template, organization_of(session))
+    proposal_contracts.apply_mirror(proposal, contracts)
+    return contracts
+
+
+def _validate_msa_template(session: Session, filename: str | None, organization_id: UUID | None = None) -> None:
+    """A proposal may name a library contract by its frozen file name (no bucket call) or a template file as before."""
     if (filename or "").strip().lower() in {"", "none"}:
         return
     try:
         path = resolve_msa_path(filename, organization_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if not path.is_file() and not file_store.stored(path):
+    if not contract_library.contract_exists(session, organization_id, filename):
         # Usually an organization default that names a file this deployment never had (the seeded MSA-2026.md
         # outside the legacy MSA organization); say what to do about it (UAT 2026-12-07).
         raise HTTPException(status_code=400, detail=(

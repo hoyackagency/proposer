@@ -82,6 +82,9 @@ class OfferingCreate(BaseModel):
     variant: str = "hoyack_consultative"
     is_active: bool = True
     profile: OfferingProfile
+    default_contract_ids: list[UUID] | None = Field(default=None, description=(
+        "The library contracts a new proposal of this offering includes, in order. Null follows the workspace's "
+        "'include on new proposals' contracts; [] means none."))
 
 
 class OfferingUpdate(BaseModel):
@@ -99,6 +102,7 @@ class OfferingUpdate(BaseModel):
     variant: str | None = None
     is_active: bool | None = None
     profile: OfferingProfile | None = None
+    default_contract_ids: list[UUID] | None = None  # sent as null: follow the workspace again
 
 
 class OfferingRead(OfferingCreate):

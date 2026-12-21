@@ -154,3 +154,265 @@ def test_a_viewer_cannot_change_a_bids_contracts_and_other_workspaces_cannot_see
     other = signed_in(person("owner", GLOBEX))
     assert other.get(_url(proposal)).status_code == 404
     assert _put(other, proposal, []).status_code == 404
+
+
+# Task 2 ------------------------------------------------------------------------------------------------------------
+
+
+def _client_id(session, organization_id=ACME) -> str:
+    client = Client(company_name="Acme", organization_id=organization_id)
+    session.add(client)
+    session.commit()
+    return str(client.id)
+
+
+def _create_proposal(client, client_id, **extra):
+    return client.post("/api/v1/proposals", json={"client_id": client_id, "title": "Bid", **extra})
+
+
+def _listed(session, proposal_id) -> list[str]:
+    session.expire_all()
+    return [str(row.contract_id) for row in session.exec(
+        select(ProposalContract).where(ProposalContract.proposal_id == UUID(str(proposal_id)))
+        .order_by(ProposalContract.position)).all()]
+
+
+@pytest.fixture
+def defaults(owner_client):
+    """MSA (included on new proposals, first), NDA (included, second) and DPA (not included)."""
+    return {"msa": _contract(owner_client, MSA, include_by_default=True, position=0),
+            "nda": _contract(owner_client, NDA, include_by_default=True, position=1),
+            "dpa": _contract(owner_client, DPA, position=2)}
+
+
+def _offering(client, key, **extra):
+    response = client.post("/api/v1/offerings", json={"name": key.title(), "profile": {"key": key}, **extra})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def test_a_new_proposal_takes_the_workspaces_included_contracts_in_library_order(owner_client, defaults, db_session):
+    created = _create_proposal(owner_client, _client_id(db_session))
+    assert created.status_code == 200, created.text
+    assert _listed(db_session, created.json()["id"]) == [defaults["msa"]["id"], defaults["nda"]["id"]]
+    assert created.json()["msa_template"] == "Consulting Agreement.md"
+
+
+def test_an_offerings_default_contracts_win_over_the_workspace(owner_client, defaults, db_session):
+    client_id = _client_id(db_session)
+    _offering(owner_client, "privacy", default_contract_ids=[defaults["dpa"]["id"]])
+    _offering(owner_client, "follows")
+    _offering(owner_client, "bare", default_contract_ids=[])
+    privacy = _create_proposal(owner_client, client_id, offering_key="privacy")
+    assert privacy.status_code == 200, privacy.text
+    assert _listed(db_session, privacy.json()["id"]) == [defaults["dpa"]["id"]]
+    assert db_session.get(Proposal, UUID(privacy.json()["id"])).msa_template == "none"
+    follows = _create_proposal(owner_client, client_id, offering_key="follows").json()
+    assert _listed(db_session, follows["id"]) == [defaults["msa"]["id"], defaults["nda"]["id"]]
+    bare = _create_proposal(owner_client, client_id, offering_key="bare").json()
+    assert _listed(db_session, bare["id"]) == []
+    assert db_session.get(Proposal, UUID(bare["id"])).msa_template == "none"
+
+
+def test_explicit_contract_ids_then_an_explicit_msa_template_win(owner_client, defaults, db_session):
+    client_id = _client_id(db_session)
+    _offering(owner_client, "privacy", default_contract_ids=[defaults["dpa"]["id"]])
+    chosen = _create_proposal(owner_client, client_id, offering_key="privacy", contract_ids=[defaults["nda"]["id"]])
+    assert chosen.status_code == 200, chosen.text
+    assert _listed(db_session, chosen.json()["id"]) == [defaults["nda"]["id"]]
+    assert chosen.json()["msa_template"] == "none"
+    named = _create_proposal(owner_client, client_id, msa_template="Consulting Agreement.md").json()
+    assert _listed(db_session, named["id"]) == [defaults["msa"]["id"]]
+    assert named["msa_template"] == "Consulting Agreement.md"
+    none = _create_proposal(owner_client, client_id, msa_template="none").json()
+    assert _listed(db_session, none["id"]) == [] and none["msa_template"] == "none"
+    refused = _create_proposal(owner_client, client_id, contract_ids=[str(uuid4())])
+    assert _refused_fields(refused) == {"contract_ids"}
+
+
+def _legacy_file(tmp_path, monkeypatch, name="MSA-2024.md", text="Terms of the legacy MSA"):
+    from app.services import msa_template_service as templates
+
+    monkeypatch.setattr(templates, "DOCS_DIR", tmp_path / "legacy")
+    monkeypatch.setattr(get_settings(), "generated_documents_dir", str(tmp_path / "exports"))
+    templates.save_msa_template(name, text, ACME)
+
+
+def _default_msa(session, filename):
+    from tests.identity_fixtures import with_contract
+
+    with_contract(session, ACME, default_msa_template=filename)
+
+
+def test_a_workspace_without_a_library_keeps_its_single_default_msa(owner_client, db_session, tmp_path, monkeypatch):
+    from app.services.proposal_contracts import included_contracts
+
+    _legacy_file(tmp_path, monkeypatch)
+    _default_msa(db_session, "MSA-2024.md")
+    created = _create_proposal(owner_client, _client_id(db_session))
+    assert created.status_code == 200, created.text
+    assert created.json()["msa_template"] == "MSA-2024.md" and _listed(db_session, created.json()["id"]) == []
+    entries = included_contracts(db_session, db_session.get(Proposal, UUID(created.json()["id"])))
+    assert [(entry.legacy, entry.title, entry.body) for entry in entries] == [
+        (True, "Master Services Agreement", "Terms of the legacy MSA")]
+
+
+def test_a_library_with_nothing_included_by_default_gives_no_contracts(owner_client, db_session):
+    _contract(owner_client, MSA)
+    created = _create_proposal(owner_client, _client_id(db_session))
+    assert created.status_code == 200, created.text
+    assert created.json()["msa_template"] == "none" and _listed(db_session, created.json()["id"]) == []
+
+
+def test_import_and_the_sales_handoff_seed_the_same_way_and_private_drafts_get_none(owner_client, signed_in, defaults,
+                                                                                      db_session):
+    from app.services import sales_funnel
+    from tests.settings_fixtures import bound_key
+    from tests.test_sales_funnel import brief
+
+    client_id = _client_id(db_session)
+    imported = owner_client.post("/api/v1/proposals/import", json={"client_id": client_id, "report": {"sections": {}}})
+    assert imported.status_code == 200, imported.text
+    assert _listed(db_session, imported.json()["id"]) == [defaults["msa"]["id"], defaults["nda"]["id"]]
+    assert imported.json()["msa_template"] == "Consulting Agreement.md"
+
+    offering = _offering(owner_client, "privacy", default_contract_ids=[defaults["dpa"]["id"]])
+    raw = brief(organization_id=ACME, source_id=uuid4(), offering_id=offering["id"])
+    handoff = sales_funnel.receive(db_session, raw, f"key-{uuid4()}", sales_funnel.parse_brief(raw))
+    assert _listed(db_session, handoff.proposal_id) == [defaults["dpa"]["id"]]
+    assert db_session.get(Proposal, handoff.proposal_id).msa_template == "none"
+    plain = brief(organization_id=ACME, source_id=uuid4())
+    handoff = sales_funnel.receive(db_session, plain, f"key-{uuid4()}", sales_funnel.parse_brief(plain))
+    assert _listed(db_session, handoff.proposal_id) == [defaults["msa"]["id"], defaults["nda"]["id"]]
+
+    private = signed_in(bound_key("member"), membership_role="member")
+    draft = _create_proposal(private, _private_client(private))
+    assert draft.status_code == 200, draft.text
+    assert draft.json()["msa_template"] == "none" and _listed(db_session, draft.json()["id"]) == []
+    refused = private.patch(f"/api/v1/proposals/{draft.json()['id']}", json={"contract_ids": [defaults["nda"]["id"]]})
+    assert refused.status_code == 422
+
+
+def _private_client(client) -> str:
+    created = client.post("/api/v1/clients", json={"company_name": "Private prospect"})
+    assert created.status_code == 200, created.text
+    return created.json()["id"]
+
+
+def test_patch_contract_ids_replaces_the_list_and_a_legacy_msa_template_maps_onto_it(owner_client, defaults,
+                                                                                       db_session):
+    second = _contract(owner_client, MSA, title="Second MSA")
+    proposal = _create_proposal(owner_client, _client_id(db_session)).json()
+    url = f"/api/v1/proposals/{proposal['id']}"
+    ids = [defaults["nda"]["id"], defaults["msa"]["id"], defaults["dpa"]["id"]]
+    patched = owner_client.patch(url, json={"contract_ids": ids})
+    assert patched.status_code == 200, patched.text
+    assert _listed(db_session, proposal["id"]) == ids and patched.json()["msa_template"] == "Consulting Agreement.md"
+    swapped = owner_client.patch(url, json={"msa_template": "Second MSA.md"})
+    assert swapped.status_code == 200, swapped.text
+    assert _listed(db_session, proposal["id"]) == [defaults["nda"]["id"], second["id"], defaults["dpa"]["id"]]
+    assert swapped.json()["msa_template"] == "Second MSA.md"
+    removed = owner_client.patch(url, json={"msa_template": "none"}).json()
+    assert _listed(db_session, proposal["id"]) == [defaults["nda"]["id"], defaults["dpa"]["id"]]
+    assert removed["msa_template"] == "none"
+    added = owner_client.patch(url, json={"msa_template": "Consulting Agreement.md"}).json()
+    assert _listed(db_session, proposal["id"]) == [defaults["msa"]["id"], defaults["nda"]["id"], defaults["dpa"]["id"]]
+    assert added["msa_template"] == "Consulting Agreement.md"
+    unknown = owner_client.patch(url, json={"msa_template": "Nowhere.md"})
+    assert unknown.status_code == 400 and "MSA template not found" in unknown.text
+
+
+def test_an_offerings_default_contracts_are_validated_and_read_back(owner_client, signed_in, defaults):
+    other = signed_in(person("owner", GLOBEX))
+    foreign = _contract(other, MSA)
+    created = _offering(owner_client, "privacy", default_contract_ids=[defaults["dpa"]["id"], defaults["nda"]["id"]])
+    assert created["default_contract_ids"] == [defaults["dpa"]["id"], defaults["nda"]["id"]]
+    assert _offering(owner_client, "follows")["default_contract_ids"] is None
+    for bad in ([foreign["id"]], [str(uuid4())], [defaults["dpa"]["id"]] * 2):
+        response = owner_client.post("/api/v1/offerings", json={"name": "Bad", "profile": {"key": "bad"},
+                                                                 "default_contract_ids": bad})
+        assert _refused_fields(response) == {"default_contract_ids"}
+        response = owner_client.patch("/api/v1/offerings/privacy", json={"default_contract_ids": bad})
+        assert _refused_fields(response) == {"default_contract_ids"}
+    updated = owner_client.patch("/api/v1/offerings/privacy", json={"default_contract_ids": []})
+    assert updated.status_code == 200 and updated.json()["default_contract_ids"] == []
+    cleared = owner_client.patch("/api/v1/offerings/privacy", json={"default_contract_ids": None}).json()
+    assert cleared["default_contract_ids"] is None
+    assert owner_client.get("/api/v1/offerings/privacy").json()["default_contract_ids"] is None
+    unused = _contract(owner_client, DPA, title="Unused DPA")
+    owner_client.patch("/api/v1/offerings/privacy", json={"default_contract_ids": [unused["id"]]})
+    assert owner_client.delete(f"/api/v1/contracts/{unused['id']}").json()["status"] == "archived"
+    response = owner_client.patch("/api/v1/offerings/follows", json={"default_contract_ids": [unused["id"]]})
+    assert _refused_fields(response) == {"default_contract_ids"}
+
+
+def test_a_contract_on_a_list_is_archived_and_seeding_skips_archived_contracts(owner_client, defaults, db_session):
+    _offering(owner_client, "privacy", default_contract_ids=[defaults["dpa"]["id"]])
+    deleted = owner_client.delete(f"/api/v1/contracts/{defaults['dpa']['id']}")
+    assert deleted.json()["status"] == "archived"
+    created = _create_proposal(owner_client, _client_id(db_session), offering_key="privacy").json()
+    assert _listed(db_session, created["id"]) == [] and created["msa_template"] == "none"
+    proposal = _create_proposal(owner_client, _client_id(db_session)).json()
+    assert owner_client.delete(f"/api/v1/contracts/{defaults['nda']['id']}").json()["status"] == "archived"
+    assert _listed(db_session, proposal["id"]) == [defaults["msa"]["id"], defaults["nda"]["id"]]  # kept on the bid
+    later = _create_proposal(owner_client, _client_id(db_session)).json()
+    assert _listed(db_session, later["id"]) == [defaults["msa"]["id"]]
+
+
+def test_included_contracts_resolves_lists_snapshots_and_the_legacy_path(owner_client, defaults, db_session, tmp_path,
+                                                                         monkeypatch):
+    from app.services.proposal_contracts import included_contracts
+
+    created = _create_proposal(owner_client, _client_id(db_session), contract_ids=[
+        defaults["nda"]["id"], defaults["msa"]["id"]]).json()
+    proposal = db_session.get(Proposal, UUID(created["id"]))
+    row = db_session.exec(select(ProposalContract).where(ProposalContract.proposal_id == proposal.id,
+                                                         ProposalContract.contract_id == UUID(defaults["msa"]["id"]))).one()
+    row.body_snapshot, row.version_snapshot = "Frozen MSA text", 1
+    db_session.add(row)
+    db_session.commit()
+    entries = included_contracts(db_session, proposal)
+    assert [(entry.title, entry.kind, entry.filename, entry.body, entry.legacy) for entry in entries] == [
+        ("Mutual Non-Disclosure Agreement", "nda", "Mutual Non-Disclosure Agreement.md", NDA["body_markdown"], False),
+        ("Consulting Agreement", "msa", "Consulting Agreement.md", "Frozen MSA text", False)]
+    assert (entries[1].snapshot_version, entries[1].live_version, entries[1].archived) == (1, 1, False)
+
+    legacy = make_proposal(db_session, ACME)
+    legacy.msa_template = "Consulting Agreement.md"
+    db_session.add(legacy)
+    db_session.commit()
+    entries = included_contracts(db_session, legacy)
+    assert [(entry.title, entry.kind, entry.body, entry.legacy, str(entry.contract_id)) for entry in entries] == [
+        ("Master Services Agreement", "msa", MSA["body_markdown"], True, defaults["msa"]["id"])]
+    _legacy_file(tmp_path, monkeypatch, text="File text")
+    legacy.msa_template = "MSA-2024.md"
+    assert [(entry.body, entry.contract_id) for entry in included_contracts(db_session, legacy)] == [("File text", None)]
+    legacy.msa_template = "none"
+    assert included_contracts(db_session, legacy) == []
+
+
+def _refuse(*_args, **_kwargs):
+    raise file_store.StorageError("bucket refused")
+
+
+def test_a_library_file_name_passes_validation_with_no_bucket_call(owner_client, defaults, db_session, monkeypatch):
+    for name in ("publish", "materialize", "stored", "pull_tree", "discard"):
+        monkeypatch.setattr(file_store, name, _refuse)
+    client_id = _client_id(db_session)
+    created = _create_proposal(owner_client, client_id, msa_template="Consulting Agreement.md")
+    assert created.status_code == 200, created.text
+    # An archived contract is not added to a list; its file name still validates for the single-MSA path.
+    assert _create_proposal(owner_client, client_id, contract_ids=[defaults["nda"]["id"]]).status_code == 200
+    assert owner_client.delete(f"/api/v1/contracts/{defaults['nda']['id']}").json()["status"] == "archived"
+    legacy = _create_proposal(owner_client, client_id, msa_template="Mutual Non-Disclosure Agreement.md")
+    assert legacy.status_code == 200, legacy.text
+    assert legacy.json()["msa_template"] == "Mutual Non-Disclosure Agreement.md"
+    assert _listed(db_session, legacy.json()["id"]) == []
+    proposal = make_proposal(db_session, ACME)
+    patched = owner_client.patch(f"/api/v1/proposals/{proposal.id}", json={"msa_template": "Consulting Agreement.md"})
+    assert patched.status_code == 200, patched.text
+    assert _listed(db_session, proposal.id) == []          # a proposal with no list stays on the single-MSA path
+    monkeypatch.setattr(file_store, "stored", lambda path: False)
+    unknown = _create_proposal(owner_client, client_id, msa_template="Nowhere.md")
+    assert unknown.status_code == 400
+    assert unknown.json()["detail"].startswith("MSA template not found: Nowhere.md. Upload it under Contracts")

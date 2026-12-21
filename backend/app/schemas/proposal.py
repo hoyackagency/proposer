@@ -48,6 +48,9 @@ class ProposalCreate(BaseModel):
     support_annual_percent: float | None = Field(default=None, ge=0, le=100)
     offering_key: str | None = None
     review_gate: bool | None = None
+    contract_ids: list[UUID] | None = Field(default=None, description=(
+        "The library contracts this proposal includes, in order (ids from GET /contracts). Omit to use the offering's "
+        "default contracts, else the workspace's 'include on new proposals' contracts."))
 
 
 class ProposalUpdate(BaseModel):
@@ -79,6 +82,8 @@ class ProposalUpdate(BaseModel):
     experience: ExperienceSelection | None = None
     offering_key: str | None = None
     review_gate: bool | None = None
+    contract_ids: list[UUID] | None = Field(default=None, description=(
+        "Replace the proposal's contracts with these library contracts, in order; [] includes none."))
 
     @field_validator("msa_fields")
     @classmethod

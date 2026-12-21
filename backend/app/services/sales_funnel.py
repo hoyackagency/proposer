@@ -16,7 +16,7 @@ from sqlmodel import Session, select
 
 from app.core.config import get_settings
 from app.models import Campaign, Client, GeneratedDocument, Proposal, SalesFunnelHandoff, WriteJob
-from app.services import defaults_snapshot, generation_usage, offering_binding, offerings, owners, write_jobs
+from app.services import defaults_snapshot, generation_usage, offering_binding, offerings, owners, proposal_contracts, write_jobs
 from app.services.commercial import BillingRateMissing, apply_support_default, resolve_billing_rate
 from app.services.creation_defaults import apply_creation_defaults
 from app.services.settings_store import get_org_settings
@@ -269,12 +269,18 @@ def receive(session: Session, raw: bytes, idempotency_key: str, brief: Discovery
         notes=f"Sales-Funnel-Hub intake {brief.source_id}, revision {brief.submission_revision}",
     )
     apply_creation_defaults(session, proposal, sent=set())
+    # The matched offering's default contracts, else the workspace's (this session is not scoped: every library query
+    # filters by the brief's organization explicitly).
+    contracts = proposal_contracts.creation_contracts(
+        session, brief.organization_id, sent_contract_ids=None, sent_msa_template=None, offering=offering)
+    proposal_contracts.apply_mirror(proposal, contracts)
     apply_support_default(session, proposal, sent=False)
     if offering is not None:
         offering_binding.apply_new_offering(session, proposal, offering)
     defaults_snapshot.stamp_new_proposal(session, proposal)
     session.add(proposal)
     session.flush()
+    proposal_contracts.seed_contracts(session, proposal, contracts)
     try:
         job = write_jobs.enqueue(
             session,

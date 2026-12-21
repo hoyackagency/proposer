@@ -108,8 +108,9 @@ def checked_contracts(session: Session, organization_id: UUID | None, contract_i
     return chosen
 
 
-def refuse_private(proposal: Proposal) -> None:
-    if proposal.membership_id is not None:
+def refuse_private(session: Session, proposal: Proposal) -> None:
+    """Private marketplace drafts (and membership-bound keys, which work only on them) carry no contracts."""
+    if proposal.membership_id is not None or session.info.get("private_only"):
         raise HTTPException(status_code=422, detail=PRIVATE_REFUSAL)
 
 
@@ -118,7 +119,7 @@ def set_contracts(session: Session, proposal: Proposal, contract_ids: list[UUID]
     """Replace the proposal's list with these contracts in this order and update the msa_template mirror. Rows kept
     keep their frozen snapshot unless their contract is in `refresh`. The proposal must already be flushed (its rows
     reference it). Nothing is committed here."""
-    refuse_private(proposal)
+    refuse_private(session, proposal)
     existing = {row.contract_id: row for row in session.exec(
         select(ProposalContract).where(ProposalContract.proposal_id == proposal.id)).all()}
     chosen = checked_contracts(session, proposal.organization_id, contract_ids, field=field,
@@ -229,3 +230,103 @@ def read(session: Session, proposal: Proposal) -> ProposalContractsRead:
             version=entry.live_version or 1, snapshot_version=entry.snapshot_version, outdated=outdated,
             archived=entry.archived, missing=fields["missing"], placeholders=fields["placeholders"]))
     return ProposalContractsRead(items=items, legacy_msa_template=None)
+
+
+def _library(session: Session, organization_id: UUID | None) -> list[ContractTemplate]:
+    """The organization's live library in library order (no adoption here: that reads the bucket)."""
+    from sqlalchemy import func
+
+    return list(session.exec(
+        select(ContractTemplate)
+        .where(_of_organization(organization_id), ContractTemplate.archived_at.is_(None))
+        .order_by(ContractTemplate.position, func.lower(ContractTemplate.title))).all())
+
+
+def by_filename(session: Session, organization_id: UUID | None, filename: str | None) -> ContractTemplate | None:
+    """The organization's contract with this frozen file name, archived ones included."""
+    if not filename:
+        return None
+    return session.exec(select(ContractTemplate).where(
+        _of_organization(organization_id), ContractTemplate.filename == filename)).first()
+
+
+def offering_contract_ids(offering) -> list[UUID] | None:
+    """An offering's default contract list (None: it follows the workspace)."""
+    import json
+
+    if offering is None or offering.default_contract_ids_json is None:
+        return None
+    try:
+        items = json.loads(offering.default_contract_ids_json)
+    except ValueError:
+        return None
+    ids = []
+    for item in items if isinstance(items, list) else []:
+        try:
+            ids.append(UUID(str(item)))
+        except ValueError:
+            continue
+    return ids
+
+
+def creation_contracts(session: Session, organization_id: UUID | None, *, sent_contract_ids: list[UUID] | None,
+                       sent_msa_template: str | None, offering=None,
+                       private: bool = False) -> list[ContractTemplate] | None:
+    """The contracts a new proposal starts with, by this precedence: the ids the request sent (validated: a 422 on
+    contract_ids); else the contract an explicit msa_template names ("none" or a file with no library row: no list);
+    else the offering's list when it has one; else the workspace's "include on new proposals" contracts in library
+    order. Archived contracts are skipped. None means no list: a private draft, or a workspace with no library rows,
+    which keeps its single default MSA (msa_template from settings) on the legacy path."""
+    if private:
+        return None
+    if sent_contract_ids is not None:
+        return checked_contracts(session, organization_id, sent_contract_ids)
+    if sent_msa_template is not None:
+        if msa_hidden(sent_msa_template):
+            return None
+        named = by_filename(session, organization_id, sent_msa_template)
+        return [named] if named is not None and named.archived_at is None else None
+    listed = offering_contract_ids(offering)
+    if listed is not None:
+        found = _contracts(session, organization_id, listed)
+        return [found[item] for item in listed if item in found and found[item].archived_at is None]
+    library = _library(session, organization_id)
+    if not library:
+        return None
+    return [row for row in library if row.include_by_default]
+
+
+def apply_mirror(proposal: Proposal, chosen: list[ContractTemplate] | None) -> None:
+    """Before the proposal is flushed: with a list, msa_template is its mirror; without one it is left alone."""
+    if chosen is not None:
+        proposal.msa_template = mirror_of(chosen)
+
+
+def seed_contracts(session: Session, proposal: Proposal, chosen: list[ContractTemplate] | None) -> None:
+    """After the proposal is flushed, in the same transaction: write its starting list (``creation_contracts``) and
+    the msa_template mirror. Nothing for a proposal on the legacy path (None)."""
+    if chosen is None:
+        return
+    for position, contract in enumerate(chosen):
+        session.add(ProposalContract(proposal_id=proposal.id, contract_id=contract.id, position=position))
+    proposal.msa_template = mirror_of(chosen)
+    session.add(proposal)
+    session.flush()
+
+
+def map_legacy_msa_template(session: Session, proposal: Proposal, filename: str) -> list[ContractTemplate]:
+    """A legacy PATCH of msa_template on a proposal with a list: its MSA entries are replaced by the named contract at
+    the first MSA's place (the front when it has none); "none" removes them; other kinds stay. A file name with no
+    library row is a 422 on msa_template: this proposal's contracts come from the library."""
+    listed = [contract for _row, contract in rows(session, proposal)]
+    first = next((index for index, contract in enumerate(listed) if contract.kind == "msa"), 0)
+    others = [contract.id for contract in listed if contract.kind != "msa"]
+    if msa_hidden(filename):
+        return set_contracts(session, proposal, others, field="msa_template")
+    named = by_filename(session, proposal.organization_id, filename)
+    if named is None:
+        raise refused("msa_template", "This proposal's contracts come from the contract library: choose one of its "
+                                      "contracts.", filename)
+    before = sum(1 for contract in listed[:first] if contract.kind != "msa")
+    others = [item for item in others if item != named.id]
+    return set_contracts(session, proposal, [*others[:before], named.id, *others[before:]], field="msa_template")

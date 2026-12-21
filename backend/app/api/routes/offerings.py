@@ -33,7 +33,8 @@ _CAMPAIGN_FIELDS = (
 
 def _read(campaign: Campaign) -> OfferingRead:
     fields = {name: getattr(campaign, name) for name in _CAMPAIGN_FIELDS}
-    return OfferingRead(**fields, profile=service.offering_profile(campaign))
+    return OfferingRead(**fields, profile=service.offering_profile(campaign),
+                        default_contract_ids=service.default_contract_ids(campaign))
 
 
 @router.get("", response_model=list[OfferingRead])
