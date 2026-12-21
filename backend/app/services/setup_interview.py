@@ -1,0 +1,143 @@
+"""Workspace completion and short questions. The same review and apply path serves all channels."""
+import json
+import re
+from copy import deepcopy
+
+from fastapi import HTTPException
+from pydantic import BaseModel, Field
+from sqlmodel import select
+
+from app.models import Campaign, ContractTemplate, SetupFill
+from app.schemas.contract import CONTRACT_KINDS, TITLE_MAX_CHARS
+from app.schemas.setup_fill import SETUP_FORMAT, SETUP_VERSION
+from app.services.settings_store import NEUTRAL_SETTINGS, get_org_settings
+from app.services.setup_fill import jobs, parse
+from app.services.setup_fill.sections import SECTIONS
+
+CONTRACT_QUESTION = (
+    "How many months is the initial term in your approved agreement? "
+    "You can also paste your approved text exactly as written. Start with these three lines, "
+    "then put the text on the next line.\nKind: " + " or ".join(CONTRACT_KINDS) + "\nTitle: [name]\nApproved text:"
+)
+
+QUESTIONS = {
+    "account": ("About you", "Who signs proposals, and what email should clients use?", "Sam Lee, sam@example.com"),
+    "business": ("Business", "What names do you use on proposals and on legal documents?",
+                 "Pinemill Studio, registered as Pinemill Studio LLC."),
+    "services": ("Services", "What do you offer and what hourly rate do you normally charge?",
+                 "Website reviews at $150 per hour."),
+    "experience": ("Past work", "What is one project you completed, for whom and with what result?",
+                   "We simplified a retailer’s checkout and reduced abandoned orders."),
+    "facts": ("Rules and facts", "What should we always remember when writing a proposal?",
+              "Use short sentences and include our weekday support hours."),
+    "contracts": ("Contracts", CONTRACT_QUESTION, "The initial term is 12 months."),
+    "proposal": ("Proposal defaults", "What style should your proposals use?", "Simple covers in warm colors."),
+}
+
+
+class Step(BaseModel):
+    id: str
+    title: str
+    complete: bool
+    missing: list[str]
+    note: str | None = None
+
+
+class SetupStatus(BaseModel):
+    steps: list[Step]
+    next: str | None
+    complete: bool
+
+
+class Question(BaseModel):
+    complete: bool
+    section: str | None = None
+    question: str | None = None
+    example: str | None = None
+
+
+class Answer(BaseModel):
+    section: str = Field(max_length=30)
+    text: str = Field(min_length=1, max_length=300_000)
+
+
+def status(session, organization_id):
+    current = get_org_settings(session, organization_id)
+    identity, neutral = current.identity, NEUTRAL_SETTINGS
+    signer = identity.signature
+    services = session.exec(select(Campaign.id).where(Campaign.organization_id == organization_id,
+                            Campaign.kind == "offering", Campaign.is_active.is_(True)).limit(1)).first()
+    contracts = session.exec(select(ContractTemplate.id).where(ContractTemplate.organization_id == organization_id,
+                             ContractTemplate.archived_at.is_(None)).limit(1)).first()
+    # Saving a signer also populates the project manager. It says nothing about contract review.
+    details = current.contract.msa_field_defaults.model_dump(exclude={"project_manager"})
+    defaults = neutral.contract.msa_field_defaults.model_dump(exclude={"project_manager"})
+    contract_ready = bool(contracts) or details != defaults
+    if not contract_ready:
+        # Only the workspace-wide confirmation is public. Reviews themselves stay member-private.
+        table = SetupFill.__table__
+        contract_ready = session.connection().scalar(select(table.c.id).where(
+            table.c.organization_id == organization_id, table.c.applied_at.is_not(None),
+            table.c.result_json["confirmed_contract_defaults"].as_boolean().is_(True),
+        ).limit(1)) is not None
+    required = {
+        "account": {"Signer name": signer and signer.name.strip(), "Signer email": signer and signer.email},
+        "business": {"Business name": identity.prepared_by.strip() and identity.prepared_by != neutral.identity.prepared_by,
+                     "Legal name": identity.legal_name.strip() and identity.legal_name != neutral.identity.legal_name},
+        "services": {"Hourly rate": current.commercial.default_billing_rate, "An offering": services},
+        "experience": {"A past project": current.writer.past_performance},
+        "facts": {"A writing rule or fact": current.writer.policies or current.writer.facts},
+        "contracts": {"A contract or its details": contract_ready},
+        "proposal": {},
+    }
+    steps = []
+    for key, values in required.items():
+        missing = [label for label, value in values.items() if not value]
+        note = None
+        if (key == "proposal" and current.document_defaults == neutral.document_defaults
+                and current.visuals.style_prompt == neutral.visuals.style_prompt):
+            note = "Using recommended defaults."
+        steps.append(Step(id=key, title=QUESTIONS[key][0], complete=not missing, missing=missing, note=note))
+    pending = next((step.id for step in steps if not step.complete), None)
+    return SetupStatus(steps=steps, next=pending, complete=pending is None)
+
+
+def next_question(progress):
+    if progress.complete:
+        return Question(complete=True)
+    _, question, example = QUESTIONS[progress.next]
+    return Question(complete=False, section=progress.next, question=question, example=example)
+
+
+def _contract_reply(text):
+    """Only transform a literal duration or an explicitly labelled, unmodified agreement."""
+    match = re.fullmatch(r"(?:(?:the )?initial term(?: is |: *))?([0-9]{1,3}) months?\.?", text.strip(), re.IGNORECASE)
+    entry = re.fullmatch(r"Kind: *([a-z_]+) *\r?\nTitle:([^\r\n]+)\r?\nApproved text: *\r?\n(.+)", text, re.IGNORECASE | re.DOTALL)
+    if match and 1 <= int(match[1]) <= 120:
+        contracts = {"details": {"initial_term_months": int(match[1])}}
+    elif (entry and entry[1].lower() in CONTRACT_KINDS and 0 < len(entry[2].strip()) <= TITLE_MAX_CHARS
+          and entry[3].strip()):
+        contracts = {"library": [{"kind": entry[1].lower(), "title": entry[2].strip(),
+                                  "body_markdown": entry[3], "include_by_default": False}]}
+    elif parse.has_csv_header(text) or (not text.lstrip().lower().startswith("kind:") and parse._OPEN.search(text)):
+        return text
+    else:
+        raise HTTPException(422, CONTRACT_QUESTION + "\nUse a term of 1 to 120 months, such as '12 months'.")
+    document = {"format": SETUP_FORMAT, "version": SETUP_VERSION, "contracts": contracts}
+    return f"```{SETUP_FORMAT}\n{json.dumps(document, ensure_ascii=False)}\n```"
+
+
+def answer(session, principal, section, text):
+    if section not in QUESTIONS:
+        raise HTTPException(422, "Choose a workspace setup step.")
+    scope = [s.id for s in SECTIONS.values() if s.step == section and s.id != "proposal.brief"]
+    if section == "contracts":
+        text = _contract_reply(text)
+    row = jobs.start(session, principal, session.info.get("membership_id"), text=text, scope=scope)
+    if section == "contracts":
+        review = deepcopy(row.result_json)
+        for item in review["sections"]:
+            for field in item["fields"]:
+                field["default_accept"] = False
+        row.result_json = review
+    return row

@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from app.api.deps import SessionDep
 from app.core.auth import Owner
 from app.core.config import get_settings
+from app.core.tenancy import organization_of
 from app.schemas.setup_fill import (
     SETUP_FORMAT,
     SETUP_VERSION,
@@ -19,6 +20,7 @@ from app.schemas.setup_fill import (
     SetupDocument,
     SetupFillRead,
 )
+from app.services import setup_interview
 from app.services.settings_store import actor_of
 from app.services.setup_fill import jobs, prompts, website
 from app.services.setup_fill.sections import CSV_TEMPLATES, SCOPES, SECTIONS
@@ -111,3 +113,24 @@ def apply_fill(fill_id: UUID, data: ApplyRequest, session: SessionDep,
 
     fill = jobs.get(session, fill_id)
     return apply(session, fill, data.accept, data.edits, actor_of(principal))
+
+
+@router.get("/status")
+def setup_status(session: SessionDep) -> setup_interview.SetupStatus:
+    return setup_interview.status(session, organization_of(session))
+
+
+@router.get("/interview/next")
+def next_question(session: SessionDep) -> setup_interview.Question:
+    return setup_interview.next_question(setup_status(session))
+
+
+@router.post("/interview/answer", responses={202: {"model": SetupFillRead}})
+def answer_question(request: Request, response: Response, session: SessionDep,
+                    data: setup_interview.Answer) -> SetupFillRead:
+    row = setup_interview.answer(session, getattr(request.state, "principal", None), data.section, data.text)
+    session.commit()
+    session.refresh(row)
+    if row.status == "queued":
+        response.status_code = 202
+    return jobs.read(row)

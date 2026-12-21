@@ -10,7 +10,7 @@ from app.models import SetupFill
 
 def test_setup_fill_migration_and_only_head():
     scripts = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "alembic"))
-    assert scripts.get_heads() == ["0041"]
+    assert len(scripts.get_heads()) == 1
     revision = scripts.get_revision("0041")
     assert revision.down_revision == "0040"
     with sa.create_engine("sqlite://").begin() as connection, Operations.context(MigrationContext.configure(connection)):

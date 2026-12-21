@@ -81,7 +81,7 @@ def test_lowercase_bearer_scheme_accepted() -> None:
     with make_client() as c:
         r = c.post("/mcp", json=rpc("tools/list"), headers={**MCP_HEADERS, "Authorization": f"bearer {TOKEN}"})
     assert r.status_code == 200, r.text
-    assert len(r.json()["result"]["tools"]) == 146
+    assert len(r.json()["result"]["tools"]) == 152
 
 
 def test_tools_list_with_protocol_version_header() -> None:
@@ -90,7 +90,7 @@ def test_tools_list_with_protocol_version_header() -> None:
                                             "io.modelcontextprotocol/clientCapabilities": {}}})
         r = c.post("/mcp", json=body, headers={**auth(), "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/list"})
     assert r.status_code == 200, r.text
-    assert len(r.json()["result"]["tools"]) == 146
+    assert len(r.json()["result"]["tools"]) == 152
 
 
 def test_websocket_requires_token() -> None:
@@ -111,7 +111,7 @@ def test_tools_list_over_http() -> None:
     with make_client() as c:
         r = c.post("/mcp", json=rpc("tools/list"), headers=auth())
         assert r.status_code == 200, r.text
-        assert len(r.json()["result"]["tools"]) == 146
+        assert len(r.json()["result"]["tools"]) == 152
 
 
 def test_foreign_host_header_rejected() -> None:
@@ -369,3 +369,15 @@ def test_refused_key_stays_refused_for_key_bad_seconds(clock) -> None:
         clock.now += 0.02
         assert key_post(c).status_code == 200
     assert seen == [KEY, KEY] and http_app.KEY_BAD_SECONDS == 10.0
+
+
+def test_delegated_bearer_is_checked_and_forwarded():
+    token = "nsd_header.payload.signature"
+    client = KeyRecordingClient()
+    seen = []
+    with key_app(verify=lambda k: seen.append(k) or k == token, client=client) as c:
+        for bad in ("nsd_invalid", "nsd_a..b", "nsd_" + "a" * 2048 + ".b.c"):
+            assert c.post("/mcp", json=INIT, headers=auth(bad)).status_code == 401
+        assert seen == []
+        assert call_list_proposals(c, auth(token)).status_code == 200
+        assert seen == [token] and set(client.keys) == {token}

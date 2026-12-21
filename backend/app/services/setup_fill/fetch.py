@@ -292,6 +292,7 @@ class Asset:
 def _read_page(response, url, deadline, resource):
     kind = response.headers.get("content-type", "").partition(";")[0].strip().lower()
     types, limit = {
+        "metadata": (("application/json", "application/jwk-set+json", "application/oauth-client-metadata+json"), 65536),
         "html": (("text/html", "application/xhtml+xml"), MAX_BYTES),
         "css": (("text/css",), MAX_CSS),
         "logo": (("image/jpeg", "image/png", "image/webp", "image/svg+xml"), MAX_LOGO),
@@ -316,7 +317,8 @@ def _read_page(response, url, deadline, resource):
 
 def _request(checked, deadline, resource):
     url = checked.url
-    accept = {"html": "text/html, application/xhtml+xml", "css": "text/css", "logo": "image/png, image/jpeg, image/webp"}
+    accept = {"metadata": "application/json, application/jwk-set+json, application/oauth-client-metadata+json",
+              "html": "text/html, application/xhtml+xml", "css": "text/css", "logo": "image/png, image/jpeg, image/webp"}
     with new_client() as client:
         for address in checked.addresses:
             try:
@@ -352,6 +354,8 @@ def fetch_page(checked: CheckedUrl, deadline: float, *, resource="html", same_ho
             result = _request(checked, deadline, resource)
             if isinstance(result, (Page, Asset)):
                 return result
+            if resource == "metadata":
+                raise ValueError(REFUSED)
             if hop == MAX_REDIRECTS:
                 break
             if same_host and normalize_url(result).raw_host != same_host:

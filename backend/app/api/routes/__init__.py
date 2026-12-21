@@ -96,3 +96,7 @@ api_router.include_router(planning_templates.router, dependencies=[Caller])
 
 from app.api.routes import setup_fill
 api_router.include_router(setup_fill.router, dependencies=[Caller])
+
+from app.api.routes import oauth
+api_router.include_router(oauth.service_router)  # service secret verified before reading the body
+api_router.include_router(oauth.router, dependencies=[Caller])

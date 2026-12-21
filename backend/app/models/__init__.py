@@ -13,6 +13,7 @@ from app.models.estimate_comparison import EstimateComparison
 from app.models.estimation_evidence import (EngineRunTrace, EstimateAuditEvent, EstimateBaseline, EstimationArtifact,
                                              ImmutablePayloadError)
 from app.models.llm_call import LlmCall
+from app.models.oauth import (OAuthClient, OAuthAuthorizationRequest, OAuthCode, OAuthGrant, OAuthToken, OAuthAssertionJti)
 from app.models.org_settings import OrgSettingsRow, SettingsEvent, SettingsEventImmutable
 from app.models.planning_document import PlanningDocument, PlanningDocumentVersion
 from app.models.pricing_model import PricingModel
@@ -32,6 +33,7 @@ from app.models.visual import (CoverJudgeState, ProposalVisualCandidate, Proposa
                                ProposalVisualSlot)
 
 __all__ = [
+    "OAuthClient", "OAuthAuthorizationRequest", "OAuthCode", "OAuthGrant", "OAuthToken", "OAuthAssertionJti",
     "AgentRun",
     "AgentConfig",
     "Campaign",

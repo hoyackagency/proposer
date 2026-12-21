@@ -1,0 +1,71 @@
+"""A setup answer produces a review, never a direct change."""
+from time import monotonic, sleep
+from typing import Any
+from uuid import UUID
+
+from ..client import ProposerClient
+
+
+def register(mcp: Any, client: ProposerClient) -> None:
+    @mcp.tool()
+    def get_setup_status() -> dict:
+        """Check workspace setup first. Show completed steps and the details still needed."""
+        return client.get("/setup/status")
+
+    @mcp.tool()
+    def next_setup_question() -> dict:
+        """Get the next setup question and example. Ask one question at a time."""
+        return client.get("/setup/interview/next")
+
+    @mcp.tool()
+    def answer_setup_question(section: str, answer: str) -> dict:
+        """Turn an answer into proposed changes for one step. Show the review and wait for the owner to agree.
+
+        For contracts, pass only the approved duration or the owner's exact labelled text.
+        Never draft, infer or rewrite a contract. Ask for confirmation even for unchanged terms.
+        """
+        data = client.post("/setup/interview/answer", json={"section": section, "text": answer})
+        deadline = monotonic() + 90
+        while data.get("status") in ("queued", "running", "waiting"):
+            if deadline - monotonic() < 3:
+                return {**data, "note": "Still reading. Use get_setup_fill with this id to check progress."}
+            sleep(2)
+            data = client.request("GET", f"/setup/autofill/{UUID(data['id'])}", timeout=max(1, deadline - monotonic()))
+        return data
+
+    @mcp.tool()
+    def get_setup_fill(fill_id: str) -> dict:
+        """Read a setup review by id, including proposed changes and anything needing attention."""
+        try:
+            uid = UUID(fill_id)
+        except ValueError:
+            return {"error": "Use the fill id from the setup review."}
+        return client.get(f"/setup/autofill/{uid}")
+
+    @mcp.tool()
+    def apply_setup_fill(fill_id: str, accept: list[str] | str, edits: dict | None = None) -> dict:
+        """Change the workspace only after the owner explicitly agrees in this conversation.
+
+        Pass the accepted field paths. Use "all" only if the owner approved every proposed change,
+        including any replacements, rates and permission to name clients. Requires setup access.
+        """
+        try:
+            uid = UUID(fill_id)
+        except ValueError:
+            return {"error": "Use the fill id from the setup review."}
+        url = f"/setup/autofill/{uid}"
+        if accept == "all":
+            review = client.get(url)
+            if review.get("status") != "completed":
+                return {"error": "Wait until the review is complete."}
+            accept = [field["path"] for section in review["sections"] for field in section["fields"]
+                      if field["status"] != "invalid" and
+                      (field["status"] != "same" or field["path"].startswith("contracts.details."))]
+        if not isinstance(accept, list) or not accept:
+            return {"error": "Provide the paths the owner agreed to change."}
+        return client.post(url + "/apply", json={"accept": accept, "edits": edits or {}})
+
+    @mcp.tool()
+    def get_setup_prompt(scope: str = "master") -> dict:
+        """Get the instructions for preparing a structured reply for all setup steps or just one."""
+        return client.get("/setup/prompts", params={"scope": scope})

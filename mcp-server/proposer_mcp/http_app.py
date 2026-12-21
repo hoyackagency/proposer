@@ -1,4 +1,4 @@
-"""Streamable HTTP entry point for the Proposer MCP server, gated by the MCP token or a Proposer API key.
+"""Streamable HTTP entry point for the Proposer MCP server, gated by the MCP token, a Proposer key or delegated bearer.
 
 Extending the app (Tasks 4 and 6): ``create_app`` builds the SDK's Starlette app, then calls
 ``register_routes(app, client)``. Add new routes there (``app.router.routes.append(Route(...))``); the bearer
@@ -16,18 +16,17 @@ from collections.abc import Callable
 
 import httpx
 import uvicorn
+from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from mcp.server.transport_security import TransportSecuritySettings
-
-from . import config
+from . import config, oauth
+from .client import ProposerClient, caller_key
 from .docs_routes import register_docs
 from .files import files_route
-from .client import ProposerClient, caller_key
 from .server import build_server
 
 logger = logging.getLogger(__name__)
@@ -39,6 +38,8 @@ HEALTH_TIMEOUT_SECONDS = 5.0
 API_KEY_PREFIX = b"prop_"
 # A machine key is `prop_` and 40 base64url characters (backend app/services/api_credentials.py). Anything else is
 # refused without asking the backend, so garbage cannot fill the cache or the verification threads.
+ACCESS_SHAPE = re.compile(rb"poa_[A-Za-z0-9_-]{40}")
+DELEGATED_SHAPE = re.compile(rb"nsd_[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+[.][A-Za-z0-9_-]+")
 API_KEY_SHAPE = re.compile(rb"prop_[A-Za-z0-9_-]{40}")
 # A revoked key stops working here within this long (phase 10, D-17: 10 s, was 60 s). One /session read per key
 # per window, bounded by KEY_CHECKS_AT_ONCE and KEY_CACHE_MAX.
@@ -70,6 +71,8 @@ class BearerAuth:
     - a Proposer API key (``prop_...``) as ``Authorization: Bearer prop_...`` or ``X-API-Key: prop_...``: the API must
       accept it, and every backend call for that request then runs as that key (its organization and role).
 
+    - a short-lived nsd_ delegation verified by the API and forwarded for each tool call.
+
     Keys in the URL are not read: query strings end up in access logs."""
 
     def __init__(self, app: ASGIApp, token: str, verify: Callable[[str], bool] = verify_api_key) -> None:
@@ -94,6 +97,10 @@ class BearerAuth:
     async def _key_ok(self, key: str) -> bool:
         import anyio
 
+        if key.startswith("poa_"):
+            if self._limiter is None:
+                self._limiter = anyio.CapacityLimiter(KEY_CHECKS_AT_ONCE)
+            return await anyio.to_thread.run_sync(self._verify, key, limiter=self._limiter)
         digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
         now = time.monotonic()
         cached = self._seen.get(digest)
@@ -116,7 +123,9 @@ class BearerAuth:
             return False, None
         if hmac.compare_digest(presented, self._token):
             return True, None
-        if API_KEY_SHAPE.fullmatch(presented):
+        if (API_KEY_SHAPE.fullmatch(presented)
+                or (len(presented) <= 2048 and DELEGATED_SHAPE.fullmatch(presented))
+                or (oauth.oauth_enabled() and ACCESS_SHAPE.fullmatch(presented))):
             key = presented.decode("utf-8", "replace")
             if await self._key_ok(key):
                 return True, key
@@ -127,6 +136,12 @@ class BearerAuth:
         if kind not in ("http", "websocket") or scope.get("path") in OPEN_PATHS:
             await self.app(scope, receive, send)
             return
+        if kind == "http" and scope.get("path") in oauth.PUBLIC and oauth.oauth_enabled():
+            if not oauth.host_allowed(scope):
+                await JSONResponse({"error": "invalid_host"}, status_code=421)(scope, receive, send)
+                return
+            await self.app(scope, receive, send)
+            return
         allowed, key = await self._caller(scope)
         if not allowed:
             logger.info("rejected unauthenticated request to %s", scope.get("path"))
@@ -134,7 +149,7 @@ class BearerAuth:
                 await send({"type": "websocket.close", "code": 1008})
                 return
             response = JSONResponse(
-                {"error": "unauthorized"}, status_code=401, headers={"WWW-Authenticate": "Bearer"}
+                {"error": "unauthorized"}, status_code=401, headers={"WWW-Authenticate": oauth.challenge_header()}
             )
             await response(scope, receive, send)
             return
@@ -165,6 +180,7 @@ def register_routes(app: Starlette, client: ProposerClient) -> None:
     app.router.routes.append(Route("/healthz", healthz, methods=["GET"]))
     app.router.routes.append(files_route(client))
     register_docs(app, client)
+    oauth.register(app)
 
 
 def create_app(

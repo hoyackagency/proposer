@@ -90,7 +90,7 @@ def get_allowed_hosts() -> list[str]:
 
 def allow_any_host() -> bool:
     """True when PROPOSER_MCP_ALLOWED_HOSTS lists `*`: the Host header is not checked at all (DNS-rebinding protection
-    off). Safe enough here because every request must still carry the MCP token or a valid Proposer API key."""
+    off). Use an explicit host list for deployments that enable OAuth discovery."""
     return any(item.strip() == "*" for item in os.environ.get("PROPOSER_MCP_ALLOWED_HOSTS", "").split(","))
 
 
@@ -98,3 +98,11 @@ def get_public_url() -> str | None:
     """Public base URL clients use to reach this server (PROPOSER_MCP_PUBLIC_URL, no trailing slash), if set."""
     raw = os.environ.get("PROPOSER_MCP_PUBLIC_URL", "").strip().rstrip("/")
     return raw or None
+
+
+def get_oauth_secret() -> str:
+    return os.environ.get("PROPOSER_MCP_OAUTH_SECRET", "").strip()
+
+
+def get_consent_url() -> str:
+    return os.environ.get("PROPOSER_MCP_CONSENT_URL", "").strip()
