@@ -7,12 +7,29 @@ from docx import Document
 from docx.oxml.ns import qn
 from docx.table import Table
 from docx.text.paragraph import Paragraph
-from pypdf import PdfReader
+
+from app.services.upload_guard import (
+    MAX_UPLOAD_BYTES,
+    PDF_MAX_PAGES,
+    WORD_UNREADABLE,
+    CellCount,
+    TextBudget,
+    TextTooLong,
+    UploadRejected,
+    check_docx,
+    docx_table_rows,
+    iter_docx_blocks,
+    pdf_page_texts,
+)
 
 TEXT_EXTENSIONS = {".txt", ".md", ".markdown", ".csv", ".json", ".log"}
+# Text read out of one .docx by extract_import_text: as much as a plain-text upload of MAX_UPLOAD_BYTES can carry.
+IMPORT_MAX_CHARS = 25_000_000
 
 
 def extract_import_text(filename: str, data: bytes) -> str:
+    """The text of an uploaded .docx or plain-text file (/imports/extract-text, /imports/scan-proposal, proposal
+    document sources). ValueError with a plain message when it cannot be read or is past a limit (upload_guard)."""
     suffix = Path(filename).suffix.lower()
     if suffix == ".docx":
         return strip_nul_bytes(_docx_text(data)).strip()
@@ -31,45 +48,56 @@ def strip_nul_bytes(value: str) -> str:
     return value.replace("\x00", "")
 
 
-def _docx_text(data: bytes) -> str:
+def open_docx(data: bytes):
+    """The python-docx Document for uploaded bytes, after upload_guard.check_docx has bounded what it can unpack."""
+    check_docx(data)
     try:
-        document = Document(BytesIO(data))
-    except Exception as exc:
-        raise ValueError(f"Could not read the Word document: {exc}") from exc
+        return Document(BytesIO(data))
+    except Exception as exc:  # python-docx and lxml raise many types on a damaged file; the message stays plain
+        raise UploadRejected(WORD_UNREADABLE) from exc
+
+
+def _docx_text(data: bytes, *, max_chars: int = IMPORT_MAX_CHARS) -> str:
+    document = open_docx(data)
+    budget = TextBudget(max_chars)
+    cells = CellCount()
     parts: list[str] = []
-    for block in _iter_block_items(document):
-        if isinstance(block, Paragraph):
-            if block.text.strip():
-                parts.append(block.text.strip())
-        else:
-            for row in block.rows:
-                cells = [cell.text.strip() for cell in row.cells]
-                if any(cells):
-                    parts.append(" | ".join(cells))
+    try:
+        for block in iter_docx_blocks(document):
+            if isinstance(block, Paragraph):
+                text = budget.add(block.text).strip()
+                if text:
+                    parts.append(text)
+            else:
+                for row in docx_table_rows(block, budget=budget, cells=cells):
+                    texts = [text.strip() for text in row]
+                    if any(texts):
+                        parts.append(" | ".join(texts))
+    except UploadRejected:
+        raise
+    except Exception as exc:  # malformed XML values (a non-numeric gridSpan, ...) surface while walking
+        raise UploadRejected(WORD_UNREADABLE) from exc
     return "\n\n".join(parts)
-
-
-def _iter_block_items(document: Document):
-    for child in document.element.body.iterchildren():
-        if child.tag == qn("w:p"):
-            yield Paragraph(child, document)
-        elif child.tag == qn("w:tbl"):
-            yield Table(child, document)
 
 
 # -- Contract upload (Phase 13, FB-22 / OD-3) -------------------------------------------------------------------------
 # POST /imports/contract turns an uploaded contract into Markdown the contract library saves and the proposal renderers
 # reflow into the proposal's styling. It stores nothing: the person reads and fixes the text before saving it.
-# extract_import_text and _docx_text above serve /imports/extract-text and /imports/scan-proposal and stay as they are.
+# extract_import_text and _docx_text above serve /imports/extract-text and /imports/scan-proposal; both paths read
+# Word files and PDFs only through upload_guard's bounds.
 
 CONTRACT_SUFFIXES = (".docx", ".pdf", ".md", ".txt")
 CONTRACT_MARKDOWN_SUFFIXES = {".md", ".markdown"}
 CONTRACT_ACCEPTED_SUFFIXES = set(CONTRACT_SUFFIXES) | CONTRACT_MARKDOWN_SUFFIXES
-CONTRACT_MAX_BYTES = 25 * 1024 * 1024
+CONTRACT_MAX_BYTES = MAX_UPLOAD_BYTES
 # The contract body limit of the contract library (13-02, contract_library.BODY_MAX_CHARS); the same number here.
 CONTRACT_MAX_CHARS = 300_000
+# Text read out of a contract .docx or .pdf before it becomes Markdown: twice the body limit, so whitespace and page
+# numbers the Markdown drops never cause a refusal, while a file far past the limit stops being read early.
+CONTRACT_READ_MAX_CHARS = 2 * CONTRACT_MAX_CHARS
+# The default text limit of pdf_text for callers other than the contract upload (Phase 14 setup autofill).
+PDF_MAX_CHARS = 2_000_000
 TITLE_MAX_CHARS = 120
-PDF_MAX_PAGES = 300
 PDF_WARNING = "This text was read from a PDF. Check the headings and numbering before saving."
 
 
@@ -93,9 +121,9 @@ def contract_markdown(filename: str, data: bytes) -> ContractExtract:
     warnings: list[str] = []
     title = ""
     if suffix == ".docx":
-        title, body = _docx_markdown(data)
+        title, body = _read_contract(_docx_markdown, data)
     elif suffix == ".pdf":
-        title, body = _pdf_markdown(pdf_pages(data))
+        title, body = _read_contract(_pdf_contract_markdown, data)
         warnings.append(PDF_WARNING)
     elif suffix in CONTRACT_MARKDOWN_SUFFIXES or suffix == ".txt":
         body = _decode_text(data)
@@ -115,6 +143,17 @@ def contract_markdown(filename: str, data: bytes) -> ContractExtract:
     return ContractExtract(title, body, filename, warnings, len(body))
 
 
+def _read_contract(reader, data: bytes) -> tuple[str, str]:
+    """reader(data, max_chars=CONTRACT_READ_MAX_CHARS), with a text past that limit refused as ContractTooLong."""
+    try:
+        return reader(data, max_chars=CONTRACT_READ_MAX_CHARS)
+    except TextTooLong as exc:
+        raise ContractTooLong(
+            f"The contract text is longer than the {CONTRACT_MAX_CHARS:,}-character limit. "
+            "Split it into separate contracts."
+        ) from exc
+
+
 def _decode_text(data: bytes) -> str:
     try:
         return data.decode("utf-8-sig")
@@ -126,13 +165,23 @@ _HEADING_LEVEL = re.compile(r"^heading (\d)$")
 _MANUAL_NUMBER = re.compile(r"^(\(?\d+(\.\d+)*[.)]|\(?[a-z][.)]|\(?[ivx]+[.)])\s", re.IGNORECASE)
 
 
-def _docx_markdown(data: bytes) -> tuple[str, str]:
+def _docx_markdown(data: bytes, *, max_chars: int = CONTRACT_READ_MAX_CHARS) -> tuple[str, str]:
+    document = open_docx(data)
     try:
-        document = Document(BytesIO(data))
-    except Exception as exc:
-        raise ValueError("The file could not be read as a Word document.") from exc
-    blocks = list(_iter_block_items(document))
-    has_title = any(isinstance(b, Paragraph) and _style_name(b) == "title" and b.text.strip() for b in blocks)
+        return _docx_blocks_markdown(document, TextBudget(max_chars))
+    except UploadRejected:
+        raise
+    except Exception as exc:  # malformed XML values (a non-numeric gridSpan, ...) surface while walking
+        raise UploadRejected(WORD_UNREADABLE) from exc
+
+
+def _docx_blocks_markdown(document, budget: TextBudget) -> tuple[str, str]:
+    """The walk behind _docx_markdown, bounded by upload_guard (blocks, rows, cells) and by budget (text read)."""
+    styles = _StyleNames(document)
+    numbering = _Numbering(document)
+    cells = CellCount()
+    blocks = list(iter_docx_blocks(document))
+    has_title = any(isinstance(b, Paragraph) and styles.name(b) == "title" and b.text.strip() for b in blocks)
     title = ""
     first_heading = ""
     parts: list[str] = []
@@ -146,14 +195,14 @@ def _docx_markdown(data: bytes) -> tuple[str, str]:
     for block in blocks:
         if isinstance(block, Table):
             flush_list()
-            table = _table_markdown(block)
+            table = _table_markdown(docx_table_rows(block, budget=budget, cells=cells))
             if table:
                 parts.append(table)
             continue
-        text = block.text.strip()
+        text = budget.add(block.text).strip()
         if not text:
             continue
-        style = _style_name(block)
+        style = styles.name(block)
         level = _heading_level(style, has_title)
         if level:
             flush_list()
@@ -164,7 +213,7 @@ def _docx_markdown(data: bytes) -> tuple[str, str]:
                 first_heading = plain
             parts.append(f"{'#' * level} {plain}")
             continue
-        marker = _list_marker(block, style)
+        marker = _list_marker(block, style, numbering)
         line = _runs_markdown(block)
         if marker:
             if not (marker != "- " and _MANUAL_NUMBER.match(line)):
@@ -177,11 +226,42 @@ def _docx_markdown(data: bytes) -> tuple[str, str]:
     return title or first_heading, "\n\n".join(parts)
 
 
-def _style_name(paragraph: Paragraph) -> str:
-    try:
-        return (paragraph.style.name or "").strip().lower() if paragraph.style is not None else ""
-    except (AttributeError, KeyError, ValueError):
-        return ""
+class _StyleNames:
+    """Paragraph style names (lower-case) by style id, read once per document.
+
+    Same answer as python-docx's ``paragraph.style.name``, which looks the id up with an XPath query over every style
+    for every paragraph (a document with many paragraphs and many styles took that many times both) and fails on an
+    id holding a quote: the first style with the id, when it is a paragraph style, else the last default paragraph
+    style, else no name.
+    """
+
+    def __init__(self, document):
+        self._by_id: dict[str, tuple[str | None, str]] = {}
+        self._default = ""
+        try:
+            styles = document.styles.element
+        except Exception:  # noqa: BLE001 - no readable styles part: every paragraph reads as unstyled
+            return
+        for style in styles.iterchildren(qn("w:style")):
+            kind = style.get(qn("w:type"))
+            name_element = style.find(qn("w:name"))
+            name = (name_element.get(qn("w:val")) or "") if name_element is not None else ""
+            name = name.strip().lower()
+            style_id = style.get(qn("w:styleId"))
+            if style_id is not None and style_id not in self._by_id:
+                self._by_id[style_id] = (kind, name)
+            if kind == "paragraph" and style.get(qn("w:default")) in ("1", "true", "on"):
+                self._default = name
+
+    def name(self, paragraph: Paragraph) -> str:
+        try:
+            style_id = paragraph._p.style
+        except (AttributeError, KeyError, ValueError):
+            return ""
+        found = self._by_id.get(style_id) if style_id is not None else None
+        if found is None or found[0] != "paragraph":
+            return self._default
+        return found[1]
 
 
 def _heading_level(style: str, has_title: bool) -> int:
@@ -194,7 +274,7 @@ def _heading_level(style: str, has_title: bool) -> int:
     return max(1, min(level, 3))
 
 
-def _list_marker(paragraph: Paragraph, style: str) -> str:
+def _list_marker(paragraph: Paragraph, style: str, numbering: "_Numbering") -> str:
     if style.startswith("list number"):
         return "1. "
     if style.startswith("list bullet"):
@@ -203,41 +283,75 @@ def _list_marker(paragraph: Paragraph, style: str) -> str:
     num_pr = ppr.numPr if ppr is not None else None
     if num_pr is None:
         return ""
-    return "1. " if _numbering_format(paragraph, num_pr) not in ("bullet", "none", "") else "- "
+    return "1. " if numbering.format(num_pr) not in ("bullet", "none", "") else "- "
 
 
-def _numbering_format(paragraph: Paragraph, num_pr) -> str:
-    """The numFmt of a w:numPr paragraph ("bullet", "decimal", ...); "" when it cannot be resolved."""
-    try:
-        num_id = num_pr.numId.val
-        ilvl = num_pr.ilvl.val if num_pr.ilvl is not None else 0
-        numbering = paragraph.part.numbering_part.element
-        num = next(n for n in numbering.findall(qn("w:num")) if n.get(qn("w:numId")) == str(num_id))
-        abstract_id = num.find(qn("w:abstractNumId")).get(qn("w:val"))
-        abstract = next(
-            a for a in numbering.findall(qn("w:abstractNum")) if a.get(qn("w:abstractNumId")) == abstract_id
-        )
-        lvl = next(lv for lv in abstract.findall(qn("w:lvl")) if lv.get(qn("w:ilvl")) == str(ilvl))
-        return lvl.find(qn("w:numFmt")).get(qn("w:val")) or ""
-    except (AttributeError, KeyError, NotImplementedError, StopIteration, ValueError):
-        return ""
+class _Numbering:
+    """The document's list numbering (numbering.xml) indexed once, read on the first list paragraph.
+
+    format() gives the same answer as a search of numbering.xml per paragraph (the first w:num with the id, its
+    abstract numbering, the first w:lvl at the level), without rescanning the part for every list paragraph.
+    """
+
+    def __init__(self, document):
+        self._document = document
+        self._nums: dict[str, str | None] | None = None
+        self._levels: dict[str, dict[str, str | None]] = {}
+
+    def _load(self) -> dict[str, str | None]:
+        if self._nums is not None:
+            return self._nums
+        self._nums = {}
+        try:
+            numbering = self._document.part.numbering_part.element
+        except (AttributeError, KeyError, NotImplementedError, ValueError):
+            return self._nums
+        for num in numbering.iterchildren(qn("w:num")):
+            num_id = num.get(qn("w:numId"))
+            abstract = num.find(qn("w:abstractNumId"))
+            if num_id is not None and num_id not in self._nums:
+                self._nums[num_id] = abstract.get(qn("w:val")) if abstract is not None else None
+        for abstract in numbering.iterchildren(qn("w:abstractNum")):
+            abstract_id = abstract.get(qn("w:abstractNumId"))
+            if abstract_id is None or abstract_id in self._levels:
+                continue
+            levels: dict[str, str | None] = {}
+            for lvl in abstract.iterchildren(qn("w:lvl")):
+                fmt = lvl.find(qn("w:numFmt"))
+                levels.setdefault(lvl.get(qn("w:ilvl")), (fmt.get(qn("w:val")) or "") if fmt is not None else None)
+            self._levels[abstract_id] = levels
+        return self._nums
+
+    def format(self, num_pr) -> str:
+        """The numFmt of a w:numPr paragraph ("bullet", "decimal", ...); "" when it cannot be resolved."""
+        try:
+            num_id = str(num_pr.numId.val)
+            ilvl = str(num_pr.ilvl.val if num_pr.ilvl is not None else 0)
+        except (AttributeError, KeyError, ValueError):
+            return ""
+        abstract_id = self._load().get(num_id)
+        if abstract_id is None:
+            return ""
+        return self._levels.get(abstract_id, {}).get(ilvl) or ""
 
 
 def _runs_markdown(paragraph: Paragraph) -> str:
     """The paragraph's text with bold runs as **text** (adjacent bold runs merged, spaces kept outside the markers)."""
-    pieces: list[tuple[bool, str]] = []
+    pieces: list[tuple[bool, list[str]]] = []  # run texts gathered per piece and joined once (no repeated copying)
     for run in paragraph.runs:
-        if not run.text:
+        text = run.text
+        if not text:
             continue
         bold = bool(run.bold)
         if pieces and pieces[-1][0] == bold:
-            pieces[-1] = (bold, pieces[-1][1] + run.text)
+            pieces[-1][1].append(text)
         else:
-            pieces.append((bold, run.text))
+            pieces.append((bold, [text]))
     if not pieces:
         return " ".join(paragraph.text.split())
     out: list[str] = []
-    for bold, text in pieces:
+    for bold, texts in pieces:
+        text = "".join(texts)
         if bold and text.strip():
             lead = text[: len(text) - len(text.lstrip())]
             trail = text[len(text.rstrip()):]
@@ -247,10 +361,11 @@ def _runs_markdown(paragraph: Paragraph) -> str:
     return " ".join("".join(out).split())
 
 
-def _table_markdown(table: Table) -> str:
+def _table_markdown(table_rows: list[list[str]]) -> str:
+    """A table's rows (upload_guard.docx_table_rows) as a Markdown table; "" when every cell is empty."""
     rows: list[list[str]] = []
-    for row in table.rows:
-        cells = [" ".join(cell.text.split()).replace("|", "\\|") for cell in row.cells]
+    for row in table_rows:
+        cells = [" ".join(text.split()).replace("|", "\\|") for text in row]
         if any(cells):
             rows.append(cells)
     if not rows:
@@ -268,35 +383,28 @@ _LIGATURES = str.maketrans({"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\uf
                             "\ufb05": "st", "\ufb06": "st"})
 
 
-def pdf_pages(data: bytes, *, max_pages: int = PDF_MAX_PAGES) -> list[str]:
+def pdf_pages(data: bytes, *, max_pages: int = PDF_MAX_PAGES, max_chars: int = PDF_MAX_CHARS) -> list[str]:
     """The text layer of each page of a PDF (ligatures spelled out). ValueError with a plain message when the PDF is
-    unreadable, encrypted, longer than max_pages (checked before any text is extracted) or has no text at all."""
-    try:
-        reader = PdfReader(BytesIO(data))
-        encrypted = reader.is_encrypted
-    except Exception as exc:  # pypdf raises many types on a damaged file; the message stays plain
-        raise ValueError("The file could not be read as a PDF.") from exc
-    if encrypted:
-        raise ValueError("This PDF is encrypted (password protected). Remove the password, or upload the Word file.")
-    try:
-        count = len(reader.pages)
-    except Exception as exc:
-        raise ValueError("The file could not be read as a PDF.") from exc
-    if count > max_pages:
-        raise ValueError(f"This PDF has {count} pages; the limit is {max_pages} pages.")
-    try:
-        pages = [strip_nul_bytes(page.extract_text() or "").translate(_LIGATURES) for page in reader.pages]
-    except Exception as exc:
-        raise ValueError("The file could not be read as a PDF.") from exc
+    unreadable, encrypted, longer than max_pages (checked before any text is extracted), too large or complex to read
+    within upload_guard's limits, or has no text at all; upload_guard.TextTooLong once its text passes max_chars.
+
+    pypdf runs in a separate memory-, CPU- and time-limited process (upload_guard.pdf_page_texts), never in this one.
+    """
+    pages = [strip_nul_bytes(page).translate(_LIGATURES)
+             for page in pdf_page_texts(data, max_pages=max_pages, max_chars=max_chars)]
     if not any(page.strip() for page in pages):
         raise ValueError("This PDF has no selectable text. Upload the Word file or paste the text.")
     return pages
 
 
-def pdf_text(data: bytes, *, max_pages: int = PDF_MAX_PAGES) -> str:
+def pdf_text(data: bytes, *, max_pages: int = PDF_MAX_PAGES, max_chars: int = PDF_MAX_CHARS) -> str:
     """The PDF's text, pages joined with blank lines. Shared helper: the contract upload (Phase 13) and the setup
     autofill (Phase 14) both read uploaded PDFs through it. Raises ValueError with a plain message (see pdf_pages)."""
-    return "\n\n".join(page.strip() for page in pdf_pages(data, max_pages=max_pages)).strip()
+    return "\n\n".join(page.strip() for page in pdf_pages(data, max_pages=max_pages, max_chars=max_chars)).strip()
+
+
+def _pdf_contract_markdown(data: bytes, *, max_chars: int) -> tuple[str, str]:
+    return _pdf_markdown(pdf_pages(data, max_chars=max_chars))
 
 
 _PAGE_FURNITURE = re.compile(r"^(?:page\s+)?[-\u2013\s]*\d{1,4}[-\u2013\s]*(?:(?:of|/)\s*\d{1,4})?$", re.IGNORECASE)
@@ -320,7 +428,8 @@ def _pdf_markdown(pages: list[str]) -> tuple[str, str]:
             items.append(line)
 
     def next_line(start: int) -> str:
-        for item in items[start:]:
+        for position in range(start, len(items)):  # no slice: a copy of the rest per line made this quadratic
+            item = items[position]
             if item:
                 return item
             if item == "":
@@ -387,7 +496,11 @@ def _continues(previous: str, line: str, following: str, after_page: bool) -> bo
 
 
 def _join_wrapped(lines: list[str]) -> str:
-    text = lines[0]
+    """Wrapped lines as one paragraph: a hyphen at a line end runs into a lower-case continuation, else one space.
+    Pieces are joined once at the end; growing one string per line made a paragraph of many lines quadratic."""
+    out = [lines[0]]
     for line in lines[1:]:
-        text = text + line if text.endswith("-") and line[:1].islower() else f"{text} {line}"
-    return text
+        if not (out[-1].endswith("-") and line[:1].islower()):
+            out.append(" ")
+        out.append(line)
+    return "".join(out)
