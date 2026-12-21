@@ -125,7 +125,8 @@ def test_get_planning_templates_serves_templates_and_the_catalog_without_sources
     assert [item["kind"] for item in msp["documents"]] == MSP_KINDS
     assert set(msp["documents"][0]) == {"kind", "title", "guidance"}
     assert by_key["planning"]["listed"] is False
-    assert "sources" not in response.text and "cisa.gov" not in response.text
+    assert all("sources" not in item for item in body["templates"])
+    assert '"sources"' not in response.text and "cisa.gov" not in response.text and "nist.gov" not in response.text
     assert [item["kind"] for item in body["documents"]] == list(DOCUMENT_CATALOG)
     openapi = next(item for item in body["documents"] if item["kind"] == "openapi")
     assert openapi["retired"] is True and openapi["description"]
@@ -207,3 +208,72 @@ def test_document_defaults_still_takes_legacy_keys_and_refuses_a_bad_shape() -> 
         ProposalCreate(client_id=uuid4(), title="t", document_profile=key)
     with pytest.raises(ValueError):
         ProposalCreate(client_id=uuid4(), title="t", document_profile="Bad Key")
+
+
+# Task 2: every ready-made template; names per kind for a proposal; the per-proposal catalog read.
+
+LISTED = [
+    ("general", "General"),
+    ("msp", "Managed IT services (MSP)"),
+    ("mssp", "Managed security services (MSSP)"),
+    ("consulting", "Consulting and professional services"),
+    ("agency", "Agency and creative"),
+    ("software_development", "Software product"),
+    ("gov", "Government contracting"),
+]
+
+
+def test_the_listed_templates_in_order_none_retired_none_naming_internal_products() -> None:
+    found = templates.list_templates(None, None)
+    assert [(item.key, item.name) for item in found if item.listed] == LISTED
+    assert [item.key for item in found if not item.listed] == ["planning"]
+    assert templates.READY_MADE["planning"].name == "Discovery and requirements"
+    assert [document.kind for document in templates.READY_MADE["mssp"].documents] == [
+        "service_catalog", "assessment_scope", "service_levels", "raci", "delivery_plan", "incident_response",
+        "compliance_mapping",
+    ]
+    assert templates.READY_MADE["mssp"].sources
+    assert [document.kind for document in templates.READY_MADE["consulting"].documents] == [
+        "brd", "raci", "delivery_plan", "governance", "risk_register",
+    ]
+    assert [document.kind for document in templates.READY_MADE["agency"].documents] == [
+        "creative_brief", "service_catalog", "raci", "delivery_plan",
+    ]
+    for template in found:
+        assert "openapi" not in template.kinds
+        assert template.methodology == ("story_points" if template.key == "software_development" else
+                                        "bottom_up" if template.key == "planning" else "sfp")
+        served = [template.name, template.description] + [
+            text for document in template.documents for text in (document.title, document.guidance)]
+        for text in served:
+            assert "hoyack" not in text.lower() and "updraft" not in text.lower(), text
+
+
+def test_document_names_for_a_proposal(db_session) -> None:
+    owner = Client(company_name="Co")
+    db_session.add(owner)
+    db_session.commit()
+    proposal = Proposal(client_id=owner.id, title="MSP", document_profile="msp")
+    db_session.add(proposal)
+    db_session.commit()
+    names = templates.document_names(db_session, proposal)
+    assert names["delivery_plan"].title == "Onboarding and transition plan"
+    assert names["delivery_plan"].guidance.startswith("Phases from kickoff")
+    assert "lean_canvas" not in names
+    proposal.document_profile = "p16_gone"
+    assert templates.document_names(db_session, proposal) == {}
+
+
+def test_the_per_proposal_catalog_titles_items_from_the_template(http) -> None:
+    api, _, proposal_id = http
+    base = f"/api/v1/proposals/{proposal_id}/planning-documents"
+
+    def title(kind):
+        items = api.get(f"{base}/catalog").json()["items"]
+        return next(item["title"] for item in items if item["kind"] == kind)
+
+    api.put(f"{base}/settings", json={"profile": "msp"})
+    assert title("delivery_plan") == "Onboarding and transition plan"
+    assert title("lean_canvas") == DOCUMENT_CATALOG["lean_canvas"]["title"]
+    api.put(f"{base}/settings", json={"profile": "software_development"})
+    assert title("delivery_plan") == DOCUMENT_CATALOG["delivery_plan"]["title"]

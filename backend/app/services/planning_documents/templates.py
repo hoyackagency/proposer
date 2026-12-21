@@ -133,3 +133,13 @@ def template_defaults(template: PlanningTemplate) -> dict:
         "methodology": template.methodology,
         "max_block_hours": template.max_block_hours,
     }
+
+
+def document_names(session, proposal) -> dict[DocumentKind, PlanningTemplateDocument]:
+    """The title and guidance the proposal's template gives each kind it names. Empty for a key that no longer
+    resolves; a kind the template does not name is absent (it keeps its catalog title and gets no guidance)."""
+    try:
+        template = resolve(session, getattr(proposal, "organization_id", None), proposal.document_profile)
+    except ValueError:
+        return {}
+    return {document.kind: document for document in template.documents}

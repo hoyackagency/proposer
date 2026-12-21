@@ -383,7 +383,7 @@ def review_document(
         proposal_id=proposal_id,
         kind="planning_document",
         title=document.title,
-        text=render_markdown(document.kind, version.content),
+        text=render_markdown(document.kind, version.content, document.title),
         revision=version.content_sha256,
         bundle_json=json.dumps({"planning_document_version_id": str(version.id)}, sort_keys=True),
         selected=document.selected,
@@ -447,7 +447,7 @@ def download(
         raise ValueError(f"{export_format} is not available for {kind}")
 
     renderers = {
-        "markdown": lambda: render_markdown(kind, version.content),
+        "markdown": lambda: render_markdown(kind, version.content, document.title),
         "json": lambda: render_json(kind, version.content),
         "yaml": lambda: render_openapi_yaml(version.content),
         "svg": lambda: render_erd_svg(version.content),

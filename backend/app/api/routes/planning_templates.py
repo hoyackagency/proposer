@@ -9,7 +9,11 @@ from fastapi import APIRouter
 
 from app.api.deps import SessionDep
 from app.core.tenancy import organization_of
-from app.schemas.planning_document import PlanningCatalogItem, PlanningTemplateRead, PlanningTemplatesRead
+from app.schemas.planning_document import (
+    PlanningCatalogItem,
+    PlanningTemplateRead,
+    PlanningTemplatesRead,
+)
 from app.services.planning_documents import templates
 from app.services.planning_documents.catalog import DOCUMENT_CATALOG
 
