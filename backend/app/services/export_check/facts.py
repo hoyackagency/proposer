@@ -57,13 +57,17 @@ def _msa_gaps(proposal, client, draft) -> tuple[list[str], list[str]]:
     from app.services import file_store
     from app.services.document_service import _msa_hidden
     from app.services.msa_fields import fill_msa, msa_values_and_gaps, used_keys
-    from app.services.msa_template_service import read_msa_template, resolve_msa_path
+    from app.services.msa_template_service import library_session, library_text, read_msa_template, resolve_msa_path
 
-    if _msa_hidden(proposal) or not file_store.materialize(
-        resolve_msa_path(proposal.msa_template, proposal.organization_id)
-    ):
+    if _msa_hidden(proposal):
         return [], []
-    template = read_msa_template(proposal.msa_template, proposal.organization_id)
+    template = library_text(proposal.msa_template, proposal.organization_id, library_session(proposal))
+    if template is not None:
+        template = template.strip()  # a library contract: no bucket call
+    elif not file_store.materialize(resolve_msa_path(proposal.msa_template, proposal.organization_id)):
+        return [], []
+    else:
+        template = read_msa_template(proposal.msa_template, proposal.organization_id)
     if "{{" not in template:
         return [], []
     values, gaps = msa_values_and_gaps(proposal, client, draft if isinstance(draft, ProposalDraft) else None)

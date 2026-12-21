@@ -1,8 +1,12 @@
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from app.core.config import get_settings
+
+if TYPE_CHECKING:
+    from sqlmodel import Session
 
 from app.schemas.msa_template import MSATemplateRead
 from app.services import file_store
@@ -44,7 +48,38 @@ def list_msa_templates(organization_id: UUID | None = None, *, default: str = DE
     return sorted(templates, key=lambda item: (not item.is_default, item.label.lower()))
 
 
-def read_msa_template(filename: str | None, organization_id: UUID | None = None) -> str:
+def library_session(row) -> "Session | None":
+    """The session a row (a proposal) is attached to, for a library lookup through the caller's session
+    (``app.core.db.session_of``); None for a row held by no session, which then reads today's file chain."""
+    if row is None:
+        return None
+    from app.core.db import session_of  # lazily: keeps this module light for the startup pull
+
+    try:
+        return session_of(row)
+    except RuntimeError:
+        return None
+
+
+def library_text(filename: str | None, organization_id: UUID | None, session: "Session | None") -> str | None:
+    """The text of the organization's library contract with this frozen file name (archived ones included), or None:
+    no session, no such row, or "none". No bucket call; contract text is never logged."""
+    if session is None or not filename or filename.strip().lower() == NO_MSA:
+        return None
+    from app.services import contract_library  # lazily: contract_library imports this module
+
+    with session.no_autoflush:  # a render never flushes the caller's pending changes
+        return contract_library.text_for_filename(session, organization_id, filename)
+
+
+def read_msa_template(filename: str | None, organization_id: UUID | None = None, *,
+                      session: "Session | None" = None) -> str:
+    """A contract's text by file name: with a session, the organization's library contract of that frozen file name
+    first (``contract_library.text_for_filename``); otherwise, or with no such row, today's file chain (the file, else
+    MSA-2026.md, else the "not found" stub)."""
+    text = library_text(filename, organization_id, session)
+    if text is not None:
+        return text.strip()
     path = resolve_msa_path(filename, organization_id)
     if not file_store.materialize(path):
         path = resolve_msa_path(DEFAULT_MSA_FILENAME, organization_id)
