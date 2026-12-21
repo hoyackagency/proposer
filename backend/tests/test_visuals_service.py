@@ -312,12 +312,12 @@ def test_queued_prompt_starts_with_the_workspace_style_then_the_scene_then_the_f
     style = "Loose watercolour wash with ink outlines; muted greens."
     settings_store.write_group(s, p.organization_id, "visuals", VisualsSettings(style_prompt=style),
                                expected_version=settings_store.current_version(s, p), actor=settings_store.SIGN_IN_OFF)
-    monkeypatch.setattr(get_settings(), "comfyui_cloud", True)
+    monkeypatch.setattr(get_settings(), "comfy_provider", "cloud")
     queued = service.regenerate(s, p, "cover", SCENE)
     blocks = queued[0].prompt.split("\n\n")
     assert blocks[0] == style and blocks[1] == f"Scene: {SCENE}"
     assert blocks[2] == prompts.COMPOSITION["wide"] and blocks[3] == prompts.NEGATIVES
-    monkeypatch.setattr(get_settings(), "comfyui_cloud", False)
+    monkeypatch.setattr(get_settings(), "comfy_provider", "local")
     s.commit()
     for candidate in queued:
         candidate.status = "failed"

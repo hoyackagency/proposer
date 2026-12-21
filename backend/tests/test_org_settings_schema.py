@@ -131,10 +131,10 @@ def test_a_stored_document_without_visuals_validates_with_the_default_style():
     assert OrgSettings.model_validate(stored).visuals.style_prompt == DEFAULT_STYLE_PROMPT
     assert VisualsSettings.model_validate({}).style_prompt == DEFAULT_STYLE_PROMPT
     assert "visuals" in GROUPS and GROUPS["visuals"] is VisualsSettings
-    assert NEUTRAL_SETTINGS_VISUALS() == DEFAULT_STYLE_PROMPT
+    assert _neutral_style() == DEFAULT_STYLE_PROMPT
 
 
-def NEUTRAL_SETTINGS_VISUALS() -> str:
+def _neutral_style() -> str:
     from app.services.settings_store import DEFAULT_SETTINGS, NEUTRAL_SETTINGS
     assert DEFAULT_SETTINGS.visuals == NEUTRAL_SETTINGS.visuals
     return NEUTRAL_SETTINGS.visuals.style_prompt
