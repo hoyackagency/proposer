@@ -106,12 +106,16 @@ def check_document(proposal_id: UUID, session: SessionDep, format: Literal["mark
 def preview_document(proposal_id: UUID, session: SessionDep) -> HTMLResponse:
     if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
+    started = time.perf_counter()
     try:
         return HTMLResponse(render_preview_html(session, proposal_id))
     except DraftUnavailable as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        # One line per preview so before/after timings come from the logs (FB-32); 12-05 fills in the cache and font modes.
+        LOGGER.info("documents.preview cache=none fonts=url ms=%d", round((time.perf_counter() - started) * 1000))
 
 
 @router.get("", response_model=list[GeneratedDocumentRead])

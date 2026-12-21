@@ -13,6 +13,8 @@ from tests.test_engine_pricing_standard import offered  # noqa: F401
 from tests.test_msa_2026 import TEMPLATE, api, bound  # noqa: F401
 
 needs_chromium = pytest.mark.skipif(chart_render.find_chromium() is None, reason="no Chromium")
+# A link into the chart cache ("charts/<key>.png"); the logo's absolute path may contain a directory ending in "-charts/".
+CHART_LINK = re.compile(r"(?<![\w-])charts/")
 
 
 def test_markdown_export_has_text_figure_lines(offered, fake_render) -> None:
@@ -21,7 +23,7 @@ def test_markdown_export_has_text_figure_lines(offered, fake_render) -> None:
     text = open(tmp_path / "out" / record.storage_key, encoding="utf-8").read()
     assert "chart:" not in text
     assert len(re.findall(r"^\*Figure: .+\*$", text, re.M)) == 4  # three engine charts in Pricing + investment on the glance page
-    assert "charts/" not in text and "![" not in text and not (tmp_path / "out" / "charts").exists()
+    assert not CHART_LINK.search(text) and "![" not in text and not (tmp_path / "out" / "charts").exists()
     contract = text.split("# **Master Services Agreement**")[1]
     assert "Figure:" not in contract
 
@@ -66,7 +68,7 @@ def test_missing_chart_marker_writes_nothing(offered, fake_render, monkeypatch) 
     html = docs.render_preview_html(s, proposal.id)
     assert html.count('<figure class="chart">') == 3  # timeline, cone and the glance page's investment chart
     text = open(tmp_path / "md" / docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "md").storage_key, encoding="utf-8").read()
-    assert len(re.findall(r"^\*Figure: ", text, re.M)) == 3 and "chart:" not in text and "charts/" not in text
+    assert len(re.findall(r"^\*Figure: ", text, re.M)) == 3 and "chart:" not in text and not CHART_LINK.search(text)
 
 
 def test_print_html_parser_drops_markers_without_charts() -> None:
@@ -80,7 +82,7 @@ def test_review_packet_has_no_markers_or_svg(offered, fake_render) -> None:
     s, proposal, run, tmp_path = offered
     raw = docs.latest_proposal_draft(s, proposal.id).model_dump()
     packet = str(build_packet(s, proposal, raw, "rev"))
-    assert "chart:" not in packet and "<svg" not in packet and "<figure" not in packet and "charts/" not in packet
+    assert "chart:" not in packet and "<svg" not in packet and "<figure" not in packet and not CHART_LINK.search(packet)
 
 
 def _gov(session):
@@ -115,7 +117,7 @@ def test_gov_markdown_has_text_figure_lines(session, fake_render, tmp_path) -> N
     proposal = _gov(session)
     record = docs.generate_markdown(session, proposal.id, force=True, output_dir=tmp_path / "out")
     text = open(tmp_path / "out" / record.storage_key, encoding="utf-8").read()
-    assert "chart:" not in text and "charts/" not in text and len(re.findall(r"^\*Figure: .+\*$", text, re.M)) == 3
+    assert "chart:" not in text and not CHART_LINK.search(text) and len(re.findall(r"^\*Figure: .+\*$", text, re.M)) == 3
     assert not (tmp_path / "out" / "charts").exists()
 
 

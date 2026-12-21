@@ -135,7 +135,7 @@ def test_chart_timing_line_miss_then_hit(tmp_path, monkeypatch, caplog) -> None:
         render.render_chart(spec, cache_dir=tmp_path / "cache")
         render.render_chart(spec, cache_dir=tmp_path / "cache")
     lines = [m for m in caplog.messages if m.startswith("charts.render kind=")]
-    assert [re.fullmatch(rf"charts\.render kind={spec['kind']} cache=(hit|miss) ms=\d+", m).group(1) for m in lines] == ["miss", "hit"]
+    assert [re.fullmatch(rf"charts\.render kind={spec['kind']} cache=(hit|miss) ms=\d+ png=1", m).group(1) for m in lines] == ["miss", "hit"]
 
 
 # --- JSON-quoted credentials and odd records -----------------------------------------------------------------------
