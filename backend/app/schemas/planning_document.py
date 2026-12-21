@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.services.planning_documents.catalog import BiddingMethodology, DocumentKind, DocumentProfile
 
@@ -35,6 +35,43 @@ class PlanningCatalogItem(BaseModel):
 class PlanningCatalogRead(BaseModel):
     settings: PlanningSettingsRead
     items: list[PlanningCatalogItem]
+
+
+class PlanningTemplateDocument(BaseModel):
+    """One document a planning template selects: its kind, the name customers see and the guidance the generation
+    prompt carries (a ready-made template's, or a workspace's own)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: DocumentKind
+    title: str = Field(min_length=1, max_length=120)
+    guidance: str = Field(default="", max_length=1000)
+
+    @field_validator("title", "guidance")
+    @classmethod
+    def trimmed(cls, value: str, info) -> str:
+        value = value.strip()
+        if info.field_name == "title" and not value:
+            raise ValueError("A document title cannot be blank")
+        return value
+
+
+class PlanningTemplateRead(BaseModel):
+    key: str
+    name: str
+    description: str
+    source: Literal["ready_made", "workspace"]
+    listed: bool
+    methodology: BiddingMethodology
+    max_block_hours: int | None
+    documents: list[PlanningTemplateDocument]
+
+
+class PlanningTemplatesRead(BaseModel):
+    """GET /planning-templates: every template the caller may pick, and the document catalog they are built from."""
+
+    templates: list[PlanningTemplateRead]
+    documents: list[PlanningCatalogItem]
 
 
 class PlanningDocumentVersionRead(BaseModel):

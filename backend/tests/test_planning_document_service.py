@@ -210,6 +210,30 @@ def test_settings_change_profile_without_defaults_until_explicitly_applied(
     assert proposal.max_block_hours is None
 
 
+def test_apply_profile_reads_the_template_data(db_session: Session, proposal: Proposal) -> None:
+    """Templates are data (FB-16): General is business requirements and a delivery plan; msp its six documents."""
+    update_settings(db_session, proposal.id, profile="general", apply_profile=True)
+    assert proposal.document_profile == "general"
+    assert json.loads(proposal.planning_document_kinds_json) == ["brd", "delivery_plan"]
+    assert (proposal.bidding_methodology, proposal.max_block_hours) == ("sfp", None)
+
+    update_settings(db_session, proposal.id, profile="msp", apply_profile=True)
+    assert json.loads(proposal.planning_document_kinds_json) == [
+        "service_catalog", "assessment_scope", "service_levels", "raci", "delivery_plan", "governance",
+    ]
+    assert (proposal.bidding_methodology, proposal.max_block_hours) == ("sfp", None)
+
+    update_settings(db_session, proposal.id, profile="planning", apply_profile=True)
+    assert json.loads(proposal.planning_document_kinds_json) == ["lean_canvas", "brd", "frd", "nfr", "ux"]
+    assert proposal.bidding_methodology == "bottom_up"
+
+    with pytest.raises(ValueError, match="p16_unknown"):
+        update_settings(db_session, proposal.id, profile="p16_unknown", apply_profile=True)
+    db_session.rollback()
+    db_session.refresh(proposal)
+    assert proposal.document_profile == "planning"
+
+
 def test_list_uses_catalog_order_and_download_formats_match_content(
     db_session: Session,
     proposal: Proposal,

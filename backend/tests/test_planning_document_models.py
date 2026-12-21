@@ -17,8 +17,12 @@ from app.services.planning_documents.catalog import (
     DocumentKind,
     DocumentProfile,
     planning_settings,
-    profile_defaults,
 )
+from app.services.planning_documents.templates import READY_MADE, template_defaults
+
+
+def profile_defaults(key: str) -> dict:
+    return template_defaults(READY_MADE[key])
 
 
 LEGACY_KINDS = (
@@ -35,7 +39,8 @@ SOFTWARE_KINDS = tuple(kind for kind in LEGACY_KINDS if kind != "openapi")  # op
 def test_catalog_and_profile_defaults() -> None:
     assert tuple(DOCUMENT_CATALOG) == ALL_KINDS
     assert set(get_args(DocumentKind)) == set(ALL_KINDS)
-    assert set(get_args(DocumentProfile)) == {"general", "software_development", "planning", "gov"}
+    assert get_args(DocumentProfile)[0] is str  # a template key (FB-16); the four stored keys still resolve
+    assert {"general", "software_development", "planning", "gov"} <= set(READY_MADE)
     assert set(get_args(BiddingMethodology)) == {"sfp", "story_points", "bottom_up", "mixed"}
 
     for kind, entry in DOCUMENT_CATALOG.items():
@@ -48,7 +53,7 @@ def test_catalog_and_profile_defaults() -> None:
     assert DOCUMENT_CATALOG["jira_register"]["dependencies"] == ("jira_plan",)
 
     assert profile_defaults("general") == {
-        "profile": "general", "kinds": ["lean_canvas", "brd"], "methodology": "bottom_up", "max_block_hours": None,
+        "profile": "general", "kinds": ["brd", "delivery_plan"], "methodology": "sfp", "max_block_hours": None,
     }
     assert profile_defaults("software_development") == {
         "profile": "software_development", "kinds": list(SOFTWARE_KINDS), "methodology": "story_points",
@@ -59,7 +64,7 @@ def test_catalog_and_profile_defaults() -> None:
         "methodology": "bottom_up", "max_block_hours": None,
     }
     assert profile_defaults("gov") == {
-        "profile": "gov", "kinds": ["brd", "frd", "nfr", "backend", "database"],
+        "profile": "gov", "kinds": ["brd", "frd", "nfr", "backend", "database", "compliance_mapping", "risk_register"],
         "methodology": "sfp", "max_block_hours": None,
     }
 

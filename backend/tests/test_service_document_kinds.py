@@ -249,21 +249,20 @@ def test_generation_rules_of_the_service_kinds() -> None:
         assert _system(kind).endswith(json.dumps(CONTENT_MODELS[kind].model_json_schema(), sort_keys=True))
 
 
-def test_presets_name_their_kinds_and_none_offers_openapi_or_a_service_kind() -> None:
-    from app.services.planning_documents.catalog import PROFILES, profile_defaults
+def test_software_and_gov_templates_name_their_kinds_and_none_offers_openapi() -> None:
+    from app.services.planning_documents.templates import READY_MADE, template_defaults
 
-    assert profile_defaults("software_development") == {
+    assert template_defaults(READY_MADE["software_development"]) == {
         "profile": "software_development", "kinds": SOFTWARE_KINDS, "methodology": "story_points", "max_block_hours": 100,
     }
-    assert profile_defaults("gov") == {
-        "profile": "gov", "kinds": ["brd", "frd", "nfr", "backend", "database"], "methodology": "sfp",
-        "max_block_hours": None,
+    assert template_defaults(READY_MADE["gov"]) == {
+        "profile": "gov", "kinds": ["brd", "frd", "nfr", "backend", "database", "compliance_mapping", "risk_register"],
+        "methodology": "sfp", "max_block_hours": None,
     }
-    assert profile_defaults("general")["kinds"] == ["lean_canvas", "brd"]
-    assert profile_defaults("planning")["kinds"] == ["lean_canvas", "brd", "frd", "nfr", "ux"]
-    for profile in PROFILES.values():
-        assert "openapi" not in profile["kinds"]
-        assert not set(profile["kinds"]) & set(NEW_KINDS)
+    assert template_defaults(READY_MADE["general"])["kinds"] == ["brd", "delivery_plan"]
+    assert template_defaults(READY_MADE["planning"])["kinds"] == ["lean_canvas", "brd", "frd", "nfr", "ux"]
+    for template in READY_MADE.values():
+        assert "openapi" not in template.kinds
 
 
 def _stored_openapi(db_engine, proposal_id):

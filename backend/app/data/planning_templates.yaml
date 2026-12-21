@@ -1,0 +1,111 @@
+# Ready-made planning templates (Phase 16, FB-16, OD-7, FB-18).
+#
+# Loaded once at import and validated by app/services/planning_documents/templates.py. Each template selects planning
+# documents (kinds from the catalog, never a retired one), names them the way customers see them and gives the
+# generation prompt short guidance per document. "listed: false" keeps a key resolvable for stored proposals and
+# offerings without offering it. Keys never start with ws_ (a workspace's own templates do).
+#
+# "sources" are provenance notes for maintainers. They are never served by the API or shown to customers.
+version: 1
+templates:
+  - key: general
+    name: General
+    description: "A light start for any kind of work: business requirements and a delivery plan."
+    methodology: sfp
+    max_block_hours: null
+    documents:
+      - kind: brd
+        title: Business requirements
+        guidance: "Summarise the client's goals, what is in and out of scope, constraints and how success will be measured."
+      - kind: delivery_plan
+        title: Delivery plan and milestones
+        guidance: "Break the work into three to six phases with activities, deliverables and exit criteria."
+
+  - key: msp
+    name: Managed IT services (MSP)
+    description: "For managed IT providers: environment assessment, services, service levels, onboarding, responsibilities and governance."
+    methodology: sfp
+    max_block_hours: null
+    documents:
+      - kind: service_catalog
+        title: Managed services catalog
+        guidance: "List each managed service, for example help desk, endpoint management, patching, backup and recovery, network monitoring and cloud administration, with inclusions, exclusions, coverage hours and how it is counted. Say clearly what is not included."
+      - kind: assessment_scope
+        title: Environment assessment scope
+        guidance: "Scope the discovery of the client's current environment: users, devices, servers, network, cloud tenants, backups and licences; the access and documentation needed; what is out of scope; what the assessment delivers."
+      - kind: service_levels
+        title: Service level matrix
+        guidance: "Priority levels from a critical outage to a routine request with response and resolution targets, support hours, escalation contacts, availability targets, backup recovery targets when the client states them, and monthly reporting."
+      - kind: raci
+        title: Roles and responsibilities
+        guidance: "Who owns each activity on your side and the client's: user changes, security updates, backups, vendor management, incident notification and approvals."
+      - kind: delivery_plan
+        title: Onboarding and transition plan
+        guidance: "Phases from kickoff through discovery, documentation, tooling and agent deployment, access and credential handover, cutover from the previous provider and a hypercare period, each with exit criteria."
+      - kind: governance
+        title: Governance, reporting and exit plan
+        guidance: "Service reviews, monthly reports, success measures, change control, and how the service ends: data return, removal of your accounts and handover to the client or a new provider."
+    sources:
+      - title: "Protecting Against Cyber Threats to Managed Service Providers and their Customers (AA22-131A)"
+        publisher: "CISA"
+        date: "2022-05-11"
+        url: "https://www.cisa.gov/news-events/cybersecurity-advisories/aa22-131a"
+        used_for: "service catalog (purchased and excluded services), roles and responsibilities (who owns each responsibility), service levels (how and when the customer is told of incidents), governance and exit (disabling provider accounts at contract end), onboarding access, backups"
+      - title: "Cyber security considerations for consumers of managed services (ITSM.50.030)"
+        publisher: "Canadian Centre for Cyber Security"
+        date: "2020-10"
+        url: "https://www.cyber.gc.ca/en/guidance/cyber-security-considerations-consumers-managed-services-itsm50030"
+        used_for: "service levels (response times, escalation, metrics), roles, assessment access limits, governance and exit (portability, data destruction)"
+      - title: "Model Services Contract (collection: guidance, core terms and schedules)"
+        publisher: "UK Cabinet Office"
+        date: "2025-09-01"
+        url: "https://www.gov.uk/government/collections/model-services-contract"
+        used_for: "onboarding and transition plan, governance and exit plan (structure of outsourced-service contracts)"
+
+  - key: software_development
+    name: Software product
+    description: "For software builds: requirements, design, data and a story-point Jira plan that prices the proposal automatically."
+    methodology: story_points
+    max_block_hours: 100
+    documents:
+      - {kind: lean_canvas, title: Lean canvas}
+      - {kind: brd, title: Business requirements document (BRD)}
+      - {kind: frd, title: Functional requirements document (FRD)}
+      - {kind: nfr, title: Nonfunctional requirements document (NFR)}
+      - {kind: ux, title: User experience (UX) document}
+      - {kind: backend, title: Backend specification}
+      - {kind: database, title: Database specification with ERD}
+      - {kind: jira_plan, title: Jira plan}
+      - {kind: jira_register, title: Jira register}
+
+  - key: gov
+    name: Government contracting
+    description: "For public-sector bids: requirements, design, compliance mapping and risks."
+    methodology: sfp
+    max_block_hours: null
+    documents:
+      - {kind: brd, title: Business requirements document (BRD)}
+      - {kind: frd, title: Functional requirements document (FRD)}
+      - {kind: nfr, title: Nonfunctional requirements document (NFR)}
+      - {kind: backend, title: Backend specification}
+      - {kind: database, title: Database specification with ERD}
+      - kind: compliance_mapping
+        title: Compliance mapping
+        guidance: "Map the solicitation's stated requirements and named standards to how the offer meets each; never claim an authorization or certification the source does not state."
+      - kind: risk_register
+        title: Risk register
+        guidance: "Risks to delivery, compliance and schedule with mitigation and owner."
+
+  # Earlier planning set: still resolvable for stored proposals and offerings, no longer offered.
+  - key: planning
+    name: Discovery and requirements
+    description: "Earlier planning set: lean canvas, requirements and user experience."
+    listed: false
+    methodology: bottom_up
+    max_block_hours: null
+    documents:
+      - {kind: lean_canvas, title: Lean canvas}
+      - {kind: brd, title: Business requirements document (BRD)}
+      - {kind: frd, title: Functional requirements document (FRD)}
+      - {kind: nfr, title: Nonfunctional requirements document (NFR)}
+      - {kind: ux, title: User experience (UX) document}
