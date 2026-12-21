@@ -20,7 +20,10 @@ def test_0025_follows_0024_and_maps_every_profile_field_once():
     m = _load("0025_org_settings.py")
     assert (m.revision, m.down_revision) == ("0025", "0024")
     flat = [f for fields in m.GROUP_FIELDS.values() for f in fields]
-    assert sorted(flat) == sorted(CompanyProfile.model_fields) and len(flat) == len(set(flat))
+    # The writer gained facts in phase 11 after the legacy profile was retired. It had no 0025 source column.
+    assert set(CompanyProfile.model_fields) - set(flat) == {"facts"}
+    assert set(flat) <= set(CompanyProfile.model_fields) and len(flat) == len(set(flat))
+    assert GROUPS["writer"]().facts == []
     for group, fields in m.GROUP_FIELDS.items():
         # later steps may add fields; none may vanish but default_payment_terms, which 0027 turns into the hourly terms
         assert set(fields) - {"default_payment_terms"} <= set(GROUPS[group].model_fields)
