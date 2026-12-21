@@ -28,6 +28,8 @@ class PlanningCatalogItem(BaseModel):
     order: int
     formats: list[str]
     dependencies: list[DocumentKind]
+    description: str
+    retired: bool = False  # retired kinds still read and download; choosers hide them
 
 
 class PlanningCatalogRead(BaseModel):

@@ -20,7 +20,6 @@ from app.core import db
 from app.core.config import get_settings
 from app.models import AgentRun, ProposalDefinitionSnapshot
 from app.services.engine_pricing_render import money
-from app.services.planning_documents.catalog import DOCUMENT_CATALOG
 from app.services.planning_documents.complexity import analyze_complexity
 from app.services.planning_documents.schemas import CONTENT_MODELS
 from tests.pipeline import artifacts as art, flow, scripts
@@ -36,7 +35,11 @@ DRAFT = {
     "pricing_model": None,
     "pricing": "",
 }
-MODEL_KINDS = [kind for kind in DOCUMENT_CATALOG if kind != "jira_register"]
+# The ten kinds the catalog had before Phase 16 added the service documents (openapi included: a retired kind still
+# generates, reviews and downloads). The scripted responses exist for these kinds only.
+LEGACY_KINDS = ["lean_canvas", "brd", "frd", "nfr", "ux", "backend", "openapi", "database", "jira_plan", "jira_register"]
+SOFTWARE_KINDS = [kind for kind in LEGACY_KINDS if kind != "openapi"]  # the software_development preset
+MODEL_KINDS = [kind for kind in LEGACY_KINDS if kind != "jira_register"]
 EXPECTED_DOWNLOAD_PAIRS = {
     ("lean_canvas", "markdown"), ("lean_canvas", "json"),
     ("brd", "markdown"), ("brd", "json"),
@@ -143,13 +146,13 @@ def prepare_planning_offer(p: flow.Pipeline, proposal_id: str, scenario: flow.Sc
     }))
     assert settings == {
         "profile": "software_development",
-        "kinds": list(DOCUMENT_CATALOG),
+        "kinds": SOFTWARE_KINDS,
         "methodology": "story_points",
         "max_block_hours": 100,
     }
 
     queued = http.post(f"{base}/planning-documents/generate?background=true", json={
-        "definition_snapshot_id": original["id"], "kinds": list(reversed(DOCUMENT_CATALOG)),
+        "definition_snapshot_id": original["id"], "kinds": list(reversed(LEGACY_KINDS)),
     })
     assert queued.status_code == 202, queued.text
     job = flow.wait_until(
@@ -160,7 +163,7 @@ def prepare_planning_offer(p: flow.Pipeline, proposal_id: str, scenario: flow.Sc
     state["planning_run_id"] = job["agent_run_id"]
 
     documents = flow._ok(http.get(f"{base}/planning-documents"))
-    assert [document["kind"] for document in documents] == list(DOCUMENT_CATALOG)
+    assert [document["kind"] for document in documents] == LEGACY_KINDS
     assert all(document["current_version"] == 1 for document in documents)
     assert all(document["versions"][0]["status"] == "draft" and document["source_id"] is None for document in documents)
     assert flow._ok(http.get(f"{base}/definition"))["text"] == original["text"]

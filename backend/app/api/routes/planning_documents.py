@@ -87,6 +87,8 @@ def catalog(proposal_id: UUID, session: SessionDep) -> PlanningCatalogRead:
             order=entry["order"],
             formats=list(entry["formats"]),
             dependencies=list(entry["dependencies"]),
+            description=entry["description"],
+            retired=entry["retired"],
         ) for kind, entry in sorted(DOCUMENT_CATALOG.items(), key=lambda item: item[1]["order"])],
     )
 
