@@ -40,6 +40,10 @@ CACHE_MAX_ENTRIES, CACHE_MAX_AGE_DAYS = 2000, 30
 _SVG_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("charts_svg_only", default=False)
 _SLOTS_LOCK = threading.Lock()
 _SLOTS: tuple[int, threading.BoundedSemaphore] | None = None
+# Chart draws that failed in this process (FB-32, 12-05). The preview HTML cache compares it before and after a render
+# and does not store HTML in which a chart may have been lost to a failure (a Chromium timeout is an omission).
+_FAILURES_LOCK = threading.Lock()
+_FAILURES = 0
 
 
 @dataclass(frozen=True)
@@ -138,6 +142,17 @@ def _evict(root: Path, *, now: float | None = None) -> int:
     return len(doomed)
 
 
+def failure_count() -> int:
+    """How many chart draws have failed in this process so far (only ever grows)."""
+    return _FAILURES
+
+
+def _note_failure() -> None:
+    global _FAILURES
+    with _FAILURES_LOCK:
+        _FAILURES += 1
+
+
 def _write_atomic(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + f".{os.getpid()}.{threading.get_ident()}.tmp")
@@ -196,7 +211,11 @@ def render_chart(spec: dict, cache_dir: Path | None = None, *, png: bool | None 
     try:
         return _render(spec, cache_dir, png_wanted() if png is None else png)
     except OSError as exc:  # static files, cache writes or reads: never block an export
+        _note_failure()
         raise ChartOmitted(f"the chart cache failed ({type(exc).__name__})") from exc
+    except Exception:
+        _note_failure()
+        raise
 
 
 def render_many(specs: list[dict], cache_dir: Path | None = None, *, png: bool | None = None) -> list:
@@ -212,6 +231,7 @@ def render_many(specs: list[dict], cache_dir: Path | None = None, *, png: bool |
         try:
             return render_chart(spec, cache_dir=cache_dir)
         except Exception as exc:  # noqa: BLE001 - returned, never raised: the caller records the omission
+            _note_failure()
             return exc
         finally:
             _SVG_ONLY.reset(token)

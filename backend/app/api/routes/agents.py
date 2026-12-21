@@ -19,7 +19,7 @@ from app.schemas.usage import GenerationLimitResponse
 from app.services.agent_service import run_cross_examination, run_pain_chain
 from app.services.exhibits import ExhibitValidationError
 from app.services.hermes_client import redact
-from app.services import generation_usage, write_jobs
+from app.services import generation_usage, preview_cache, write_jobs
 from app.services.commercial import BillingRateMissing
 from app.services.variants.registry import RetiredVariantError
 from app.services.engine_pricing import ConflictError
@@ -275,7 +275,7 @@ def latest_proposal_writer_run(proposal_id: UUID, session: SessionDep, allow_emp
 @router.patch("/draft", response_model=AgentRunRead)
 def update_proposal_draft(proposal_id: UUID, session: SessionDep, payload: GovDraftUpdate | ProposalDraftUpdate) -> AgentRun:
     try:
-        return update_latest_proposal_draft(session, proposal_id, payload)
+        run = update_latest_proposal_draft(session, proposal_id, payload)  # it commits
     except ExhibitValidationError as exc:
         raise HTTPException(status_code=422, detail={"message": "Invalid exhibits", "problems": exc.problems}) from exc
     except ConflictError as exc:
@@ -284,6 +284,10 @@ def update_proposal_draft(proposal_id: UUID, session: SessionDep, payload: GovDr
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is not None:  # FB-32: the edited draft's preview is rendered in the background
+        preview_cache.warm(proposal.organization_id, proposal_id)
+    return run
 
 
 @router.post("/draft/regenerate-section", response_model=AgentRunRead, responses=_LIMIT_REACHED)

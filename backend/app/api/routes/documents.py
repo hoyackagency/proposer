@@ -6,15 +6,15 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from sqlmodel import select
 
 from app.api.deps import SessionDep
 from app.models import GeneratedDocument, Proposal
 from app.schemas.document import GeneratedDocumentRead
-from app.services import file_store
-from app.services.document_service import DraftUnavailable, generate_docx, generate_markdown, generate_pdf, render_preview_html
+from app.services import file_store, preview_cache
+from app.services.document_service import DraftUnavailable, generate_docx, generate_markdown, generate_pdf
 
 from app.services import document_storage
 from app.services.adversarial.service import delivery_guard
@@ -102,20 +102,42 @@ def check_document(proposal_id: UUID, session: SessionDep, format: Literal["mark
         shutil.rmtree(directory, ignore_errors=True)
     return record.check_report
 
+PREVIEW_CACHE_CONTROL = "private, no-cache"
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    if not if_none_match:
+        return False
+    tags = [tag.strip() for tag in if_none_match.split(",")]
+    return "*" in tags or etag in (tag[2:] if tag.startswith("W/") else tag for tag in tags)
+
+
 @router.get("/preview", response_class=HTMLResponse)
-def preview_document(proposal_id: UUID, session: SessionDep) -> HTMLResponse:
+def preview_document(proposal_id: UUID, session: SessionDep, fonts: Literal["url", "data"] = "url",
+                     if_none_match: str | None = Header(default=None)) -> Response:
+    """The preview HTML (FB-32): from the disk cache when nothing it reads has changed, with an ETag; 304 to a matching
+    If-None-Match without a render. fonts=data embeds the fonts (the web's sandboxed frame); the default links them."""
     if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
-    started = time.perf_counter()
+    started, state = time.perf_counter(), "miss"
     try:
-        return HTMLResponse(render_preview_html(session, proposal_id))
+        # The fingerprint first: a fresh entry answers 304 or the cached HTML without rendering.
+        html, _key, state = preview_cache.lookup(session, proposal_id, fonts)
+        if html is None:
+            html, etag, state = preview_cache.preview_html(session, proposal_id, fonts)
+        else:
+            etag = preview_cache.etag_of(html)
+        headers = {"ETag": etag, "Cache-Control": PREVIEW_CACHE_CONTROL}
+        if _etag_matches(if_none_match, etag):
+            return Response(status_code=304, headers=headers)
+        return HTMLResponse(html, headers=headers)
     except DraftUnavailable as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     finally:
-        # One line per preview so before/after timings come from the logs (FB-32); 12-05 fills in the cache and font modes.
-        LOGGER.info("documents.preview cache=none fonts=url ms=%d", round((time.perf_counter() - started) * 1000))
+        # One line per preview, so before/after timings and cache states come from the logs (FB-32).
+        LOGGER.info("documents.preview cache=%s fonts=%s ms=%d", state, fonts, round((time.perf_counter() - started) * 1000))
 
 
 @router.get("", response_model=list[GeneratedDocumentRead])

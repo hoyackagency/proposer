@@ -219,6 +219,7 @@ def adopt(session: Session, proposal_id: UUID, run_id: UUID, channel: str = "ui"
     record_event(session, proposal_id, "run", run.id, "adopt", channel, {"run_id": str(run.id), "cleared_offer": cleared})
     session.commit()
     session.refresh(run)
+    _warm_preview(proposal)
     return run
 
 
@@ -266,7 +267,15 @@ def set_offer(session: Session, proposal_id: UUID, run_id: UUID, row_id: str, ex
 
     editor.try_enqueue(session, proposal_id, reason="offer_changed")
     session.commit()
+    _warm_preview(proposal)
     return offer
+
+
+def _warm_preview(proposal) -> None:
+    """FB-32: render the preview in the background after an adoption or an offer (committed), so it is cached."""
+    from app.services import preview_cache
+
+    preview_cache.warm(proposal.organization_id, proposal.id)
 
 
 def clear_offer(session: Session, proposal_id: UUID, channel: str = "ui") -> dict:

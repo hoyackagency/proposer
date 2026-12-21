@@ -388,7 +388,13 @@ def test_status_moves_from_generating_to_ready_and_serves_the_document(
         return document
 
     monkeypatch.setattr(sales_funnel, "generate_markdown", generate)
-    monkeypatch.setattr(sales_funnel, "render_preview_html", lambda session, proposal_id: "<html><h1>Acme proposal</h1></html>")
+    fonts_asked = []
+
+    def cached_preview(session, proposal_id, fonts="url"):
+        fonts_asked.append(fonts)
+        return "<html><h1>Acme proposal</h1></html>", '"etag"', "miss"
+
+    monkeypatch.setattr(sales_funnel, "preview_html", cached_preview)
     monkeypatch.setattr(sales_funnel, "resolve", lambda key, proposal=None: markdown)
     with Session(engine) as session:
         job = session.get(WriteJob, uuid.UUID(created["writeJobId"]))
@@ -402,6 +408,7 @@ def test_status_moves_from_generating_to_ready_and_serves_the_document(
     assert published.json()["title"] == "Acme Homes — Sales Proposal"
     assert "One workflow" in published.json()["markdown"]
     assert published.json()["html"] == "<html><h1>Acme proposal</h1></html>"
+    assert fonts_asked == ["url"]  # FB-32: the funnel reads the cached preview with URL fonts, as before
     document = published.json()["documents"][0]
     assert document["format"] == "md"
 

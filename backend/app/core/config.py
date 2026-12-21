@@ -34,6 +34,12 @@ class Settings(BaseSettings):
     # process across all requests. Each headless Chromium takes roughly 100-200 MB while it draws.
     chart_render_workers: int = Field(default=2, ge=1, le=8)
     chart_chromium_slots: int = Field(default=3, ge=1, le=16)
+    # FB-32 preview HTML cache (app.services.preview_cache): a backstop age after which an entry is rendered again even
+    # when its fingerprint still matches; where the entries live (unset: client_assets_dir/preview); and the
+    # background render after a write, a master revision, an engine adoption or offer, or a draft edit.
+    preview_cache_ttl_seconds: int = Field(default=1800, ge=0, le=86400)
+    preview_cache_dir: str | None = None
+    preview_warmup_enabled: bool = True
     fireflies_api_key: str | None = None
     fireflies_graphql_url: str = "https://api.fireflies.ai/graphql"
     # Shared with the Sales-Funnel-Hub workspace whose signed handoffs this instance accepts.

@@ -609,7 +609,14 @@ def finish(engine, panel_id, error=None):
         # The kit follows the draft that is final now (the master revision or the reviewed draft), in this same transaction, so
         # a status poll that sees the panel terminal also sees the queued job.
         editor.try_enqueue(s, panel.proposal_id, reason="review_terminal")
+        applied = panel.revision_status == "applied"
+        proposal = s.get(Proposal, panel.proposal_id) if applied else None
         s.commit()
+    if proposal is not None:
+        # FB-32: the master revision is the final draft now (committed); its preview is rendered in the background.
+        from app.services import preview_cache
+
+        preview_cache.warm(proposal.organization_id, proposal.id)
 
 
 def _set_revision_status(engine, panel_id, status):

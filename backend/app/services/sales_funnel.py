@@ -21,7 +21,8 @@ from app.services.commercial import BillingRateMissing, apply_support_default, r
 from app.services.creation_defaults import apply_creation_defaults
 from app.services.settings_store import get_org_settings
 from app.services.adversarial.service import IN_PROGRESS, delivery_guard
-from app.services.document_service import generate_markdown, render_preview_html
+from app.services.document_service import generate_markdown
+from app.services.preview_cache import preview_html
 from app.services import file_store
 from app.services.document_storage import resolve
 from app.services.export_check.model import ExportBlocked
@@ -344,7 +345,7 @@ def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
         if not file_store.materialize(markdown_path):
             return {**base, "status": "failed", "error": ROOM_ERROR}
         markdown = markdown_path.read_text(encoding="utf-8")
-        html = render_preview_html(session, proposal.id)
+        html, _etag, _state = preview_html(session, proposal.id, "url")  # the cached preview, URL fonts (FB-32)
         documents = session.exec(
             select(GeneratedDocument)
             .where(
