@@ -69,10 +69,12 @@ def _now() -> datetime:
 
 def _comfy() -> ComfyClient | None:
     settings = get_settings()
+    key = ""
     if settings.comfyui_cloud:
         key = comfy_cloud_secret().value()
-        return ComfyClient(settings.comfyui_url, key) if key else None
-    return ComfyClient(settings.comfyui_url, text_encoder=settings.comfyui_text_encoder, vae=settings.comfyui_vae)
+        if not key:
+            return None
+    return ComfyClient(settings.comfyui_url, key, text_encoder=settings.comfyui_text_encoder, vae=settings.comfyui_vae)
 
 
 @dataclass

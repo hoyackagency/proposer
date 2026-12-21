@@ -42,23 +42,23 @@ QWEN_NEGATIVES = (
 )
 
 
-# The local (ComfyUI) path's fixed composition; its negatives go separately (QWEN_NEGATIVES, comfy.py).
-LOCAL_SUFFIX = (
+# Qwen receives negatives separately on both servers (QWEN_NEGATIVES, comfy.py).
+QWEN_SUFFIX = (
     "Very wide panoramic composition. Full-bleed artwork that runs edge to edge. "
     "Keep the main subject near the vertical centre. Clean unmarked surfaces."
 )
 
 
-def build(slot_key: str, scene: str, style: str, *, local: bool = False) -> str:
-    """The workspace's style text, then the scene, then the fixed composition and negatives (or the local suffix),
+def build(slot_key: str, scene: str, style: str, *, qwen: bool = False) -> str:
+    """The workspace's style text, then the scene, then the fixed composition and negatives (or the Qwen suffix),
     which always come after the editable text. A preset key (VisualConfig.style) stands for its text; blank style text
     is the default."""
     slot = slots.get(slot_key)
     text = STYLE_PRESETS.get(style, style)
     text = " ".join(text.split()) or DEFAULT_STYLE_PROMPT
     paragraphs = [text, f"Scene: {' '.join(scene.split())}"]
-    if local:
-        paragraphs.append(LOCAL_SUFFIX)
+    if qwen:
+        paragraphs.append(QWEN_SUFFIX)
     else:
         paragraphs.extend([COMPOSITION[slot.kind], NEGATIVES])
     return "\n\n".join(paragraphs)

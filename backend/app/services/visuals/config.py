@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError
 from sqlmodel import select
 
+from app.core.config import COMFYUI_LOCAL_MODEL
 from app.core.tenancy import organization_of
 from app.models import AgentConfig
 from app.services import hermes_client
@@ -14,7 +15,7 @@ AGENT_KEY = "visual_art_director"
 AGENT_NAME = "Default Visual Art Director"
 DEFAULT_SETTINGS = {
     "hermes_profile": "art-director",
-    "image_model": "gemini-3-pro-image-preview",
+    "image_model": COMFYUI_LOCAL_MODEL,
     "resolution": "2K",
     "style": "editorial_illustration",
     "candidates_per_slot": 2,
@@ -27,7 +28,7 @@ DEFAULT_SETTINGS = {
 
 class VisualConfig(BaseModel):
     hermes_profile: str = "art-director"
-    image_model: str = "gemini-3-pro-image-preview"
+    image_model: str = COMFYUI_LOCAL_MODEL
     resolution: Literal["1K", "2K", "4K"] = "2K"
     style: str = "editorial_illustration"
     candidates_per_slot: int = Field(default=2, ge=1, le=4)
@@ -51,6 +52,11 @@ def load_config(session, organization_id=None) -> VisualConfig:
         stored = json.loads(record.settings_json) if record else {}
     except json.JSONDecodeError as exc:
         raise ValueError(f"The {AGENT_KEY} settings are not valid JSON") from exc
+    # Old installations seeded an unscoped default with Gemini. Leave explicit workspace
+    # overrides and previously queued candidates alone. No database rewrite on startup.
+    if (record and record.organization_id is None and record.name == AGENT_NAME
+            and isinstance(stored, dict) and stored.get("image_model") == "gemini-3-pro-image-preview"):
+        stored.pop("image_model")
     try:
         cfg = VisualConfig.model_validate({**DEFAULT_SETTINGS, **(stored if isinstance(stored, dict) else {})})
     except ValidationError as exc:
