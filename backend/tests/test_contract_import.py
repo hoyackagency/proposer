@@ -1,12 +1,15 @@
 """Phase 13 (FB-22, OD-3): POST /imports/contract turns an uploaded contract file into Markdown. It stores nothing."""
 
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 from docx import Document
 from fastapi.testclient import TestClient
+from pypdf import PageObject, PdfWriter
 
 from app.main import app
+from app.services.import_service import pdf_text
 
 URL = "/api/v1/imports/contract"
 
@@ -97,3 +100,70 @@ def test_extract_text_output_is_unchanged_for_the_same_docx(client) -> None:
     assert "#" not in text and "**" not in text
     assert text.startswith("Consulting Agreement\n\n1. Services\n\nThe Consultant shall perform the Services")
     assert "Milestone | Date | Fee | USD" in text
+
+
+# -- Task 2: PDF, limits and refusals --------------------------------------------------------------------------------
+
+FIXTURE_PDF = Path(__file__).parent / "fixtures" / "contracts" / "nda-sample.pdf"  # printed from nda-sample.html
+
+
+def blank_pdf(pages: int = 1, password: str | None = None) -> bytes:
+    writer = PdfWriter()
+    for _ in range(pages):
+        writer.add_blank_page(width=612, height=792)
+    if password:
+        writer.encrypt(password)
+    out = BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def test_pdf_contract_reads_title_headings_and_joined_paragraphs(client) -> None:
+    res = post(client, "nda-sample.pdf", FIXTURE_PDF.read_bytes())
+    assert res.status_code == 200, res.text
+    body = res.json()
+    lines = body["body_markdown"].splitlines()
+    assert lines[0] == "# Mutual Non-Disclosure Agreement"
+    assert body["title_suggestion"] == "Mutual Non-Disclosure Agreement"
+    assert "## 1. Definitions" in lines and "## 2. Obligations" in lines
+    definition = next(line for line in lines if line.startswith("Confidential Information means"))
+    assert definition.endswith("circumstances of the disclosure.")  # wrapped lines joined into one paragraph
+    assert any(line.startswith("The receiving party shall hold the Confidential Information in strict") for line in lines)
+    assert not any(line.strip() in {"1", "2", "Page 2 of 2"} for line in lines)  # page furniture trimmed
+    assert "ﬁ" not in body["body_markdown"]  # the fi ligature is plain text
+    assert body["warnings"] == ["This text was read from a PDF. Check the headings and numbering before saving."]
+
+
+def test_pdf_text_helper_pages_and_refusals() -> None:
+    text = pdf_text(FIXTURE_PDF.read_bytes())
+    assert "Mutual Non-Disclosure Agreement" in text and "\n\n2. Obligations" in text
+    with pytest.raises(ValueError, match=r"^This PDF has no selectable text\. Upload the Word file or paste the text\.$"):
+        pdf_text(blank_pdf())
+    with pytest.raises(ValueError, match="encrypted"):
+        pdf_text(blank_pdf(password="secret"))
+
+
+def test_upload_limits_and_refusals(client) -> None:
+    res = post(client, "big.txt", b"a" * (25 * 1024 * 1024 + 1))
+    assert res.status_code == 413 and "25 MB" in res.json()["detail"]
+    for name in ("setup.exe", "scan.png"):
+        res = post(client, name, b"\x89PNG....")
+        assert res.status_code == 415
+        assert all(s in res.json()["detail"] for s in (".docx", ".pdf", ".md", ".txt"))
+    for name in ("broken.docx", "broken.pdf"):
+        res = post(client, name, b"this is not the file it claims to be")
+        assert res.status_code == 422 and "could not be read" in res.json()["detail"]
+        assert "Traceback" not in res.text
+    res = post(client, "long.txt", b"a" * 300_001)
+    assert res.status_code == 422 and "300,000" in res.json()["detail"]
+    res = post(client, "scanned.pdf", blank_pdf())
+    assert res.status_code == 422 and "no selectable text" in res.json()["detail"]
+
+
+def test_pdf_over_the_page_limit_is_refused_before_extraction(client, monkeypatch) -> None:
+    def boom(*args, **kwargs):
+        raise AssertionError("text was extracted")
+
+    monkeypatch.setattr(PageObject, "extract_text", boom)
+    res = post(client, "huge.pdf", blank_pdf(pages=301))
+    assert res.status_code == 422 and "300 pages" in res.json()["detail"]

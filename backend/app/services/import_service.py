@@ -7,6 +7,7 @@ from docx import Document
 from docx.oxml.ns import qn
 from docx.table import Table
 from docx.text.paragraph import Paragraph
+from pypdf import PdfReader
 
 TEXT_EXTENSIONS = {".txt", ".md", ".markdown", ".csv", ".json", ".log"}
 
@@ -68,6 +69,8 @@ CONTRACT_MAX_BYTES = 25 * 1024 * 1024
 # The contract body limit of the contract library (13-02, contract_library.BODY_MAX_CHARS); the same number here.
 CONTRACT_MAX_CHARS = 300_000
 TITLE_MAX_CHARS = 120
+PDF_MAX_PAGES = 300
+PDF_WARNING = "This text was read from a PDF. Check the headings and numbering before saving."
 
 
 @dataclass
@@ -91,6 +94,9 @@ def contract_markdown(filename: str, data: bytes) -> ContractExtract:
     title = ""
     if suffix == ".docx":
         title, body = _docx_markdown(data)
+    elif suffix == ".pdf":
+        title, body = _pdf_markdown(pdf_pages(data))
+        warnings.append(PDF_WARNING)
     elif suffix in CONTRACT_MARKDOWN_SUFFIXES or suffix == ".txt":
         body = _decode_text(data)
     else:
@@ -254,3 +260,134 @@ def _table_markdown(table: Table) -> str:
     lines = ["| " + " | ".join(rows[0]) + " |", "| " + " | ".join(["---"] * width) + " |"]
     lines += ["| " + " | ".join(r) + " |" for r in rows[1:]]
     return "\n".join(lines)
+
+
+# -- PDF text (shared: Phase 14 setup autofill reads uploaded PDFs through pdf_text too) ------------------------------
+
+_LIGATURES = str.maketrans({"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl",
+                            "\ufb05": "st", "\ufb06": "st"})
+
+
+def pdf_pages(data: bytes, *, max_pages: int = PDF_MAX_PAGES) -> list[str]:
+    """The text layer of each page of a PDF (ligatures spelled out). ValueError with a plain message when the PDF is
+    unreadable, encrypted, longer than max_pages (checked before any text is extracted) or has no text at all."""
+    try:
+        reader = PdfReader(BytesIO(data))
+        encrypted = reader.is_encrypted
+    except Exception as exc:  # pypdf raises many types on a damaged file; the message stays plain
+        raise ValueError("The file could not be read as a PDF.") from exc
+    if encrypted:
+        raise ValueError("This PDF is encrypted (password protected). Remove the password, or upload the Word file.")
+    try:
+        count = len(reader.pages)
+    except Exception as exc:
+        raise ValueError("The file could not be read as a PDF.") from exc
+    if count > max_pages:
+        raise ValueError(f"This PDF has {count} pages; the limit is {max_pages} pages.")
+    try:
+        pages = [strip_nul_bytes(page.extract_text() or "").translate(_LIGATURES) for page in reader.pages]
+    except Exception as exc:
+        raise ValueError("The file could not be read as a PDF.") from exc
+    if not any(page.strip() for page in pages):
+        raise ValueError("This PDF has no selectable text. Upload the Word file or paste the text.")
+    return pages
+
+
+def pdf_text(data: bytes, *, max_pages: int = PDF_MAX_PAGES) -> str:
+    """The PDF's text, pages joined with blank lines. Shared helper: the contract upload (Phase 13) and the setup
+    autofill (Phase 14) both read uploaded PDFs through it. Raises ValueError with a plain message (see pdf_pages)."""
+    return "\n\n".join(page.strip() for page in pdf_pages(data, max_pages=max_pages)).strip()
+
+
+_PAGE_FURNITURE = re.compile(r"^(?:page\s+)?[-\u2013\s]*\d{1,4}[-\u2013\s]*(?:(?:of|/)\s*\d{1,4})?$", re.IGNORECASE)
+_NUMBERED_HEADING = re.compile(r"^(?:\d+(?:\.\d+)*\.?|ARTICLE\s+[0-9IVXLC]+[.:]?|SECTION\s+\d+(?:\.\d+)*[.:]?)\s*\S")
+_LIST_ITEM = re.compile(r"^(?:[-\u2022\u25aa*]\s+|\(?[a-z0-9]{1,3}[.)]\s+)", re.IGNORECASE)
+_SENTENCE_END = re.compile(r"[.!?:;][\"')\u201d\u2019]?$")
+_HEADING_MAX = 80
+
+
+def _pdf_markdown(pages: list[str]) -> tuple[str, str]:
+    """PDF page texts as Markdown: page numbers dropped, wrapped lines joined into paragraphs, the first line the
+    title, numbered article lines and short all-capitals lines headings. The caller adds a check-the-result warning."""
+    items: list[str | None] = []  # a line, "" for a blank line, None for a page boundary
+    for index, page in enumerate(pages):
+        if index:
+            items.append(None)
+        for raw in page.splitlines():
+            line = " ".join(raw.split())
+            if line and _PAGE_FURNITURE.match(line):
+                continue
+            items.append(line)
+
+    def next_line(start: int) -> str:
+        for item in items[start:]:
+            if item:
+                return item
+            if item == "":
+                return ""
+        return ""
+
+    title = ""
+    blocks: list[str] = []
+    paragraph: list[str] = []
+    after_page = False
+
+    def close() -> None:
+        if paragraph:
+            blocks.append(_join_wrapped(paragraph))
+            paragraph.clear()
+
+    for index, line in enumerate(items):
+        if line is None:
+            after_page = True
+            continue
+        if not line:
+            close()
+            after_page = False
+            continue
+        following = next_line(index + 1)
+        if not title and not blocks and not paragraph and len(line) <= TITLE_MAX_CHARS:
+            title = line
+            blocks.append(f"# {line}")
+            after_page = False
+            continue
+        if paragraph and _continues(paragraph[-1], line, following, after_page):
+            paragraph.append(line)
+            after_page = False
+            continue
+        close()
+        after_page = False
+        if _pdf_heading(line, following):
+            blocks.append(f"## {line}")
+            continue
+        if _LIST_ITEM.match(line) and line[0] in "-\u2022\u25aa*":
+            line = "- " + line[1:].lstrip()
+        paragraph.append(line)
+    close()
+    return title, "\n\n".join(blocks)
+
+
+def _pdf_heading(line: str, following: str) -> bool:
+    """A numbered article line ("1. Definitions", "ARTICLE 2", "Section 3.1 Fees") or a short all-capitals line."""
+    if len(line) > _HEADING_MAX or (following and following[0].islower()):
+        return False  # long lines and lines whose sentence wraps onto the next line are body text
+    words = line.split()
+    if _NUMBERED_HEADING.match(line):
+        return len(words) <= 3 or (len(words) <= 10 and not _SENTENCE_END.search(line) and not line.endswith(","))
+    letters = [c for c in line if c.isalpha()]
+    return len(letters) >= 3 and all(c.isupper() for c in letters) and len(line) <= 60
+
+
+def _continues(previous: str, line: str, following: str, after_page: bool) -> bool:
+    if _SENTENCE_END.search(previous):
+        return False
+    if line[0].islower():
+        return True
+    return not (after_page or _LIST_ITEM.match(line) or _pdf_heading(line, following))
+
+
+def _join_wrapped(lines: list[str]) -> str:
+    text = lines[0]
+    for line in lines[1:]:
+        text = text + line if text.endswith("-") and line[:1].islower() else f"{text} {line}"
+    return text
