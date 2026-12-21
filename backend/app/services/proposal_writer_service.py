@@ -56,8 +56,8 @@ from app.services.commercial import (
 )
 from app.services.settings_store import get_org_settings
 from app.services.identity import (
-    current_identity, executive_signature_re, in_export_voice, render_signature, render_upwork_signature,
-    with_export_identity,
+    current_identity, executive_signature_re, in_export_voice, render_signature, render_upwork_signature, vendor_name,
+    vendor_text, with_export_identity,
 )
 from app.schemas.org_settings import CommercialSettings
 from app.services.proposal_definition import DefinitionInput, definition_qa_records
@@ -101,8 +101,9 @@ def first_person_voice_rule() -> str:
     name = _signer_name()
     return (
         f"Write in the first person singular {f'as {name}' if name else 'for the applicant'}: I, me, my. Never narrate "
-        "as we, us, our or the team; say my team only where delivery by others matters. Hoyack appears only in the "
-        "signature block, payment terms and legal wording. State plainly that I can do this work and how I will "
+        "as we, us, our or the team; say my team only where delivery by others matters. "
+        + vendor_text("Hoyack appears only in the signature block, payment terms and legal wording.")
+        + " State plainly that I can do this work and how I will "
         "approach it; do not walk the client through every part of the task."
     )
 
@@ -436,7 +437,7 @@ def _apply_experience(draft: ProposalDraft, proposal: Proposal) -> ProposalDraft
 
 
 def _writer_exhibits_instruction(request: ProposalWriterRequest | None) -> str:
-    return EXHIBITS_WRITER_RULE if request is not None and request.include_exhibits else ""
+    return vendor_text(EXHIBITS_WRITER_RULE) if request is not None and request.include_exhibits else ""
 PACE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:h|hrs?|hours)\s*(?:/|per|a)\s*week", re.I)
 PRICING_PACE_RULE = (
     "Set recommended_weekly_hours to the opening delivery pace from context; never raise it to meet a date. The app "
@@ -1832,15 +1833,16 @@ def _run_writer_tasks(
         role="Adversarial Proposal Estimator",
         goal="Challenge scope and assumptions so the proposal prices the real work honestly at the approved rate; the client's budget is their wish, not our constraint.",
         backstory=(
-            f"You are a pragmatic senior delivery lead. You protect {'the applicant' if private else 'both Hoyack'} "
+            f"You are a pragmatic senior delivery lead. You protect {'the applicant' if private else vendor_text('both Hoyack')} "
             "and the client by shrinking scope, "
             "calling out integration risk, and refusing to imply that a small budget can buy a large automation platform."
         ),
     )
     proposal_writer = llm_tasks.Persona(
-        role="Proposal Writer" if private else "Hoyack Proposal Writer",
+        role="Proposal Writer" if private else vendor_text("Hoyack Proposal Writer", attributive=True),
         goal=("Write a concise proposal using the approved scope and pricing constraint." if private else
-              "Write a concise, founder-led Hoyack proposal using the approved scope and pricing constraint."),
+              vendor_text("Write a concise, founder-led Hoyack proposal using the approved scope and pricing constraint.",
+                          attributive=True)),
         backstory=_writer_backstory(private=private),
     )
     pricing_model_expert = llm_tasks.Persona(
@@ -1880,7 +1882,8 @@ def _run_writer_tasks(
             "No markdown fences. The JSON must have exactly these keys: billing_rate, recommended_weekly_hours, "
             "weekly_burn, timeline_weeks, total_hours, total_budget, milestones, deferred_items, constraint_rationale, budget_gap_reason, monthly_fee, term_months, client_dates. "
             "budget_gap_reason is one client-facing sentence saying why the protected scope needs more than the client's budget; required when total_budget exceeds target_budget or the monthly figure exceeds target_monthly_budget, otherwise an empty string. "
-            "Task notes print in the client's Exhibit A: no staffing caveats, no names of Hoyack people. "
+            + vendor_text("Task notes print in the client's Exhibit A: no staffing caveats, no names of Hoyack people. ",
+                          attributive=True) +
             f"milestones must be an array of {'2-3' if request.short_bid else '2-5'} objects with keys: milestone, scope, tasks, hours, estimate, notes, start_week, end_week, blackout_safe. "
             "tasks must be an array of high-level internal task objects with keys: task, hours, notes. "
             f"Use the client billing_rate from context as the blended billing rate. If absent, use {plain_number(billing_rate)}. "
@@ -1922,7 +1925,7 @@ def _run_writer_tasks(
             "scope_limitations, adversarial_estimate_notes, research_plan and relevant_experience_ids must be arrays of strings. "
             + _writer_exhibits_instruction(request)
             + "overview_objectives, issues_you_face, solutions_that_define_success, pricing, and executive_summary must be polished client-facing prose strings. "
-            + (ENGINE_PRICING_WRITER_RULE if engine_facts else (
+            + (vendor_text(ENGINE_PRICING_WRITER_RULE) if engine_facts else (
                 "pricing_model must be the exact structured JSON object produced by the Pricing Model Expert. "
                 "The pricing field will be deterministically rendered from pricing_model after generation, so keep it brief if needed. "
                 "If target_budget is present, keep the full scope and price it at the approved rate; never discount or shrink to fit. You may acknowledge the client's figure once, plainly and without apology, and say what the work costs and why. "))
@@ -2063,7 +2066,8 @@ Existing structured pricing model: {current.pricing_model.model_dump_json() if c
             "The JSON must have exactly these keys: billing_rate, recommended_weekly_hours, weekly_burn, "
             "timeline_weeks, total_hours, total_budget, milestones, deferred_items, constraint_rationale, budget_gap_reason, monthly_fee, term_months, client_dates. "
             "budget_gap_reason is one client-facing sentence saying why the protected scope needs more than the client's budget; required when total_budget exceeds target_budget or the monthly figure exceeds target_monthly_budget, otherwise an empty string. "
-            "Task notes print in the client's Exhibit A: no staffing caveats, no names of Hoyack people. "
+            + vendor_text("Task notes print in the client's Exhibit A: no staffing caveats, no names of Hoyack people. ",
+                          attributive=True) +
             f"milestones must be an array of {'2-3' if request.short_bid else '2-5'} objects with keys: milestone, scope, tasks, hours, estimate, notes, start_week, end_week, blackout_safe. "
             "tasks must be high-level internal task objects with keys: task, hours, notes. "
             f"Use the client billing_rate from context as the blended billing rate. If absent, use {plain_number(billing_rate)}. "
@@ -2662,7 +2666,9 @@ def _strengthen_executive_summary(
             f"{summary}"
         )
 
-    if not re.search(r"(?i)\b(right|best|strong)\s+(choice|fit|partner)\b|\bHoyack is\b", summary):
+    # The partner claim may name the vendor: the seed's "Hoyack is", or the bound workspace's own vendor name.
+    vendor_is = "|".join(dict.fromkeys(re.escape(name) for name in ("Hoyack", vendor_name())))
+    if not re.search(rf"(?i)\b(right|best|strong)\s+(choice|fit|partner)\b|\b(?:{vendor_is}) is\b", summary):
         summary += (
             "\n\nI'm the right partner for this project because my approach is grounded in the way the work actually happens: "
             "I start with the real workflow, protect the human review points, build the smallest useful automation first, and expand only when the results justify it."

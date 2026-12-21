@@ -63,7 +63,11 @@ def _looks_like_finishing_touches_notes(content: str) -> bool:
     return "pencil copies" in text and "quickbooks" in text and ("finishingtouches-sa.com" in text or "kelly" in text)
 
 
-def _extract_finishing_touches_notes(session: Session, proposal_id: UUID) -> list[QARecord]:
+def finishing_touches_answers(identity=None) -> dict[str, str]:
+    """The canned discovery answers for the Finishing Touches notes, naming the vendor of `identity` (None: the bound
+    one) through vendor_text (11-03)."""
+    from app.services.identity import vendor_text
+
     answers = {
         "what_need_to_accomplish": (
             "Finishing Touches needs an agentic AI harness around the Pencil Copies process. "
@@ -123,6 +127,15 @@ def _extract_finishing_touches_notes(session: Session, proposal_id: UUID) -> lis
             "QuickBooks, warehouse receiving, claims, reports, and vendor inventory crawling."
         ),
     }
+    return {key: vendor_text(answer, identity) for key, answer in answers.items()}
+
+
+def _extract_finishing_touches_notes(session: Session, proposal_id: UUID) -> list[QARecord]:
+    from app.models import Proposal
+    from app.services.identity import identity_for
+
+    proposal = session.get(Proposal, proposal_id)
+    answers = finishing_touches_answers(identity_for(session, proposal=proposal) if proposal is not None else None)
     question_by_key = {question["question_key"]: question for question in DISCOVERY_QUESTIONS}
     records: list[QARecord] = []
     for key, answer in answers.items():

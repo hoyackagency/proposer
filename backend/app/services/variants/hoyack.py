@@ -7,11 +7,13 @@ rather than regenerating the snapshot.
 """
 
 from app.schemas.proposal_writer import ProposalDraft
-from app.services.identity import current_identity
+from app.services.identity import current_identity, vendor_text
 from app.services.variants.base import ProposalVariant
 
 KEY = "hoyack_consultative"
 AGENT_KEY = "proposal_writer"
+_SIGNATURE_SLOT = "\x00signature-rule\x00"
+_TERMS_SLOT = "\x00payment-terms\x00"
 
 
 def render_writing_rules(payment_terms: str, signature_block: str, *, short: bool = False) -> str:
@@ -21,6 +23,8 @@ def render_writing_rules(payment_terms: str, signature_block: str, *, short: boo
     voice = f"as {signature.name}" if signature is not None else "for the applicant"
     signature_rule = (f"  - End with this exact signature block:\n{signature_block}" if signature_block else
                       "  - Leave the executive summary unsigned.")
+    # The template names the vendor through vendor_text (11-03); the payment terms and the signature block are put in
+    # afterwards, so they are never rewritten.
     rules = f"""Writing rules:
 - Preserve Hoyack's founder-led, practical style.
 - If a campaign is selected, follow its guidance: write in the campaign's voice & tone, lead with its win themes, frame the work for its target client profile, and default scope to its deliverables and exclusions unless the discovery record explicitly overrides them.
@@ -59,7 +63,7 @@ def render_writing_rules(payment_terms: str, signature_block: str, *, short: boo
   - Define the scope in plain business terms so the excitement does not blur boundaries.
   - End with a direct call to action, such as approving the proposal, confirming the first working session, sending the required source materials, or authorizing kickoff.
   - Do not end passively. The client should know the exact next step.
-{signature_rule}
+{_SIGNATURE_SLOT}
 - Pricing section requirements:
   - Pricing is a scannable milestone page, not a persuasive essay.
   - Use a Markdown table with columns: Milestone, Scope, Hours, Estimate, Notes.
@@ -67,7 +71,7 @@ def render_writing_rules(payment_terms: str, signature_block: str, *, short: boo
   - Render client-facing milestone detail only. Do not include internal task-level estimates in the proposal.
   - For AI Automation campaigns, prefer separate milestone rows for base harness setup, system connections, workflow design, skill build, and iteration turns when those activities are in scope.
   - Keep the table to {'2-3' if short else '2-5'} rows and keep notes short.
-  - After the table, include this exact payment-terms statement once: {payment_terms}
+  - After the table, include this exact payment-terms statement once: {_TERMS_SLOT}
   - Keep any other post-table text to at most one short sentence about approval, pacing, or change control.
 
 Page-fill targets for 12 point proposal formatting:
@@ -78,6 +82,7 @@ Page-fill targets for 12 point proposal formatting:
 - Pricing should be one of the easiest pages to digest. Aim for a concise milestone table plus 0-2 short sentences, generally 900-1,700 characters.
 - Executive Summary should be a light page. Aim for 1,800-2,600 characters, roughly 60%-80% of a page.
 - If you cannot support a longer section from the provided facts, expand by explaining implications, tradeoffs, assumptions, and review controls rather than inventing facts."""
+    rules = vendor_text(rules).replace(_SIGNATURE_SLOT, signature_rule).replace(_TERMS_SLOT, payment_terms)
 
     if short:
         executive_start = rules.index("- Executive Summary requirements:")
