@@ -1,6 +1,6 @@
 """Served docs: the usage guide (with a generated tool index), the proposal SKILL.md and the options library.
 
-Every route sits behind the bearer middleware (only /healthz is open). Nothing here reads the token. The usage guide
+All routes in this module require a bearer. The separate connection guide is public when OAuth is enabled. Nothing here reads the token. The usage guide
 and SKILL.md are package data (``proposer_mcp/docs/USAGE.md`` and ``SKILL.md``);
 the tool index and the library are generated from the registered tools and the live backend, never written by hand.
 """
