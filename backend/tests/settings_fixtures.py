@@ -21,7 +21,7 @@ from app.models import Client, Proposal, SettingsEvent
 from app.schemas.org_settings import (
     BrandColors, CommercialSettings, ContractSettings, DocumentDefaults, FixedPriceTerms, HourlyTerms,
     IdentitySettings, InternalPricingSettings, MethodPaymentTerms, MsaFieldSettings, OrgSettings, PhoneLine,
-    SignatureBlock, SubscriptionTerms, from_profile,
+    SignatureBlock, SubscriptionTerms, VisualsSettings, from_profile,
 )
 from app.schemas.quote import QuoteTerms
 from app.services.profile_defaults import DEFAULT_PROFILE
@@ -183,6 +183,16 @@ HOYACK_SETTINGS = from_profile(DEFAULT_PROFILE, CommercialSettings(
             governing_law_state="Texas", forum_location="Bexar County, Texas", initial_term_months=12,
             renewal_term_months=12, termination_notice_days=30, transition_assistance_days=30,
             strategic_extension_months=6, material_transition_percent=25, project_manager="Brandon Cross")),
+        "visuals": VisualsSettings(
+            style_prompt=(
+                "Minimal editorial illustration in a premium consulting-report style: soft gradients, clean geometric "
+                "shapes, gentle depth, crisp edges, subtle glow. Limited palette: deep navy (#0B1B3F) background, "
+                "electric blue (#4463F4), white, and a touch of warm amber (#F5A524). Calm, confident, uncluttered."
+            ),
+            scene_direction=(
+                "Show the workflow through concrete objects in the client's world. Trace the flow of work between them "
+                "with luminous electric blue connections. Use a single warm amber highlight at the focal point."
+            )),
         "document_defaults": DocumentDefaults(
             proposal_template="default", document_profile="general", bidding_methodology="sfp", pricing_method="auto",
             upwork_safe=False, include_charts=True, include_glance=True, include_visuals=True,
