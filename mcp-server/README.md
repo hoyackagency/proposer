@@ -188,7 +188,8 @@ poll `get_review_status` until `answers.last_pass.status` is `completed`, `no_ch
 draft edits return 409 while the pass runs.
 
 Reference: `get_company_profile`, `update_company_profile`, `dashboard_summary`, `get_llm_status`, `get_llm_usage`,
-`list_msa_templates`, `get_msa_template`, `preview_msa_template`
+`list_contracts`, `get_contract`, `preview_contract` (the contract library, read-only), `list_msa_templates`,
+`get_msa_template`, `preview_msa_template`
 
 Planning pricing (fixed-price greenfield / brownfield / audit engagements): `get_planning_catalog`,
 `quote_planning_scope` price a scope without a proposal. Pass `engagement_kind`

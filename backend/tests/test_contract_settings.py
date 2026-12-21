@@ -100,16 +100,18 @@ def test_none_is_allowed_as_the_default_template(owner_client, docs):
     assert _contract(owner_client, default_msa_template="none").status_code == 200
 
 
-def test_the_organizations_default_template_cannot_be_deleted_or_renamed(owner_client, docs):
+def test_the_organizations_default_template_is_archived_not_deleted_and_a_rename_keeps_its_file(owner_client, docs):
+    """Phase 13 (13-04): the old routes act on the contract library. A rename changes the title only, so the default
+    keeps its file name; deleting the default archives it (still readable by that file name)."""
     assert _contract(owner_client, default_msa_template="MSA-Custom.md").status_code == 200
-    deleted = owner_client.delete("/api/v1/msa-templates/MSA-Custom.md")
-    assert deleted.status_code == 400 and deleted.json()["detail"] == "The default MSA cannot be deleted."
     renamed = owner_client.post("/api/v1/msa-templates/MSA-Custom.md/rename", json={"new_filename": "MSA-Other.md"})
-    assert renamed.status_code == 400 and renamed.json()["detail"] == "The default MSA cannot be renamed."
-    over = owner_client.post("/api/v1/msa-templates/MSA-2026.md/rename", json={"new_filename": "MSA-Custom.md"})
-    assert over.status_code == 400 and over.json()["detail"] == "Cannot overwrite the default MSA."
-    # MSA-2026.md is no longer the default, so it can go.
-    assert owner_client.delete("/api/v1/msa-templates/MSA-2026.md").status_code == 200
+    assert renamed.status_code == 200 and renamed.json()["filename"] == "MSA-Custom.md"
+    assert renamed.json()["label"] == "MSA-Other"
+    deleted = owner_client.delete("/api/v1/msa-templates/MSA-Custom.md")
+    assert deleted.status_code == 200 and deleted.json() == {"status": "archived", "filename": "MSA-Custom.md"}
+    assert owner_client.get("/api/v1/msa-templates/MSA-Custom.md").json()["content"] == "# Master Services Agreement"
+    # MSA-2026.md is not the default and no proposal names it, so it goes.
+    assert owner_client.delete("/api/v1/msa-templates/MSA-2026.md").json()["status"] == "deleted"
 
 
 def test_with_no_default_template_nothing_is_protected_or_marked(owner_client, docs):

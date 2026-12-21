@@ -165,8 +165,9 @@ activation and cost entry (cost versions, labor roles) are owner actions made th
 available through MCP; never tell anyone a draft offering is published. Costs, margins and simulation results are
 internal, never client figures. If these tools answer 404 "Offer templates are not enabled.", the feature is off on
 this deployment: report that and stop.
-Use list_msa_templates to choose a contract. Offerings, campaigns and contract templates are set up by the workspace
-owner in the app; the agent-config tools are for internal workspaces only.
+Use list_contracts (or list_msa_templates) to choose a contract; a proposal names it by its filename. Offerings,
+campaigns and contracts are set up by the workspace owner in the app; the agent-config tools are for internal
+workspaces only.
 """
 
 
