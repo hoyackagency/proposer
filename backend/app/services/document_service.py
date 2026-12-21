@@ -388,6 +388,13 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
 
 @with_export_identity
 def render_preview_html(session: Session, proposal_id: UUID) -> str:
+    """The print HTML of the preview (web, MCP get_document_preview, sales funnel). Its charts are inline SVG, so they are
+    drawn SVG only (FB-32): one Chromium launch per missing chart, and no PNG an export would fill in later."""
+    with chart_service.render.svg_only():
+        return _render_preview_html(session, proposal_id)
+
+
+def _render_preview_html(session: Session, proposal_id: UUID) -> str:
     gov = _gov_export_context(session, proposal_id)
     if gov:
         from app.services.gov_document_service import preview

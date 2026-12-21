@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     cors_origin_regex: str = r"http://.*:(5173|5174|5175)"
     generated_documents_dir: str = "generated_documents"
     client_assets_dir: str = "client_assets"
+    # FB-32 chart rendering: kinds drawn side by side per request (render_many), and the cap on Chromium processes in this
+    # process across all requests. Each headless Chromium takes roughly 100-200 MB while it draws.
+    chart_render_workers: int = Field(default=2, ge=1, le=8)
+    chart_chromium_slots: int = Field(default=3, ge=1, le=16)
     fireflies_api_key: str | None = None
     fireflies_graphql_url: str = "https://api.fireflies.ai/graphql"
     # Shared with the Sales-Funnel-Hub workspace whose signed handoffs this instance accepts.
