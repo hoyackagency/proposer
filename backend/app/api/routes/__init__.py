@@ -93,3 +93,6 @@ api_router.include_router(labor_roles.router, dependencies=[Caller])
 
 from app.api.routes import planning_templates
 api_router.include_router(planning_templates.router, dependencies=[Caller])
+
+from app.api.routes import setup_fill
+api_router.include_router(setup_fill.router, dependencies=[Caller])
