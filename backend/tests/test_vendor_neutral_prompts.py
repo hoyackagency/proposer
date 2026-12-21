@@ -239,6 +239,7 @@ def test_client_prompt_names_its_own_vendor_where_the_template_named_one(which, 
         instructions = revision._head(revision.WriterContext("C"), AUDIT_RAW, ["overview_objectives"])
         audit = _audit()
         writer = _writer_tasks(pinned, ProposalWriterRequest(include_exhibits=True))
+        voice = pws.first_person_voice_rule()
     possessive = f"{noun}'s"
     assert f"Preserve {possessive} founder-led, practical style." in rules
     assert f"the boundary of what {noun} offers" in instructions
@@ -246,8 +247,7 @@ def test_client_prompt_names_its_own_vendor_where_the_template_named_one(which, 
     assert re.search(r"<<<BEGIN DATA-[0-9a-f]+ VENDOR OFFER>>>", audit)
     assert f"protect both {noun} and the client" in writer
     capital = noun[0].upper() + noun[1:]
-    assert f"{capital} appears only in the signature block" in pws.first_person_voice_rule() or which == "neutral" and \
-        "The vendor appears only in the signature block" in pws.first_person_voice_rule()
+    assert f"{capital} appears only in the signature block" in voice
 
 
 def test_client_content_is_never_rewritten(pinned):
@@ -260,3 +260,42 @@ def test_client_content_is_never_rewritten(pinned):
     assert writer.count("Discovery: the depot on Hoyack Street.") == 3  # the estimate, pricing and writer tasks
     assert "Context: Hoyack Street." in revised
     assert "Payment terms: the Hoyack Street office invoices." in rules and "-Hoyack Signer" in rules
+
+
+# Test 3: code that finds a label or an actor in a prompt or in model output accepts the seed form and the vendor form.
+def test_the_offer_block_is_found_under_either_name():
+    seed_prompt = _audit()
+    with identity_scope(_client()):
+        client_prompt = _audit()
+    assert "<<<BEGIN" in seed_prompt and " HOYACK OFFER>>>" in seed_prompt and " VENDOR OFFER>>>" not in seed_prompt
+    assert " VENDOR OFFER>>>" in client_prompt
+    for prompt in (seed_prompt, client_prompt):
+        body = revision.offer_block(prompt)
+        assert body is not None and body.startswith("OFFER (from the writer context):\nDeliverables: intake automation.")
+    assert revision.offer_block("no blocks here") is None
+
+
+def test_layout_claims_read_the_workspace_vendor_as_an_actor():
+    from app.services.layout import kit
+
+    assert kit._claim_actor("Hoyack will host the pilot.")[1] == "Hoyack"
+    assert kit._claim_actor("Northwind Consulting, LLC will host the pilot.") is None  # not the seed's vendor
+    with identity_scope(_client()):
+        assert kit._claim_actor("Northwind Consulting, LLC will host the pilot.")[1] == "Northwind Consulting, LLC"
+        assert kit._claim_actor("Hoyack will host the pilot.")[1] == "Hoyack"  # the seed form still reads
+    with identity_scope(_neutral()):
+        assert kit._claim_actor("We will host the pilot.")[1] == "We"
+
+
+def test_the_partner_claim_check_accepts_the_workspace_vendor():
+    from app.schemas.proposal_writer import ProposalDraft
+
+    draft = ProposalDraft(overview_objectives="O", issues_you_face="I", solutions_that_define_success="S",
+                          scope_limitations=[], pricing="P", adversarial_estimate_notes=[], research_plan=[],
+                          executive_summary="Pat, thank you. Northwind Consulting, LLC is ready. Approve this proposal.")
+    client = Client(company_name="Golden Co", contact_name="Pat Golden")
+    with identity_scope(_client()):
+        named = pws._strengthen_executive_summary(draft, client).executive_summary
+    plain = pws._strengthen_executive_summary(draft, client).executive_summary
+    assert "I'm the right partner for this project" not in named  # the vendor's own "<name> is" counts
+    assert "I'm the right partner for this project" in plain  # under the seed only "Hoyack is" counts, as before

@@ -342,6 +342,16 @@ def _bounded_restatement_family(source: str, claim: str) -> str | None:
     return None
 
 
+def _actors() -> str:
+    """The actor words a claim clause may open with: the seed's (Hoyack among them) plus the bound workspace's own
+    vendor name when it has one (11-03), so a client's draft that names its own company reads the same way."""
+    from app.services.identity import NEUTRAL_VENDOR, SEED_VENDOR, vendor_name
+
+    name = vendor_name()
+    extra = "" if name in (SEED_VENDOR, NEUTRAL_VENDOR) else "|" + re.escape(name)
+    return rf"we|you|they|Hoyack|client|vendor{extra}"
+
+
 def _claim_actor(text: str):
     """Find the governing actor after an optional numeric calendar adjunct, not inside it.
 
@@ -350,7 +360,7 @@ def _claim_actor(text: str):
     """
     text = re.sub(r"^\s*(?:across|during|in|over)\s+(?:days?|weeks?|months?)\s+\d+"
                   r"(?:\s*[-–—]\s*\d+)?\s*,\s*", "", text, flags=re.I)
-    return re.match(r"\s*(we|you|they|Hoyack|client|vendor)\b", text, re.I)
+    return re.match(rf"\s*({_actors()})(?!\w)", text, re.I)
 
 
 def _backed_nominal_object(claim: str, source: str) -> bool:
@@ -461,7 +471,7 @@ class _Acceptance:
             for independent in sentence.split(";"):
                 actor = ""
                 # A conjunction inside a condition belongs to the same commitment.
-                boundaries = re.finditer(r"\b(?:and|but)\s+(?=(?:we|you|they|Hoyack|client|vendor|posts?|approves?|reviews?|refunds?)\b)"
+                boundaries = re.finditer(rf"\b(?:and|but)\s+(?=(?:{_actors()}|posts?|approves?|reviews?|refunds?)(?!\w))"
                                          r"|,\s+so\s+(?!(?:that|long\s+as)\b)", independent, re.I)
                 pieces, begin = [], 0
                 for boundary in boundaries:
@@ -470,7 +480,7 @@ class _Acceptance:
                         begin = boundary.end()
                 pieces.append(independent[begin:])
                 for clause in pieces:
-                    named = re.match(r"\s*(we|you|they|Hoyack|client|vendor)\b", clause, re.I)
+                    named = re.match(rf"\s*({_actors()})(?!\w)", clause, re.I)
                     if named:
                         actor = named[1]
                     elif actor and re.match(r"\s*(?:posts?|approves?|reviews?|refunds?)\b", clause, re.I):
