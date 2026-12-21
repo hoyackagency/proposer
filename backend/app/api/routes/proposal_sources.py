@@ -4,12 +4,13 @@ from collections.abc import Callable
 from typing import TypeVar
 from uuid import UUID
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Response, UploadFile
 
 from app.api.deps import SessionDep
 from app.core.config import get_settings
 from app.schemas.proposal_source import (
     DefinitionRead,
+    EarlierInputResult,
     NoteCreate,
     ProposalSourceRead,
     RecordingImport,
@@ -65,7 +66,18 @@ def add_note(proposal_id: UUID, payload: NoteCreate, session: SessionDep) -> Pro
     return ProposalSourceRead.from_row(row)
 
 
-@router.post("/sources/recordings", response_model=ProposalSourceRead, status_code=201)
+@router.post("/sources/earlier-input", response_model=EarlierInputResult, status_code=201,
+             responses={200: {"model": EarlierInputResult, "description": "Nothing left to move"}})
+def adopt_earlier_input(proposal_id: UUID, session: SessionDep, response: Response) -> EarlierInputResult:
+    """Move earlier free-text input (meeting notes not yet moved, plus proposal notes) into one unselected note for the
+    person to review. 201 when moved; 200 with adopted false when there is nothing to move (a repeat call)."""
+    row, adopted = _call(session, proposal_sources.adopt_earlier_input, proposal_id)
+    if not adopted:
+        response.status_code = 200
+    return EarlierInputResult(adopted=adopted, source=ProposalSourceRead.from_row(row) if row is not None else None)
+
+
+@router.post("/sources/recordings",response_model=ProposalSourceRead, status_code=201)
 def import_recording(proposal_id: UUID, payload: RecordingImport, session: SessionDep) -> ProposalSourceRead:
     if not get_settings().conch_enabled:
         raise HTTPException(status_code=503, detail="Conch integration is disabled")

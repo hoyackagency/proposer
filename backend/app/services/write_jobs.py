@@ -109,8 +109,9 @@ def snapshot_definition(session: Session, proposal_id: UUID, snapshot_id: UUID) 
 
 def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayload, *,
             background: bool = False) -> Prepared:
-    """The writer request (and snapshot, if any) for one write. write-from-input also saves its notes here, and on the
-    background (queued) path only runs the offering's planning chain; a synchronous request skips it ("sync_request")."""
+    """The writer request (and snapshot, if any) for one write. write-from-input also saves its notes here (free text
+    only), and on the background (queued) path only runs the offering's planning chain, for a free-text and a brief
+    (snapshot) write alike; a synchronous request skips it ("sync_request")."""
     if kind == "write_proposal":
         if payload is None or isinstance(payload, ProposalWriterRequest):
             request = payload
@@ -148,9 +149,18 @@ def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayloa
 
     definition = None
     if request.definition_snapshot_id is not None:
-        # Source-backed Generate (guide §7): the writer reads the immutable snapshot; meeting_notes is not written.
+        # Source-backed (brief) Generate (guide §7): the writer reads the immutable snapshot; meeting_notes is not
+        # written. The chain follows the free-text rules below (Phase 12 OD-6) and generates from the snapshot.
         definition = snapshot_definition(session, proposal_id, request.definition_snapshot_id)
-        chain = ChainResult(status="skipped", reason="definition_snapshot_supplied")
+        proposal = session.get(Proposal, proposal_id)
+        if proposal is not None and proposal.membership_id is not None:
+            chain = ChainResult(status="skipped", reason="private_membership")
+        elif background:
+            _refuse_retired_variant(session, proposal, writer_request)
+            chain = _planning_chain(session, proposal_id, definition=definition)
+            definition = _post_chain_brief_definition(session, proposal_id, chain, definition)
+        else:
+            chain = ChainResult(status="skipped", reason="sync_request")
     else:
         upsert_input_record(session, proposal_id, request.input_text)
         LOGGER.info("write_from_input.input_saved proposal_id=%s", proposal_id)
@@ -176,13 +186,15 @@ def _refuse_retired_variant(session: Session, proposal: Proposal | None, writer_
     registry.refuse_retired_variant(proposal_writer_service._proposal_campaigns(proposal))
 
 
-def _planning_chain(session: Session, proposal_id: UUID):
+def _planning_chain(session: Session, proposal_id: UUID, definition: DefinitionInput | None = None):
     """The offering's unattended planning chain, after the notes are saved (and after the retired-variant refusal).
-    It never raises; the writer's session is reloaded afterwards so the writer sees what the chain committed."""
+    It never raises; the writer's session is reloaded afterwards so the writer sees what the chain committed.
+    ``definition`` (a brief write's snapshot) is what the chain generates from instead of the saved notes."""
     from app.core.config import get_settings
     from app.services.offering_planning_chain import run_planning_chain
 
-    chain = run_planning_chain(session, proposal_id, budget_seconds=get_settings().offering_planning_budget_seconds)
+    chain = run_planning_chain(session, proposal_id, budget_seconds=get_settings().offering_planning_budget_seconds,
+                               definition=definition)
     session.expire_all()
     LOGGER.info("write_from_input.planning_chain proposal_id=%s status=%s", proposal_id, chain.status)
     return chain
@@ -203,6 +215,24 @@ def _post_chain_definition(session: Session, proposal_id: UUID, chain) -> Defini
         LOGGER.warning("write_from_input.chain_definition_failed proposal_id=%s error=%s", proposal_id,
                        redact(str(exc)))
         return None
+
+
+def _post_chain_brief_definition(session: Session, proposal_id: UUID, chain,
+                                 supplied: DefinitionInput) -> DefinitionInput:
+    """A brief write's writer input after the chain: once the chain reviewed documents (now selected sources the
+    person's snapshot predates), a fresh snapshot of the interview answers and selected sources, never meeting_notes.
+    Otherwise, or if that snapshot can't be built (logged; never blocks the write), the person's own snapshot."""
+    if not chain.reviewed:
+        return supplied
+    from app.services import proposal_definition
+
+    try:
+        return proposal_definition.snapshot_current(session, proposal_id)
+    except Exception as exc:
+        session.rollback()
+        LOGGER.warning("write_from_input.chain_definition_failed proposal_id=%s error=%s", proposal_id,
+                       redact(str(exc)))
+        return supplied
 
 
 def _with_offering_structure(session: Session, proposal_id: UUID, request):
