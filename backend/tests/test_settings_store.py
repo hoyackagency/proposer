@@ -165,3 +165,35 @@ def test_every_organization_starts_with_the_default_visual_style_and_no_facts(db
     for organization in (None, ACME, CLIENT_ORG):
         settings = settings_store.get_org_settings(db_session, organization)
         assert settings.visuals.style_prompt == DEFAULT_STYLE_PROMPT and settings.writer.facts == []
+
+
+def test_review_merge_is_locked_partial_validated_and_records_one_event(db_session):
+    from pydantic import ValidationError
+
+    settings_store.ensure_org_row(db_session, ACME)
+    before = settings_store.get_org_settings(db_session, ACME)
+    change = {"payment_terms": {"hourly": {"net_days": 17}}, "validity_days": 40}
+    saved = settings_store.merge_group(db_session, ACME, "commercial", lambda old: change, actor=OLIVE)
+    assert saved.version == 2
+    after = settings_store.get_org_settings(db_session, ACME)
+    assert after.commercial.payment_terms.hourly.net_days == 17
+    assert after.commercial.payment_terms.fixed_price == before.commercial.payment_terms.fixed_price
+    assert after.commercial.validity_days == 40
+    same = settings_store.merge_group(db_session, ACME, "commercial", lambda old: change, actor=OLIVE)
+    assert same.version == 2
+    with pytest.raises(ValidationError):
+        settings_store.merge_group(db_session, ACME, "commercial", lambda old: {"validity_days": -1}, actor=OLIVE)
+    assert len(settings_store.history(db_session, ACME)) == 2
+    assert settings_store.get_org_settings(db_session, ACME) == after
+
+
+def test_review_merge_preserves_identity_history_and_rejects_logo_replacement(db_session):
+    settings_store.ensure_org_row(db_session, ACME)
+    before = settings_store.get_org_settings(db_session, ACME).identity
+    settings_store.merge_group(db_session, ACME, "identity", lambda group: {
+        "prepared_by": "Acme Sales", "address_lines": ["Main St"], "address_history": [],
+        "logo_light": "someone-else.png"}, actor=OLIVE)
+    identity_after = settings_store.get_org_settings(db_session, ACME).identity
+    assert identity_after.prepared_by == "Acme Sales"
+    assert identity_after.logo_light == before.logo_light
+    assert before.address_lines in identity_after.address_history

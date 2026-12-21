@@ -321,6 +321,37 @@ def carry_identity_history(old: IdentitySettings, new: IdentitySettings) -> Iden
     })
 
 
+def merge_group(session: Session, organization_id: UUID, group: str,
+                update: Callable[[BaseModel], dict], *, actor: Actor) -> OrgSettingsRow:
+    """Apply a reviewed partial update to the locked group in one version and event.
+
+    The callback reads a detached copy, so it can compare the latest values with the reviewed
+    snapshot without mutating the audit baseline. Lists replace whole fields. Missing leaves survive.
+    """
+    model = GROUPS[group]
+
+    def merge(previous: dict, changes: dict) -> dict:
+        result = previous.copy()
+        for name, value in changes.items():
+            if isinstance(value, dict) and isinstance(previous.get(name), dict):
+                value = merge(previous[name], value)
+            result[name] = value
+        return result
+
+    def change(old: OrgSettings) -> OrgSettings:
+        current = getattr(old, group)
+        patch = dict(update(current.model_copy(deep=True)))
+        if group == "identity":
+            for field in ("logo_light", "logo_dark", "signature_history", "address_history"):
+                patch.pop(field, None)
+        replacement = model.model_validate(merge(current.model_dump(mode="json"), patch))
+        if group == "identity":
+            replacement = carry_identity_history(current, replacement)
+        return old.model_copy(update={group: replacement})
+
+    return _write(session, organization_id, change, group, expected_version=None, actor=actor)
+
+
 def write_group(session: Session, organization_id: UUID | None, group: str, value: BaseModel, *,
                 expected_version: int | None, actor: Actor) -> OrgSettingsRow:
     """Replaces one group. KeyError for an unknown group, pydantic.ValidationError for a value the document refuses,

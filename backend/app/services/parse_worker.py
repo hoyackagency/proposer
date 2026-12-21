@@ -91,6 +91,9 @@ def main() -> int:
                 result = {"error": "pixels" if str(exc) == image_guard.LOGO_TOO_MANY_PIXELS else "invalid"}
             except Exception:  # noqa: BLE001 - refuse malformed image data from any decoder
                 result = {"error": "invalid"}
+        elif mode == "setup":
+            from app.services.setup_fill.parse import read_setup
+            result = read_setup(data, request.get("templates"))
         elif mode == "scan":
             from app.services.import_scan_service import scan_proposal_text
             try:

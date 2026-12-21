@@ -1,0 +1,207 @@
+"""Apply a member's reviewed selection once, retaining unrelated edits and settings history."""
+from datetime import UTC, datetime
+
+from fastapi import HTTPException
+from pydantic import ValidationError
+from sqlalchemy import update
+from sqlmodel import Session
+
+from app.models import SetupFill
+from app.schemas.company_profile import ExperienceEntry
+from app.schemas.setup_fill import (
+    SETUP_FORMAT,
+    SETUP_VERSION,
+    AppliedField,
+    AppliedGroup,
+    AppliedRow,
+    ApplyResult,
+    ExperienceDraft,
+    SetupDocument,
+)
+from app.services import offerings, settings_store
+from app.services.setup_fill import diff, jobs, targets
+from app.services.setup_fill.sections import SECTIONS
+
+GROUPS = ("commercial", "identity", "writer", "contract", "document_defaults", "visuals")
+
+
+def _document(section, value):
+    return SetupDocument.model_validate({"format": SETUP_FORMAT, "version": SETUP_VERSION,
+                                         section.step: {section.key: value}})
+
+
+def _error(exc):
+    if isinstance(exc, ValidationError):
+        return exc.errors(include_input=False, include_url=False)[0]["msg"][:300]
+    return "Check the fields in this section and try again."
+
+
+def _append_experience(values, field, value, by_name):
+    if field.status == "duplicate":
+        return AppliedRow(path=field.path, status="skipped", message="Already in past performance.")
+    if not isinstance(value, dict):
+        raise TypeError
+    draft = ExperienceDraft.model_validate({k: v for k, v in value.items() if k != "id"})
+    item = draft.model_dump(exclude_none=True)
+    title = item.get("title", "").strip()
+    if not title:
+        raise ValueError
+    if any(row["title"].strip().casefold() == title.casefold() for row in values):
+        return AppliedRow(path=field.path, status="skipped", message="This title is already in past performance.")
+    item["id"] = diff._slug(title, {row["id"] for row in values})
+    names = item.get("offerings", [])
+    keys = [by_name[name.casefold()] for name in names if name.casefold() in by_name]
+    item["offerings"] = list(dict.fromkeys(keys))
+    # The entire row containing this permission is opt-in. Omission must never grant permission.
+    item["may_name_client"] = value.get("may_name_client") is True
+    values.append(ExperienceEntry.model_validate(item).model_dump(mode="json"))
+    message = "Added." if len(names) == len(keys) else "Added without unrecognized offerings."
+    return AppliedRow(path=field.path, status="created", message=message, key=item["id"])
+
+
+def _writer(session, old, chosen, report, result):
+    rows = offerings.list_offerings(session)
+    by_name = {value.casefold(): row.offering_key for row in rows for value in (row.name, row.offering_key) if value}
+    patch = old.model_dump(mode="json")
+    for section, field, value in chosen:
+        try:
+            if section.id == "experience.past_performance":
+                row = _append_experience(patch["past_performance"], field, value, by_name)
+                result.past_performance.append(row)
+                status = "written" if row.status == "created" else "same"
+                message = row.message
+            else:
+                lines = patch[section.card]
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError
+                if value.strip().casefold() in {line.strip().casefold() for line in lines}:
+                    status, message = "same", "Already saved."
+                else:
+                    lines.append(value.strip())
+                    status, message = "written", "Added."
+        except (TypeError, ValueError) as exc:
+            status, message = "refused", _error(exc)
+            if section.id == "experience.past_performance":
+                result.past_performance.append(AppliedRow(path=field.path, status=status, message=message))
+        report.fields.append(AppliedField(path=field.path, status=status, message=message))
+    return patch
+
+
+def _change(old, chosen, report, signer):
+    patch = {}
+    group = report.group
+    for section, field, value in chosen:
+        current = old.model_dump(mode="json")
+        leaf = field.path.removeprefix(section.id + ".")
+        if section.id == "account.person":
+            current = (current["signature"] or {}).get("name" if leaf == "full_name" else leaf)
+        elif section.id == "contracts.details":
+            current = current["msa_field_defaults"].get(leaf)
+        elif section.id == "proposal.visual_style":
+            current = current["style_prompt"]
+        else:
+            current = current.get(leaf)
+        if current != field.current:
+            status, message = "changed_since_review", "Changed since review. The newer value was kept."
+        elif current == value:
+            status, message = "same", "Already saved."
+        else:
+            if value is None:
+                raise ValueError
+            proposal = value if field.path == section.id else {leaf: value}
+            change = targets.to_targets(_document(section, proposal))[group]
+            patch = targets._merge(patch, change)
+            status, message = "written", "Saved."
+        report.fields.append(AppliedField(path=field.path, status=status, message=message))
+    if group == "identity" and "signature" in patch and old.signature is None:
+        patch["signature"] = {"email": None, "title": "", "phones": [], "scheduling_url": None, **patch["signature"]}
+    if (group == "contract" and signer and not old.msa_field_defaults.project_manager.strip()
+            and not any(field.path == "contracts.details.project_manager" for _, field, _ in chosen)):
+        patch.setdefault("msa_field_defaults", {})["project_manager"] = signer
+        report.fields.append(AppliedField(path="contracts.details.project_manager", status="written",
+                                              message="Set to the accepted signer."))
+    return patch
+
+
+def _save(session, org, selected, actor):
+    result = ApplyResult()
+    signer = None
+    for group in GROUPS:
+        chosen = selected.get(group, [])
+        if not chosen and not (signer and group == "contract"):
+            continue
+        report = AppliedGroup(group=group, status="unchanged", fields=[])
+
+        def change(old, group=group, chosen=chosen, report=report, signer=signer):
+            if group == "writer":
+                return _writer(session, old, chosen, report, result)
+            return _change(old, chosen, report, signer)
+
+        try:
+            settings_store.merge_group(session, org, group, change, actor=actor)
+        except (TypeError, ValueError) as exc:
+            report.status = "refused"
+            report.fields = [AppliedField(path=f.path, status="refused", message=_error(exc)) for _, f, _ in chosen]
+            if group == "writer":
+                for row in result.past_performance:
+                    row.status, row.message = "refused", _error(exc)
+        else:
+            if any(f.status == "written" for f in report.fields):
+                report.status = "written"
+            elif report.fields and all(f.status == "refused" for f in report.fields):
+                report.status = "refused"
+            if group == "identity":
+                accepted = {f.path for f in report.fields if f.status == "written"}
+                signer = next((v for _, f, v in chosen if f.path == "account.person.full_name"
+                               and f.path in accepted), None)
+        if report.fields:
+            result.groups.append(report)
+    for target in ("contracts", "offerings"):
+        for section, field, value in selected.get(target, []):
+            from app.services.setup_fill.apply_rows import apply_row
+
+            row = apply_row(session, org, section.id, field, value, actor)
+            getattr(result, target).append(AppliedRow.model_validate(row))
+    for section, _, value in selected.get("brief", []):
+        try:
+            if not isinstance(value, str):
+                raise TypeError
+            result.onboarding_answers["proposal"] = _document(section, value).proposal.brief
+        except (TypeError, ValueError):
+            raise HTTPException(422, "Check the first proposal brief.") from None
+    result.settings_version = settings_store.current_version(session, org)
+    return result
+
+
+def apply(session, fill, accept, edits, actor) -> ApplyResult:
+    if fill.status != "completed" or fill.applied_at is not None:
+        raise HTTPException(409, "fill_not_ready")
+    paths = set(accept)
+    selected = {}
+    for item in jobs.read(fill).sections:
+        if item.state != "ready":
+            continue
+        section = SECTIONS[item.id]
+        for field in item.fields:
+            if field.path in paths and field.status != "invalid":
+                selected.setdefault(section.target, []).append((section, field, edits.get(field.path, field.proposed)))
+                paths.remove(field.path)
+    if paths or not set(edits).issubset(accept) or not selected:
+        raise HTTPException(422, "Select valid fields from this review and edit only your selection.")
+    # Claim the reviewed fill before any service writes. Existing services commit on success,
+    # so bind them to savepoints in this transaction. A failed request releases the claim too.
+    now = datetime.now(UTC)
+    claimed = session.execute(update(SetupFill).where(
+        SetupFill.id == fill.id, SetupFill.organization_id == fill.organization_id,
+        SetupFill.membership_id == fill.membership_id, SetupFill.status == "completed",
+        SetupFill.applied_at.is_(None),
+    ).values(applied_at=now, updated_at=now))
+    if claimed.rowcount != 1:
+        raise HTTPException(409, "fill_not_ready")
+    with Session(bind=session.connection(), info=session.info, join_transaction_mode="create_savepoint") as writes:
+        result = _save(writes, fill.organization_id, selected, actor)
+        writes.commit()
+    fill.apply_result_json = result.model_dump(mode="json")
+    session.add(fill)
+    session.commit()
+    return result

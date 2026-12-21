@@ -1,12 +1,25 @@
-"""Read-only setup materials available to any workspace member."""
+"""Setup materials and member-private review proposals."""
 import csv
 from io import StringIO
+from typing import Annotated
+from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
+from northstar_auth import Principal
 from pydantic import BaseModel
 
-from app.schemas.setup_fill import SETUP_FORMAT, SETUP_VERSION, SetupDocument
-from app.services.setup_fill import prompts
+from app.api.deps import SessionDep
+from app.core.auth import Owner
+from app.schemas.setup_fill import (
+    SETUP_FORMAT,
+    SETUP_VERSION,
+    ApplyRequest,
+    ApplyResult,
+    SetupDocument,
+    SetupFillRead,
+)
+from app.services.settings_store import actor_of
+from app.services.setup_fill import jobs, prompts
 from app.services.setup_fill.sections import CSV_TEMPLATES, SCOPES, SECTIONS
 
 router = APIRouter(prefix="/setup", tags=["setup"])
@@ -58,3 +71,31 @@ def read_template(name: str) -> Response:
     csv.writer(output).writerows([template.headers, template.example_row()])
     return Response(output.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@router.post("/autofill", response_model=SetupFillRead, responses={202: {"model": SetupFillRead}})
+def start_fill(request: Request, response: Response, session: SessionDep,
+               text: Annotated[str | None, Form()] = None,
+               file: Annotated[UploadFile | None, File()] = None,
+               scope: Annotated[list[str] | None, Form()] = None) -> SetupFillRead:
+    row = jobs.start(session, getattr(request.state, "principal", None), getattr(request.state, "membership_id", None),
+                     text=text, file=file, scope=scope)
+    session.commit()
+    session.refresh(row)
+    if row.status == "queued":
+        response.status_code = 202
+    return jobs.read(row)
+
+
+@router.get("/autofill/{fill_id}", response_model=SetupFillRead)
+def get_fill(fill_id: UUID, session: SessionDep) -> SetupFillRead:
+    return jobs.read(jobs.get(session, fill_id))
+
+
+@router.post("/autofill/{fill_id}/apply")
+def apply_fill(fill_id: UUID, data: ApplyRequest, session: SessionDep,
+               principal: Principal | None = Owner) -> ApplyResult:
+    from app.services.setup_fill.apply import apply
+
+    fill = jobs.get(session, fill_id)
+    return apply(session, fill, data.accept, data.edits, actor_of(principal))

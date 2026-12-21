@@ -409,7 +409,7 @@ def run_parse_worker(data: bytes, request: dict, *, too_complex: str, not_now: s
     max_chars = int(request["max_chars"])
     request = {**request, "max_memory": PARSE_WORKER_MEMORY_BYTES}
     max_output = min(24 * 1024 * 1024, PARSE_OUTPUT_BYTES_PER_CHAR * max_chars + PARSE_OUTPUT_OVERHEAD_BYTES)
-    if request["mode"] in ("logo", "scan"):
+    if request["mode"] in ("logo", "scan", "setup"):
         max_output = 4 * 1024 * 1024
     if not _PARSE_SLOTS.acquire(timeout=PARSE_SLOT_WAIT_SECONDS):
         raise ParserBusy()
