@@ -42,6 +42,7 @@ ROLES = {
     "revision": "revision-editor",
     "auditor": "commitment-auditor",
     "layout": "layout-editor",
+    "setup": "setup-extractor",
     "art": "art-director",
     "judge": "cover-judge",
 }
@@ -73,7 +74,7 @@ def test_root_is_the_repo_hermes_dir():
 
 
 def test_spec_declares_every_profile_and_role(spec):
-    assert len(spec.profiles) == 26
+    assert len(spec.profiles) == 27
     assert set(spec.profiles) == set(ROLES.values()) | REVIEWERS
     assert harness.role_profiles(spec) == ROLES
     assert spec.hermes_version
@@ -441,8 +442,8 @@ def test_load_reads_a_declared_stale_budget_and_none_when_absent_or_null(tmp_pat
 SPECIALISTS = sorted(name for name, profile in harness.load().profiles.items() if profile.kind == "specialist")
 
 
-def test_the_real_declaration_has_eight_specialists():
-    assert len(SPECIALISTS) == 8
+def test_the_real_declaration_has_nine_specialists():
+    assert len(SPECIALISTS) == 9
 
 
 @pytest.mark.parametrize("name", SPECIALISTS)
@@ -538,6 +539,7 @@ def test_chat_mcp_replaces_all_existing_servers_without_enabling_native_tools(tm
     config = harness.render_config(profile, existing)
     assert config["platform_toolsets"] == {"cli": [], "api_server": []}
     assert config["mcp_servers"] == expected
+    assert config["tools"]["tool_search"] == {"enabled": "off"}
     assert existing["mcp_servers"] == {"old": {"command": "old"}}
     config["mcp_servers"]["northstar"]["headers"].clear()
     assert harness.render_config(profile, config)["mcp_servers"] == expected

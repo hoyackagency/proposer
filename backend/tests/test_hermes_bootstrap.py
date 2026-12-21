@@ -503,7 +503,8 @@ def test_a_config_that_does_not_parse_blocks_without_quoting_it(env, capsys, whe
     assert "synthetic-leaky-secret" not in out and "Traceback" not in out
 
 
-def test_units_render_with_this_machines_python_and_paths(env):
+def test_units_render_with_this_machines_python_and_paths(env, monkeypatch):
+    monkeypatch.setenv("PATH", "/usr/local/bin:/usr/bin:/bin")
     units = bootstrap.render_units(env["root"], env["units"], "/opt/py/bin/python", repo=Path("/srv/proposer"))
     assert set(units) == {
         "hermes-gateway.service", "proposer-review-manifest.service", "proposer-review-manifest.timer",
@@ -655,7 +656,12 @@ def test_no_systemd_skips_units_and_restart_and_says_so(env, runner, capsys):
 def test_apply_writes_a_manifest_of_every_declared_profile(env):
     import json
 
-    assert run(env, "--apply") == 0
+    # Test normal container directory permissions independently of the operator's umask.
+    old = os.umask(0o022)
+    try:
+        assert run(env, "--apply") == 0
+    finally:
+        os.umask(old)
     manifest = json.loads((env["root"] / "proposer-manifest" / "review-profiles.json").read_text())
     assert manifest["schema_version"] == "1.2" and set(manifest["profiles"]) == {"alpha", "beta"}
     assert stat_mode(env["root"] / "proposer-manifest") == 0o755  # non-secret: the backend container reads it

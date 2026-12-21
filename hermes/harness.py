@@ -473,6 +473,8 @@ def render_config(spec: ProfileSpec, existing: dict | None) -> dict:
         models[spec.model] = {**(models.get(spec.model) or {}), "stale_timeout_seconds": spec.stale_timeout_seconds}
     # Never inherit servers from an older config. Only a role-less specialist may declare URL servers.
     if spec.mcp_servers:
+        # Hermes 0.21.6 otherwise replaces the approved tools with generic search and dispatch tools.
+        cfg["tools"] = {**(cfg.get("tools") or {}), "tool_search": {"enabled": "off"}}
         cfg["mcp_servers"] = {name: server.config() for name, server in spec.mcp_servers.items()}
     else:
         cfg.pop("mcp_servers", None)
