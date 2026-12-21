@@ -51,8 +51,12 @@ def finish(session: Session, *, proposal_id, document_id: UUID, fmt: str, path: 
             report = report.model_copy(update={"forced": True, "overridden": sorted({finding.id for finding in blocking})})
         record = GeneratedDocument(**fields, check_report_json=report.model_dump_json())
         file_store.publish(path)  # before the row is saved: a row never names a file the bucket does not hold
-        session.add(record)
         try:
+            if proposal is not None and not facts.is_gov:
+                from app.services.proposal_contracts import freeze_snapshots
+
+                freeze_snapshots(session, proposal)
+            session.add(record)
             session.commit()
         except BaseException:
             file_store.discard(path)

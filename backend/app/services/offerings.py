@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from uuid import UUID
 
 from sqlmodel import Session, select
 
@@ -63,9 +64,11 @@ def create_offering(session: Session, data: OfferingCreate) -> Campaign:
     key = data.profile.key
     if session.exec(select(Campaign).where(Campaign.offering_key == key)).first() is not None:
         raise DuplicateOfferingKey(f"Offering {key!r} already exists")
-    fields = data.model_dump(exclude={"profile"})
+    fields = data.model_dump(exclude={"profile", "default_contract_ids"})
     fields["default_billing_rate"] = campaign_billing_rate(session, data)
-    campaign = Campaign(**fields, kind=OFFERING_KIND, **_profile_columns(data.profile))
+    contracts = _default_contracts_json(session, data.default_contract_ids)
+    campaign = Campaign(**fields, kind=OFFERING_KIND, **_profile_columns(data.profile),
+                        default_contract_ids_json=contracts)
     session.add(campaign)
     session.commit()
     session.refresh(campaign)
@@ -74,7 +77,7 @@ def create_offering(session: Session, data: OfferingCreate) -> Campaign:
 
 def update_offering(session: Session, key: str, data: OfferingUpdate) -> Campaign:
     campaign = get_offering(session, key)
-    changes = data.model_dump(exclude_unset=True, exclude={"profile"})
+    changes = data.model_dump(exclude_unset=True, exclude={"profile", "default_contract_ids"})
     if data.profile is not None:
         if data.profile.key != key:
             raise ValueError("An offering's key cannot be changed")
@@ -82,6 +85,9 @@ def update_offering(session: Session, key: str, data: OfferingUpdate) -> Campaig
         if profile != offering_profile(campaign).planning.document_profile:
             templates.resolve(session, campaign.organization_id, profile)
         changes.update(_profile_columns(data.profile))
+    if "default_contract_ids" in data.model_fields_set:
+        changes["default_contract_ids_json"] = _default_contracts_json(
+            session, data.default_contract_ids, current=default_contract_ids(campaign))
     for name, value in changes.items():
         setattr(campaign, name, value)
     campaign.updated_at = datetime.now(timezone.utc)
@@ -89,6 +95,27 @@ def update_offering(session: Session, key: str, data: OfferingUpdate) -> Campaig
     session.commit()
     session.refresh(campaign)
     return campaign
+
+
+def default_contract_ids(campaign: Campaign) -> list[UUID] | None:
+    """The offering's default contracts in order; None when it follows the workspace."""
+    from app.services.proposal_contracts import offering_contract_ids
+
+    return offering_contract_ids(campaign)
+
+
+def _default_contracts_json(session: Session, ids: list[UUID] | None, *, current: list[UUID] | None = None) -> str | None:
+    """The stored form of an offering's default contracts, validated like a proposal's list: the workspace's own
+    contracts, none twice, at most 20, none archived unless already on this offering's list (a 422 on
+    default_contract_ids). None stays None (follow the workspace)."""
+    if ids is None:
+        return None
+    from app.core.tenancy import organization_of
+    from app.services.proposal_contracts import checked_contracts
+
+    chosen = checked_contracts(session, organization_of(session), ids, field="default_contract_ids",
+                               allowed_archived=set(current or ()))
+    return json.dumps([str(contract.id) for contract in chosen])
 
 
 def offering_profile(campaign: Campaign) -> OfferingProfile:

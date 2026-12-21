@@ -2,6 +2,7 @@
 """Turn a shipped artefact (markdown file, Word file, print HTML) into checkable sections."""
 
 import re
+from dataclasses import replace
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -27,11 +28,14 @@ class _Builder:
         self.sections: list[Section] = []
         self.heading = self.top = "Front matter"
         self.lines: list[str] = []
+        self.pending: list[str] = []
         self.in_contract = self.in_sow = False
 
     def heading_line(self, level: int, raw: str) -> None:
         self.flush()
         heading = _clean_heading(raw)
+        if level == 1 or heading.startswith("Contract Attachment: "):
+            self.pending.append(heading)
         lowered = heading.lower()
         if "master services agreement" in lowered:
             self.in_contract = True
@@ -47,12 +51,37 @@ class _Builder:
     def flush(self) -> None:
         body = "\n".join(self.lines).strip()
         if body:
-            self.sections.append(Section(self.heading, self.top, body, self.in_contract, self.in_sow))
+            if self.pending and self.pending[-1] == self.heading:
+                self.pending.pop()
+            self.sections.append(Section(self.heading, self.top, body, self.in_contract, self.in_sow, tuple(self.pending)))
+            self.pending.clear()
         self.lines = []
 
     def build(self, pdf_pages: list[str] | None = None) -> ExportText:
         self.flush()
         return ExportText(sections=self.sections, pdf_pages=pdf_pages)
+
+
+def mark_contract_sections(text: ExportText, titles: list[str]) -> ExportText:
+    """Apply the contract boundary to the extracted copy, even when a title leads straight into articles."""
+    if not titles:
+        return text
+    names = {_clean_heading(title) for title in titles}
+    marked = []
+    active = sow = False
+    for section in text.sections:
+        if section.heading == "Footer":
+            active = False
+        if (names.intersection(section.leading_headings) or section.top == section.heading and section.top in names
+                or section.heading.startswith("Contract Attachment: ") and section.heading in names):
+            active, sow = True, False
+        if active:
+            heading = section.heading.lower()
+            if heading.startswith("exhibit") and "statement of work" in heading:
+                sow = True
+            section = replace(section, in_contract=True, in_sow=sow)
+        marked.append(section)
+    return replace(text, sections=marked)
 
 
 def from_markdown(markdown: str) -> ExportText:

@@ -123,7 +123,19 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
     from app.services import quote
 
     model = getattr(draft, "pricing_model", None)
-    msa_missing, msa_placeholders = _msa_gaps(proposal, client, draft)
+    from app.services.document_service import _included
+    from app.services.msa_fields import msa_values_and_gaps
+    from app.services.proposal_contracts import fields_for
+
+    contract_gaps = []
+    if entries := _included(proposal):
+        values, gaps = msa_values_and_gaps(proposal, client, draft if isinstance(draft, ProposalDraft) else None)
+        for entry in entries:
+            fields = fields_for(entry.body, values, gaps)
+            contract_gaps.append((entry.title, fields["missing"], fields["placeholders"]))
+        msa_missing, msa_placeholders = [], []
+    else:
+        msa_missing, msa_placeholders = _msa_gaps(proposal, client, draft)
     return ExportFacts(
         format=fmt,
         client_budget=model.client_budget if model else None,
@@ -132,6 +144,8 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
         upwork_safe=bool(proposal.upwork_safe),
         pricing_total=pricing_total(pricing, draft),
         payment_terms=resolve_terms(proposal, profile, draft),
+        contract_gaps=contract_gaps,
+        contract_titles=[title for title, _, _ in contract_gaps],
         msa_missing=msa_missing,
         msa_placeholders=msa_placeholders,
         client_address=client.address if client else None,
@@ -149,9 +163,11 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
 
 def gov_facts(proposal, client, fmt: str, pricing_total: float | None = None, engine_stale: str | None = None,
               payment_terms: PaymentTerms | None = None, engine_run_changed: bool = False, chart_omissions=(),
-              msa_placeholders=(), delivery_block_cap_hours=None, delivery_blocks=()) -> ExportFacts:
+              msa_placeholders=(), attachments=(), delivery_block_cap_hours=None, delivery_blocks=()) -> ExportFacts:
     return ExportFacts(format=fmt, upwork_safe=bool(proposal.upwork_safe), is_gov=True, pricing_total=pricing_total,
                        payment_terms=payment_terms, advance_wording_wide=payment_terms is not None, client_address=client.address if client else None,
                        engine_stale=engine_stale, engine_run_changed=engine_run_changed, chart_omissions=list(chart_omissions),
+                       contract_titles=[f"Contract Attachment: {item.title}" for item in attachments],
+                       contract_gaps=[(item.title, item.missing, item.placeholders) for item in attachments],
                        msa_placeholders=list(msa_placeholders), delivery_block_cap_hours=delivery_block_cap_hours,
                        delivery_blocks=list(delivery_blocks))

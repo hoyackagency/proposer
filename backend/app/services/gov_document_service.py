@@ -74,7 +74,10 @@ def _cover(draft, proposal):
 
 def _export_parts(draft):
     parts = _parts(draft)
-    if draft.attach_msa:
+    if draft.attach_msa and draft.contract_attachments:
+        parts.extend((f"contract_attachment_{index}", f"Contract Attachment: {item.title}", item.text)
+                     for index, item in enumerate(draft.contract_attachments, 1))
+    elif draft.attach_msa:
         parts.append(("contract_attachment", "Contract Attachment", draft.msa_text))
     return parts
 
@@ -284,5 +287,6 @@ def export(session, proposal, draft, format, *, force=False, output_dir=None, pe
                                         payment_terms=terms, engine_run_changed=draft_run_mismatch(session, proposal, draft),
                                         chart_omissions=(_charts(draft) or {}).get("omitted", []),
                                         msa_placeholders=msa_placeholders,
+                                        attachments=draft.contract_attachments if draft.attach_msa else (),
                                         **priced_delivery_block_facts(session, proposal, draft)),
                       force=force, persist=persist, cleanup=cleanup)

@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
-from sqlalchemy import Index, text
+from sqlalchemy import Index, Text, text
 from sqlmodel import Field, SQLModel
 
 
@@ -41,5 +41,8 @@ class Campaign(SQLModel, table=True):
     planning_json: str = "{}"
     structure_json: str = "{}"
     review_gate_default: bool = False
+    # An offering's default contracts (phase 13, migration 0040): a JSON list of contract ids in order. None follows the
+    # workspace's "include on new proposals" contracts; [] means none.
+    default_contract_ids_json: str | None = Field(default=None, sa_type=Text)
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

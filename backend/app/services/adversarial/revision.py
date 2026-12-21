@@ -403,6 +403,8 @@ def _excerpt_strings(value, limit):
 def _draft_view(raw: dict, context=None) -> dict:
     ctx = _as_context("" if context is None else context)
     view = copy.deepcopy(raw)
+    for attachment in view.get("contract_attachments", []):
+        attachment["text"] = "[attached contract text omitted; it is not editable here]"
     if view.get("msa_text"):
         view["msa_text"] = "[attached contract text omitted; it is not editable here]"
     if raw.get("template_key") == "gov" and view.get("bid_context"):
@@ -853,7 +855,7 @@ def call_answers_writer(prepared: RevisionInput) -> OwnerAnswersRevision:
 # The rc.3 finalisation keys are not client-facing text and license no figure. client_budget,
 # client_monthly_budget, monthly_fee and budget_gap_reason stay licensed because they print.
 UNLICENSED_KEYS = frozenset(
-    {"adversarial_estimate_notes", "research_plan", "review_items", "bid_context", "msa_text", "msa_placeholders",
+    {"adversarial_estimate_notes", "research_plan", "review_items", "bid_context", "msa_text", "msa_placeholders", "contract_attachments",
      "outline", "short_bid", "short_upwork_summary", "faster_option", "start_date_assumed", "payment_terms", "engagement_term", "client_dates"}
 )
 CHARACTERS_REASON = "Unsupported characters in revised text"

@@ -2,12 +2,19 @@
 """Run every registered check at its effective severity."""
 
 from app.services.export_check.checks import REGISTRY
-from app.services.export_check.model import CheckReport, ExportFacts, ExportText, Finding
+from app.services.export_check.extract import mark_contract_sections
+from app.services.export_check.model import (
+    CheckReport,
+    ExportFacts,
+    ExportText,
+    Finding,
+)
 
 MAX_FINDINGS_PER_CHECK = 25
 
 
 def run(text: ExportText, facts: ExportFacts, severities: dict[str, str] | None = None) -> CheckReport:
+    text = mark_contract_sections(text, facts.contract_titles)
     overrides = severities or {}
     findings: list[Finding] = []
     for check_id, check in REGISTRY.items():

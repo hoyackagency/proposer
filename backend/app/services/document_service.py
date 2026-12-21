@@ -61,6 +61,7 @@ from app.services.layout.report import KitState
 from app.services.msa_template_service import (
     DEFAULT_MSA_FILENAME, library_session, library_text, read_msa_template, resolve_msa_path,
 )
+from app.services import proposal_contracts
 from app.services.proposal_writer_service import executive_signature
 from app.services.proposal_writer_service import _latest_writer_run, latest_proposal_draft
 
@@ -174,6 +175,36 @@ def _msa_hidden(proposal: Proposal | None) -> bool:
     return (proposal.msa_template or "").strip().lower() in {"", "none"}
 
 
+def _included(proposal):
+    session = library_session(proposal)
+    return proposal_contracts.listed_contracts(session, proposal) if session is not None else []
+
+
+def _contract_headings(proposal):
+    entries = _included(proposal)
+    if entries:
+        return tuple(_clean_markdown(entry.title) for entry in entries)
+    return () if _msa_hidden(proposal) else (MSA_SECTION_HEADING,)
+
+
+def _contract_sections(proposal, client, draft):
+    """Yield each library section with its canonical heading and the filled body, without the heading."""
+    from app.services.msa_fields import binds_schedules
+
+    first_binding = None
+    for entry in _included(proposal):
+        title = _clean_markdown(entry.title)
+        body = entry.body.lstrip()
+        first, _, rest = body.partition("\n")
+        if first.startswith("# ") and _clean_markdown(first[2:]).casefold() == title.casefold():
+            body = rest.lstrip()
+        binds = binds_schedules(body)
+        filled = _fill_msa_template(body, proposal, client, draft, schedules_in=first_binding if binds else None)
+        if binds and first_binding is None:
+            first_binding = title
+        yield title, _upwork_safe_text(_populate_msa_customer_fields(filled, client), proposal, client)
+
+
 def glance_wanted(proposal, draft) -> bool:
     return bool(getattr(proposal, "include_glance", True)) and not getattr(draft, "short_bid", False)
 
@@ -204,8 +235,8 @@ def _toc_items(proposal: Proposal | None, draft: ProposalDraft | None = None, *,
         items = [item for item in items if item != GLANCE_HEADING]
     if _scope_hidden(proposal):
         items = [item for item in items if item != SCOPE_SECTION_HEADING]
-    if _msa_hidden(proposal):
-        items = [item for item in items if item != MSA_SECTION_HEADING]
+    items = [item for item in items if item != MSA_SECTION_HEADING]
+    items.extend(_contract_headings(proposal))
     if not getattr(draft, "relevant_experience", None):
         items = [item for item in items if item != EXPERIENCE_SECTION_HEADING]
     if not _body_exhibits(proposal, draft):
@@ -235,6 +266,7 @@ def _gov_export_context(session: Session, proposal_id: UUID):
 
 
 @with_export_identity
+@proposal_contracts.with_render_contracts
 @unstamped_on_failure
 def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True) -> GeneratedDocument:
     gov = _gov_export_context(session, proposal_id)
@@ -266,7 +298,8 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
         title, client_label = _print_header(proposal, client)
         toc_items = _toc_items(proposal, draft)
         # The same numbering the print HTML gives its <h1>s: the TOC sections, through the one shared helper.
-        numbers = design_tokens.numbered_sections(toc_items, msa_heading=MSA_SECTION_HEADING)
+        numbers = design_tokens.numbered_sections(
+            toc_items, msa_heading=MSA_SECTION_HEADING, contract_headings=_contract_headings(proposal))
 
         def heading(text: str, page_break_before: bool = True) -> Paragraph:
             return _add_section_heading(doc, text, page_break_before=page_break_before, number=numbers.get(text))
@@ -374,7 +407,10 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
         else:
             _add_deterministic_executive_summary(doc, client, qa)
 
-        if not _msa_hidden(proposal):
+        for name, body in _contract_sections(proposal, client, draft):
+            doc.add_page_break()
+            _append_contract(doc, name, body)
+        if not _included(proposal) and not _msa_hidden(proposal):
             doc.add_page_break()
             _append_msa(doc, proposal.msa_template, client, proposal, draft)
         doc.save(path)
@@ -389,6 +425,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
 
 
 @with_export_identity
+@proposal_contracts.with_render_contracts
 def render_preview_html(session: Session, proposal_id: UUID, fonts: Literal["url", "data"] = "url") -> str:
     """The print HTML of the preview (web, MCP get_document_preview, sales funnel). Its charts are inline SVG, so they are
     drawn SVG only (FB-32): one Chromium launch per missing chart, and no PNG an export would fill in later.
@@ -420,6 +457,7 @@ def _render_preview_html(session: Session, proposal_id: UUID, fonts: Literal["ur
     markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir, visuals=visuals)
     return _markdown_text_to_print_html(markdown, output_dir, f"{_slug(proposal.title)}-{proposal.version}", preview=True,
                                         charts=_draft_charts(draft), visuals=visuals, header=_print_header(proposal, client),
+                                        contract_headings=_contract_headings(proposal),
                                         fonts=design_tokens.font_face_css(fonts), tiles=_print_tiles(proposal, client, draft))
 
 
@@ -454,6 +492,7 @@ def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path, 
 
 
 @with_export_identity
+@proposal_contracts.with_render_contracts
 @unstamped_on_failure
 def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True) -> GeneratedDocument:
     gov = _gov_export_context(session, proposal_id)
@@ -480,6 +519,7 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
 
 
 @with_export_identity
+@proposal_contracts.with_render_contracts
 @unstamped_on_failure
 def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True,
                  limits: Limits = LIMITS, capture_print: Callable[[str], None] | None = None) -> GeneratedDocument:
@@ -512,6 +552,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
         header, fonts = _print_header(proposal, client), design_tokens.font_face_css("data")
         tiles = _print_tiles(proposal, client, draft)
         markdown = markdown_path.read_text(encoding="utf-8")
+        contract_headings = _contract_headings(proposal)
         # The TOC digits come from a render of the same layout: toc_cache holds those read from the last render of a layout
         # (by _layout_key), printed those its last render printed. The first render of a layout prints none; its final render
         # prints the ones read from the measuring render; the check below compares the final's own with what it printed.
@@ -528,8 +569,9 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
             # The cover fit pass prints the HTML, stepping the cover title down until the cover stays on page 1.
             cover_fit.render(_markdown_to_print_html(
                 markdown_path, toc_pages=printed[key], charts=_glance_fit_charts(charts, draft, overrides.glance_fit_level, mask=mask),
-                visuals=visuals, title=title, header=header, fonts=fonts, tiles=tiles, layout=overrides), html_path, target)
-            digits = _extract_pdf_toc_pages(target)
+                visuals=visuals, title=title, header=header, fonts=fonts, tiles=tiles, layout=overrides,
+                contract_headings=contract_headings), html_path, target)
+            digits = _extract_pdf_toc_pages(target, _toc_items(proposal, draft))
             if not overrides.sentinels:
                 toc_cache[key] = digits
                 return target, measure_pdf(target, {})
@@ -563,7 +605,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
                     kit = kit.model_copy(update={"images": resolved["images"], "omitted": dict(resolved["omitted"]), "candidates": [
                         c if c.rows is not None or c.kind not in resolved["rows"] else c.model_copy(update={"rows": resolved["rows"][c.kind]})
                         for c in kit.candidates]})
-            section_texts = _section_texts(markdown, set((charts or {}).get("images") or {}))
+            section_texts = _section_texts(markdown, set((charts or {}).get("images") or {}), contract_headings)
             table_heights = measure_tables(table_figures(kit), directory) if kit is not None and include_charts else {}
             result = run_layout_pass(render, kit=kit, kit_state=kit_state, draft_raw=draft_raw, section_texts=section_texts,
                                      include_charts=include_charts, page_count_hint=0, limits=limits, seed=variety_seed(proposal.id),
@@ -664,7 +706,7 @@ def _upwork_safe_kit(kit: LayoutKit, proposal: Proposal, client: Client | None) 
         "pull_lines": [p for p in kit.pull_lines if unchanged(p.text)]})
 
 
-def _section_texts(markdown: str, image_kinds: set[str]) -> dict[str, str]:
+def _section_texts(markdown: str, image_kinds: set[str], contract_headings=(MSA_SECTION_HEADING,)) -> dict[str, str]:
     """The bound Markdown per top-level section (the TOC sections before the contract), chart marker lines kept except those of a
     chart that has no image: its marker prints nothing (_parse_markdown), so it counts for nothing. The pass reads this to seed its
     budget and to measure, and to match a replaced span exactly."""
@@ -674,7 +716,7 @@ def _section_texts(markdown: str, image_kinds: set[str]) -> dict[str, str]:
         match = re.match(r"^#\s+(.+?)\s*$", line)
         if match:
             heading = _clean_markdown(match.group(1))
-            if heading == MSA_SECTION_HEADING:
+            if heading in contract_headings:
                 break
             current = heading if heading in TOC_ITEMS else None
             if current:
@@ -828,7 +870,9 @@ def _render_markdown(
     else:
         lines.append(_upwork_safe_text(_deterministic_executive_summary_markdown(client, qa), proposal, client))
 
-    if not _msa_hidden(proposal):
+    for name, body in _contract_sections(proposal, client, draft):
+        lines.extend(["", "---", "", f"# {name}", "", body])
+    if not _included(proposal) and not _msa_hidden(proposal):
         lines.extend(["", "---", ""])
         lines.append(_msa_markdown(proposal.msa_template, client, proposal, draft))
     rendered = "\n".join(_rstrip_lines(lines)).strip() + "\n"
@@ -1000,12 +1044,12 @@ def _first_heading_page(pages: list[str], marker: str) -> int | None:
 def _markdown_to_print_html(markdown_path: Path, toc_pages: dict[str, int] | None = None, charts: dict | None = None,
                             visuals=None, title: str | None = None, *, header: tuple[str, str] | None = None,
                             fonts: str | None = None, tiles: list[tuple[str, str]] | None = None,
-                            layout: LayoutOverrides | None = None) -> str:
+                            layout: LayoutOverrides | None = None, contract_headings=(MSA_SECTION_HEADING,)) -> str:
     """The print HTML for a Markdown file; its <title> is title, or the file's stem."""
     markdown = markdown_path.read_text(encoding="utf-8")
     return _markdown_text_to_print_html(markdown, markdown_path.parent, title or markdown_path.stem, toc_pages=toc_pages,
                                         charts=charts, visuals=visuals, header=header, fonts=fonts,
-                                        tiles=tiles, layout=layout)
+                                        tiles=tiles, layout=layout, contract_headings=contract_headings)
 
 
 def _print_header(proposal: Proposal, client: Client | None) -> tuple[str, str]:
@@ -1149,6 +1193,7 @@ def _markdown_text_to_print_html(
     fonts: str | None = None,
     tiles: list[tuple[str, str]] | None = None,
     layout: LayoutOverrides | None = None,
+    contract_headings=(MSA_SECTION_HEADING,),
 ) -> str:
     """The print HTML (and, with preview=True, the in-app preview). header=(proposal title, client name), both already
     Upwork-safe, fills the running header; fonts is the @font-face CSS: the embedded data URIs unless the caller passes
@@ -1164,7 +1209,7 @@ def _markdown_text_to_print_html(
         compact_headings = _compact_headings_for_markdown(markdown, tiles=bool(tiles))
     preview_band = " · ".join(part for part in (header_left, header_right) if part) if preview else None
     body = _parse_markdown(markdown, base_dir, toc_pages=toc_pages, compact_headings=compact_headings, charts=charts,
-                           visuals=visuals, preview_band=preview_band, tiles=tiles, layout=layout)
+                           visuals=visuals, preview_band=preview_band, tiles=tiles, layout=layout, contract_headings=contract_headings)
     # A figure the layout pass adds is a chart figure too: it brings the chart CSS even when the document drew no chart.
     figures = bool(charts and charts.get("images")) or bool(layout is not None and any(insert.kind for insert in layout.inserts))
     css = design_tokens.print_css(preview=preview, charts=figures,
@@ -1258,6 +1303,7 @@ def _parse_markdown(
     preview_band: str | None = None,
     tiles: list[tuple[str, str]] | None = None,
     layout: LayoutOverrides | None = None,
+    contract_headings=(MSA_SECTION_HEADING,),
 ) -> str:
     if layout is not None and layout.remove_spans:
         markdown = _apply_remove_spans(markdown, layout.remove_spans)
@@ -1270,10 +1316,11 @@ def _parse_markdown(
         if match
     ]
     present_headings = set(top_level_headings)
-    toc_items = [item for item in TOC_ITEMS if item in present_headings]
+    toc_items = [item for item in TOC_ITEMS if item in present_headings and item != MSA_SECTION_HEADING]
+    toc_items.extend(title for title in contract_headings if title in present_headings)
     # Section numbers are rendered here, never written into the Markdown (WS13): only the TOC sections, as Word numbers
     # them, so an authored `# ` line in a draft body or an MSA article never takes (or shifts) a number.
-    numbers = design_tokens.numbered_sections(toc_items, msa_heading=MSA_SECTION_HEADING)
+    numbers = design_tokens.numbered_sections(toc_items, msa_heading=MSA_SECTION_HEADING, contract_headings=contract_headings)
     # The layout pass's filler is an unnumbered sub-section of the section it follows (rc.3 §3.13): no number, no TOC row,
     # so later sections keep the numbers the DOCX gives them. It is ignored when that section is not a numbered one of
     # this document, or when the document already has a heading of that name.
@@ -1689,7 +1736,7 @@ def _parse_markdown(
             class_name = _section_class(text, in_msa, top_level_heading_index, compact_headings or set())
             if level == 1:
                 in_glance = text == GLANCE_HEADING and not in_msa
-            if text == "Master Services Agreement":
+            if level == 1 and text in contract_headings:
                 in_msa = True
                 class_name = "msa"
             if skip_body:
@@ -2159,21 +2206,33 @@ def _pricing_text(proposal: Proposal | None, draft: ProposalDraft) -> str:
 
 
 def _fill_msa_template(text: str, proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None, *,
-                       defaults: MsaFieldDefaults | None = None) -> str:
+                       defaults: MsaFieldDefaults | None = None, schedules_in: str | None = None) -> str:
     """Fill {{placeholder}} templates (MSA-2026); templates without placeholders (MSA-2024) pass through unchanged."""
     if "{{" not in text:
         return text
-    from app.services.msa_fields import drop_unknown_address, fill_msa, msa_values_and_gaps
+    from app.services.msa_fields import SOW_KEYS, drop_unknown_address, fill_msa, msa_values_and_gaps
 
     values, gaps = msa_values_and_gaps(proposal, client, draft if isinstance(draft, ProposalDraft) else None, defaults=defaults)
+    if schedules_in:
+        values[SOW_KEYS["schedule"]] = f"The schedules are set out in {schedules_in}."
+        if isinstance(draft, ProposalDraft) and draft.exhibits:
+            # Exhibits also bind into fees, scope and other sections.
+            without = draft.model_copy(update={"exhibits": []})
+            plain, _ = msa_values_and_gaps(proposal, client, without, defaults=defaults)
+            for part, key in SOW_KEYS.items():
+                if part != "schedule" and key in plain:
+                    values[key] = plain[key]
     return fill_msa(drop_unknown_address(text, gaps), values)[0]
 
 
 def _schedules_bound(proposal: Proposal | None) -> bool:
     """True when the attached MSA has a Statement of Work that takes the exhibit tables as schedules."""
+    from app.services.msa_fields import binds_schedules
+
+    if entries := _included(proposal):
+        return any(binds_schedules(entry.body) for entry in entries)
     if proposal is None or _msa_hidden(proposal):
         return False
-    from app.services.msa_fields import binds_schedules
 
     library = library_text(proposal.msa_template, proposal.organization_id, library_session(proposal))
     if library is not None:
@@ -2474,7 +2533,23 @@ def _add_section_heading(doc: Document, text: str, level: int = 1, page_break_be
 
 
 def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None, proposal: Proposal | None = None, draft: ProposalDraft | None = None) -> None:
-    _add_section_heading(doc, "Master Services Agreement")
+    _add_section_heading(doc, MSA_SECTION_HEADING)
+    organization_id = proposal.organization_id if proposal else None
+    template = library_text(msa_template, organization_id, library_session(proposal))  # a library contract
+    if template is None:
+        msa_path = resolve_msa_path(msa_template, organization_id)
+        if not file_store.materialize(msa_path):
+            doc.add_paragraph("MSA template not found.")
+            return
+        template = msa_path.read_text(encoding="utf-8")
+    filled = _fill_msa_template(template, proposal, client, draft)
+    msa_text = _upwork_safe_text(_populate_msa_customer_fields(filled, client), proposal, client)
+    _append_contract(doc, MSA_SECTION_HEADING, msa_text, legacy=True)
+
+
+def _append_contract(doc: Document, title: str, msa_text: str, *, legacy: bool = False) -> None:
+    if not legacy:
+        _add_section_heading(doc, title)
     seen_msa_heading = False
     pending_table: list[list[str]] = []
     kept_start: int | None = None  # the paragraph count where the open kept block (KEPT_BLOCK_HEADINGS) began
@@ -2538,16 +2613,6 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
             kept_start, kept_level = len(doc.paragraphs), level
         _add_section_heading(doc, text, level=level, toc=toc)
 
-    organization_id = proposal.organization_id if proposal else None
-    template = library_text(msa_template, organization_id, library_session(proposal))  # a library contract
-    if template is None:
-        msa_path = resolve_msa_path(msa_template, organization_id)
-        if not file_store.materialize(msa_path):
-            doc.add_paragraph("MSA template not found.")
-            return
-        template = msa_path.read_text(encoding="utf-8")
-    filled = _fill_msa_template(template, proposal, client, draft)
-    msa_text = _upwork_safe_text(_populate_msa_customer_fields(filled, client), proposal, client)
     for raw_line in msa_text.splitlines():
         line = _clean_markdown(raw_line)
         if not line or line == "#":
@@ -2559,7 +2624,7 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
         flush_table()
         if line.startswith("# "):
             heading = _clean_markdown(line[2:])
-            if heading == "Master Services Agreement" and not seen_msa_heading:
+            if legacy and heading == MSA_SECTION_HEADING and not seen_msa_heading:
                 seen_msa_heading = True
                 continue
             add_heading(heading, 1, toc=False)  # articles keep "Heading 1" and their own numbers

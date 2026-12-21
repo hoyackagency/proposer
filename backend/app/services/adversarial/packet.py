@@ -264,7 +264,7 @@ def _build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: 
             "Referenced bid attachments require their original extracted content and attribution in discovery before verification."
         )
     if "MSA template not found" in rendered or (
-        raw.get("attach_msa") and not raw.get("msa_text", "").strip()
+        raw.get("attach_msa") and not raw.get("msa_text", "").strip() and not raw.get("contract_attachments")
     ):
         missing.append("The selected contract attachment is unavailable.")
     issues = deterministic_checks(raw, get_org_settings(session, proposal).commercial)

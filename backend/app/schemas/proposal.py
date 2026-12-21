@@ -48,6 +48,9 @@ class ProposalCreate(BaseModel):
     support_annual_percent: float | None = Field(default=None, ge=0, le=100)
     offering_key: str | None = None
     review_gate: bool | None = None
+    contract_ids: list[UUID] | None = Field(default=None, description=(
+        "The library contracts this proposal includes, in order (ids from GET /contracts). Omit to use the offering's "
+        "default contracts, else the workspace's 'include on new proposals' contracts."))
 
 
 class ProposalUpdate(BaseModel):
@@ -79,6 +82,8 @@ class ProposalUpdate(BaseModel):
     experience: ExperienceSelection | None = None
     offering_key: str | None = None
     review_gate: bool | None = None
+    contract_ids: list[UUID] | None = Field(default=None, description=(
+        "Replace the proposal's contracts with these library contracts, in order; [] includes none."))
 
     @field_validator("msa_fields")
     @classmethod
@@ -172,3 +177,33 @@ class ProposalImportRequest(BaseModel):
     bid_context: BidContext = Field(default_factory=BidContext)
     gov_attach_msa: bool = False
     msa_template: str | None = Field(default=None, description=OMIT)
+
+
+class ProposalContractsWrite(BaseModel):
+    """The contracts a proposal includes, in order (phase 13, FB-33). Ids come from the contract library (GET
+    /contracts); an empty list includes none. `refresh` names contracts already on the list whose frozen text is dropped,
+    so the next export prints their newest version."""
+
+    contract_ids: list[UUID]
+    refresh: list[UUID] = Field(default_factory=list)
+
+
+class ProposalContractItem(BaseModel):
+    contract_id: UUID
+    title: str
+    kind: str
+    kind_label: str
+    filename: str
+    position: int
+    version: int                       # the library's current version
+    snapshot_version: int | None       # the version a saved export froze; None: nothing frozen yet
+    outdated: bool                     # a newer library version exists than the frozen one
+    archived: bool
+    missing: list[str]                 # placeholders with no value
+    placeholders: list[str]            # client fields printed as generic words
+
+
+class ProposalContractsRead(BaseModel):
+    items: list[ProposalContractItem]
+    # A proposal with no list that still names a single MSA file (the legacy path); None otherwise.
+    legacy_msa_template: str | None = None

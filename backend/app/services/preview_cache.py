@@ -20,8 +20,7 @@ Rows (their columns hashed, so a change is seen whether or not a column like upd
      column (approvals, picks, skips, captions, statuses).
   10. ``org_settings``: the proposal's organization's row and the null (seed) row, every column (identity, signature,
      logos, document and contract defaults, commercial terms, validity: every settings group).
-  11. ``contract_template``: the organization's library contract whose file name the proposal's MSA choice names (Phase
-     13 contract library), every column including the text.
+  11. ``contract_template``: the ordered proposal_contract rows and their library entries, or the legacy MSA.
 Files (size and modification time; the render may fetch them from the bucket, so they are read again after a render):
   12. the identity's light and dark logo, the client's logo, and every MSA template file in the organization's template
       directory (the file chain used when no library contract matches).
@@ -148,7 +147,12 @@ def _database_part(session: Session, proposal: Proposal) -> list:
 
 
 def _contract_rows(session: Session, proposal: Proposal) -> list:
-    """Source 11: the library contract the MSA section reads (the organization's row with the proposal's file name)."""
+    """Source 11: list order, snapshots and all included library entries, else the legacy MSA."""
+    from app.services.proposal_contracts import rows
+
+    listed = rows(session, proposal)
+    if listed:
+        return [[_row(link), _row(contract)] for link, contract in listed]
     if not proposal.msa_template:
         return []
     from app.services.contract_library import _of_organization
