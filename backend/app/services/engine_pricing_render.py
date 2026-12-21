@@ -304,7 +304,10 @@ def gov_rows(view, scope, columns) -> list[dict]:
 
 def facts_block(view, terms_text) -> str:
     row = view.row
-    lines = ["Controlling price facts (computed by Hoyack's estimating engine; use them exactly and never change, round or recompute them):",
+    from app.services.identity import vendor_text
+
+    lines = [vendor_text("Controlling price facts (computed by Hoyack's estimating engine; use them exactly and never "
+                         "change, round or recompute them):"),
              f"- Team: {team(row['resources'], row['pace'])} for {row.get('elapsed_weeks', row['weeks'])} weeks; estimated completion {day(row['end_date'])}.",
              f"- Total price: {money(row['fee'])}. Do not state any other total, rate or hour figure."]
     fact = target_fact(view)
@@ -318,5 +321,6 @@ def facts_block(view, terms_text) -> str:
         lines.append(f"- Payment terms: {terms_text.strip()}")
     lines.append("These facts replace the general pricing rules, the Pricing Model Expert guidance and any target budget above: "
                  "do not size or price the work and do not fit the scope to a budget.")
-    lines.append("Hoyack inserts the pricing tables. Describe the work; in the Pricing section write only a short introduction.")
+    lines.append(vendor_text("Hoyack inserts the pricing tables. Describe the work; in the Pricing section write only a "
+                             "short introduction."))
     return "\n".join(lines)

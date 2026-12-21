@@ -34,6 +34,7 @@ from app.services.adversarial import clusters as clusters_module
 from app.services.adversarial.packet import canonical
 from app.services.commercial import BillingRateMissing
 from app.services.settings_store import get_org_settings
+from app.services.identity import vendor_text
 from app.services.document_profiles import GOV_RULES, parse_draft
 
 PROSE_FIELDS = (
@@ -415,15 +416,16 @@ def _draft_view(raw: dict, context=None) -> dict:
 def _head(
     ctx: WriterContext, raw: dict, allowed, instructions=INSTRUCTIONS, label=FINDINGS_LABEL, structure=""
 ) -> str:
-    # `structure` (structure_text) is appended after format(): exemplar text may hold braces.
+    # `structure` (structure_text) is appended after format(): exemplar text may hold braces. Only the template parts
+    # (instructions and labels) name the vendor through vendor_text; the context, structure and draft pass as given.
     return (
-        instructions.format(allowed=", ".join(sorted(allowed)))
+        vendor_text(instructions.format(allowed=", ".join(sorted(allowed))))
         + structure
-        + CONTEXT_LABEL
+        + vendor_text(CONTEXT_LABEL)
         + ctx.text
         + DRAFT_LABEL
         + canonical(_draft_view(raw, ctx))
-        + label
+        + vendor_text(label)
     )
 
 
@@ -2327,6 +2329,23 @@ OFFER_LABEL = (
 OWNER_ANSWERS_HEADING = (
     "OWNER'S ANSWERS (statements by Hoyack's owner; they extend what Hoyack offers):"
 )
+# The offer block's name: "HOYACK OFFER" under the seed, "VENDOR OFFER" for any other workspace (11-03). Code that
+# finds the block in a prompt accepts both (OFFER_BLOCK_NAMES).
+SEED_OFFER_BLOCK = "HOYACK OFFER"
+OFFER_BLOCK_NAMES = (SEED_OFFER_BLOCK, "VENDOR OFFER")
+
+
+def offer_block_name() -> str:
+    return vendor_text(SEED_OFFER_BLOCK)
+
+
+def offer_block(prompt: str) -> str | None:
+    """The offer block's body in an auditor prompt, under either name; None when there is none."""
+    names = "|".join(re.escape(name) for name in OFFER_BLOCK_NAMES)
+    match = re.search(rf"<<<BEGIN (DATA-[0-9a-f]+) ({names})>>>\n(.*?)\n<<<END \1 \2>>>", prompt or "", re.DOTALL)
+    return match.group(3) if match else None
+
+
 # Round 8 (B4): deferred items and exclusions are never shown as bare fragments in the offer.
 EXCLUDED_HEADING = "EXCLUDED OR DEFERRED — Hoyack does NOT offer these:"
 # The draft's sections that describe the client's situation: client facts, not Hoyack's terms.
@@ -2653,17 +2672,17 @@ def audit_prompt(
             + _clip(offer_body.strip() or "(not available)", AUDIT_CONTEXT_LIMIT),
             "ORIGINAL COMMERCIAL TERMS:\n" + (_commercial_terms(raw) or "(none)"),
             "ORIGINAL SCOPE LIMITATIONS:\n" + (limits or "(none)"),
-            EXCLUDED_HEADING + "\n" + _clip("\n".join(not_offered) or "(none)", AUDIT_TERMS_LIMIT),
+            vendor_text(EXCLUDED_HEADING) + "\n" + _clip("\n".join(not_offered) or "(none)", AUDIT_TERMS_LIMIT),
         ]
     )
     if owner_answers:
         lines = "\n".join(f"- [{section}] {answer}" for section, answer in owner_answers)
-        offer_text += "\n\n" + OWNER_ANSWERS_HEADING + "\n" + _clip(lines, AUDIT_CONTEXT_LIMIT)
+        offer_text += "\n\n" + vendor_text(OWNER_ANSWERS_HEADING) + "\n" + _clip(lines, AUDIT_CONTEXT_LIMIT)
     facts = client_facts(raw)
     asks_text = "\n\n".join(
         part
         for part in (
-            CLIENT_FACTS_LABEL + "\n" + facts if facts else "",
+            vendor_text(CLIENT_FACTS_LABEL) + "\n" + facts if facts else "",
             client_asks.strip() if client_asks else "",
         )
         if part
@@ -2677,13 +2696,13 @@ def audit_prompt(
          "REVISED SECTIONS", _sections_block(candidate, sections, ids)),
         ("The same sections before the revision; the removed sentences are marked [[Rn]] ... [[/Rn]].",
          "ORIGINAL SECTIONS", _sections_block(raw, sections, removed_ids)),
-        (OFFER_LABEL, "HOYACK OFFER", offer_text),
-        (CLIENT_ASKS_LABEL, "CLIENT ASKS", _clip(asks_text or "(none)", AUDIT_CONTEXT_LIMIT)),
+        (vendor_text(OFFER_LABEL), offer_block_name(), offer_text),
+        (vendor_text(CLIENT_ASKS_LABEL), "CLIENT ASKS", _clip(asks_text or "(none)", AUDIT_CONTEXT_LIMIT)),
     ]
     tag = "DATA-" + hashlib.sha256(
         "\x00".join(body for _, _, body in blocks).encode()
     ).hexdigest()[:16]
-    parts = [AUDITOR_INSTRUCTIONS.replace("{tag}", tag)]
+    parts = [vendor_text(AUDITOR_INSTRUCTIONS).replace("{tag}", tag)]
     for label, name, body in blocks:
         parts.append(f"{label}\n<<<BEGIN {tag} {name}>>>\n{body}\n<<<END {tag} {name}>>>")
     return "\n\n".join(parts)

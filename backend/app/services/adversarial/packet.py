@@ -78,6 +78,7 @@ def engine_offer_evidence(view) -> dict:
     """The engine offer's client-facing figures, as the review's calculator evidence. Built from the OfferView
     field by field so no internal engine value can reach a reviewer."""
     from app.services.engine_pricing_render import hours, money, team
+    from app.services.identity import vendor_text
 
     row = view.row
     effort_hours = {}
@@ -87,7 +88,7 @@ def engine_offer_evidence(view) -> dict:
             label = f"P{percentile} (modeled, priced)" if view.phase3 else "P70 (priced)"
         effort_hours[label] = hours(view.hours[f"P{percentile}"])
     evidence = {
-        "source": "Hoyack estimating engine offer (adopted run)",
+        "source": vendor_text("Hoyack estimating engine offer (adopted run)", attributive=True),
         "team": team(row["resources"], row["pace"]),
         "rate_per_hour": money(row["unit"]),
         "billed_hours": hours(row["billed_hours"]),

@@ -29,6 +29,7 @@ from app.schemas.org_settings import CommercialSettings
 from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
 from app.schemas.proposal_writer import PlanningDraft, ProposalDraft, ProposalWriterRequest
 from app.services import hermes_client, llm_ledger, llm_tasks
+from app.services.identity import vendor_text
 from app.services.pricing.money import money, round_half_up
 from app.services.pricing.planning import (
     CATALOG,
@@ -243,7 +244,7 @@ def _signature_instruction(*, private: bool) -> str:
     block = pws.executive_signature()
     if private or not block:
         return "Leave it unsigned."
-    return f"Reassure them Hoyack is the right choice and use this signature block:\n{block}"
+    return vendor_text("Reassure them Hoyack is the right choice") + f" and use this signature block:\n{block}"
 
 
 def _write_narrative_with_llm(context: str, request: ProposalWriterRequest, *, session: Session) -> ProposalDraft:
@@ -256,13 +257,13 @@ def _write_narrative_with_llm(context: str, request: ProposalWriterRequest, *, s
         role="Adversarial Planning Estimator",
         goal="Challenge scope and assumptions so the planning engagement is honest about what it covers and what comes after.",
         backstory=(
-            f"You are a pragmatic senior delivery lead. You protect {'the applicant' if private else 'both Hoyack'} "
+            f"You are a pragmatic senior delivery lead. You protect {'the applicant' if private else vendor_text('both Hoyack')} "
             "and the client by keeping the planning "
             "scope bounded and by refusing to imply that planning includes or prices implementation."
         ),
     )
     writer = llm_tasks.Persona(
-        role="Planning Proposal Writer" if private else "Hoyack Planning Proposal Writer",
+        role="Planning Proposal Writer" if private else vendor_text("Hoyack Planning Proposal Writer", attributive=True),
         goal="Write a concise, founder-led proposal for a fixed-price planning engagement whose only price is the computed planning fee.",
         backstory=_writer_backstory(private=private),
     )
