@@ -46,6 +46,12 @@ class ProposalSourceRead(BaseModel):
             created_at=row.created_at)
 
 
+class EarlierInputResult(BaseModel):
+    """POST /sources/earlier-input: adopted is false (and source null) when there was nothing left to move."""
+    adopted: bool
+    source: ProposalSourceRead | None = None
+
+
 class NoteCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     text: str = Field(min_length=1)

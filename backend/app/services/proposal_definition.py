@@ -156,6 +156,23 @@ def create_snapshot(session: Session, proposal_id: UUID, expected_hash: str) -> 
     return snapshot
 
 
+def snapshot_current(session: Session, proposal_id: UUID) -> DefinitionInput:
+    """Store the definition as it is now (interview answers plus selected sources, never meeting_notes) as a snapshot.
+
+    For the writer of a brief write after the planning chain reviewed documents: those are new selected sources the
+    person's snapshot predates, so there is no preview hash to check against (create_snapshot's check)."""
+    definition = compose_definition(session, proposal_id)
+    if not definition.text.strip():
+        raise ValueError("The definition is empty")
+    snapshot = ProposalDefinitionSnapshot(proposal_id=proposal_id, text=definition.text,
+                                          manifest_json=json.dumps(definition.manifest, sort_keys=True),
+                                          definition_hash=definition.definition_hash)
+    session.add(snapshot)
+    session.commit()
+    session.refresh(snapshot)
+    return DefinitionInput(snapshot.id, snapshot.text)
+
+
 def run_definition(session: Session, run: AgentRun) -> DefinitionInput | None:
     """The definition snapshot ``run`` was written from (through its edit/regeneration/revision lineage), or None."""
     from app.services import proposal_writer_service as pws
