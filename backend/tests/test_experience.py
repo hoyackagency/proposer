@@ -100,7 +100,7 @@ def test_writer_run_renders_selected_and_pinned_experience(session, monkeypatch)
 def test_context_carries_policies_and_library(session) -> None:
     p = seed(session, experience_json='{"excluded": ["sage-expertise"]}')
     context = pws._proposal_context(p, session.get(Client, p.client_id), [], None, ProposalWriterRequest(), session=session)
-    assert "Hoyack policies" in context and "pharma-dea-automation" in context and "- sage-expertise:" not in context
+    assert xp.RULES_HEADING in context and "pharma-dea-automation" in context and "- sage-expertise:" not in context
     assert "experience_json" not in context
 
 

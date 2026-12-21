@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 from app.offer_templates.contracts import ExactDecimal
 from app.offer_templates.contracts import CATEGORY_PATTERN
 from app.schemas.company_profile import (
-    CompanyProfile, ExperienceEntry, known_checks, non_negative_rates, strip_policies, unique_ids,
+    CompanyProfile, ExperienceEntry, clean_facts, known_checks, non_negative_rates, strip_policies, unique_ids,
 )
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.quote import QuoteTerms
@@ -246,11 +246,13 @@ class WriterSettings(BaseModel):
     model_config = _STRICT
 
     policies: list[str] = []
+    facts: list[str] = []  # OD-5: statements the writer may use in every proposal; they never override (company_profile)
     past_performance: list[ExperienceEntry] = []
     check_severities: dict[str, Literal["block", "warn", "off"]] = {}
 
     known_checks = field_validator("check_severities")(known_checks)
     strip_policies = field_validator("policies")(strip_policies)
+    clean_facts = field_validator("facts")(clean_facts)
     unique_ids = model_validator(mode="after")(unique_ids)
 
 

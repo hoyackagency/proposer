@@ -62,7 +62,20 @@ def _evidence(proposal, client, qa, campaigns, request):
         "constraints": request.adversarial_constraints,
         "target_budget": request.target_budget,
         "engagement_kind": request.engagement_kind or "implementation",
+        "company_facts": _company_facts(proposal),
     }
+
+
+def _company_facts(proposal) -> list[str]:
+    """The workspace's facts (OD-5) the formal writer may state; none for a member's private draft, as on the standard
+    path, or for a proposal in no session."""
+    from sqlalchemy.orm import object_session
+    from app.services.settings_store import get_org_settings
+
+    session = object_session(proposal)
+    if session is None or getattr(proposal, "membership_id", None) is not None:
+        return []
+    return list(get_org_settings(session, proposal).writer.facts)
 
 
 def _definitions() -> str:
