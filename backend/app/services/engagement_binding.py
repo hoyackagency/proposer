@@ -56,11 +56,18 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
         if not charts or not chart_service.wanted(session, proposal, draft):
             return draft
         images, omitted = {}, []
-        for spec in block_specs:
+        masked = []
+        for spec in block_specs:   # masks run here, in the request thread; only the drawing goes to the pool (FB-32)
             try:
-                images[spec['kind']] = chart_service.render.render_chart(chart_service.masked_spec(spec, mask))
+                masked.append(chart_service.masked_spec(spec, mask))
             except Exception:
                 log.warning('advisory chart %s failed', spec['kind'], exc_info=True)
+                omitted.append((spec['kind'], 'the advisory chart could not be drawn'))
+        for spec, result in zip(masked, chart_service.render.render_many(masked)):
+            if not isinstance(result, BaseException):   # render_many returns the image or the exception, per spec
+                images[spec['kind']] = result
+            else:
+                log.warning('advisory chart %s failed', spec['kind'], exc_info=result)
                 omitted.append((spec['kind'], 'the advisory chart could not be drawn'))
         return draft.model_copy(update={
             'engine_charts': {'images': images, 'omitted': omitted},

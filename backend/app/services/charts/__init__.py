@@ -93,6 +93,10 @@ def resolve(view=None, run=None, *, schedule=None, kinds: tuple[str, ...] = data
         _, schedule = _masked_sources(None, schedule, mask)
     except data.ChartOmitted as exc:
         schedule_reason = str(exc.args[0]) if exc.args else "unavailable"
+    # Specs (builders and masks may read ORM objects) are built here in the caller's thread; only the drawing runs in the
+    # bounded pool (FB-32). Results and omissions keep the order of `kinds`.
+    outcome: dict[str, object] = {}
+    specs: dict[str, dict] = {}
     for kind in kinds:
         try:
             if kind in _RESOLVE_ENGINE_KINDS and view_reason is not None:
@@ -103,11 +107,20 @@ def resolve(view=None, run=None, *, schedule=None, kinds: tuple[str, ...] = data
                 raise data.ChartOmitted("the engagement schedule is unavailable")
             if kind in _RESOLVE_ENGINE_KINDS and (view is None or run is None):
                 raise data.ChartOmitted("the engine offer is unavailable")
-            images[kind] = render.render_chart(_masked(BUILDERS[kind](view, run, schedule), mask))
-        except data.ChartOmitted as exc:
-            omitted.append((kind, str(exc.args[0]) if exc.args else "unavailable"))
-        except Exception:
-            log.warning("chart %s failed", kind, exc_info=True)
+            specs[kind] = _masked(BUILDERS[kind](view, run, schedule), mask)
+        except Exception as exc:  # noqa: BLE001 - recorded below as an omission
+            outcome[kind] = exc
+    outcome.update(zip(specs, render.render_many(list(specs.values()))))
+    for kind in kinds:
+        if kind not in outcome:
+            continue
+        result = outcome[kind]
+        if not isinstance(result, BaseException):
+            images[kind] = result
+        elif isinstance(result, data.ChartOmitted):
+            omitted.append((kind, str(result.args[0]) if result.args else "unavailable"))
+        else:
+            log.warning("chart %s failed", kind, exc_info=result)
             omitted.append((kind, "the chart could not be drawn"))
     return {"images": images, "omitted": omitted}
 

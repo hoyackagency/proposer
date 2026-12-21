@@ -1,5 +1,10 @@
-"""Draw a chart spec with vendored D3 in headless Chromium: SVG via --dump-dom, PNG via --screenshot (WS4)."""
+"""Draw a chart spec with vendored D3 in headless Chromium: SVG via --dump-dom, PNG via --screenshot (WS4).
 
+FB-32 (Phase 12): previews use only the SVG, so inside `svg_only()` a miss launches Chromium once and caches the SVG alone;
+an export that wants the PNG later takes one screenshot for it (a "fill"). `render_many` draws several specs side by side
+in a bounded pool, and every Chromium launch in the process holds one of `chart_chromium_slots`."""
+
+import contextvars
 import hashlib
 import html
 import json
@@ -11,6 +16,8 @@ import subprocess
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,6 +35,11 @@ TIMEOUT = 20
 SVG_RE = re.compile(r"<svg[\s\S]*?</svg>")
 TITLE_MAX_CHARS, TITLE_LINE_PX = 90, 15   # a 13 px bold title fits about 90 characters (recon charts.md §4.7)
 CACHE_MAX_ENTRIES, CACHE_MAX_AGE_DAYS = 2000, 30
+# True inside svg_only(): render_chart(png=None) then skips the PNG. A context variable, so it is per request thread;
+# render_many reads it in the caller and hands the answer to its workers (pool threads do not inherit it).
+_SVG_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("charts_svg_only", default=False)
+_SLOTS_LOCK = threading.Lock()
+_SLOTS: tuple[int, threading.BoundedSemaphore] | None = None
 
 
 @dataclass(frozen=True)
@@ -40,6 +52,31 @@ class ChartImage:
     alt: str
     width: int | None = None
     height: int | None = None
+
+
+@contextmanager
+def svg_only():
+    """Charts drawn in this block (in this thread) are SVG only: the preview and HTML paths never print the PNG."""
+    token = _SVG_ONLY.set(True)
+    try:
+        yield
+    finally:
+        _SVG_ONLY.reset(token)
+
+
+def png_wanted() -> bool:
+    """Whether render_chart(png=None) in this thread produces the PNG: always, except inside svg_only()."""
+    return not _SVG_ONLY.get()
+
+
+def _slots() -> threading.BoundedSemaphore:
+    """The process-wide cap on concurrent Chromium processes (chart_chromium_slots); rebuilt only when the setting changes."""
+    global _SLOTS
+    size = max(1, int(get_settings().chart_chromium_slots))
+    with _SLOTS_LOCK:
+        if _SLOTS is None or _SLOTS[0] != size:
+            _SLOTS = (size, threading.BoundedSemaphore(size))
+        return _SLOTS[1]
 
 
 def cache_dir() -> Path:
@@ -144,53 +181,95 @@ def _chromium(args: list[str]) -> subprocess.CompletedProcess:
         raise ChartOmitted(f"the chart renderer failed ({type(exc).__name__})") from exc
 
 
+def _launch(args: list[str]) -> subprocess.CompletedProcess:
+    """One Chromium process, holding one of the process-wide slots while it runs."""
+    with _slots():
+        return _chromium(args)
+
+
 _default_dir = cache_dir
 
 
-def render_chart(spec: dict, cache_dir: Path | None = None) -> ChartImage:
+def render_chart(spec: dict, cache_dir: Path | None = None, *, png: bool | None = None) -> ChartImage:
+    """The chart's SVG (and, when wanted, its PNG). png=None follows the calling thread's mode: SVG only inside svg_only(),
+    else both. ChartImage.png_path names the PNG either way; it exists only when the PNG was wanted."""
     try:
-        return _render(spec, cache_dir)
+        return _render(spec, cache_dir, png_wanted() if png is None else png)
     except OSError as exc:  # static files, cache writes or reads: never block an export
         raise ChartOmitted(f"the chart cache failed ({type(exc).__name__})") from exc
+
+
+def render_many(specs: list[dict], cache_dir: Path | None = None, *, png: bool | None = None) -> list:
+    """Render specs side by side, at most chart_render_workers at a time. Returns one result per spec in input order: a
+    ChartImage, or the exception that spec raised (callers turn it into an omission, so one failure never stops the others).
+    The SVG-only mode is read here, in the caller, and handed to the workers."""
+    if not specs:
+        return []
+    want_png = png_wanted() if png is None else png
+
+    def one(spec: dict):
+        token = _SVG_ONLY.set(not want_png)  # the worker thread sees the caller's mode; patched render_chart fakes take no png
+        try:
+            return render_chart(spec, cache_dir=cache_dir)
+        except Exception as exc:  # noqa: BLE001 - returned, never raised: the caller records the omission
+            return exc
+        finally:
+            _SVG_ONLY.reset(token)
+
+    workers = min(len(specs), max(1, int(get_settings().chart_render_workers)))
+    if workers == 1:
+        return [one(spec) for spec in specs]
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="charts") as pool:
+        return list(pool.map(one, specs))
 
 
 def _with_alt(svg: str, alt: str) -> str:
     return svg.replace("<svg", f'<svg role="img" aria-label="{html.escape(alt, quote=True)}"', 1)
 
 
-def _render(spec: dict, cache_dir: Path | None) -> ChartImage:
+def _render(spec: dict, cache_dir: Path | None, png: bool = True) -> ChartImage:
     # Absolute paths throughout: snap Chromium cannot read /tmp and resolves a relative --screenshot against its own cwd.
     spec = _prepare(spec)
     root = (cache_dir if cache_dir is not None else _default_dir()).absolute()
     started = time.perf_counter()
     key = _key(spec)
     svg_path, png_path = root / f"{key}.svg", root / f"{key}.png"
-    hit = svg_path.exists() and png_path.exists()
-    if not hit:
+    have_svg = svg_path.exists()
+    have_png = have_svg and png_path.exists()
+    if have_svg and (have_png or not png):
+        state = "hit"
+        _touch(*((svg_path, png_path) if have_png else (svg_path,)))   # age means "unused for 30 days"
+    else:
+        state = "fill" if have_svg else "miss"   # fill: the SVG is cached (an SVG-only preview), the PNG is wanted now
         stem = f"{key}.{os.getpid()}.{uuid.uuid4().hex}"  # unique per render: concurrent same-key renders never collide
         page, shot = root / "work" / f"{stem}.html", root / "work" / f"{stem}.png"
         _write_atomic(page, _page(spec).encode("utf-8"))
         try:
             uri = page.as_uri()
-            dom = _chromium(["--dump-dom", uri]).stdout.decode("utf-8", "replace")
-            match = SVG_RE.search(dom)
-            if not match:
-                raise ChartOmitted("the chart did not draw")
-            if 'data-ready="1"' not in dom:   # a script that threw part way leaves a half chart: never ship or cache it
-                raise ChartOmitted("the chart did not finish drawing")
-            _chromium(["--force-device-scale-factor=2", f"--window-size={spec['width']},{spec['height']}",
-                       f"--screenshot={shot}", uri])
-            if not shot.exists() or shot.stat().st_size == 0:
-                raise ChartOmitted("the chart image is empty")
-            _write_atomic(png_path, shot.read_bytes())
-            _write_atomic(svg_path, match.group(0).encode("utf-8"))
+            svg = None
+            if not have_svg:
+                dom = _launch(["--dump-dom", uri]).stdout.decode("utf-8", "replace")
+                match = SVG_RE.search(dom)
+                if not match:
+                    raise ChartOmitted("the chart did not draw")
+                if 'data-ready="1"' not in dom:   # a script that threw part way leaves a half chart: never ship or cache it
+                    raise ChartOmitted("the chart did not finish drawing")
+                svg = match.group(0)
+            if png:
+                _launch(["--force-device-scale-factor=2", f"--window-size={spec['width']},{spec['height']}",
+                         f"--screenshot={shot}", uri])
+                if not shot.exists() or shot.stat().st_size == 0:
+                    raise ChartOmitted("the chart image is empty")
+                _write_atomic(png_path, shot.read_bytes())
+            if svg is not None:
+                _write_atomic(svg_path, svg.encode("utf-8"))   # written last: an SVG on disk means its draw finished
+            else:
+                _touch(svg_path)
         finally:
             shot.unlink(missing_ok=True)
             page.unlink(missing_ok=True)
         _evict(root)
-    else:
-        _touch(svg_path, png_path)   # age means "unused for 30 days"
     image = ChartImage(kind=spec["kind"], svg=_with_alt(svg_path.read_text(encoding="utf-8"), spec["alt"] or spec["title"]), png_path=png_path, title=spec["title"],
                        caption=spec["caption"], alt=spec["alt"], width=spec["width"], height=spec["height"])
-    LOGGER.info("charts.render kind=%s cache=%s ms=%d", spec["kind"], "hit" if hit else "miss", round((time.perf_counter() - started) * 1000))
+    LOGGER.info("charts.render kind=%s cache=%s ms=%d png=%d", spec["kind"], state, round((time.perf_counter() - started) * 1000), int(png))
     return image

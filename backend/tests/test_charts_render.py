@@ -11,6 +11,9 @@ from app.services import design_tokens
 from app.services.charts import render
 from app.services.charts.data import ChartOmitted, cone_spec, heatmap_spec, timeline_spec
 from tests.test_charts_data import build
+from tests.test_engine_pricing_gov import generate, offer, seed, session  # noqa: F401
+from tests.test_engine_pricing_standard import offered  # noqa: F401
+from tests.test_msa_2026 import TEMPLATE, api, bound  # noqa: F401
 
 needs_chromium = pytest.mark.skipif(render.find_chromium() is None, reason="no Chromium")
 STATIC = Path(render.__file__).resolve().parents[2] / "charts_static"
@@ -523,3 +526,199 @@ def test_phases_draws_ramp_durations_diamonds_and_the_band_behind_the_bars() -> 
     assert ">Blackout</text>" in svg
     assert all(f">{label}</text>" in svg for label in ("1w", "5w", "10w", "13w", "7w"))
     assert svg.count('class="diamond') == 5 and svg.count('class="diamond final"') == 1
+
+
+# --- FB-32 (12-03): SVG-only preview, PNG fill-in for exports, bounded parallel rendering ---------------------------
+
+READY_DOM = b'<html><body data-ready="1"><div id="chart"><svg class="hoyack-chart"><title>t</title></svg></div></body></html>'
+
+
+def _modes(calls: list) -> list[str]:
+    return ["dom" if "--dump-dom" in args else "shot" for args in calls]
+
+
+def test_svg_only_miss_launches_once_and_caches_only_the_svg(monkeypatch, tmp_path, caplog) -> None:
+    import logging
+
+    view, _ = build()
+    spec = timeline_spec(view)
+    seen: list = []
+    _dom_fake(monkeypatch, READY_DOM, seen)
+    with caplog.at_level(logging.INFO, logger="app.services.charts.render"), render.svg_only():
+        image = render.render_chart(spec, cache_dir=tmp_path)
+        assert _modes(seen) == ["dom"] and image.svg.startswith("<svg")
+        assert len(list(tmp_path.glob("*.svg"))) == 1 and not list(tmp_path.glob("*.png"))
+        seen.clear()
+        assert render.render_chart(spec, cache_dir=tmp_path).svg.startswith("<svg")
+        assert seen == []  # an SVG-only entry is a hit when no PNG is wanted
+    lines = [m for m in caplog.messages if m.startswith("charts.render kind=")]
+    assert [re.fullmatch(r"charts\.render kind=\w+ cache=(\w+) ms=\d+ png=(\d)", m).groups() for m in lines] == [("miss", "0"), ("hit", "0")]
+
+
+def test_export_after_svg_only_fills_in_the_png_with_one_screenshot(monkeypatch, tmp_path, caplog) -> None:
+    import logging
+
+    view, _ = build()
+    spec = timeline_spec(view)
+    seen: list = []
+    _dom_fake(monkeypatch, READY_DOM, seen)
+    render.render_chart(spec, cache_dir=tmp_path, png=False)
+    seen.clear()
+    with caplog.at_level(logging.INFO, logger="app.services.charts.render"):
+        image = render.render_chart(spec, cache_dir=tmp_path)  # outside svg_only(): an export wants the PNG
+    assert _modes(seen) == ["shot"] and image.png_path.exists() and image.svg.startswith("<svg")
+    assert len(list(tmp_path.glob("*.svg"))) == 1 and len(list(tmp_path.glob("*.png"))) == 1
+    assert any(re.fullmatch(r"charts\.render kind=\w+ cache=fill ms=\d+ png=1", m) for m in caplog.messages)
+    seen.clear()
+    render.render_chart(spec, cache_dir=tmp_path)
+    assert seen == []  # both files now: a full hit
+    other = cone_spec(*build())
+    render.render_chart(other, cache_dir=tmp_path, png=True)
+    assert _modes(seen) == ["dom", "shot"]  # a full miss with the PNG wanted still launches twice
+    seen.clear()
+    with render.svg_only():
+        render.render_chart(other, cache_dir=tmp_path, png=True)  # an explicit png wins over the mode
+    assert seen == []
+
+
+def test_lone_svg_entries_are_evicted_like_pairs(tmp_path) -> None:
+    import os
+    import time
+
+    now = time.time()
+    for stem, age in (("old", 31), ("new", 1)):
+        path = tmp_path / f"{stem}.svg"
+        path.write_bytes(b"x")
+        os.utime(path, (now - age * 86400,) * 2)
+    assert render._evict(tmp_path, now=now) == 1
+    assert [p.stem for p in tmp_path.glob("*.svg")] == ["new"]
+
+
+def _slow_chromium(monkeypatch, state: dict, fail_kind: str | None = None) -> None:
+    import threading
+    import time
+
+    lock = threading.Lock()
+
+    def run(args):
+        with lock:
+            state["now"] += 1
+            state["peak"] = max(state["peak"], state["now"])
+            state["calls"] += 1
+        try:
+            time.sleep(0.05)
+            page = Path(args[-1].removeprefix("file://")).read_text()
+            if fail_kind and f'"kind": "{fail_kind}"' in page:
+                raise ChartOmitted("the chart renderer failed (TimeoutExpired)")
+            if "--dump-dom" in args:
+                return subprocess.CompletedProcess(args, 0, READY_DOM, b"")
+            Path(next(a for a in args if a.startswith("--screenshot=")).split("=", 1)[1]).write_bytes(b"png")
+            return subprocess.CompletedProcess(args, 0, b"", b"")
+        finally:
+            with lock:
+                state["now"] -= 1
+
+    monkeypatch.setattr(render, "_chromium", run)
+
+
+def _limits(monkeypatch, workers: int, slots: int) -> None:
+    from types import SimpleNamespace
+
+    real = render.get_settings()
+    fake = SimpleNamespace(**{**real.model_dump(), "chart_render_workers": workers, "chart_chromium_slots": slots})
+    monkeypatch.setattr(render, "get_settings", lambda: fake)
+
+
+def _specs(n: int) -> list[dict]:
+    view, run = build()
+    base = timeline_spec(view)
+    return [{**base, "title": f"Chart number {i}"} for i in range(n)]
+
+
+def test_render_many_keeps_order_and_caps_workers(monkeypatch, tmp_path) -> None:
+    state = {"now": 0, "peak": 0, "calls": 0}
+    _slow_chromium(monkeypatch, state)
+    _limits(monkeypatch, workers=2, slots=8)
+    specs = _specs(5)
+    with render.svg_only():
+        results = render.render_many(specs, cache_dir=tmp_path)
+    assert [r.title for r in results] == [s["title"] for s in specs]
+    assert state["calls"] == 5 and state["peak"] == 2  # never more than chart_render_workers at once
+    assert not list(tmp_path.glob("*.png"))  # the mode was read in the caller and reached the workers
+
+
+def test_render_many_respects_the_process_wide_chromium_slots(monkeypatch, tmp_path) -> None:
+    import threading
+
+    state = {"now": 0, "peak": 0, "calls": 0}
+    _slow_chromium(monkeypatch, state)
+    _limits(monkeypatch, workers=3, slots=3)
+    results: dict = {}
+
+    def caller(name, specs):
+        results[name] = render.render_many(specs, cache_dir=tmp_path / name, png=True)
+
+    specs = _specs(6)
+    threads = [threading.Thread(target=caller, args=("a", specs[:3])), threading.Thread(target=caller, args=("b", specs[3:]))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert state["calls"] == 12 and state["peak"] == 3  # two callers x three workers, but three Chromium processes at most
+    assert all(isinstance(r, render.ChartImage) for rs in results.values() for r in rs)
+
+
+def test_render_many_turns_one_failure_into_an_omission(monkeypatch, tmp_path) -> None:
+    state = {"now": 0, "peak": 0, "calls": 0}
+    _slow_chromium(monkeypatch, state, fail_kind="cone")
+    _limits(monkeypatch, workers=2, slots=3)
+    view, run = build()
+    specs = [timeline_spec(view), cone_spec(view, run), heatmap_spec(view, run)]
+    results = render.render_many(specs, cache_dir=tmp_path, png=False)
+    assert isinstance(results[0], render.ChartImage) and isinstance(results[2], render.ChartImage)
+    assert isinstance(results[1], ChartOmitted) and "renderer failed" in str(results[1])
+    assert render.render_many([], cache_dir=tmp_path) == []
+
+
+def test_resolve_renders_through_render_many_and_keeps_omission_reasons(monkeypatch, tmp_path) -> None:
+    from app.services import charts
+
+    view, run = build()
+    calls: list = []
+    real = render.render_many
+
+    def spy(specs, cache_dir=None, *, png=None):
+        calls.append([s["kind"] for s in specs])
+        return real(specs, cache_dir=tmp_path, png=png)
+
+    state = {"now": 0, "peak": 0, "calls": 0}
+    _slow_chromium(monkeypatch, state, fail_kind="cone")
+    _limits(monkeypatch, workers=2, slots=3)
+    monkeypatch.setattr(render, "render_many", spy)
+    out = charts.resolve(view, run, kinds=("heatmap", "timeline", "cone", "phases"))
+    assert calls == [["heatmap", "timeline", "cone"]]  # specs built first; phases has no schedule and never reaches the pool
+    assert list(out["images"]) == ["heatmap", "timeline"]
+    assert out["omitted"] == [("cone", "the chart renderer failed (TimeoutExpired)"), ("phases", "the engagement schedule is unavailable")]
+
+
+def test_preview_is_svg_only_and_logs_its_duration(offered, monkeypatch, tmp_path, caplog) -> None:
+    import logging
+
+    from fastapi.testclient import TestClient
+
+    import app.services.document_service as docs
+    from app.main import app
+
+    s, proposal, run, _ = offered
+    seen: list = []
+    _dom_fake(monkeypatch, READY_DOM, seen)
+    monkeypatch.setattr(render, "_default_dir", lambda: tmp_path / "charts")
+    docs.render_preview_html(s, proposal.id)
+    assert "dom" in _modes(seen) and "shot" not in _modes(seen)  # the preview never takes a screenshot
+    seen.clear()
+    with caplog.at_level(logging.INFO, logger="app.api.routes.documents"):
+        response = TestClient(app).get(f"/api/v1/proposals/{proposal.id}/documents/preview")
+    assert response.status_code == 200 and "<svg" in response.text
+    lines = [m for m in caplog.messages if m.startswith("documents.preview ")]
+    assert len(lines) == 1 and re.fullmatch(r"documents\.preview cache=none fonts=url ms=\d+", lines[0])
+    assert "shot" not in _modes(seen)
