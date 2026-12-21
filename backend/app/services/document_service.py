@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Literal
 from uuid import UUID, uuid4
 from datetime import date, datetime
 
@@ -387,14 +387,17 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
 
 
 @with_export_identity
-def render_preview_html(session: Session, proposal_id: UUID) -> str:
+def render_preview_html(session: Session, proposal_id: UUID, fonts: Literal["url", "data"] = "url") -> str:
     """The print HTML of the preview (web, MCP get_document_preview, sales funnel). Its charts are inline SVG, so they are
-    drawn SVG only (FB-32): one Chromium launch per missing chart, and no PNG an export would fill in later."""
+    drawn SVG only (FB-32): one Chromium launch per missing chart, and no PNG an export would fill in later.
+    fonts="url" (the default: MCP and the sales funnel) links the fonts route; "data" embeds the five font files as data
+    URIs (about a megabyte), for the web preview's sandboxed frame, whose CSP allows no font URL. The Gov preview has its
+    own font rules and ignores it. Callers that want the cache use app.services.preview_cache.preview_html."""
     with chart_service.render.svg_only():
-        return _render_preview_html(session, proposal_id)
+        return _render_preview_html(session, proposal_id, fonts)
 
 
-def _render_preview_html(session: Session, proposal_id: UUID) -> str:
+def _render_preview_html(session: Session, proposal_id: UUID, fonts: Literal["url", "data"] = "url") -> str:
     gov = _gov_export_context(session, proposal_id)
     if gov:
         from app.services.gov_document_service import preview
@@ -415,7 +418,7 @@ def _render_preview_html(session: Session, proposal_id: UUID) -> str:
     markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir, visuals=visuals)
     return _markdown_text_to_print_html(markdown, output_dir, f"{_slug(proposal.title)}-{proposal.version}", preview=True,
                                         charts=_draft_charts(draft), visuals=visuals, header=_print_header(proposal, client),
-                                        fonts=design_tokens.font_face_css("url"), tiles=_print_tiles(proposal, client, draft))
+                                        fonts=design_tokens.font_face_css(fonts), tiles=_print_tiles(proposal, client, draft))
 
 
 def _markdown_export_path(proposal: Proposal, output_dir: Path, document_id: UUID) -> Path:

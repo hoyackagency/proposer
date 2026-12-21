@@ -184,6 +184,11 @@ def hermes_test_gateway(monkeypatch, tmp_path):
     for name in ("HERMES_PROFILE", "HERMES_MODEL_ALIAS", "HERMES_TIMEOUT_SECONDS", "GOV_SECTION_WORKERS",
                  "GOV_SECTION_REASONING_EFFORT", "PRICING_REASONING_EFFORT", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
         monkeypatch.delenv(name, raising=False)
+    # FB-32 (12-05): the preview HTML cache goes under tmp_path, never backend/client_assets, and no test starts a
+    # background preview warm-up unless it switches it on (a warm-up thread on the shared in-memory SQLite connection
+    # would race the test's own session). The variables outlive a test's own settings cache clear.
+    monkeypatch.setenv("PREVIEW_CACHE_DIR", str(tmp_path / "preview-cache"))
+    monkeypatch.setenv("PREVIEW_WARMUP_ENABLED", "false")
     get_settings.cache_clear()
     settings = get_settings()
     settings.visuals_worker_enabled = False
