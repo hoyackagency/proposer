@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 from app.offer_templates.contracts import ExactDecimal
 from app.offer_templates.contracts import CATEGORY_PATTERN
 from app.schemas.company_profile import (
-    CompanyProfile, ExperienceEntry, known_checks, non_negative_rates, strip_policies, unique_ids,
+    CompanyProfile, ExperienceEntry, clean_facts, known_checks, non_negative_rates, strip_policies, unique_ids,
 )
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.quote import QuoteTerms
@@ -246,12 +246,29 @@ class WriterSettings(BaseModel):
     model_config = _STRICT
 
     policies: list[str] = []
+    facts: list[str] = []  # OD-5: statements the writer may use in every proposal; they never override (company_profile)
     past_performance: list[ExperienceEntry] = []
     check_severities: dict[str, Literal["block", "warn", "off"]] = {}
 
     known_checks = field_validator("check_severities")(known_checks)
     strip_policies = field_validator("policies")(strip_policies)
+    clean_facts = field_validator("facts")(clean_facts)
     unique_ids = model_validator(mode="after")(unique_ids)
+
+
+def _default_style_prompt() -> str:
+    from app.services.visuals.prompts import DEFAULT_STYLE_PROMPT
+    return DEFAULT_STYLE_PROMPT
+
+
+class VisualsSettings(BaseModel):
+    """The workspace's visual style (FB-23): the text every cover prompt starts with. An empty group is the default
+    style, so sending {} resets it. The composition and negatives the app appends after it are not settings."""
+
+    model_config = _STRICT
+
+    style_prompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)] = Field(
+        default_factory=_default_style_prompt)
 
 
 class OrgSettings(BaseModel):
@@ -263,6 +280,7 @@ class OrgSettings(BaseModel):
     writer: WriterSettings = Field(default_factory=WriterSettings)
     contract: ContractSettings
     document_defaults: DocumentDefaults
+    visuals: VisualsSettings = Field(default_factory=VisualsSettings)
 
 
 class OrgSettingsRead(OrgSettings):
@@ -278,11 +296,12 @@ GROUPS: dict[str, type[BaseModel]] = {
     "writer": WriterSettings,
     "contract": ContractSettings,
     "document_defaults": DocumentDefaults,
+    "visuals": VisualsSettings,
 }
 
 # The groups a company profile holds only part of (identity: prepared_by) or none of; from_profile takes the rest
 # from its `base`.
-BASE_GROUPS: tuple[str, ...] = ("identity", "contract", "document_defaults")
+BASE_GROUPS: tuple[str, ...] = ("identity", "contract", "document_defaults", "visuals")
 
 # Settings a company profile never held: they live only in the settings document, and a profile write keeps them.
 NON_PROFILE_FIELDS: frozenset[str] = frozenset({"margin_defaults"})
@@ -343,7 +362,8 @@ def from_profile(profile: CompanyProfile, commercial: CommercialSettings, *,
     data = profile.model_dump()
     if base is None:
         from app.services.org_settings_seed import seed_contract, seed_document_defaults, seed_identity
-        rest = {"identity": seed_identity(), "contract": seed_contract(), "document_defaults": seed_document_defaults()}
+        rest = {"identity": seed_identity(), "contract": seed_contract(), "document_defaults": seed_document_defaults(),
+                "visuals": VisualsSettings()}
     else:
         rest = {group: getattr(base, group) for group in BASE_GROUPS}
     groups: dict[str, Any] = {}

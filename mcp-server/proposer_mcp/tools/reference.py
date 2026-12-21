@@ -10,23 +10,25 @@ from ..client import ProposerClient, ProposerError
 def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
     def get_company_profile() -> dict:
-        """Hoyack's company profile: policies the writer always follows (no warranty, support offer,
-        Upwork payment, staffing disclosure, no margins), the past performance library the writer picks
-        relevant experience from, prepared_by (Hoyack's own name on every proposal cover), defaults
-        (support %, payment terms), export check severities, and the
-        internal pricing settings upwork_fee_percent and rate_floor (never quote these to a client). The internal
-        pricing fields are present only for owners and machine keys."""
+        """Your workspace's company profile: policies (rules the writer always follows; they override conflicting
+        input), facts (statements about the company the writer may use where relevant; they do not override the
+        client's input or the rules), the past performance library the writer picks relevant experience from,
+        prepared_by (the workspace's name on every proposal cover), defaults (support %, payment terms) and export check
+        severities. Internal pricing fields are present only for owners and machine keys and are never quoted to a
+        client."""
         return client.get("/company-profile")
 
     @mcp.tool()
     def update_company_profile(profile: dict) -> dict:
-        """Replace the company profile. Send the full object from get_company_profile with your edits:
-        policies (list of strings), past_performance (entries with unique slug ids, title, client_type,
+        """Replace your workspace's company profile. Send the full object from get_company_profile with your edits:
+        policies (list of strings), facts (list of plain statements the writer may use; they do not override; at
+        most 50 of at most 300 characters), past_performance (entries with unique slug ids, title, client_type,
         client_name, may_name_client (default false = anonymous), summary, outcomes, tags, active),
         prepared_by (the name printed as "Prepared by" on every cover and as the version history author),
-        default_support_annual_percent, default_payment_terms, and check_severities (export check id -> "block" | "warn" | "off"), upwork_fee_percent, rate_floor and labor_cost_rates (role -> hourly cost, internal). This is a
-        full replace: send every field back, because an omitted field resets to its default. Policies override conflicting constraints in every
-        future proposal, so change them only on the owner's instruction.
+        default_support_annual_percent, default_payment_terms, check_severities (export check id -> "block" | "warn" |
+        "off"), and the owner-only internal fields exactly as read. This is a full replace: send every field back,
+        because an omitted field resets to its default. Policies override conflicting constraints in every future
+        proposal, so change them only on the owner's instruction.
         Only an owner of the organization can change these settings; this server's machine key is refused, and the
         refusal comes back as changed false with the reason."""
         try:

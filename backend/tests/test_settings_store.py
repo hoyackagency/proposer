@@ -157,3 +157,11 @@ def test_customer_campaign_and_offering_rates_are_explicit_or_inherited(db_sessi
                                commercial.model_copy(update={"default_billing_rate": 145}),
                                expected_version=None, actor=OLIVE)
     assert [campaign_billing_rate(db_session, payload) for payload in payloads] == [145, 145]
+
+
+def test_every_organization_starts_with_the_default_visual_style_and_no_facts(db_session):
+    """FB-23 and OD-5: internal and client organizations alike start from the default style and an empty facts list."""
+    from app.services.visuals.prompts import DEFAULT_STYLE_PROMPT
+    for organization in (None, ACME, CLIENT_ORG):
+        settings = settings_store.get_org_settings(db_session, organization)
+        assert settings.visuals.style_prompt == DEFAULT_STYLE_PROMPT and settings.writer.facts == []

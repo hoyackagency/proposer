@@ -40,9 +40,11 @@ def test_prompts_never_mention_cropping() -> None:
         assert not re.search(r"\b(crop|cropped|cropping|trim|trimmed|strip)\b", prompts.build(key, "x", "editorial_illustration"), re.I)
 
 
-def test_unknown_style_is_rejected() -> None:
-    with pytest.raises(ValueError, match="Unknown visual style"):
-        prompts.build("cover", "x", "watercolour")
+def test_a_style_text_leads_and_blank_text_is_the_default() -> None:
+    """FB-23: build takes the workspace's style text (a preset key still stands for its text); the fixed rules follow."""
+    blocks = prompts.build("cover", "x", "Loose  watercolour,\n soft light.").split("\n\n")
+    assert blocks[0] == "Loose watercolour, soft light." and blocks[-1] == prompts.NEGATIVES
+    assert prompts.build("cover", "x", "  ").split("\n\n")[0] == prompts.DEFAULT_STYLE_PROMPT
 
 
 def test_a_clean_scene_passes() -> None:

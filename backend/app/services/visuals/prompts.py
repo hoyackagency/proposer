@@ -1,4 +1,4 @@
-"""The final image prompt: house style + the art director's scene + composition + fixed negatives.
+"""The final image prompt: the workspace's style + the art director's scene + composition + fixed negatives.
 
 The app builds it, never the LLM. Prompts never mention cropping: told about a crop, the model paints
 a frame (WS5 spike), so the image pipeline trims and crops instead.
@@ -6,12 +6,17 @@ a frame (WS5 spike), so the image pipeline trims and crops instead.
 
 from app.services.visuals import slots
 
+# The style every workspace starts from (FB-23): settings visuals.style_prompt, which the owner may edit. It names no
+# vendor and fixes no palette.
+DEFAULT_STYLE_PROMPT = (
+    "Minimal editorial illustration in a premium consulting-report style: soft gradients, clean geometric shapes, "
+    "gentle depth, crisp edges, subtle glow. A limited palette of two or three calm brand-like colours on a deep "
+    "background, with white highlights. Calm, confident, uncluttered."
+)
+
+# VisualConfig.style keys (the visual_art_director agent config); the one preset is the default style.
 STYLE_PRESETS: dict[str, str] = {
-    "editorial_illustration": (
-        "Minimal editorial illustration in a premium consulting-report style: soft gradients, clean geometric shapes, "
-        "gentle depth, crisp edges, subtle glow. Limited palette: deep navy (#0B1B3F) background, electric blue "
-        "(#4463F4), white, and a touch of warm amber (#F5A524). Calm, confident, uncluttered."
-    ),
+    "editorial_illustration": DEFAULT_STYLE_PROMPT,
 }
 
 COMPOSITION: dict[str, str] = {
@@ -37,16 +42,23 @@ QWEN_NEGATIVES = (
 )
 
 
+# The local (ComfyUI) path's fixed composition; its negatives go separately (QWEN_NEGATIVES, comfy.py).
+LOCAL_SUFFIX = (
+    "Very wide panoramic composition. Full-bleed artwork that runs edge to edge. "
+    "Keep the main subject near the vertical centre. Clean unmarked surfaces."
+)
+
+
 def build(slot_key: str, scene: str, style: str, *, local: bool = False) -> str:
+    """The workspace's style text, then the scene, then the fixed composition and negatives (or the local suffix),
+    which always come after the editable text. A preset key (VisualConfig.style) stands for its text; blank style text
+    is the default."""
     slot = slots.get(slot_key)
-    if style not in STYLE_PRESETS:
-        raise ValueError(f"Unknown visual style: {style}")
-    paragraphs = [STYLE_PRESETS[style], f"Scene: {' '.join(scene.split())}"]
+    text = STYLE_PRESETS.get(style, style)
+    text = " ".join(text.split()) or DEFAULT_STYLE_PROMPT
+    paragraphs = [text, f"Scene: {' '.join(scene.split())}"]
     if local:
-        paragraphs.append(
-            "Very wide panoramic composition. Full-bleed artwork that runs edge to edge. "
-            "Keep the main subject near the vertical centre. Clean unmarked surfaces."
-        )
+        paragraphs.append(LOCAL_SUFFIX)
     else:
         paragraphs.extend([COMPOSITION[slot.kind], NEGATIVES])
     return "\n\n".join(paragraphs)

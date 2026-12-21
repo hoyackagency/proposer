@@ -7,7 +7,7 @@ import pytest
 from app.services.hermes_client import HermesInvalidReply
 from app.services.visuals.art_direction import ArtDirection, ArtDirectionError, SceneOut, build_user_message, write_scenes
 from app.services.visuals.config import VisualConfig
-from tests.visual_fixtures import DRAFT
+from tests.visual_fixtures import DRAFT, visual_db  # noqa: F401
 
 CLIENT = SimpleNamespace(company_name="Lighting Maintenance Inc.", legal_name=None, contact_name="Michael Yoder",
                          website="https://lmi.com", industry="Commercial electrical contracting", location="Maryland",
@@ -103,3 +103,32 @@ def test_invalid_json_restarts_with_a_shorter_brief():
     }
     assert len(messages[1]) < len(messages[0])
     assert "- cover (Cover, no caption)" in messages[1]
+
+
+def test_the_art_director_prompt_names_no_vendor_and_fixes_no_palette() -> None:
+    import re
+    from app.services.visuals import art_direction
+    assert "Hoyack" not in art_direction.SYSTEM and not re.search(r"#[0-9A-Fa-f]{6}", art_direction.SYSTEM)
+    assert "workspace" in art_direction.SYSTEM and "navy" not in art_direction.SYSTEM.lower()
+
+
+def test_the_guard_refuses_the_workspace_name_and_prepared_by() -> None:
+    from app.services.visuals import guard
+    identity = SimpleNamespace(legal_name="Northwind Analytics, LLC", prepared_by="Dana Reyes")
+    base = "A quiet commercial corridor at dusk with rows of lights along a gently curving road"
+    assert guard.check_scene(base + ".", CLIENT, workspace=identity) == []
+    assert any("Northwind Analytics" in p for p in guard.check_scene(base + " near Northwind Analytics, LLC.", CLIENT, workspace=identity))
+    assert any("Dana Reyes" in p for p in guard.check_scene(base + " for Dana Reyes.", CLIENT, workspace=identity))
+    assert any("Hoyack" in p for p in guard.check_scene(base + " by Hoyack.", CLIENT, workspace=identity))
+    assert any("Hoyack" in p for p in guard.check_scene(base + " by Hoyack.", CLIENT))
+
+
+def test_the_guard_reads_the_workspace_identity_through_the_clients_session(visual_db) -> None:
+    from app.models import Client
+    from app.services import settings_store
+    from app.services.visuals import guard
+    s, p = visual_db.session, visual_db.proposal
+    identity = settings_store.get_org_settings(s, p).identity
+    client = s.get(Client, p.client_id)
+    terms = guard.name_terms(client)
+    assert identity.prepared_by in terms and identity.legal_name in terms and "Hoyack" in terms

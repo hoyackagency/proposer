@@ -838,3 +838,16 @@ def test_a_retired_campaign_allows_gov_narrative_regeneration_and_refuses_the_pr
     with pytest.raises(RetiredVariantError, match="Synthetic subscription"):
         pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="price_cost"))
     assert len(session.exec(select(AgentRun)).all()) == 2
+
+
+def test_gov_evidence_carries_the_organizations_facts(session):
+    """OD-5: the formal RFP writer receives the workspace's facts as company_facts."""
+    from app.services import settings_store
+    from app.services.company_profile import get_profile, save_profile
+    save_profile(session, get_profile(session, None).model_copy(update={"facts": ["ISO 27001 certified since 2021."]}))
+    proposal = seed(session)
+    run, _ = generate(session, proposal)
+    evidence = json.loads(run.input_json)["evidence"]
+    assert evidence["company_facts"] == ["ISO 27001 certified since 2021."]
+    assert settings_store.get_org_settings(session, proposal).writer.facts == evidence["company_facts"]
+    assert {"proposal", "buyer", "notes", "discovery", "bid_context", "campaign_scope", "constraints"} <= set(evidence)

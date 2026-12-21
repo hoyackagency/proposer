@@ -17,7 +17,7 @@ LONG_EDGE = 1024
 TOTAL_CAP = 8 * 1024 * 1024
 SUMMARY_CAP = 1500
 
-SYSTEM = """You are the cover judge for Hoyack's client proposals. You are shown numbered candidate cover images.
+SYSTEM = """You are the cover judge for the workspace's client proposals. You are shown numbered candidate cover images.
 Never pick a candidate with garbled or unrequested text, malformed people or hands, obvious artefacts, or an
 unrequested logo. Among acceptable candidates pick the one that best fits the client and topic; if none is
 acceptable, reject them all and write a revised scene (two to four sentences, no names, no text, no people).
