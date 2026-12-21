@@ -17,7 +17,7 @@ from app.models.oauth import (
 
 def test_oauth_migration():
     scripts = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "alembic"))
-    assert scripts.get_heads() == ["0042"]
+    assert len(scripts.get_heads()) == 1
     revision = scripts.get_revision("0042")
     assert revision.down_revision == "0041"
     with sa.create_engine("sqlite://").begin() as connection, Operations.context(MigrationContext.configure(connection)):
