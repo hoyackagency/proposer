@@ -8,6 +8,7 @@ from docx.oxml.ns import qn
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
+from app.services.pdf_worker import LIGATURES as _LIGATURES
 from app.services.upload_guard import (
     MAX_UPLOAD_BYTES,
     PDF_MAX_PAGES,
@@ -20,32 +21,56 @@ from app.services.upload_guard import (
     docx_table_rows,
     iter_docx_blocks,
     pdf_page_texts,
+    run_pdf_worker,
 )
 
 TEXT_EXTENSIONS = {".txt", ".md", ".markdown", ".csv", ".json", ".log"}
 # Text read out of one .docx by extract_import_text: as much as a plain-text upload of MAX_UPLOAD_BYTES can carry.
 IMPORT_MAX_CHARS = 25_000_000
+# A PDF brief (a proposal source) is read up to PDF_MAX_PAGES pages and PDF_MAX_CHARS characters and cut there; the
+# contract upload and pdf_text refuse past those limits instead. Either way pypdf runs only in upload_guard's child
+# process, so a hostile or huge file cannot hold or grow a request (the upload is capped at 25 MB).
+PDF_MAX_CHARS = 400_000
+PDF_PASSWORD_MESSAGE = "This PDF is password-protected; remove the password or paste the text as a note"
 
 
 def extract_import_text(filename: str, data: bytes) -> str:
-    """The text of an uploaded .docx or plain-text file (/imports/extract-text, /imports/scan-proposal, proposal
+    """The text of an uploaded .docx, .pdf or plain-text file (/imports/extract-text, /imports/scan-proposal, proposal
     document sources). ValueError with a plain message when it cannot be read or is past a limit (upload_guard)."""
     suffix = Path(filename).suffix.lower()
     if suffix == ".docx":
         return strip_nul_bytes(_docx_text(data)).strip()
+    if suffix == ".pdf":
+        return strip_nul_bytes(_pdf_brief_text(data)).strip()
     if suffix in TEXT_EXTENSIONS:
         return strip_nul_bytes(data.decode("utf-8", errors="replace")).strip()
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise ValueError(f"Unsupported file type: {filename}. Import .docx or plain-text files.") from exc
+        raise ValueError(f"Unsupported file type: {filename}. Import .pdf, .docx or plain-text files.") from exc
     if "\x00" in text:
-        raise ValueError(f"Unsupported file type: {filename}. Import .docx or plain-text files.")
+        raise ValueError(f"Unsupported file type: {filename}. Import .pdf, .docx or plain-text files.")
     return text.strip()
 
 
 def strip_nul_bytes(value: str) -> str:
     return value.replace("\x00", "")
+
+
+def _pdf_brief_text(data: bytes) -> str:
+    """The text of a PDF brief, pages joined by blank lines, cut at PDF_MAX_PAGES pages and PDF_MAX_CHARS characters.
+
+    Unlike pdf_text (contract upload), a long brief is cut rather than refused, and a file with an empty user password
+    (permissions only, common for solicitations) is read; one that opens only with a password is refused. Scanned
+    pages without a text layer give no text, and the caller refuses an empty result. pypdf runs in upload_guard's
+    limited child process (mode "brief"); a file past its memory, CPU or decoded-content limits is refused."""
+    result = run_pdf_worker(data, mode="brief", max_pages=PDF_MAX_PAGES, max_chars=PDF_MAX_CHARS)
+    if result.get("error") == "password":
+        raise ValueError(PDF_PASSWORD_MESSAGE)
+    text = result.get("text")
+    if isinstance(text, str):
+        return text[:PDF_MAX_CHARS]
+    raise ValueError("Could not read the PDF")
 
 
 def open_docx(data: bytes):
@@ -83,8 +108,8 @@ def _docx_text(data: bytes, *, max_chars: int = IMPORT_MAX_CHARS) -> str:
 # -- Contract upload (Phase 13, FB-22 / OD-3) -------------------------------------------------------------------------
 # POST /imports/contract turns an uploaded contract into Markdown the contract library saves and the proposal renderers
 # reflow into the proposal's styling. It stores nothing: the person reads and fixes the text before saving it.
-# extract_import_text and _docx_text above serve /imports/extract-text and /imports/scan-proposal; both paths read
-# Word files and PDFs only through upload_guard's bounds.
+# extract_import_text and _docx_text above serve /imports/extract-text, /imports/scan-proposal and proposal sources;
+# every path reads Word files and PDFs only through upload_guard's bounds.
 
 CONTRACT_SUFFIXES = (".docx", ".pdf", ".md", ".txt")
 CONTRACT_MARKDOWN_SUFFIXES = {".md", ".markdown"}
@@ -95,8 +120,6 @@ CONTRACT_MAX_CHARS = 300_000
 # Text read out of a contract .docx or .pdf before it becomes Markdown: twice the body limit, so whitespace and page
 # numbers the Markdown drops never cause a refusal, while a file far past the limit stops being read early.
 CONTRACT_READ_MAX_CHARS = 2 * CONTRACT_MAX_CHARS
-# The default text limit of pdf_text for callers other than the contract upload (Phase 14 setup autofill).
-PDF_MAX_CHARS = 2_000_000
 TITLE_MAX_CHARS = 120
 PDF_WARNING = "This text was read from a PDF. Check the headings and numbering before saving."
 
@@ -378,9 +401,7 @@ def _table_markdown(table_rows: list[list[str]]) -> str:
 
 
 # -- PDF text (shared: Phase 14 setup autofill reads uploaded PDFs through pdf_text too) ------------------------------
-
-_LIGATURES = str.maketrans({"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl",
-                            "\ufb05": "st", "\ufb06": "st"})
+# _LIGATURES (imported from pdf_worker, the one copy) spells out U+FB00-FB06 in contract and brief text alike.
 
 
 def pdf_pages(data: bytes, *, max_pages: int = PDF_MAX_PAGES, max_chars: int = PDF_MAX_CHARS) -> list[str]:

@@ -214,7 +214,7 @@ def require_caller(request: Request) -> Principal | None:
         request.url.path == f"{get_settings().api_v1_prefix}/{resource}"
         or request.url.path.startswith(f"{get_settings().api_v1_prefix}/{resource}/")
         for resource in ("agent-configs", "adversarial/config",
-                         "catalog", "offerings", "campaigns", "msa-templates",
+                         "catalog", "offerings", "campaigns", "msa-templates", "contracts",
                          "offering-templates", "labor-roles", "offering-blueprints")
     ):
         needed = "owner"

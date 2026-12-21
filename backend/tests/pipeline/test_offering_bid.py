@@ -16,8 +16,7 @@ import pytest
 import app.services.proposal_writer_service as pws
 from scripts import seed_offerings
 from tests.pipeline import flow
-from app.services.planning_documents.catalog import DOCUMENT_CATALOG
-from tests.pipeline.test_planning_documents import SOURCE, planning_script
+from tests.pipeline.test_planning_documents import LEGACY_KINDS, SOURCE, planning_script
 
 pytestmark = pytest.mark.pipeline
 STANDARD = json.loads((Path(__file__).parent / "fixtures" / "standard-draft.json").read_text(encoding="utf-8"))
@@ -96,7 +95,7 @@ def test_offering_bid_unattended_and_gated(pipeline, monkeypatch) -> None:
     chain = chain_of(run)
     assert chain["status"] == "priced", chain
     assert chain["reason"] == "no_target_cheapest_row"  # no capacity target, so the cheapest priced, selectable row
-    assert chain["documents"] == list(DOCUMENT_CATALOG)
+    assert chain["documents"] == LEGACY_KINDS  # the seeded offering keeps its ten kinds, openapi included
     assert chain["reviewed"] == chain["documents"]
     runs = flow._ok(http.get(f"{flow.API}/proposals/{unattended}/engine-runs"))
     assert [item["id"] for item in runs] == [chain["engine_run_id"]]

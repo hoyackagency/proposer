@@ -287,18 +287,34 @@ def test_pdf_content_spread_over_many_pages_is_capped() -> None:
         pdf_text(bomb)
 
 
+def test_pdf_brief_bombs_are_refused(client) -> None:
+    """A PDF brief (extract_import_text: /imports/extract-text, /imports/scan-proposal, proposal sources) is cut at
+    its page and character limits, but a file that inflates past the reader's limits is refused."""
+    bomb = pdf_with_content(1, 30_000_000)
+    with pytest.raises(UploadRejected, match="too large or too complex"):
+        extract_import_text("brief.pdf", bomb)
+    for url in (EXTRACT, SCAN):
+        res = post(client, url, "brief.pdf", bomb)
+        assert res.status_code == 400 and res.json()["detail"] == upload_guard.PDF_TOO_COMPLEX
+    with pytest.raises(UploadRejected, match="too large or too complex"):
+        extract_import_text("brief.pdf", pdf_with_content(16, 10_000_000))
+
+
 def test_pdf_is_never_parsed_in_the_api_process(monkeypatch) -> None:
     def parsed(*args, **kwargs):
         raise AssertionError("pypdf ran in the API process")
 
     monkeypatch.setattr(pypdf, "PdfReader", parsed)
     assert "Mutual Non-Disclosure Agreement" in pdf_text(FIXTURE_PDF.read_bytes())
+    assert "Mutual Non-Disclosure Agreement" in extract_import_text("brief.pdf", FIXTURE_PDF.read_bytes())
 
 
 def test_a_pdf_reader_that_dies_or_overruns_is_a_plain_refusal(monkeypatch) -> None:
     monkeypatch.setattr(upload_guard, "PDF_WORKER_MEMORY_BYTES", 16 * MB)  # too little to start: the child dies
     with pytest.raises(UploadRejected, match="too large or too complex"):
         pdf_text(FIXTURE_PDF.read_bytes())
+    with pytest.raises(UploadRejected, match="too large or too complex"):
+        extract_import_text("brief.pdf", FIXTURE_PDF.read_bytes())
     monkeypatch.setattr(upload_guard, "PDF_WORKER_MEMORY_BYTES", 1024 * MB)
     monkeypatch.setattr(upload_guard, "PDF_WORKER_TIMEOUT_SECONDS", 0.001)
     with pytest.raises(UploadRejected, match="too large or too complex"):

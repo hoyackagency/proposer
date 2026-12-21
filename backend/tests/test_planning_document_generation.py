@@ -137,7 +137,7 @@ def run_job(engine, job_id):
         return session.get(WriteJob, UUID(str(job_id)))
 
 
-def test_all_ten_generate_through_durable_job_in_dependency_order(api, engine, scripted):
+def test_all_catalog_kinds_generate_through_durable_job_in_dependency_order(api, engine, scripted):
     proposal, snapshot = seed(engine)
     kinds = list(reversed(DOCUMENT_CATALOG))
     response = api.post(
@@ -154,7 +154,7 @@ def test_all_ten_generate_through_durable_job_in_dependency_order(api, engine, s
     polled = api.get(f"/api/v1/proposals/{proposal.id}/agents/write-jobs/{job.id}")
     assert polled.status_code == 200 and polled.json()["status"] == "completed"
 
-    model_kinds = list(DOCUMENT_CATALOG)[:-1]
+    model_kinds = [kind for kind in DOCUMENT_CATALOG if kind != "jira_register"]  # the register is derived
     assert [call["kind"] for call in scripted["calls"]] == model_kinds
     assert "jira_register" not in {call["kind"] for call in scripted["calls"]}
     assert {call["profile"] for call in scripted["calls"]} == {"ceo"}
@@ -173,7 +173,7 @@ def test_all_ten_generate_through_durable_job_in_dependency_order(api, engine, s
     rows = documents(engine, proposal.id)
     assert [row.kind for row in rows] == list(DOCUMENT_CATALOG)
     saved = versions(engine, proposal.id)
-    assert len(saved) == 10
+    assert len(saved) == len(DOCUMENT_CATALOG)
     assert all(row.version == 1 and row.status == "draft" for row in saved)
     assert all(row.channel == "agent" and row.reviewed_at is None for row in saved)
     assert all(row.definition_snapshot_id == snapshot.id for row in saved)

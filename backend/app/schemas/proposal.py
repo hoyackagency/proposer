@@ -16,6 +16,7 @@ class ExperienceSelection(BaseModel):
 
 OMIT = "Omit to use the organization's default."
 PROPOSAL_STATUSES = {"draft", "sent", "pending", "accepted", "declined"}
+SCOPE_MAX_CHARS = 100_000
 
 
 class ProposalCreate(BaseModel):
@@ -24,6 +25,9 @@ class ProposalCreate(BaseModel):
     project_name: str | None = None
     input_mode: str = "interactive"
     notes: str | None = None
+    scope: str | None = Field(default=None, max_length=SCOPE_MAX_CHARS, description=(
+        "The scope of work: the client's need, the deliverables and the constraints. Stored as the proposal's "
+        "'Scope of work' source, which the writer reads; blank means none."))
     proposal_template: Literal["default", "gov"] | None = Field(default=None, description=OMIT)
     bid_context: BidContext = Field(default_factory=BidContext)
     gov_attach_msa: bool = False

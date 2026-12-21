@@ -1,9 +1,9 @@
 """Bounds on turning an uploaded document into text (security follow-up to Phase 13 plan 13-03).
 
 Every path that reads an uploaded Word file or PDF goes through here: the contract upload (POST /imports/contract),
-/imports/extract-text and /imports/scan-proposal (extract_import_text), proposal document sources (which call
-extract_import_text too) and the shared pdf_text helper Phase 14 reuses. A small upload must not be able to inflate to
-gigabytes, or to minutes of work, inside python-docx or pypdf.
+/imports/extract-text and /imports/scan-proposal (extract_import_text), proposal document sources including PDF briefs
+(which call extract_import_text too) and the shared pdf_text helper Phase 14 reuses. A small upload must not be able
+to inflate to gigabytes, or to minutes of work, inside python-docx or pypdf.
 
 Word (.docx) is a zip archive. check_docx opens it with zipfile before python-docx sees it and refuses an archive that
 would expand past DOCX_MAX_UNPACKED_BYTES (or whose main document part alone would), that is compressed more than
@@ -13,9 +13,10 @@ The walk over the opened document is bounded too: iter_docx_blocks caps paragrap
 rows and cells and reads merged cells without python-docx's per-cell recursion, and TextBudget stops the walk once the
 text passes the caller's character limit instead of building all of it and measuring afterwards.
 
-PDF text is read by pdf_page_texts in a separate process (pdf_worker.py) with hard memory and CPU limits and a
-wall-clock timeout. Inside it pypdf's per-stream decompression limits are lowered, the page count is checked before any
-text is extracted, decoded page content is capped across the document and extraction stops at the character limit.
+PDF text is read only in a separate process (run_pdf_worker, pdf_worker.py) with hard memory and CPU limits, a
+wall-clock timeout and an empty environment; pypdf never runs in the API process on an upload. Inside the child
+pypdf's per-stream decompression limits are lowered, decoded page content is capped across the document, and reading
+stops at the page and character limits (refused for a contract, cut for a brief).
 
 A file that trips any limit gets a plain-English refusal (UploadRejected, a ValueError, so every route's existing
 ValueError handling answers with it); parser internals never reach the person uploading.
@@ -199,14 +200,15 @@ def docx_table_rows(table: Table, *, budget: TextBudget | None = None,
 # -- PDF -------------------------------------------------------------------------------------------------------------
 
 
-def pdf_page_texts(data: bytes, *, max_pages: int = PDF_MAX_PAGES, max_chars: int) -> list[str]:
-    """The text layer of each page, read in a memory-, CPU- and time-limited child process (pdf_worker.py).
+def run_pdf_worker(data: bytes, *, mode: str, max_pages: int, max_chars: int) -> dict:
+    """The answer of pdf_worker.py (see its docstring for the modes and answers), run on data in a memory-, CPU- and
+    time-limited child process with an empty environment.
 
-    UploadRejected with a plain message when the PDF is unreadable, encrypted, longer than max_pages (checked before
-    any text is extracted) or too large or complex to read within the limits; TextTooLong once its text passes
-    max_chars.
+    UploadRejected(PDF_TOO_COMPLEX) when the child answered too_large, timed out, or was stopped at a limit (or crashed)
+    before it could answer; UploadRejected(PDF_NOT_NOW) when it could not be started.
     """
-    command = [sys.executable, "-I", str(PDF_WORKER), str(max_pages), str(max_chars), str(PDF_WORKER_MEMORY_BYTES)]
+    command = [sys.executable, "-I", str(PDF_WORKER), mode, str(max_pages), str(max_chars),
+               str(PDF_WORKER_MEMORY_BYTES)]
     try:  # an empty environment: the reader of an untrusted file never sees this process's settings or keys
         done = subprocess.run(command, input=data, capture_output=True, timeout=PDF_WORKER_TIMEOUT_SECONDS,
                               check=False, env={})
@@ -219,7 +221,20 @@ def pdf_page_texts(data: bytes, *, max_pages: int = PDF_MAX_PAGES, max_chars: in
     except ValueError as exc:  # stopped at the memory or CPU limit, or crashed, before it could answer
         raise UploadRejected(PDF_TOO_COMPLEX) from exc
     if not isinstance(result, dict):
-        raise UploadRejected(PDF_UNREADABLE)
+        raise UploadRejected(PDF_TOO_COMPLEX)
+    if result.get("error") == "too_large":
+        raise UploadRejected(PDF_TOO_COMPLEX)
+    return result
+
+
+def pdf_page_texts(data: bytes, *, max_pages: int = PDF_MAX_PAGES, max_chars: int) -> list[str]:
+    """The raw text layer of each page, read by run_pdf_worker (mode "pages").
+
+    UploadRejected with a plain message when the PDF is unreadable, encrypted, longer than max_pages (checked before
+    any text is extracted) or too large or complex to read within the limits; TextTooLong once its text passes
+    max_chars.
+    """
+    result = run_pdf_worker(data, mode="pages", max_pages=max_pages, max_chars=max_chars)
     error = result.get("error")
     if error is None and isinstance(result.get("pages"), list):
         return [str(page) for page in result["pages"]]
@@ -229,6 +244,4 @@ def pdf_page_texts(data: bytes, *, max_pages: int = PDF_MAX_PAGES, max_chars: in
         raise UploadRejected(f"This PDF has {result.get('pages', 'too many')} pages; the limit is {max_pages} pages.")
     if error == "too_long":
         raise TextTooLong(max_chars)
-    if error == "too_large":
-        raise UploadRejected(PDF_TOO_COMPLEX)
     raise UploadRejected(PDF_UNREADABLE)
