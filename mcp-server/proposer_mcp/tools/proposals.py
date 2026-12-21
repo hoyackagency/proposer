@@ -49,6 +49,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         offering_key: str | None = None,
         review_gate: bool | None = None,
         scope: str | None = None,
+        contract_ids: list[str] | None = None,
     ) -> dict:
         """Create a proposal for a client.
 
@@ -73,6 +74,10 @@ def register(mcp: Any, client: ProposerClient) -> None:
         upwork_safe masks your contact details in exports.
         hide_scope_limitations omits the Scope Limitations section and its table-of-contents
         entry from exports and previews; the draft keeps its scope limitations either way.
+
+        contract_ids: the contracts this proposal includes, in the order they print (ids from list_contracts; any
+        number up to 20). Omit it and the offering's default contracts apply, else the workspace's contracts marked
+        "include on new proposals". msa_template still works: it names one contract by its file name.
         """
         body = compact(
             client_id=client_id,
@@ -92,6 +97,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
             offering_key=offering_key,
             review_gate=review_gate,
             scope=scope,
+            contract_ids=contract_ids,
         )
         return client.post("/proposals", json=body)
 
@@ -120,8 +126,13 @@ def register(mcp: Any, client: ProposerClient) -> None:
         experience: dict | None = None,
         offering_key: str | None = None,
         review_gate: bool | None = None,
+        contract_ids: list[str] | None = None,
     ) -> dict:
         """Update a proposal. Only provided fields change.
+
+        contract_ids replaces the proposal's contracts with these, in order (ids from list_contracts; [] includes
+        none); see set_proposal_contracts. msa_template still works: on a proposal with contracts it swaps the MSA
+        in the list (none removes it) and keeps the other contracts.
 
         offering_key binds the proposal to an offering (planning settings apply only while the proposal still has
         the default ones). review_gate overrides the offering's review gate for this proposal.
@@ -170,8 +181,30 @@ def register(mcp: Any, client: ProposerClient) -> None:
             experience=experience,
             offering_key=offering_key,
             review_gate=review_gate,
+            contract_ids=contract_ids,
         )
         return client.patch(f"/proposals/{proposal_id}", json=body)
+
+    @mcp.tool()
+    def get_proposal_contracts(proposal_id: str) -> dict:
+        """List the contracts a proposal includes, in the order they print.
+
+        Each item has the contract's name, kind, place in the list, its library version and the version a saved
+        export froze (outdated is true when the library has a newer one), whether it was deleted from the library
+        (archived), and its placeholders: `missing` (no value yet) and `placeholders` (client details printed as
+        generic words). legacy_msa_template names the single MSA file of an older proposal with no list."""
+        return client.get(f"/proposals/{proposal_id}/contracts")
+
+    @mcp.tool()
+    def set_proposal_contracts(
+        proposal_id: str, contract_ids: list[str], refresh_contract_ids: list[str] | None = None
+    ) -> dict:
+        """Choose the contracts a proposal includes and their order (ids from list_contracts; any number up to 20;
+        [] includes none). Contracts already on the list keep the text a saved export froze; name them in
+        refresh_contract_ids to take the newest version from the library at the next export. The proposal's
+        msa_template follows the first MSA in the list."""
+        return client.put(f"/proposals/{proposal_id}/contracts",
+                          json={"contract_ids": contract_ids, "refresh": refresh_contract_ids or []})
 
     @mcp.tool()
     def get_msa_fields(proposal_id: str) -> dict:
