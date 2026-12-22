@@ -204,6 +204,8 @@ def test_a_later_header_image_is_listed_only_as_another_version_of_the_first():
     # The dark version for a sticky header is styled as the same logo, or described in the same words.
     assert listed(own, '<img class="sticky site-logo" src="/dark.png" alt="">') == ["/logo.png", "/dark.png"]
     assert listed(own, '<img src="/logo-dark.png" alt="BRIGHTLINE">') == ["/logo.png", "/logo-dark.png"]
+    assert listed('<img class="logo-light" src="/white.png" alt="">', '<img class="logo_dark" src="/dark.png" alt="">',
+                  '<img class="footer-logo" src="/other.png" alt="">') == ["/white.png", "/dark.png"]
     # Other companies' logos in the same header are not this company's, whatever they are called.
     for other in ('<img src="/img/client-logos.png" alt="Client logos">', '<img id="logo-strip" src="/strip.png">',
                   '<img class="client-logo" src="/acme.png" alt="Acme">', '<img class="partner" src="/acme-logo.png">'):

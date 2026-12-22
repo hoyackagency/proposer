@@ -601,6 +601,7 @@ def test_company_name_sources():
                  '{"@type":"Dentist","name":"Elm Dental","sameAs":["https://social.example/elm"],"logo":"/elm.png"}',
                  '{"@type":"SingleFamilyResidence","name":"412 Oak St, 3 bed 2 bath",%s}' % place,
                  '{"@type":"House","name":"412 Oak St","legalName":"Lot 7",%s}' % place,
+                 '{"@type":"GatedResidenceCommunity","name":"Oak Park",%s}' % place,
                  '{"@type":"TouristAttraction","name":"Silver Falls",%s}' % place,
                  '{"@type":"MusicEvent","name":"Summer Jam 2026","sameAs":["https://x.example"],"telephone":"1"}',
                  '{"@type":"Book","name":"Print for schools","sameAs":["https://x.example"]}',

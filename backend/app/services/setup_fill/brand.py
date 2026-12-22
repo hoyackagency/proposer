@@ -53,9 +53,9 @@ def same_company(one, other):
 _BUSINESS = frozenset(("Organization", "Corporation", "LocalBusiness", "ProfessionalService", "LegalService",
                        "FinancialService", "MedicalBusiness", "Store", "Restaurant", "NGO", "EducationalOrganization",
                        "GovernmentOrganization"))
-_NOT_BUSINESS = re.compile(r"^(?:Person|Place|House|Room|Suite|City|Country|State)$|(?:WebSite|WebPage|Product|Event"
-                           r"|Residence|Apartment|ApartmentComplex|Accommodation|Attraction|Listing|Posting|Article"
-                           r"|Book|Application|Brand|Service|ContactPoint|Offer)$")
+_NOT_BUSINESS = re.compile(r"^(?:Person|Place|House|Room|Suite|City|Country|State)$|Residence|Apartment|Accommodation"
+                           r"|(?:WebSite|WebPage|Product|Event|Attraction|Listing|Posting|Article|Book|Application"
+                           r"|Brand|Service|ContactPoint|Offer)$")
 
 
 def _kinds(item):
@@ -115,6 +115,8 @@ def _joined(base, link):
         return link
 
 
+# What tells two versions of one logo apart in the names a site styles them by: logo-light and logo-dark.
+_VERSION = re.compile(r"[-_]|light|dark|white|black|sticky|mobile|desktop|inverse|retina|default")
 # Elements that sit inside a line of text. Any other tag ends the line.
 _INLINE = frozenset(("a", "abbr", "b", "bdi", "bdo", "cite", "data", "em", "font", "i", "img", "mark", "small", "span",
                      "strong", "sub", "sup", "svg", "time", "u", "wbr"))
@@ -174,7 +176,7 @@ class _Site(HTMLParser):
                 # The first is the site's logo. A later one is listed only as another version of it, such as the
                 # dark one for a sticky header: it is styled as the same logo or described in the same words. A
                 # strip of client logos in the same header is neither.
-                marks = ({word for word in styled.split() if "logo" in word}, alt)
+                marks = ({_VERSION.sub("", word) for word in styled.split() if "logo" in word}, alt)
                 if not self.images:
                     self.first = marks
                 if not self.images or marks[0] & self.first[0] or (alt and alt == self.first[1]):
