@@ -136,6 +136,24 @@ def test_a_page_that_cannot_be_read_says_why(monkeypatch, response, message):
         assert str(error.value) == fetch.UNREADABLE
 
 
+def test_a_redirect_that_cannot_be_followed_is_not_blamed_on_the_address_asked_for(monkeypatch):
+    for target, message in (("https://brightline.example:8443/", fetch.REDIRECTED), ("ftp://x/", fetch.REDIRECTED),
+                            ("http://localhost/", fetch.PRIVATE), ("https://private.example/", fetch.PRIVATE),
+                            ("https://www.linkedin.com/company/x", fetch.LINKEDIN)):
+        mock(monkeypatch, lambda _, target=target: httpx.Response(302, headers={"location": target}))
+        with pytest.raises(ValueError) as error:
+            fetch.fetch_page(fetch.check_url(URL), monotonic() + 20)
+        assert str(error.value) == message, target
+    # A client document is never followed anywhere, and a style or a logo on another host is refused as before.
+    mock(monkeypatch, lambda _: httpx.Response(302, headers={"location": "https://brightline.example:8443/"}))
+    with pytest.raises(ValueError) as error:
+        fetch.fetch_page(fetch.check_url(URL), monotonic() + 20, resource="metadata")
+    assert str(error.value) == fetch.REFUSED
+    with pytest.raises(ValueError) as error:
+        fetch.fetch_page(fetch.check_url(URL), monotonic() + 20, resource="css", same_host=b"brightline.example")
+    assert str(error.value) == fetch.REDIRECTED
+
+
 def test_shared_guard_rescues_nothing_and_keeps_its_linkedin_advice():
     for url in ("brightline.example", "www.brightline.example/about", "linkedin.com/in/example"):
         with pytest.raises(ValueError) as error:

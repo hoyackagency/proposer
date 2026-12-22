@@ -29,9 +29,6 @@ SOCIAL = ("That is a social profile, not your own website. Enter your company's 
 LINKEDIN_COMPANY = ("LinkedIn only shows pages to signed-in members, so we can't read this address. "
                     "Enter your company's own website instead, or type your details in the card below.")
 BY_HAND = "You can also fill in the details by hand."
-# Advice that names a paste or upload control. The company-only panel has neither, so there BY_HAND follows it.
-ELSEWHERE = (fetch.TIMED_OUT, fetch.REFUSED, fetch.TURNED_AWAY, fetch.PROBLEM, fetch.FILE, fetch.UNREADABLE,
-             SHORT, UNAVAILABLE)
 SIGN_IN_HOSTS = ("linkedin.com", "lnkd.in")
 SOCIAL_HOSTS = ("facebook.com", "instagram.com", "x.com", "twitter.com", "tiktok.com", "youtube.com")
 LIBRARY = ("/plugins/", "/wp-includes/", "/vendor/", "/node_modules/", "splide", "swiper", "slick", "fontawesome",
@@ -241,28 +238,36 @@ def _typed(text):
         text = "https://" + text
     try:
         parts = urlsplit(text if "://" in text else "//" + text)
-        host = (parts.hostname or "").rstrip(".")
+        host = parts.hostname or ""
         port = parts.port
     except ValueError:
         raise ValueError(fetch.INVALID) from None
-    for hosts, refusal in ((SIGN_IN_HOSTS, fetch.LINKEDIN), (SOCIAL_HOSTS, SOCIAL)):
-        if any(host == name or host.endswith("." + name) for name in hosts):
-            raise ValueError(refusal)
+    _own_site(host)
     if parts.scheme in ("http", "https") and port not in (None, 80, 443):
         raise ValueError(PORT)
     return text
 
 
-def _advice(message, scope):
-    """Fit a sentence to the panel that asked. A panel without the signer has no use for profile advice, and the
-    company-only panel has no paste or upload control, so advice that names one also says the details can be typed."""
+def _own_site(host):
+    """Refuse a host that is a sign-in wall or a social network, not a company's own site."""
+    host = host.rstrip(".").lower()
+    for hosts, refusal in ((SIGN_IN_HOSTS, fetch.LINKEDIN), (SOCIAL_HOSTS, SOCIAL)):
+        if any(host == name or host.endswith("." + name) for name in hosts):
+            raise ValueError(refusal)
+
+
+def _advice(message, scope, finished=False):
+    """Fit a sentence to the panel that asked. A panel without the signer has no use for profile advice. The
+    company-only panel has no paste or upload control. Under a refusal the web app says where to go instead, so the
+    refusal is left as it is. Beside a finished read nothing is added, so there the warning that names those controls
+    also says the details can be typed."""
     try:
         selected = {item.id for name in diff.normalize_scope(scope) for item in for_scope(name)}
     except ValueError:
         return message
     if message == fetch.LINKEDIN and PERSON not in selected:
         return LINKEDIN_COMPANY
-    if message in ELSEWHERE and selected == {IDENTITY}:
+    if finished and message == SHORT and selected == {IDENTITY}:
         return f"{message} {BY_HAND}"
     return message
 
@@ -288,6 +293,8 @@ def start(session, principal, membership_id, url, scope):
         page_deadline = monotonic() + fetch.TIMEOUT_SECONDS
         checked = fetch.check_url(address, page_deadline)
         page = fetch.fetch_page(checked, page_deadline)
+        # A company's own address can send its visitors on to its social profile, which is not its website either.
+        _own_site(urlsplit(page.url).hostname or "")
         identity, evidence, originals, logo, text, sources = read_site(page, deadline, inline, warnings)
         if not identity.keys() - {"website"} and not logo and not (queue and text):
             raise ValueError(SHORT)
@@ -302,7 +309,7 @@ def start(session, principal, membership_id, url, scope):
 
     if queue:
         jobs.require_model_allowed(session, principal)
-    warnings = [_advice(warning, scope) for warning in warnings]
+    warnings = [_advice(warning, scope, finished=True) for warning in warnings]
     sections = _review(session, principal, scope, identity, evidence, originals, logo, sources) if inline else []
     row = jobs.create(session, principal, membership_id, path="website", source_kind="url", source_name=None,
                       sha256=hashlib.sha256(text.encode()).hexdigest(), chars=len(text), scope=scope,

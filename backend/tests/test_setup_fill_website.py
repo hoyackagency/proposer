@@ -106,34 +106,63 @@ def test_typed_addresses_are_completed_or_refused_in_plain_words(member, monkeyp
     (httpx.Response(500, headers={"Content-Type": "text/html"}, text="Error"), fetch.PROBLEM),
     (httpx.Response(200, headers={"Content-Type": "application/pdf"}, content=b"%PDF-1.7"), fetch.FILE),
 ])
-def test_refusals_say_what_happened_and_never_strand_the_company_panel(member, monkeypatch, db_session, response,
-                                                                       message):
+def test_refusals_say_what_happened_and_leave_the_next_step_to_the_panel(member, monkeypatch, db_session, response,
+                                                                        message):
     monkeypatch.setattr(get_settings(), "setup_fill_website_enabled", True)
     mock(monkeypatch, lambda _: response)
     assert refused(member, URL) == message
-    # The Business step's panel reads a website and nothing else, so paste and upload advice also offers the card.
-    alone = refused(member, URL, "section:business.identity")
-    if "aste" in message or "pload" in message:
-        assert alone == f"{message} You can also fill in the details by hand."
-    else:
-        assert alone == message
+    # The Business step's panel reads a website and nothing else. The web app adds its own sentence under a refusal
+    # there, naming the controls that panel has, so the server adds none: two would both begin "You can also".
+    assert refused(member, URL, "section:business.identity") == message
     assert db_session.exec(select(SetupFill)).all() == []
 
 
-def test_every_sentence_that_names_another_control_offers_the_card_to_the_company_panel():
+def test_only_a_warning_beside_a_finished_read_offers_the_card_to_the_company_panel():
+    company = ["section:business.identity"]
     said = [value for module in (fetch, website) for name, value in vars(module).items()
             if name.isupper() and isinstance(value, str) and " " in value]
-    assert fetch.TURNED_AWAY in said and website.SHORT in said
+    assert fetch.TURNED_AWAY in said and website.SHORT in said and fetch.REDIRECTED in said
     for sentence in said:
-        fitted = website._advice(sentence, ["section:business.identity"])
-        # The company card itself takes a logo upload, and an address is pasted into the field the panel does have.
-        elsewhere = (("aste" in sentence or "pload" in sentence) and "company card" not in sentence
-                     and "page address" not in sentence)
-        if elsewhere and sentence != fetch.LINKEDIN:
-            assert "by hand" in fitted, sentence
-        assert website._advice(sentence, ["master"]) == sentence
-    assert website._advice(fetch.LINKEDIN, ["section:business.identity"]) == website.LINKEDIN_COMPANY
+        fitted = website._advice(sentence, company)
+        assert fitted == (website.LINKEDIN_COMPANY if sentence == fetch.LINKEDIN else sentence)
+        assert fitted.count("You can also") <= 1 and website._advice(sentence, ["master"]) == sentence
+    # Nothing is added beside a finished read, so the one warning that names a paste box and an upload says more.
+    for sentence in said:
+        warned = website._advice(sentence, company, finished=True)
+        assert warned == (f"{sentence} You can also fill in the details by hand." if sentence == website.SHORT else
+                          website._advice(sentence, company))
+    assert website._advice(website.SHORT, ["master"], finished=True) == website.SHORT
     assert website._advice(fetch.TIMED_OUT, ["not a scope"]) == fetch.TIMED_OUT
+
+
+def test_where_a_site_sends_its_visitors_is_answered_as_a_redirect(member, monkeypatch, db_session):
+    monkeypatch.setattr(get_settings(), "setup_fill_website_enabled", True)
+    monkeypatch.setattr(fetch, "resolve_host", lambda host: [
+        "93.184.216.34"] if host in ("brightline.example", "www.facebook.com", "lnkd.in") else [])
+    seen = []
+    pages = {}
+
+    def reader(request):
+        seen.append(request.headers["host"])
+        target = pages.get(request.headers["host"])
+        return httpx.Response(302, headers={"Location": target}) if target else page(HTML)
+
+    mock(monkeypatch, reader)
+    # The person typed a website address. Telling them to enter one would send them in a circle.
+    for target in ("https://brightline.example:8443/", "ftp://brightline.example/", "//user@brightline.example/"):
+        pages["brightline.example"] = target
+        assert refused(member, "brightline.example", IDENTITY) == fetch.REDIRECTED
+    assert fetch.REDIRECTED == "This address sends visitors somewhere we can't read. Enter the final page address."
+    pages["brightline.example"] = "http://169.254.169.254/"
+    assert refused(member, "brightline.example", IDENTITY) == fetch.PRIVATE
+    # A domain that only forwards to a social profile is not read as the company, even when that page answers.
+    for target, refusal in (("https://www.facebook.com/brightline", website.SOCIAL),
+                            ("https://lnkd.in/brightline", website.LINKEDIN_COMPANY)):
+        pages["brightline.example"] = target
+        seen.clear()
+        assert refused(member, "brightline.example", IDENTITY) == refusal
+        assert seen == ["brightline.example", target.split("/")[2]]
+    assert db_session.exec(select(SetupFill)).all() == []
 
 
 def test_site_proposes_public_identity_with_evidence_and_no_edits(member, monkeypatch):
