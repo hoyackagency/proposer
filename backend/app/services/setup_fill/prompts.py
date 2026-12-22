@@ -76,6 +76,18 @@ _GUIDE = {
     "document_profile": "Planning template key",
     "include_glance": "Include an engagement summary",
     "include_visuals": "Include graphical covers",
+    # Keyed by section where one field name means different things, or where an item cannot be saved without it.
+    "experience.past_performance.title": ("Short name for the work. Write one from the text when it has no heading. "
+                                          "Required"),
+    "experience.past_performance.client_type": ("The kind of client the work was for, in a few words and without the "
+                                                "client's name, such as independent retailer or city council. "
+                                                "Required"),
+    "experience.past_performance.client_name": "The client's name, only when the text gives it",
+    "experience.past_performance.summary": "What was done, in one to three sentences from the text. Required",
+    "experience.past_performance.tags": "Short topic words, such as retail or integration",
+    "services.offerings.name": "The name the source gives the service. Required",
+    "services.offerings.description": "What the service is, in a sentence or two",
+    "services.offerings.target_client_profile": "Who the service is for",
 }
 
 
@@ -87,7 +99,8 @@ def field_guide(scope: str) -> str:
         sample = section.example[0] if isinstance(section.example, list) else section.example
         if isinstance(sample, dict):
             for field in sample:
-                label = _GUIDE.get(field, field.replace("_", " ").capitalize())
+                label = (_GUIDE.get(f"{section.id}.{field}")
+                         or _GUIDE.get(field, field.replace("_", " ").capitalize()))
                 lines.append(f"- `{field}` — {label}")
         lines.append("")
     return "\n".join(lines)

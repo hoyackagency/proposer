@@ -29,6 +29,14 @@ def test_first_question_and_scoped_fill(member, signed_in, monkeypatch):
     assert signed_in(person("owner", GLOBEX)).get(BASE + "/status").json()["next"] == "account"
 
 
+def test_the_experience_question_asks_what_kind_of_client_it_was():
+    """A past project cannot be saved without a client type, so the question asks for one."""
+    from app.services.setup_interview import QUESTIONS
+
+    _, question, sample = QUESTIONS["experience"]
+    assert "what kind of client was it for" in question and "independent retailer" in sample
+
+
 def test_interview_excludes_the_first_brief_and_internal_pricing(member):
     for step in ("internal_pricing", "unknown", "proposal.brief"):
         assert member.post(BASE + "/interview/answer", json={"section": step, "text": "Hello"}).status_code == 422

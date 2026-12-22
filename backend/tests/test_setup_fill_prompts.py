@@ -24,6 +24,19 @@ def test_identity_prompt_is_ready_to_copy(http):
     assert "offerings" not in md and "billing_rate" not in md
 
 
+def test_field_guide_says_what_an_item_needs_only_where_it_applies():
+    work = prompts.field_guide("section:experience.past_performance")
+    assert "- `client_type` — The kind of client the work was for, in a few words and without the client's name" in work
+    for field in ("title", "client_type", "summary"):
+        line = next(line for line in work.splitlines() if line.startswith(f"- `{field}`"))
+        assert line.endswith("Required")
+    assert "- `name` — The name the source gives the service. Required" in prompts.field_guide("section:services.offerings")
+    # The same field name in another section keeps its own meaning.
+    assert "- `title` — Title" in prompts.field_guide("section:contracts.library")
+    assert "- `title` — Title" in prompts.field_guide("section:account.person")
+    assert "The kind of client" in prompts.render("step:experience")
+
+
 @pytest.mark.parametrize("scope", ["section:nope", "step:offers", "foo", ""])
 def test_invalid_scope_lists_choices(http, scope):
     response = http.get(ROOT + "/prompts", params={"scope": scope})
