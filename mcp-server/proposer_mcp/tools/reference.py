@@ -27,7 +27,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         client_type and a summary; client_type is the kind of client the work was for, in a few words and without
         the client's name, such as "independent retailer": it stands in for the name wherever the client is not
         named, so never put the name in it and ask the owner when you do not know it; client_name is used only
-        when may_name_client is true (default false = anonymous); outcomes, tags and active are optional),
+        when may_name_client is true (default false = anonymous); outcomes, tags and offerings may be empty, but
+        send them and active back as you read them, because one left out is reset),
         prepared_by (the name printed as "Prepared by" on every cover and as the version history author),
         default_support_annual_percent, default_payment_terms, check_severities (export check id -> "block" | "warn" |
         "off"), and the owner-only internal fields exactly as read. This is a full replace: send every field back,
