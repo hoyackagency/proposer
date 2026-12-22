@@ -648,15 +648,17 @@ def test_dark_lettering_with_a_thin_white_outline_is_not_a_light_logo(member, mo
         return website._parse(picture, "logo", monotonic() + 10)["near_white"]
 
     # On the small preview these outlines are about a pixel wide and broken in places. The lettering prints well.
+    # A logo counts as light from a tenth lost. The letters are drawn by the imaging library's own font, so the
+    # figures are held to a margin and not to the last digit.
     for stroke in (2, 3, 4, 6, 10):
-        assert lost(wordmark("#101828", stroke, "#FFFFFF")) == 0, stroke
-    assert lost(wordmark("#101828", 12, "#FFFFFF", (2400, 480), 300)) == 0
+        assert lost(wordmark("#101828", stroke, "#FFFFFF")) < 0.03, stroke
+    assert lost(wordmark("#101828", 12, "#FFFFFF", (2400, 480), 300)) < 0.03
     serve(monkeypatch, '<link rel="apple-touch-icon" href="/icon.png">' + header("/logo.png"),
           {"/logo.png": wordmark("#101828", 6, "#FFFFFF"), "/icon.png": ICON})
     fields, warnings, stored = read(member, db_session)
     assert warnings == [] and Image.open(io.BytesIO(stored)).size == (1000, 200) and fields[LOGO]["default_accept"]
     # White lettering is still lost, alone or beside a colored mark.
-    assert lost(wordmark("#FFFFFF", 0, None)) == 1
+    assert lost(wordmark("#FFFFFF", 0, None)) > 0.9
     marked = Image.open(io.BytesIO(wordmark("#FFFFFF", 0, None)))
     ImageDraw.Draw(marked).rectangle((0, 150, 60, 199), fill="#7A3CFF")
     output = io.BytesIO()
