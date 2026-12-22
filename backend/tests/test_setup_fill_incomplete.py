@@ -9,7 +9,7 @@ from app.services import hermes_client
 from app.services.settings_store import NEUTRAL_SETTINGS
 from app.services.setup_fill import apply, diff, extractor, grounding, worker
 from app.services.setup_fill.sections import CSV_TEMPLATES
-from tests.settings_fixtures import CLIENT_ORG, http, person, signed_in
+from tests.settings_fixtures import CLIENT_ORG, KINDS, http, person, signed_in
 from tests.test_setup_fill_autofill import ROOT, block, member
 from tests.test_setup_fill_extractor import quote
 from tests.test_setup_fill_worker import enabled, submit
@@ -493,6 +493,44 @@ def test_a_saved_project_read_again_without_a_detail_is_shown_as_saved_not_asked
     assert done.status_code == 200 and done.json()["past_performance"] == [
         {"path": repeat["path"], "status": "skipped", "message": "Already in past performance.", "key": None}]
     assert len(member.get(SETTINGS).json()["settings"]["writer"]["past_performance"]) == 1
+
+
+def test_a_new_service_with_no_rate_to_take_is_refused_before_the_claim(member, monkeypatch):
+    """A client workspace takes its hourly rate for a new service that has none of its own. With no rate saved the
+    service cannot be created, which is known before the review is used up."""
+    document = doc(experience={"past_performance": [{**WORK, "client_type": "Distributor"}]},
+                   services={"offerings": [{"description": "Monitoring"}, {"name": "Audit", "default_billing_rate": 150}],
+                             "commercial": {"default_billing_rate": 120}})
+    fill, url, apply_url = start(member, document)
+    fields = {field["path"]: field for section in fill["sections"] for field in section["fields"]}
+    project, unnamed, priced = "experience.past_performance[0]", "services.offerings[0]", "services.offerings[1]"
+    rate = "services.commercial.default_billing_rate"
+    assert {project, unnamed, priced, rate} == set(fields)
+    typed = {unnamed: {**fields[unnamed]["proposed"], "name": "Managed IT"}}
+    refused = member.post(apply_url, json={"accept": [project, unnamed, priced], "edits": typed})
+    assert refused.status_code == 422 and refused.json()["detail"] == (
+        "Set your hourly rate in Services and pricing, or give Service 1 its own rate, before applying.")
+    assert member.get(url).json()["applied_at"] is None
+    assert member.get(SETTINGS).json()["settings"]["writer"]["past_performance"] == []
+    # A service with its own rate needs nothing from the workspace.
+    kept = member.post(ROOT, data={"text": block(document)}).json()
+    assert member.post(f"{ROOT}/{kept['id']}/apply", json={"accept": [priced]}).json()["offerings"][0]["status"] == "created"
+    # The typed name is still there to apply: with the workspace's rate from the same review ...
+    done = member.post(apply_url, json={"accept": [project, unnamed, rate], "edits": typed})
+    assert done.status_code == 200, done.text
+    assert done.json()["offerings"] == [{"path": unnamed, "status": "created", "message": "Created the offering.",
+                                         "key": "managed_it"}]
+    assert done.json()["past_performance"][0]["status"] == "created"
+    # ... and from then on with the rate that is saved.
+    later, _, later_url = start(member, doc(services={"offerings": [{"name": "Help desk"}]}))
+    assert member.post(later_url, json={"accept": [unnamed]}).json()["offerings"][0]["status"] == "created"
+
+
+def test_a_workspace_that_takes_no_hourly_rate_is_not_asked_for_one(member, monkeypatch):
+    monkeypatch.setitem(KINDS, CLIENT_ORG, "internal")
+    _, _, apply_url = start(member, doc(services={"offerings": [{"name": "Help desk"}]}))
+    done = member.post(apply_url, json={"accept": ["services.offerings[0]"]})
+    assert done.status_code == 200 and done.json()["offerings"][0]["status"] == "created"
 
 
 def save_facts(client, count):

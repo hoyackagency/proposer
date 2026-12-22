@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from sqlalchemy import update
 from sqlmodel import Session
 
+from app.core import auth
 from app.models import SetupFill
 from app.schemas.company_profile import MAX_FACT_CHARS, MAX_FACTS, ExperienceEntry
 from app.schemas.setup_fill import (
@@ -24,6 +25,7 @@ from app.services.setup_fill import diff, jobs, retention, targets
 from app.services.setup_fill.sections import REQUIRED, SECTIONS
 
 LOGO = retention.LOGO
+RATE = "services.commercial.default_billing_rate"
 GROUPS = ("commercial", "identity", "writer", "contract", "document_defaults", "visuals")
 
 
@@ -232,6 +234,20 @@ def _check_selection(settings, selected):
                                  f"{len(facts) - saved} more. Select {MAX_FACTS - saved} or fewer.")
 
 
+def _check_rate(settings, selected):
+    """A client or partner workspace gives its hourly rate to a new service that has none of its own. With no rate
+    to give, the service cannot be created: say so before the review is claimed, while what the owner typed into
+    the row is still there to apply. The commercial settings are saved before the services, so a rate accepted in
+    this selection counts."""
+    if settings.commercial.default_billing_rate is not None or any(
+            field.path == RATE and value is not None for _, field, value in selected.get("commercial", ())):
+        return
+    for _, field, value in selected.get("offerings", ()):
+        if field.status != "duplicate" and isinstance(value, dict) and value.get("default_billing_rate") is None:
+            raise HTTPException(422, f"Set your hourly rate in Services and pricing, or give {field.label} its own "
+                                     "rate, before applying.")
+
+
 def apply(session, fill, accept, edits, actor) -> ApplyResult:
     if fill.status != "completed" or fill.applied_at is not None:
         raise HTTPException(409, "fill_not_ready")
@@ -253,7 +269,10 @@ def apply(session, fill, accept, edits, actor) -> ApplyResult:
                 paths.remove(field.path)
     if paths or not set(edits).issubset(accept) or not selected:
         raise HTTPException(422, "Select valid fields from this review and edit only your selection.")
-    _check_selection(settings_store.get_org_settings(session, fill.organization_id), selected)
+    settings = settings_store.get_org_settings(session, fill.organization_id)
+    _check_selection(settings, selected)
+    if auth.organization_kind(fill.organization_id) in ("client", "partner"):
+        _check_rate(settings, selected)
     # Claim the reviewed fill before any service writes. Existing services commit on success,
     # so bind them to savepoints in this transaction. A failed request releases the claim too.
     now = datetime.now(UTC)
