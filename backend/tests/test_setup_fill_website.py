@@ -433,6 +433,7 @@ def test_phone_is_never_an_address_line():
     ("5035550188", True), ("410 Harbor Way Ste 12", False), ("Salem OR 97301-1234", False), ("97301-1234", False),
     ("Suite 1200 10500 Main St", False), ("Unit 12 10500 12th Ave", False), ("PO Box 1234567", False),
     ("Floor 22, 1000 2nd Ave", False), ("12-14 High Street", False), ("London SW1A 1AA", False),
+    ("One Elm St, Suite 1200-1250", False), ("2200-2400 Ross Ave", False), ("Mon to Fri 8:00-17:00", False),
 ])
 def test_a_phone_number_is_found_anywhere_in_a_line(line, expected):
     assert brand._phone_in(line) is expected
@@ -454,14 +455,23 @@ def test_an_address_element_is_proposed_only_when_it_reads_as_one_address(member
                   "📞 (503) 555-0188", "(503) 555-0188 | (503) 555-0199", "512-967-3270 (office)"):
         assert block(f"<address>410 Harbor Way<br>{phone}<br>Salem, OR 97301<br>{phone}</address>") == (
             ["410 Harbor Way", "Salem, OR 97301"], "address_element"), phone
+    # Each part of a line may sit in an element of its own, as it does where a site marks its address up as data.
+    spans = ('<address itemscope><span itemprop="streetAddress">410 Harbor Way</span>{}<span>Salem</span>, <span>OR'
+             '</span> <span>97301</span><div>Call <a href="tel:1-800-BRIGHT-1">1-800-BRIGHT-1</a> or <b>write</b></div>'
+             "</address>")
+    assert block(spans.format("<br>")) == (["410 Harbor Way", "Salem, OR 97301"], "address_element")
+    assert block(spans.format(" ")) == (["410 Harbor Way Salem, OR 97301"], "text")
     # Anything else in the element is a guess: no street number, a post box, another country's format.
     assert block(f"<address>One Elm St<br>Salem, OR 97301<br>{contact}</address>") == (
         ["One Elm St", "Salem, OR 97301"], "text")
     assert block("<address>PO Box 12<br>Salem OR 97301</address>") == (["PO Box 12", "Salem OR 97301"], "text")
     assert block("<address>12 High Street<br>London SW1A 1AA<br>T: 020 7946 0958</address>")[1] == "text"
     assert block("<address>410 Harbor Way<br>Salem ZZ 97301</address>")[1] == "text"
-    # An author's name, a name with no number in it, and contact details alone are not an address.
+    # An author's name, with a date or without, a name with no number in it, and contact details alone are not an
+    # address.
     for other in ("<article><address>By <a>Rowan Pine</a></address></article>", "<address>Brightline, Salem</address>",
+                  "<address>Written by <a>Rowan Pine</a> on <time>21 December 2026</time></address>",
+                  "<address>Call <a href='tel:1-800-BRIGHT-1'>1-800-BRIGHT-1</a> from 8 to 5</address>",
                   f"<address>{contact}</address>"):
         assert block(other) == (None, None), other
     office = "<address>410 Harbor Way<br>Salem, OR 97301</address>"
@@ -469,6 +479,8 @@ def test_an_address_element_is_proposed_only_when_it_reads_as_one_address(member
     assert block(office + "<address>9 Dock St<br>Astoria, OR 97103</address>") == (None, None)
     assert block(office + "<p>Hours</p><address>410 Harbor Way,<br>Salem, OR 97301</address>"
                  "<address>By Rowan Pine</address>") == (["410 Harbor Way", "Salem, OR 97301"], "address_element")
+    assert block(office * 9 + "<address>9 Dock St<br>Astoria, OR 97103</address>") == (None, None)
+    assert block(office * 9)[1] == "address_element"
     # A street and city in loose text are a cleaner guess than a block that does not read as an address.
     assert block("<address>Dock 4<br>Harbor Building</address><p>77 Mill Rd</p><p>Salem OR 97301</p>") == (
         ["77 Mill Rd", "Salem OR 97301"], "text")
@@ -514,6 +526,8 @@ def test_address_fallback_needs_one_unambiguous_match(body, expected):
     ("© 2026 Acme Corp. All rights reserved. Website by XYZ Agency.", "© 2026 Acme Corp. All rights reserved."),
     ("Copyright © 2019–2026 Brightline – Web design & development by Example Agency", "Copyright © 2019–2026 Brightline"),
     ("© 2026 | Brightline | Designed and built by Example Agency | Privacy", "© 2026 | Brightline | Privacy"),
+    ("© 2026 Brightline. Proudly powered by WordPress", "© 2026 Brightline."),
+    ("© 2026 Brightline - Theme by Example Themes", "© 2026 Brightline"),
     # A company's own name can hold the words of a credit.
     ("© 2026 | Austin Website Design Co | All Rights Reserved", "© 2026 | Austin Website Design Co | All Rights Reserved"),
     ("© 2026 Built By Design LLC. All rights reserved.", "© 2026 Built By Design LLC. All rights reserved."),
@@ -586,7 +600,7 @@ def test_company_name_sources():
                  '{"@type":"Dentist","name":"Elm Dental"}', '{"@type":"Product","name":"Brace","logo":"/b.png"}',
                  '{"@type":"Dentist","name":"Elm Dental","sameAs":["https://social.example/elm"],"logo":"/elm.png"}',
                  '{"@type":"SingleFamilyResidence","name":"412 Oak St, 3 bed 2 bath",%s}' % place,
-                 '{"@type":"House","name":"412 Oak St",%s}' % place,
+                 '{"@type":"House","name":"412 Oak St","legalName":"Lot 7",%s}' % place,
                  '{"@type":"TouristAttraction","name":"Silver Falls",%s}' % place,
                  '{"@type":"MusicEvent","name":"Summer Jam 2026","sameAs":["https://x.example"],"telephone":"1"}',
                  '{"@type":"Book","name":"Print for schools","sameAs":["https://x.example"]}',

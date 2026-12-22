@@ -449,7 +449,10 @@ def test_a_library_stylesheet_does_not_name_the_brand_colors(member, monkeypatch
         assert colors["original"]["primary"] == "#B3261E", path
         assert (colors["confidence"], colors["default_accept"]) == ("medium", False), path
         assert colors["evidence"].startswith("Most used colors in your site's styles: #B3261E"), path
-    # The same names in the site's own stylesheet, or in the page, are the site's.
+    # The same names in the site's own stylesheet, or in the page, are the site's. A library is known by the path
+    # of its file, not by the name of the site that serves it.
+    assert not website._library("https://jquery-bootstrap.example/assets/site.css")
+    assert website._library("//brightline.example/js/jquery-ui/theme.css") and website._library("/vendor/x.css")
     for html, files in (('<link rel="stylesheet" href="/assets/site.css">', {"/assets/site.css": roles}),
                         (f"<style>{roles}</style>", {})):
         serve(monkeypatch, "<title>Brightline</title>" + html + WORDS, files)
@@ -464,8 +467,9 @@ def test_a_bundled_library_names_no_role_wherever_it_sits():
               "--mdc-theme-primary:#6200ee;--wc-primary:#7f54b3;--wc-highlight:#77a464;--el-color-primary:#409eff;"
               "--ion-color-primary:#3880ff;--md-sys-color-primary:#6750a4}"
               # A shade scale and the color of text on a role are not the role.
-              ":root{--color-primary-50:#eff6ff;--primary-900:#1e3a8a;--accent2:#00ff99;--on-primary:#ffeedd;"
-              "--md-sys-color-on-primary:#ffddee}" + ".btn{background:#b3261e}" * 4)
+              ":root{--color-primary-50:#eff6ff;--primary-900:#1e3a8a;--brand-primary-600:#2563eb;--accent2:#00ff99;"
+              "--on-primary:#ffeedd;--color-on-brand:#ffddee;--primary-hover:#004488;--highlight-alt:#aa5500;"
+              "--accent-text:#221100}" + ".btn{background:#b3261e}" * 4)
     colors = brand.css_colors(bundle)
     assert colors["named"] == []
     originals, _, how = brand.palette([colors], [])

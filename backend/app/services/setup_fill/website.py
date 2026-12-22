@@ -156,7 +156,9 @@ def _logo(base, candidates, deadline, warnings):
 
 
 def _library(href):
-    return any(mark in href.lower() for mark in LIBRARY)
+    """Whether a stylesheet is a plugin's or a library's, by its path. The site's own name is not looked at."""
+    path = re.sub(r"^(?:https?:)?//[^/]*", "", href.lower())
+    return any(mark in path for mark in LIBRARY)
 
 
 def read_site(page, deadline, include_brand, warnings):

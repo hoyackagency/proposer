@@ -79,8 +79,8 @@ def _organization(script):
             return item
     for item in items:
         kinds = _kinds(item)
-        if _clean(item.get("name")) and (item.get("legalName") or kinds and (item.get("address") or item.get("telephone"))
-                                         and not any(_NOT_BUSINESS.search(kind) for kind in kinds)):
+        if (_clean(item.get("name")) and not any(_NOT_BUSINESS.search(kind) for kind in kinds)
+                and (item.get("legalName") or kinds and (item.get("address") or item.get("telephone")))):
             return item
     return {}
 
@@ -115,6 +115,11 @@ def _joined(base, link):
         return link
 
 
+# Elements that sit inside a line of text. Any other tag ends the line.
+_INLINE = frozenset(("a", "abbr", "b", "bdi", "bdo", "cite", "data", "em", "font", "i", "img", "mark", "small", "span",
+                     "strong", "sub", "sup", "svg", "time", "u", "wbr"))
+
+
 class _Site(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -126,6 +131,7 @@ class _Site(HTMLParser):
         self.visible = []
         self.footer = []
         self.addresses = []
+        self.new_line = True
         self.links = []
         self.stylesheets = []
         self.styles = []
@@ -147,6 +153,7 @@ class _Site(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if self.hidden:
             return
+        self.new_line = self.new_line or tag not in _INLINE
         fields = dict(attrs)
         self._style(fields.get("style"))
         if tag in ("style", "script", "noscript", "template", "svg"):
@@ -182,8 +189,9 @@ class _Site(HTMLParser):
         elif tag == "footer":
             self.in_footer = True
         elif tag == "address":
-            self.in_address = True
-            if len(self.addresses) < 8:
+            # Each element is read on its own, so that two offices are seen as two.
+            self.in_address = len(self.addresses) < 64
+            if self.in_address:
                 self.addresses.append([])
         elif tag == "meta":
             key = _clean(fields.get("property") or fields.get("name")).lower()
@@ -211,6 +219,7 @@ class _Site(HTMLParser):
                 self.email = link[7:]
 
     def handle_endtag(self, tag):
+        self.new_line = self.new_line or not self.hidden and tag not in _INLINE
         if tag == self.hidden:
             self.hidden = None
             self.json_ld = False
@@ -244,8 +253,14 @@ class _Site(HTMLParser):
                 self.dialled.append(text)
             if self.in_footer:
                 self.footer.append(text)
-            if self.in_address and self.addresses and len(self.addresses[-1]) < 24:
-                self.addresses[-1].append(text)
+            if self.in_address:
+                # "Salem", ",", "OR" and "97301", each in its own element, are one line of the address.
+                lines = self.addresses[-1]
+                if lines and not self.new_line:
+                    lines[-1] = f"{lines[-1]} {text}"[:400]
+                elif len(lines) < 24:
+                    lines.append(text)
+                self.new_line = False
 
 
 def _address(value):
@@ -271,12 +286,12 @@ def phone_like(text):
 
 
 def _phone_in(line):
-    """A phone number anywhere in a line, as in "Office: 503-555-0188" or "512 967 3270 (office)". A ZIP code with its
-    four more digits is not one, and neither are a suite number and a street number written side by side."""
+    """A phone number anywhere in a line, as in "Office: 503-555-0188" or "512 967 3270 (office)". Two plain numbers
+    side by side are not one: a ZIP code with its four more digits, a range of suites, a suite beside a street number."""
     if phone_like(line):
         return True
     for run in re.findall(r"(?<![\w.])[+(]?\d[\d\s().\-/]{5,}\d(?!\w)", line):
-        if 8 <= sum(char.isdigit() for char in run) <= 15 and not re.fullmatch(r"\d{5}-\d{4}|\d+\s+\d+", run):
+        if 8 <= sum(char.isdigit() for char in run) <= 15 and not re.fullmatch(r"\d+[\s-]+\d+", run):
             return True
     return False
 
@@ -314,14 +329,17 @@ def _marked_address(blocks, said):
     for block in blocks:
         lines, city = [], None
         for text in block:
-            line = _clean(text).rstrip(" ,")
-            if not line or len(line) > 160 or line.endswith(":") or "@" in line or _plain(line) in said or _phone_in(line):
+            line = re.sub(r"\s+([,.;])", r"\1", _clean(text)).rstrip(" ,")
+            plain = _plain(line)
+            if (not line or len(line) > 160 or line.endswith(":") or "@" in line or _phone_in(line)
+                    or any(plain == number or len(number) > 6 and number in plain for number in said)):
                 continue
             lines.append(line)
             city = _CITY.fullmatch(line)
             if city and city[1] in _STATES:
                 break
-        if not any(char.isdigit() for line in lines for char in line):
+        # An address has a line that starts with a number or holds a postal code. A byline with a date has neither.
+        if not any(re.match(r"\d", line) or re.search(r"\b\d{5}\b", line) for line in lines):
             continue
         street = next((at for at, line in enumerate(lines[:-1]) if _STREET.match(line)), None)
         stated = bool(city) and city[1] in _STATES and street is not None and len(lines) - street <= 6
@@ -332,9 +350,10 @@ def _marked_address(blocks, said):
 
 # Where an agency's credit starts: "Site designed by", "Website by", "Powered by". A company can be called Austin
 # Website Design Co, so the word "by" is what makes it a credit.
-_CREDIT = re.compile(r"\b(?:(?:web\s?site|site|web)\s+)?(?:design(?:ed)?\s*(?:&|and)\s*)?(?:design(?:ed)?"
-                     r"|develop(?:ed|ment)?|power(?:ed)?|built|made|created|crafted|hosted|maintained)\s+by\b"
-                     r"|\b(?:web\s?site|site)\s+by\b", re.IGNORECASE)
+_CREDIT = re.compile(r"\b(?:(?:web\s?site|site|web)\s+)?(?:(?:proudly|lovingly|beautifully|expertly)\s+)?"
+                     r"(?:design(?:ed)?\s*(?:&|and)\s*)?(?:design(?:ed)?|develop(?:ed|ment)?|power(?:ed)?|built|made"
+                     r"|created|crafted|handcrafted|hosted|maintained)\s+by\b|\b(?:web\s?site|site|theme)\s+by\b",
+                     re.IGNORECASE)
 _RIGHTS = re.compile(r"©|\(c\)|\bcopyright\b|\ball rights reserved\b|\b(?:19|20)\d\d\b", re.IGNORECASE)
 
 
@@ -476,8 +495,10 @@ _USE = re.compile(r"var\(\s*(--[\w-]{1,80})")
 # bundles it, whatever file or inline block it sits in.
 _LIBRARY = ("--bs-", "--mdc-", "--mat-", "--md-", "--ion-", "--el-", "--ant-", "--wc-", "--fa-", "--swiper-", "--tw-",
             "--chakra-", "--mantine-", "--mui-", "--pico-", "--bulma-", "--sl-")
-# Not the role itself: a step of its shade scale (--primary-50) or the color of text placed on it (--on-primary).
-_ROLES = {role: re.compile(rf"(?<!-on-){role}(?![-_]?\d)") for role in ("accent", "highlight", "primary", "brand")}
+# Not the role itself: a step of its shade scale (--primary-50), the color of text placed on it (--on-primary), or
+# what it turns into when pointed at (--primary-hover, a theme's --highlight-alt).
+_NOT_ROLE = re.compile(r"-on-(?:accent|highlight|primary|brand)|(?:accent|highlight|primary|brand)[-_]?(?:\d|hover|active"
+                       r"|focus|alt|dark|light|text|foreground|contrast|rgb|hsl|alpha|muted|subtle|tint|shade)")
 
 
 def _uses(css):
@@ -513,8 +534,8 @@ def css_colors(css, theme="", tile=""):
         if len(defined) < 256:
             defined.setdefault(name, value)
         lowered = name.lower()
-        role = next((role for role, word in _ROLES.items() if word.search(lowered)), None)
-        if role and len(named) < 32 and not lowered.startswith(_LIBRARY):
+        role = next((role for role in ("accent", "highlight", "primary", "brand") if role in lowered), None)
+        if role and len(named) < 32 and not lowered.startswith(_LIBRARY) and not _NOT_ROLE.search(lowered):
             named.append(["primary" if role == "brand" else role, value])
     literal, used = _uses(css)
     counts = Counter(value for raw in re.findall(r"#[0-9a-fA-F]{3,6}\b", literal) if (value := _color(raw)))
