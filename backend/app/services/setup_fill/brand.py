@@ -118,8 +118,8 @@ def _joined(base, link):
 # What tells two versions of one logo apart in the names a site styles them by: logo-light and logo-dark.
 _VERSION = re.compile(r"[-_]|light|dark|white|black|sticky|mobile|desktop|inverse|retina|default")
 # Elements that sit inside a line of text. Any other tag ends the line.
-_INLINE = frozenset(("a", "abbr", "b", "bdi", "bdo", "cite", "data", "em", "font", "i", "img", "mark", "small", "span",
-                     "strong", "sub", "sup", "svg", "time", "u", "wbr"))
+_INLINE = frozenset(("a", "abbr", "b", "bdi", "bdo", "cite", "data", "em", "font", "i", "img", "mark", "script", "small",
+                     "span", "strong", "sub", "sup", "svg", "time", "u", "wbr"))
 
 
 class _Site(HTMLParser):
@@ -131,7 +131,8 @@ class _Site(HTMLParser):
         self.dialled = None
         self.company = {}
         self.visible = []
-        self.footer = []
+        self.rights = []
+        self.unnamed = False
         self.addresses = []
         self.new_line = True
         self.links = []
@@ -156,6 +157,7 @@ class _Site(HTMLParser):
         if self.hidden:
             return
         self.new_line = self.new_line or tag not in _INLINE
+        self.unnamed = self.unnamed and tag in _INLINE and tag != "a"
         fields = dict(attrs)
         self._style(fields.get("style"))
         if tag in ("style", "script", "noscript", "template", "svg"):
@@ -222,6 +224,7 @@ class _Site(HTMLParser):
 
     def handle_endtag(self, tag):
         self.new_line = self.new_line or not self.hidden and tag not in _INLINE
+        self.unnamed = self.unnamed and (bool(self.hidden) or tag in _INLINE and tag != "a")
         if tag == self.hidden:
             self.hidden = None
             self.json_ld = False
@@ -253,8 +256,15 @@ class _Site(HTMLParser):
             self.visible.append(text)
             if self.dialled is not None and len(self.dialled) < 4:
                 self.dialled.append(text)
-            if self.in_footer:
-                self.footer.append(text)
+            if self.unnamed or "©" in text and sum(inside == self.in_footer for inside, _ in self.rights) < 16:
+                # A copyright line whose year or owner sits in an element of its own, as in "© <span>2026</span>
+                # Brightline", is read on until it names its owner. It is not read across a link, which is as often
+                # the first of the privacy and terms links as it is the owner, nor into the next block.
+                if self.unnamed:
+                    self.rights[-1][1] = f"{self.rights[-1][1]} {text}"[:400]
+                else:
+                    self.rights.append([self.in_footer, text[:400]])
+                self.unnamed = not _owner(self.rights[-1][1])
             if self.in_address:
                 # "Salem", ",", "OR" and "97301", each in its own element, are one line of the address.
                 lines = self.addresses[-1]
@@ -444,7 +454,7 @@ def read_identity(html: str, url: str) -> SiteIdentity:
     add("legal_name", company.get("legalName"), 160, "structured")
     # The copyright line is the footer element's. Only a page without one is searched for another such line, which
     # may then be a photographer's or a quoted customer's.
-    rights = [line for line in site.footer if "©" in line] or [line for line in site.visible if "©" in line]
+    rights = [line for inside, line in site.rights if inside] or [line for _, line in site.rights]
     add("footer", next((footer for line in rights if (footer := _footer(line))), None), 160, "copyright")
     listed = _clean(company.get("telephone"))
     said = {_plain(text) for text in (listed, site.phone, site.phone_text)} - {""}

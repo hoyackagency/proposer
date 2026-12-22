@@ -548,10 +548,26 @@ def test_footer_comes_from_the_first_copyright_line_with_words_of_the_site():
     assert "footer" not in brand.read_identity("<p>© 2026 Built by Example Agency</p>", URL).identity
     # When the footer element holds a copyright line, no line from elsewhere on the page stands in for it.
     quoted = "<p>“We ♥ Brightline” © 2019 Jane Doe Photography</p>"
-    for own in ("<p>&copy; <span>2026</span> Brightline</p>", "&copy; 2026 <a>Brightline</a>. All rights reserved."):
-        assert "footer" not in brand.read_identity(f"{quoted}<footer>{own}</footer>", URL).identity
-    assert brand.read_identity(f"{quoted}<footer><p>© 2026 Built by Example Agency</p><p>© 2026 Brightline</p></footer>",
-                               URL).identity["footer"] == "© 2026 Brightline"
+
+    def footer(inside):
+        return brand.read_identity(f"{quoted}<footer>{inside}</footer>", URL).identity.get("footer")
+
+    assert footer("<p>© 2026 Built by Example Agency</p><p>© 2026 Brightline</p>") == "© 2026 Brightline"
+    assert brand.read_identity("<p>© Jane Doe</p>" * 40 + "<footer>© 2026 Brightline</footer>", URL).identity[
+        "footer"] == "© 2026 Brightline"
+    # A year or an owner in an element of its own is still part of the line, which is read on until it names its
+    # owner and no further: not into the credit, the phone number or the next paragraph.
+    assert footer("<p>&copy; <span>2026</span> Brightline</p><p>Privacy</p>") == "© 2026 Brightline"
+    assert footer('<div>Copyright © 2026 <span class="site-title">Brightline</span> | Powered by <a href="https://'
+                  'theme.example">Example Theme</a></div>') == "Copyright © 2026 Brightline"
+    assert footer("&copy; <script>document.write(new Date().getFullYear())</script> Brightline. All rights reserved."
+                  ) == "© Brightline. All rights reserved."
+    assert footer("<div>© 2026 Brightline <strong>Call us:</strong> (503) 555-0188</div>") == "© 2026 Brightline"
+    # A link straight after the year is as often "Privacy" as it is the owner, so it is not read as the owner. Nor is
+    # the next block.
+    for unnamed in ("&copy; 2026 <a>Brightline</a>. All rights reserved.", '© 2026 | <a href="/privacy">Privacy</a>',
+                    "<p>© 2026</p><p>Brightline</p>", "<p>© 2026<br>Brightline</p>"):
+        assert footer(unnamed) is None, unnamed
 
 
 @pytest.mark.parametrize(("title", "host", "expected"), [
