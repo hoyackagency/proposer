@@ -187,7 +187,7 @@ def _record_fields(section, items, settings, offerings, contracts, warnings, csv
         field = SetupFieldRead(path=f"{section.id}[{index}]", label=_label(section, raw, index, csv),
                                status="invalid", confidence="provided")
         item = dict(raw) if isinstance(raw, dict) else raw
-        notes = []
+        shortened = {}
         supplied_id = None
         if section.id == "experience.past_performance" and isinstance(raw, dict):
             # A supplied ID may identify a stored entry, but never becomes a new ID.
@@ -195,7 +195,7 @@ def _record_fields(section, items, settings, offerings, contracts, warnings, csv
             for key, size in (("title", 160), ("summary", 1200)):
                 if isinstance(item.get(key), str) and len(item[key]) > size:
                     item[key] = item[key][:size]
-                    notes.append(f"{key.capitalize()} shortened to {size:,} characters.")
+                    shortened[key] = f"{key.capitalize()} shortened to {size:,} characters."
         part = {"format": SETUP_FORMAT, "version": SETUP_VERSION, section.step: {section.key: [item]}}
         issues = targets.validate_against(part, settings).get(section.id) or targets.Issues()
         gaps = issues.missing.get(0, ())
@@ -208,6 +208,7 @@ def _record_fields(section, items, settings, offerings, contracts, warnings, csv
             continue
         for key in gaps:
             item.pop(key, None)  # left blank, which is the same as left out
+        notes = [note for key, note in shortened.items() if key not in gaps]  # a detail that is missing was not cut
         item = SetupDocument.model_validate(part).model_dump(mode="json", exclude_none=True)[section.step][section.key][0]
         naming_client = _naming(section, item)
         # Saved items are known by their name or title. Without it a repeat of a saved item cannot be told yet, and

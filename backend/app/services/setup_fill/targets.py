@@ -171,8 +171,12 @@ def plain(error: dict, section=None) -> str:
     if kind not in _BUILT_IN:
         return str(error["msg"])  # raised by this app with a sentence written for people
     name = label(section, key)
-    if section and key == section.key and isinstance(error["loc"][-1], int) and section.id in LABELS:
-        name = f"This {ITEMS[section.id][0].lower()}"  # a whole item of the list, not one of its details
+    if error["loc"] and isinstance(error["loc"][-1], int):
+        if section and key == section.key and section.id in LABELS:
+            name = f"This {ITEMS[section.id][0].lower()}"  # a whole item of the list, not one of its details
+        elif key:
+            # One entry of a list of lines. The list itself is not what is wrong, and its other entries are fine.
+            name = f"One of the {name.lower()}" if name.endswith("s") else f"One entry in the {name.lower()}"
     if kind == "string_too_short" and ctx.get("min_length") == 1:
         return f"{name} is empty."
     if kind in {"literal_error", "enum"}:
@@ -272,7 +276,9 @@ def _check(section, value, settings: OrgSettings) -> Issues:
     try:
         part = SetupDocument.model_validate({"format": SETUP_FORMAT, "version": SETUP_VERSION,
                                              section.step: {section.key: value}})
-        errors = [error for group, change in to_targets(part, settings).items()
+        # Only where this section is saved. A value it also copies elsewhere, such as the signer's name into the
+        # contract details, is not something the person sent and has the same limits there.
+        errors = [error for group, change in to_targets(part, settings).items() if group == section.target
                   for error in _validate(group, change, settings, issues.missing)]
     except ValidationError as exc:
         errors = _errors(exc)

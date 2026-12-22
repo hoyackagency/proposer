@@ -126,6 +126,19 @@ def test_a_row_that_cannot_be_used_says_why_in_plain_sentences_and_shows_what_wa
             assert not field.default_accept and not JARGON.search(said(field)), said(field)
 
 
+def test_one_entry_of_an_items_list_is_named_and_a_blank_detail_is_not_called_shortened():
+    offers = review(doc(services={"offerings": [{"name": "Support", "deliverables": ["Report", 5]},
+                                                {"name": "Audit", "pricing_table": [{"hours": 8}, "Review"]}]}))
+    listed, table = offers["services.offerings"].fields
+    assert listed.invalid_reason == "One of the deliverables must be text."
+    assert table.invalid_reason == "One entry in the default pricing table is not in the expected form."
+    # Cut to its limit and then found to be nothing but spaces: it is missing, and that is all there is to say.
+    spaces = project({"title": " " * 170, "client_type": "Shop", "summary": "s" * 1300})
+    assert spaces.note == "Add a title to use this past project. Summary shortened to 1,200 characters."
+    long = project({"title": "t" * 170, "summary": "Done."})
+    assert long.note == "Add a client type to use this past project. Title shortened to 160 characters."
+
+
 def test_a_missing_detail_is_named_beside_the_other_problems_and_an_unclear_match_shows_the_item():
     saved = [Campaign(name="Other", kind="offering", offering_key="managed_it"),
              Campaign(name="Managed IT", kind="offering", offering_key="legacy")]
@@ -628,6 +641,12 @@ def test_a_full_set_of_facts_says_so(member):
     ("proposal.visual_style", "x" * 1501, "Cover style is too long. Keep it to 1500 characters."),
     ("proposal.brief", "x" * 4001, "First proposal brief is too long. Keep it to 4000 characters."),
     ("facts.facts", ["x" * 301], "A fact has at most 300 characters."),
+    # One entry of a list is named as one entry: the other lines are fine.
+    ("business.identity", {"address_lines": ["10 Pine Lane", ""]}, "One of the address lines is empty."),
+    ("business.identity", {"address_lines": ["10 Pine Lane", 7]}, "One of the address lines must be text."),
+    ("facts.rules", ["Use short sentences.", 5], "One of the writing rules must be text."),
+    # Only what was sent: the signer's name is also copied to the contract details, which is not this row's problem.
+    ("account.person", {"full_name": "x" * 121}, "Full name is too long. Keep it to 120 characters."),
 ])
 def test_one_value_sections_explain_themselves_too(path, value, sentence):
     step, key = path.split(".")
