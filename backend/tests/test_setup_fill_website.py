@@ -45,6 +45,97 @@ def test_refusals_create_no_row(member, monkeypatch, db_session):
     assert db_session.exec(select(SetupFill)).all() == []
 
 
+def refused(client, url, scope=None):
+    response = client.post(ROOT, data={"url": url, "scope": scope} if scope else {"url": url})
+    assert response.status_code == 422, response.text
+    return response.json()["detail"]
+
+
+def test_sign_in_and_social_addresses_get_guidance_before_any_request(member, monkeypatch, db_session):
+    monkeypatch.setattr(get_settings(), "setup_fill_website_enabled", True)
+    mock(monkeypatch, lambda _: pytest.fail("No request allowed"))
+    monkeypatch.setattr(fetch, "resolve_host", lambda _: pytest.fail("Refuse before DNS"))
+    # With or without a scheme, and through LinkedIn's own short links.
+    for url in ("linkedin.com/in/example", "www.linkedin.com/in/example", "LinkedIn.com/company/brightline",
+                "https://lnkd.in/abc", "lnkd.in/abc", "ftp://linkedin.com/in/example"):
+        for scope in (None, "section:account.person", "step:account"):
+            assert refused(member, url, scope) == fetch.LINKEDIN
+        # The company panel has no upload or paste control, and a company page is not a profile.
+        for scope in ("section:business.identity", "step:business", "services"):
+            company = refused(member, url, scope)
+            assert company == website.LINKEDIN_COMPANY
+            assert "PDF" not in company and "type your details in the card below" in company
+    for url in ("facebook.com/brightline", "https://www.facebook.com/brightline", "instagram.com/brightline",
+                "https://x.com/brightline", "twitter.com/brightline", "https://www.tiktok.com/@brightline",
+                "youtube.com/@brightline", "m.youtube.com/watch"):
+        assert refused(member, url, IDENTITY) == website.SOCIAL
+    assert "fill in the details by hand" in website.SOCIAL
+    assert db_session.exec(select(SetupFill)).all() == []
+
+
+def test_typed_addresses_are_completed_or_refused_in_plain_words(member, monkeypatch, db_session):
+    monkeypatch.setattr(get_settings(), "setup_fill_website_enabled", True)
+    seen = []
+
+    def reader(request):
+        seen.append(str(request.url.copy_with(host=request.headers["host"])))
+        return page(HTML)
+
+    mock(monkeypatch, reader)
+    for typed in ("brightline.example", "  Brightline.Example/  ", "brightline.example:443", URL):
+        seen.clear()
+        response = member.post(ROOT, data={"url": typed, "scope": IDENTITY})
+        assert response.status_code == 200, response.text
+        assert seen[0] == URL
+        fields = {field["path"]: field for field in response.json()["sections"][0]["fields"]}
+        assert fields["business.identity.website"]["proposed"] == URL
+    seen.clear()
+    # A host that only looks like another site's name is read as the site it is.
+    assert member.post(ROOT, data={"url": "netflix.com.brightline.example", "scope": IDENTITY}).status_code == 422
+    assert refused(member, "https://brightline.example:8443/", IDENTITY) == website.PORT
+    assert refused(member, "brightline.example:8443", IDENTITY) == website.PORT
+    for typed in ("brightline", "not a website", "http//brightline.example", "ftp://brightline.example/",
+                  "mailto:office@brightline.example", "https://brightline.example:port/"):
+        assert refused(member, typed, IDENTITY) == "Enter a website address, such as yourcompany.com."
+    assert seen == []
+
+
+@pytest.mark.parametrize(("response", "message"), [
+    (httpx.Response(403, headers={"Content-Type": "text/html"}, text="Forbidden"), fetch.TURNED_AWAY),
+    (httpx.Response(404, headers={"Content-Type": "text/html"}, text="Missing"), fetch.NOT_FOUND),
+    (httpx.Response(500, headers={"Content-Type": "text/html"}, text="Error"), fetch.PROBLEM),
+    (httpx.Response(200, headers={"Content-Type": "application/pdf"}, content=b"%PDF-1.7"), fetch.FILE),
+])
+def test_refusals_say_what_happened_and_never_strand_the_company_panel(member, monkeypatch, db_session, response,
+                                                                       message):
+    monkeypatch.setattr(get_settings(), "setup_fill_website_enabled", True)
+    mock(monkeypatch, lambda _: response)
+    assert refused(member, URL) == message
+    # The Business step's panel reads a website and nothing else, so paste and upload advice also offers the card.
+    alone = refused(member, URL, "section:business.identity")
+    if "aste" in message or "pload" in message:
+        assert alone == f"{message} You can also fill in the details by hand."
+    else:
+        assert alone == message
+    assert db_session.exec(select(SetupFill)).all() == []
+
+
+def test_every_sentence_that_names_another_control_offers_the_card_to_the_company_panel():
+    said = [value for module in (fetch, website) for name, value in vars(module).items()
+            if name.isupper() and isinstance(value, str) and " " in value]
+    assert fetch.TURNED_AWAY in said and website.SHORT in said
+    for sentence in said:
+        fitted = website._advice(sentence, ["section:business.identity"])
+        # The company card itself takes a logo upload, and an address is pasted into the field the panel does have.
+        elsewhere = (("aste" in sentence or "pload" in sentence) and "company card" not in sentence
+                     and "page address" not in sentence)
+        if elsewhere and sentence != fetch.LINKEDIN:
+            assert "by hand" in fitted, sentence
+        assert website._advice(sentence, ["master"]) == sentence
+    assert website._advice(fetch.LINKEDIN, ["section:business.identity"]) == website.LINKEDIN_COMPANY
+    assert website._advice(fetch.TIMED_OUT, ["not a scope"]) == fetch.TIMED_OUT
+
+
 def test_site_proposes_public_identity_with_evidence_and_no_edits(member, monkeypatch):
     monkeypatch.setattr(get_settings(), "setup_fill_website_enabled", True)
     mock(monkeypatch, lambda _: httpx.Response(200, headers={"Content-Type": "text/html"}, text=HTML))
@@ -165,7 +256,9 @@ def test_website_model_requires_plan_but_identity_does_not(enabled, monkeypatch)
     assert enabled.post(ROOT, data={"url": URL, "scope": "master"}).status_code == 402
     response = enabled.post(ROOT, data={"url": URL, "scope": "business.identity"})
     assert response.status_code == 200
-    assert "This site shows little text without a browser." in response.text
+    assert response.json()["warnings"] == [website.SHORT + " You can also fill in the details by hand."]
+    assert website.SHORT == ("This site needs a browser to show its text, so we found very little. "
+                             "Paste the text or upload a document instead.")
     name, = (field for field in response.json()["sections"][0]["fields"] if field["path"].endswith("prepared_by"))
     assert (name["proposed"], name["confidence"], name["default_accept"]) == ("Co", "medium", False)
     assert name["evidence"] == "From your page title: Co"

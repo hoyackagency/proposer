@@ -1,7 +1,9 @@
 """Read public company details inline and queue only requested additional sections."""
 import base64
 import hashlib
+import re
 from time import monotonic
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import HTTPException
@@ -15,10 +17,26 @@ from app.services.setup_fill.sections import for_scope
 from app.services.upload_guard import ParserBusy, run_parse_worker
 
 IDENTITY = "business.identity"
-SHORT = "This site shows little text without a browser. Upload a document or paste the text instead."
+PERSON = "account.person"
+SHORT = ("This site needs a browser to show its text, so we found very little. "
+         "Paste the text or upload a document instead.")
 SVG = "Your logo is an SVG file. Upload it as a PNG in the company card."
 LIGHT_LOGO = "Your site's logo is a light version made for dark backgrounds. Upload a dark version in the company card."
+UNAVAILABLE = "Website reading is unavailable. Paste your company details instead."
+PORT = "Use a standard website address without a port number."
+SOCIAL = ("That is a social profile, not your own website. Enter your company's website address, "
+          "or fill in the details by hand.")
+LINKEDIN_COMPANY = ("LinkedIn only shows pages to signed-in members, so we can't read this address. "
+                    "Enter your company's own website instead, or type your details in the card below.")
+BY_HAND = "You can also fill in the details by hand."
+# Advice that names a paste or upload control. The company-only panel has neither, so there BY_HAND follows it.
+ELSEWHERE = (fetch.TIMED_OUT, fetch.REFUSED, fetch.TURNED_AWAY, fetch.PROBLEM, fetch.FILE, fetch.UNREADABLE,
+             SHORT, UNAVAILABLE)
+SIGN_IN_HOSTS = ("linkedin.com", "lnkd.in")
+SOCIAL_HOSTS = ("facebook.com", "instagram.com", "x.com", "twitter.com", "tiktok.com", "youtube.com")
 LIBRARY = ("/plugins/", "splide", "swiper", "slick", "fontawesome", "font-awesome", "bootstrap")
+_BARE = re.compile(r"(?:[^\W_]+(?:-+[^\W_]+)*\.)+(?:[^\W\d_]{2,}|xn--[a-z0-9-]+)\.?(?::\d{1,5})?(?:[/?#]\S*)?",
+                   re.IGNORECASE)
 
 # The badge on a new value and whether it arrives ticked, by where brand.py read it. The first row is the site's own
 # statement: its address, its structured data and the colors it names for a role. The second is plain to see on the
@@ -191,15 +209,52 @@ def _review(session, principal, scope, identity, evidence, originals, logo, sour
     return sections
 
 
+def _typed(text):
+    """The address as a person typed it, ready for the guard in fetch. A bare yourcompany.com gets https://, and a
+    site that needs a sign-in is answered before any request. Nothing here makes an address safe to read: check_url
+    decides that, and still refuses a private, numeric or unknown host."""
+    text = text.strip()
+    if "://" not in text and len(text) <= 2048 and _BARE.fullmatch(text):
+        text = "https://" + text
+    try:
+        parts = urlsplit(text if "://" in text else "//" + text)
+        host = (parts.hostname or "").rstrip(".")
+        port = parts.port
+    except ValueError:
+        raise ValueError(fetch.INVALID) from None
+    for hosts, refusal in ((SIGN_IN_HOSTS, fetch.LINKEDIN), (SOCIAL_HOSTS, SOCIAL)):
+        if any(host == name or host.endswith("." + name) for name in hosts):
+            raise ValueError(refusal)
+    if parts.scheme in ("http", "https") and port not in (None, 80, 443):
+        raise ValueError(PORT)
+    return text
+
+
+def _advice(message, scope):
+    """Fit a sentence to the panel that asked. A panel without the signer has no use for profile advice, and the
+    company-only panel has no paste or upload control, so advice that names one also says the details can be typed."""
+    try:
+        selected = {item.id for name in diff.normalize_scope(scope) for item in for_scope(name)}
+    except ValueError:
+        return message
+    if message == fetch.LINKEDIN and PERSON not in selected:
+        return LINKEDIN_COMPANY
+    if message in ELSEWHERE and selected == {IDENTITY}:
+        return f"{message} {BY_HAND}"
+    return message
+
+
 def start(session, principal, membership_id, url, scope):
     if not principal or not membership_id:
         raise HTTPException(403, "Sign in to your workspace to start setup.")
     deadline = monotonic() + 25
     warnings = []
+    asked = scope
     try:
+        address = _typed(url)
         if not get_settings().setup_fill_website_enabled:
-            fetch.normalize_url(url.strip())
-            raise ValueError("Website reading is unavailable. Paste your company details instead.")
+            fetch.normalize_url(address)
+            raise ValueError(UNAVAILABLE)
         scope = diff.normalize_scope(scope)
         selected = {item.id for name in scope for item in for_scope(name)}
         inline = IDENTITY in selected
@@ -208,7 +263,7 @@ def start(session, principal, membership_id, url, scope):
         if not inline and not queue:
             raise ValueError("Choose company details to read your website.")
         page_deadline = monotonic() + fetch.TIMEOUT_SECONDS
-        checked = fetch.check_url(url.strip(), page_deadline)
+        checked = fetch.check_url(address, page_deadline)
         page = fetch.fetch_page(checked, page_deadline)
         identity, evidence, originals, logo, text, sources = read_site(page, deadline, inline, warnings)
         if not identity.keys() - {"website"} and not logo and not (queue and text):
@@ -220,10 +275,11 @@ def start(session, principal, membership_id, url, scope):
             raise ValueError(SHORT)
         fetch.remaining(deadline)
     except ValueError as exc:
-        raise HTTPException(422, str(exc)) from None
+        raise HTTPException(422, _advice(str(exc), asked)) from None
 
     if queue:
         jobs.require_model_allowed(session, principal)
+    warnings = [_advice(warning, scope) for warning in warnings]
     sections = _review(session, principal, scope, identity, evidence, originals, logo, sources) if inline else []
     row = jobs.create(session, principal, membership_id, path="website", source_kind="url", source_name=None,
                       sha256=hashlib.sha256(text.encode()).hexdigest(), chars=len(text), scope=scope,
