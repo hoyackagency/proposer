@@ -6,8 +6,9 @@ from pydantic import ValidationError
 from sqlalchemy import update
 from sqlmodel import Session
 
+from app.core import auth
 from app.models import SetupFill
-from app.schemas.company_profile import ExperienceEntry
+from app.schemas.company_profile import MAX_FACT_CHARS, MAX_FACTS, ExperienceEntry
 from app.schemas.setup_fill import (
     SETUP_FORMAT,
     SETUP_VERSION,
@@ -21,9 +22,10 @@ from app.schemas.setup_fill import (
 from app.services import file_store, offerings, settings_store
 from app.services.image_guard import logo_png
 from app.services.setup_fill import diff, jobs, retention, targets
-from app.services.setup_fill.sections import SECTIONS
+from app.services.setup_fill.sections import REQUIRED, SECTIONS
 
 LOGO = retention.LOGO
+RATE = "services.commercial.default_billing_rate"
 GROUPS = ("commercial", "identity", "writer", "contract", "document_defaults", "visuals")
 
 
@@ -32,9 +34,10 @@ def _document(section, value):
                                          section.step: {section.key: value}})
 
 
-def _error(exc):
+def _error(exc, section=None):
     if isinstance(exc, ValidationError):
-        return exc.errors(include_input=False, include_url=False)[0]["msg"][:300]
+        errors = exc.errors(include_input=False, include_url=False)
+        return targets.together([targets.plain(error, section) for error in errors], 300)
     return "Check the fields in this section and try again."
 
 
@@ -78,11 +81,16 @@ def _writer(session, old, chosen, report, result):
                     raise ValueError
                 if value.strip().casefold() in {line.strip().casefold() for line in lines}:
                     status, message = "same", "Already saved."
+                elif section.id == "facts.facts" and len(lines) >= MAX_FACTS:
+                    # Only when facts were saved elsewhere after the selection was checked. One fact too many is
+                    # refused on its own: it must never refuse the rules and past projects saved with it.
+                    status = "refused"
+                    message = f"You already have {MAX_FACTS} business facts. This one was not added."
                 else:
                     lines.append(value.strip())
                     status, message = "written", "Added."
         except (TypeError, ValueError) as exc:
-            status, message = "refused", _error(exc)
+            status, message = "refused", _error(exc, section)
             if section.id == "experience.past_performance":
                 result.past_performance.append(AppliedRow(path=field.path, status=status, message=message))
         report.fields.append(AppliedField(path=field.path, status=status, message=message))
@@ -192,6 +200,54 @@ def _save(session, org, selected, actor, logo=None, publication=None, initial_ve
     return result
 
 
+def _check_selection(settings, selected):
+    """Refuse a selection that cannot be saved before the review is claimed, so the owner can correct it and apply
+    again. Only what is known now is checked. A name taken since the review is still refused row by row."""
+    for section, field, value in (*selected.get("offerings", ()), *selected.get("writer", ())):
+        if section.id not in REQUIRED or (section.target == "writer" and field.status == "duplicate"):
+            continue  # a past project that is already saved is skipped, whatever it holds
+        if section.target == "writer" and isinstance(value, dict):
+            value = {key: entry for key, entry in value.items() if key != "id"}  # shown in the review, never saved
+        part = {"format": SETUP_FORMAT, "version": SETUP_VERSION, section.step: {section.key: [value]}}
+        issues = targets.validate_against(part, settings).get(section.id)
+        if not issues:
+            continue
+        gaps = [f"a {targets.label(section, key).lower()}" for key in issues.missing.get(0, ())]
+        first = (f"Add {targets.listed(gaps)} to {field.label} before applying." if gaps
+                 else f"{field.label} cannot be saved yet.")
+        raise HTTPException(422, targets.together([first, *issues.problems]))
+    # Rules, facts and past projects are saved as one group, so a fact that cannot be kept would refuse all of them.
+    facts = [line.strip().casefold() for line in settings.writer.facts]
+    saved = len(facts)
+    for section, field, value in selected.get("writer", ()):
+        if section.id != "facts.facts" or not isinstance(value, str) or value.strip().casefold() in (*facts, ""):
+            continue  # not a new fact: it is reported on its own row when the group is written
+        if len(value.strip()) > MAX_FACT_CHARS:
+            raise HTTPException(422, f"{field.label} is longer than {MAX_FACT_CHARS} characters. "
+                                     "Shorten it and apply again.")
+        facts.append(value.strip().casefold())
+    if len(facts) > saved and len(facts) > MAX_FACTS:
+        if saved >= MAX_FACTS:
+            raise HTTPException(422, f"You can keep {MAX_FACTS} business facts and you already have {saved}. "
+                                     "Leave the new facts out, or remove a saved fact first.")
+        raise HTTPException(422, f"You can keep {MAX_FACTS} business facts. You have {saved} saved and selected "
+                                 f"{len(facts) - saved} more. Select {MAX_FACTS - saved} or fewer.")
+
+
+def _check_rate(settings, selected):
+    """A client or partner workspace gives its hourly rate to a new service that has none of its own. With no rate
+    to give, the service cannot be created: say so before the review is claimed, while what the owner typed into
+    the row is still there to apply. The commercial settings are saved before the services, so a rate accepted in
+    this selection counts."""
+    if settings.commercial.default_billing_rate is not None or any(
+            field.path == RATE and value is not None for _, field, value in selected.get("commercial", ())):
+        return
+    for _, field, value in selected.get("offerings", ()):
+        if field.status != "duplicate" and isinstance(value, dict) and value.get("default_billing_rate") is None:
+            raise HTTPException(422, f"Set your hourly rate in Services and pricing, or give {field.label} its own "
+                                     "rate, before applying.")
+
+
 def apply(session, fill, accept, edits, actor) -> ApplyResult:
     if fill.status != "completed" or fill.applied_at is not None:
         raise HTTPException(409, "fill_not_ready")
@@ -207,11 +263,16 @@ def apply(session, fill, accept, edits, actor) -> ApplyResult:
             continue
         section = SECTIONS[item.id]
         for field in item.fields:
-            if field.path in paths and field.status != "invalid":
+            # A row that only lacks details may be chosen: the check below insists that the edit supplies them.
+            if field.path in paths and (field.status != "invalid" or field.missing_fields):
                 selected.setdefault(section.target, []).append((section, field, edits.get(field.path, field.proposed)))
                 paths.remove(field.path)
     if paths or not set(edits).issubset(accept) or not selected:
         raise HTTPException(422, "Select valid fields from this review and edit only your selection.")
+    settings = settings_store.get_org_settings(session, fill.organization_id)
+    _check_selection(settings, selected)
+    if auth.organization_kind(fill.organization_id) in ("client", "partner"):
+        _check_rate(settings, selected)
     # Claim the reviewed fill before any service writes. Existing services commit on success,
     # so bind them to savepoints in this transaction. A failed request releases the claim too.
     now = datetime.now(UTC)

@@ -101,6 +101,24 @@ SECTIONS = {item.id: item for item in (
 )}
 SCOPES = ("master", *(f"step:{step}" for step in STEPS), *(f"section:{key}" for key in SECTIONS))
 
+# What one list item is called on its review card, and the detail that names it.
+ITEMS = {
+    "services.offerings": ("Service", "name"), "experience.past_performance": ("Past project", "title"),
+    "contracts.library": ("Contract", "title"), "facts.rules": ("Writing rule", None),
+    "facts.facts": ("Business fact", None),
+}
+# Details a list item cannot be saved without, each with the help shown where the owner adds it.
+# An item that lacks one is still reviewed: the owner sees what was read and what to add.
+REQUIRED = {
+    "services.offerings": {"name": "A short name for the service."},
+    "experience.past_performance": {
+        "title": "A short name for the work.",
+        "client_type": ("The kind of client the work was for, such as a regional distributor or a city council. "
+                        "Leave out the client's name."),
+        "summary": "What you did, in a sentence or two.",
+    },
+}
+
 
 def for_scope(scope: str) -> list[Section]:
     if scope not in SCOPES:

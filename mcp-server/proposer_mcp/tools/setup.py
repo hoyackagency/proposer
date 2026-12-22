@@ -21,6 +21,12 @@ def register(mcp: Any, client: ProposerClient) -> None:
     def answer_setup_question(section: str, answer: str) -> dict:
         """Turn an answer into proposed changes for one step. Show the review and wait for the owner to agree.
 
+        A row whose status is invalid and that has missing_fields was read but cannot be saved yet: missing_fields
+        lists the details to ask the owner for (each with a label, help and an example) and proposed holds what was
+        read. Never guess a missing detail. Once the owner has given it, call this tool again with the fuller answer
+        (what was read plus the detail) for a new review that can be applied, or complete the row through
+        apply_setup_fill if you may send edits there. A row that is invalid without missing_fields cannot be used:
+        invalid_reason says why.
         For contracts, pass only the approved duration or the owner's exact labelled text.
         Never draft, infer or rewrite a contract. Ask for confirmation even for unchanged terms.
         """
@@ -35,7 +41,11 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
     @mcp.tool()
     def get_setup_fill(fill_id: str) -> dict:
-        """Read a setup review by id, including proposed changes and anything needing attention."""
+        """Read a setup review by id, including proposed changes and anything needing attention.
+
+        A row with missing_fields lists details to ask the owner for before that row can be saved; its proposed
+        value is what was read. apply_setup_fill says how such a row is completed.
+        """
         try:
             uid = UUID(fill_id)
         except ValueError:
@@ -48,6 +58,19 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         Pass the accepted field paths. Use "all" only if the owner approved every proposed change,
         including any replacements, rates and permission to name clients. Requires setup access.
+        "all" leaves out rows that are invalid, including rows with missing_fields. To save a row with
+        missing_fields, first ask the owner for each missing detail. Then, if you may send edits, pass the row's
+        path in accept and the whole item in edits: {path: the row's proposed values plus every missing detail}.
+        Not every connection may: the assistant inside the app applies only the rows of its last review, as they
+        were shown, and a call with edits or with such a row's path is answered by a request to confirm again.
+        In that case do not ask the owner to confirm again. Pass the owner's fuller answer (what was read plus the
+        missing detail) to answer_setup_question for a new review and apply that, or tell the owner the row can
+        be completed in workspace setup.
+        A selection that cannot be saved is refused with a sentence saying what to correct, and the review can be
+        applied again. If a refusal comes without that sentence, nothing was saved either: do not repeat the same
+        call. The usual causes are a new service with no rate of its own in a workspace with no hourly rate saved
+        (get_setup_status lists the hourly rate while it is missing: save it first, or with the service) and
+        more new business facts than the 50 a workspace keeps.
         """
         try:
             uid = UUID(fill_id)

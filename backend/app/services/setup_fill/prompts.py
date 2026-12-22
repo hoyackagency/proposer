@@ -76,10 +76,30 @@ _GUIDE = {
     "document_profile": "Planning template key",
     "include_glance": "Include an engagement summary",
     "include_visuals": "Include graphical covers",
+    # Keyed by section where one field name means different things, or where an item cannot be saved without it.
+    "experience.past_performance.title": ("Short name for the work, without the client's name. Write one from the "
+                                          "text when it has no heading. Required"),
+    "experience.past_performance.client_type": ("The kind of client the work was for, in a few words and without the "
+                                                "client's name, such as independent retailer or city council. "
+                                                "Required"),
+    "experience.past_performance.client_name": ("The client's name, only when the text gives it. Put the name "
+                                                "nowhere else"),
+    "experience.past_performance.summary": ("What was done, in one to three sentences from the text and without the "
+                                            "client's name. Required"),
+    "experience.past_performance.outcomes": "Verified results of the work, each without the client's name",
+    "experience.past_performance.tags": "Short topic words, such as retail or integration",
+    "services.offerings.name": "The name the source gives the service. Required",
+    "services.offerings.description": "What the service is, in a sentence or two",
+    "services.offerings.target_client_profile": "Who the service is for",
 }
 
 
-def field_guide(scope: str) -> str:
+# How a line of the guide ends for the assistant that reads a text. A person's own AI can ask them for a required
+# detail. The reader has nobody to ask, and "Required" beside a rule to leave a detail out invites an answer like N/A.
+_READING = {"experience.past_performance.client_type": "Leave it out when the text gives no hint"}
+
+
+def field_guide(scope: str, reading: bool = False) -> str:
     """Human-readable help for the same fields the extraction prompt asks about."""
     lines = []
     for section in for_scope(scope):
@@ -87,7 +107,10 @@ def field_guide(scope: str) -> str:
         sample = section.example[0] if isinstance(section.example, list) else section.example
         if isinstance(sample, dict):
             for field in sample:
-                label = _GUIDE.get(field, field.replace("_", " ").capitalize())
+                label = (_GUIDE.get(f"{section.id}.{field}")
+                         or _GUIDE.get(field, field.replace("_", " ").capitalize()))
+                if reading and f"{section.id}.{field}" in _READING:
+                    label = label.removesuffix("Required") + _READING[f"{section.id}.{field}"]
                 lines.append(f"- `{field}` — {label}")
         lines.append("")
     return "\n".join(lines)
