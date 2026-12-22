@@ -309,7 +309,8 @@ def start(session, principal, membership_id, url, scope):
 
     if queue:
         jobs.require_model_allowed(session, principal)
-    warnings = [_advice(warning, scope, finished=True) for warning in warnings]
+    # Each linked page that could not be read says so. Once is enough.
+    warnings = list(dict.fromkeys(_advice(warning, scope, finished=True) for warning in warnings))
     sections = _review(session, principal, scope, identity, evidence, originals, logo, sources) if inline else []
     row = jobs.create(session, principal, membership_id, path="website", source_kind="url", source_name=None,
                       sha256=hashlib.sha256(text.encode()).hexdigest(), chars=len(text), scope=scope,

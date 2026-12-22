@@ -165,6 +165,23 @@ def test_where_a_site_sends_its_visitors_is_answered_as_a_redirect(member, monke
     assert db_session.exec(select(SetupFill)).all() == []
 
 
+def test_a_warning_is_shown_once_however_many_links_could_not_be_read(member, monkeypatch):
+    monkeypatch.setattr(get_settings(), "setup_fill_website_enabled", True)
+    links = "".join(f'<a href="/{name}">{name}</a>' for name in ("about", "contact", "work", "services"))
+    seen = []
+
+    def reader(request):
+        seen.append(request.url.path)
+        if request.url.path == "/":
+            return page(HTML + links)
+        return httpx.Response(404, headers={"Content-Type": "text/html"}, text="Missing")
+
+    mock(monkeypatch, reader)
+    response = member.post(ROOT, data={"url": URL, "scope": IDENTITY})
+    assert response.status_code == 200 and {"/about", "/contact", "/work", "/services"} <= set(seen)
+    assert response.json()["warnings"] == ["Some links could not be read in time. We used the pages available."]
+
+
 def test_site_proposes_public_identity_with_evidence_and_no_edits(member, monkeypatch):
     monkeypatch.setattr(get_settings(), "setup_fill_website_enabled", True)
     mock(monkeypatch, lambda _: httpx.Response(200, headers={"Content-Type": "text/html"}, text=HTML))
