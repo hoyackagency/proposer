@@ -313,7 +313,14 @@ def _phone_in(line):
 _STATES = frozenset("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY "
                     "NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY PR GU VI AS MP".split())
 _CITY = re.compile(r"[A-Za-z][A-Za-z .'-]{1,60}?,? ([A-Z]{2}) \d{5}(?:-\d{4})?")
-_STREET = re.compile(r"\d+[A-Za-z]?(?:-\d+)? \S")
+_STREET = re.compile(r"\d+[A-Za-z]?(?:-\d+)? [^\W_]")
+
+
+def _street(line):
+    """A line that starts with a street number and is nothing else: not a year before a copyright sign, a label, an
+    email, a phone number or the city line itself."""
+    return (len(line) <= 160 and bool(_STREET.match(line)) and not line.endswith(":") and "@" not in line
+            and "©" not in line and not _phone_in(line) and not _CITY.fullmatch(line))
 
 
 def _visible_address(visible):
@@ -326,8 +333,7 @@ def _visible_address(visible):
         if not city or city[1] not in _STATES:
             continue
         cities.add(_plain(line))
-        if (len(above) <= 160 and _STREET.match(above) and "@" not in above and not _phone_in(above)
-                and not _CITY.fullmatch(above)):
+        if _street(above):
             found.append([above, line])
     if len(cities) == 1 and len({_plain(street) for street, _ in found}) == 1:
         return found[0]
@@ -356,7 +362,7 @@ def _marked_address(blocks, said):
         # An address has a line that starts with a number or holds a postal code. A byline with a date has neither.
         if not any(re.match(r"\d", line) or re.search(r"\b\d{5}\b", line) for line in lines):
             continue
-        street = next((at for at, line in enumerate(lines[:-1]) if _STREET.match(line)), None)
+        street = next((at for at, line in enumerate(lines[:-1]) if _street(line)), None)
         stated = bool(city) and city[1] in _STATES and street is not None and len(lines) - street <= 6
         lines = lines[street:] if stated else lines[:6]
         found.setdefault(_plain("".join(lines)), (lines, stated))
