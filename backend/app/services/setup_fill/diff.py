@@ -144,7 +144,7 @@ def _record_fields(section, items, settings, offerings, contracts, warnings, csv
         gaps = issues.missing.get(0, ())
         if issues.problems:
             # Not usable as read. Say everything that is wrong at once, a missing detail included.
-            lacking = [f"{targets.label(section, key)} is missing." for key in gaps]
+            lacking = [targets.plain({"type": "missing", "loc": (key,)}, section) for key in gaps]
             field.invalid_reason = targets.together([*lacking, *issues.problems], before=where)
             field.proposed = _shown(section, item)
             yield field
