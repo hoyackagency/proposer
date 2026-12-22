@@ -6,11 +6,12 @@ import pytest
 
 from app.models import Campaign
 from app.services.settings_store import NEUTRAL_SETTINGS
-from app.services.setup_fill import diff
+from app.services.setup_fill import apply, diff
 from app.services.setup_fill.sections import CSV_TEMPLATES
 from tests.settings_fixtures import CLIENT_ORG, http, person, signed_in
 from tests.test_setup_fill_autofill import ROOT, block, member
 
+SETTINGS = "/api/v1/settings"
 WORK = {"title": "Warehouse system rollout", "client_name": "Acme Logistics", "summary": "Replaced the warehouse system."}
 # What a person must never be shown: a stored field name, a dotted path or the validator's own wording.
 JARGON = re.compile(r"[a-z]_[a-z]|\w\.\w+\.\w|\[\d+\]|Field required|Value error|Input should|should have|type=")
@@ -156,6 +157,143 @@ def test_blank_rules_and_facts_are_dropped_and_later_paths_keep_their_place():
     assert (rule.path, rule.label, rule.proposed, rule.default_accept) == (
         "facts.rules[1]", "Writing rule 2", "Use short sentences.", True)
     assert sections["facts.facts"].state == "empty" and not sections["facts.facts"].fields
+
+
+def start(client, document):
+    fill = client.post(ROOT, data={"text": block(document)}).json()
+    return fill, ROOT + "/" + fill["id"], ROOT + "/" + fill["id"] + "/apply"
+
+
+def test_apply_refuses_before_claiming_then_saves_once_the_detail_is_added(member):
+    fill, url, apply_url = start(member, doc(experience={"past_performance": [WORK]}))
+    field = fill["sections"][0]["fields"][0]
+    path, name = field["path"], "Past project: Warehouse system rollout"
+    whole = {**field["proposed"], "client_type": "Regional distributor"}
+    for edits, message in (
+            ({}, f"Add a client type to {name} before applying."),
+            ({path: {**whole, "client_type": "  "}}, f"Add a client type to {name} before applying."),
+            ({path: {"client_type": "Regional distributor"}}, f"Add a title and a summary to {name} before applying."),
+            ({path: {**whole, "summary": "s" * 1201, "client_type": None}},
+             f"Add a client type to {name} before applying. Summary is too long. Keep it to 1200 characters."),
+            ({path: {**whole, "year": 2026}},
+             f'{name} cannot be saved yet. We do not read a detail called "year" here. Remove it.'),
+            ({path: "Regional distributor"}, f"{name} cannot be saved yet. This past project is not in the expected form.")):
+        refused = member.post(apply_url, json={"accept": [path], "edits": edits})
+        assert refused.status_code == 422 and refused.json()["detail"] == message
+        assert member.get(url).json()["applied_at"] is None
+    assert member.get(SETTINGS).json()["settings"]["writer"]["past_performance"] == []
+    done = member.post(apply_url, json={"accept": [path], "edits": {path: whole}})
+    assert done.status_code == 200, done.text
+    assert done.json()["past_performance"] == [{"path": path, "status": "created", "message": "Added.",
+                                                "key": "warehouse-system-rollout"}]
+    saved, = member.get(SETTINGS).json()["settings"]["writer"]["past_performance"]
+    assert saved["client_type"] == "Regional distributor" and saved["title"] == WORK["title"]
+    assert saved["client_name"] == "Acme Logistics" and saved["may_name_client"] is False
+    assert member.post(apply_url, json={"accept": [path], "edits": {path: whole}}).status_code == 409
+
+
+def test_an_edit_that_empties_a_required_detail_is_refused_before_the_claim(member):
+    work = {**WORK, "client_type": "Regional distributor"}
+    fill, url, apply_url = start(member, doc(experience={"past_performance": [work]},
+                                             services={"offerings": [{"name": "Support"}, {"description": "Unnamed"}]}))
+    fields = {field["path"]: field for section in fill["sections"] for field in section["fields"]}
+    project, service, unnamed = "experience.past_performance[0]", "services.offerings[0]", "services.offerings[1]"
+    assert fields[project]["status"] == fields[service]["status"] == "new_item"
+    for accept, edits, message in (
+            ([project], {project: {**work, "client_type": ""}},
+             "Add a client type to Past project: Warehouse system rollout before applying."),
+            ([service], {service: {"name": "   "}}, "Add a name to Service: Support before applying."),
+            ([unnamed], {}, "Add a name to Service 2 before applying."),
+            ([service], {service: {"name": "Support", "default_billing_rate": -1}},
+             "Service: Support cannot be saved yet. Default billing rate must be more than 0.")):
+        refused = member.post(apply_url, json={"accept": accept, "edits": edits})
+        assert refused.status_code == 422 and refused.json()["detail"] == message
+        assert member.get(url).json()["applied_at"] is None
+    # An unnamed service that is not selected does not hold back the rest of the selection.
+    assert member.post(apply_url, json={"accept": [project]}).status_code == 200
+
+
+def test_a_repeat_of_a_saved_item_is_caught_when_a_completed_row_is_applied(member, db_session):
+    _, _, first = start(member, doc(experience={"past_performance": [{**WORK, "client_type": "Distributor"}]}))
+    assert member.post(first, json={"accept": ["experience.past_performance[0]"]}).status_code == 200
+    db_session.add(Campaign(organization_id=CLIENT_ORG, name="Managed IT", kind="offering", offering_key="managed_it"))
+    db_session.commit()
+    fill, _, apply_url = start(member, doc(experience={"past_performance": [{**WORK, "title": "warehouse System rollout"}]},
+                                           services={"offerings": [{"description": "Monitoring"}]}))
+    service, project = (section["fields"][0] for section in fill["sections"])
+    # A row with gaps has no settled name yet, so the review does not match it against saved items.
+    for field in (service, project):
+        assert field["status"] == "invalid" and field["missing_fields"] and field["current"] is None
+        assert "Matches" not in field["note"]
+    edits = {project["path"]: {**project["proposed"], "client_type": "Distributor"},
+             service["path"]: {**service["proposed"], "name": "managed it"}}
+    result = member.post(apply_url, json={"accept": list(edits), "edits": edits})
+    assert result.status_code == 200, result.text
+    assert result.json()["past_performance"][0] == {
+        "path": project["path"], "status": "skipped", "message": "This title is already in past performance.", "key": None}
+    offering, = result.json()["offerings"]
+    assert offering["status"] == "skipped" and "already has this name" in offering["message"]
+    assert len(member.get(SETTINGS).json()["settings"]["writer"]["past_performance"]) == 1
+
+
+def save_facts(client, count):
+    current = client.get(SETTINGS).json()
+    writer = {**current["settings"]["writer"], "facts": [f"Saved fact {number}" for number in range(count)]}
+    saved = client.patch(SETTINGS + "/writer", json=writer, headers={"If-Match": str(current["version"])})
+    assert saved.status_code == 200, saved.text
+
+
+def facts_and_a_project(client):
+    save_facts(client, 45)
+    document = doc(experience={"past_performance": [{**WORK, "client_type": "Distributor"}]},
+                   facts={"rules": ["Use short sentences."], "facts": [f"New fact {n}" for n in range(10)] + ["saved FACT 3"]})
+    fill, url, apply_url = start(client, document)
+    return [field["path"] for section in fill["sections"] for field in section["fields"]], url, apply_url
+
+
+def test_too_many_facts_are_refused_before_the_claim_and_never_refuse_past_projects(member):
+    paths, url, apply_url = facts_and_a_project(member)
+    refused = member.post(apply_url, json={"accept": paths})
+    assert refused.status_code == 422 and refused.json()["detail"] == (
+        "You can keep 50 business facts. You have 45 saved and selected 10 more. Select 5 or fewer.")
+    long = member.post(apply_url, json={"accept": paths[:3], "edits": {"facts.facts[0]": "f" * 301}})
+    assert long.status_code == 422 and long.json()["detail"] == (
+        "Business fact 1 is longer than 300 characters. Shorten it and apply again.")
+    assert member.get(url).json()["applied_at"] is None
+    writer = member.get(SETTINGS).json()["settings"]["writer"]
+    assert len(writer["facts"]) == 45 and not writer["past_performance"] and not writer["policies"]
+    # The review is still there, so a smaller selection saves the facts that fit and the project with them.
+    fits = [path for path in paths if path not in {f"facts.facts[{n}]" for n in range(5, 10)}]
+    done = member.post(apply_url, json={"accept": fits})
+    assert done.status_code == 200, done.text
+    assert done.json()["groups"][0]["status"] == "written" and done.json()["past_performance"][0]["status"] == "created"
+    writer = member.get(SETTINGS).json()["settings"]["writer"]
+    assert len(writer["facts"]) == 50 and len(writer["past_performance"]) == 1 and writer["policies"] == ["Use short sentences."]
+
+
+def test_a_fact_too_many_at_write_time_is_refused_alone(member, monkeypatch):
+    """Facts saved elsewhere after the selection was checked: the group is still saved, less the facts over the limit."""
+    paths, _, apply_url = facts_and_a_project(member)
+    monkeypatch.setattr(apply, "_check_selection", lambda settings, selected: None)
+    done = member.post(apply_url, json={"accept": paths})
+    assert done.status_code == 200, done.text
+    group, = done.json()["groups"]
+    statuses = {field["path"]: (field["status"], field["message"]) for field in group["fields"]}
+    assert group["status"] == "written" and done.json()["past_performance"][0]["status"] == "created"
+    assert [statuses[f"facts.facts[{n}]"][0] for n in range(11)] == ["written"] * 5 + ["refused"] * 5 + ["same"]
+    assert statuses["facts.facts[5]"][1] == "You already have 50 business facts. This one was not added."
+    writer = member.get(SETTINGS).json()["settings"]["writer"]
+    assert len(writer["facts"]) == 50 and len(writer["past_performance"]) == 1 and writer["policies"] == ["Use short sentences."]
+
+
+def test_a_full_set_of_facts_says_so(member):
+    save_facts(member, 50)
+    fill, url, apply_url = start(member, doc(facts={"facts": ["One more", "Saved fact 1"]}))
+    new, same = fill["sections"][0]["fields"]
+    refused = member.post(apply_url, json={"accept": [new["path"], same["path"]]})
+    assert refused.status_code == 422 and refused.json()["detail"] == (
+        "You can keep 50 business facts and you already have 50. Leave the new facts out, or remove a saved fact first.")
+    assert member.post(apply_url, json={"accept": [same["path"]]}).status_code == 200
 
 
 @pytest.mark.parametrize(("path", "value", "sentence"), [

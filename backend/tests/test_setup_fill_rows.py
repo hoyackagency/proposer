@@ -49,9 +49,14 @@ def test_rate_inheritance_json_columns_and_key_suffix(workspace):
 
 def test_no_rate_refuses_only_that_row_and_edits_are_revalidated(workspace):
     assert save(workspace, OFFER, {"name": "Support"})["status"] == "needs_rate"
+    refusals = []
     for change in ({"default_billing_rate": -1}, {"profile": {"key": "other"}}, {"name": "   "},
                    {"match_criteria": {"updraft_lanes": ["private"]}}):
-        assert save(workspace, OFFER, {"name": "Support", "default_billing_rate": 150, **change})["status"] == "refused"
+        result = save(workspace, OFFER, {"name": "Support", "default_billing_rate": 150, **change})
+        assert result["status"] == "refused"
+        refusals.append(result["message"])
+    assert refusals == ["Default billing rate must be more than 0.", 'We do not read a detail called "profile" here. Remove it.',
+                        "Give this offering a name.", 'We do not read a detail called "updraft_lanes" here. Remove it.']
     assert save(workspace, OFFER, {"name": "Support", "default_billing_rate": 150})["status"] == "created"
     assert len(workspace.exec(select(Campaign)).all()) == 1
 
@@ -83,9 +88,25 @@ def test_contract_rules_duplicates_and_revalidation(workspace):
     assert save(workspace, CONTRACT, {**draft, "title": draft["title"].upper()})["status"] == "skipped"
     result = save(workspace, CONTRACT, {**draft, "title": "Table of Contents"})
     assert result["status"] == "refused" and "proposal section" in result["message"]
+    refusals = []
     for extra in ({"kind": "unknown"}, {"position": 123}, {"body_markdown": ""}):
-        assert save(workspace, CONTRACT, {**draft, **extra})["status"] == "refused"
+        result = save(workspace, CONTRACT, {**draft, **extra})
+        assert result["status"] == "refused"
+        refusals.append(result["message"])
+    assert refusals[1:] == ['We do not read a detail called "position" here. Remove it.', "The contract text is empty."]
+    assert refusals[0].startswith("Kind must be Master services agreement (MSA), Statement of work terms,")
     assert len(workspace.exec(select(ContractTemplate)).all()) == 2
+
+
+def test_a_completed_row_is_applied_and_an_unusable_one_is_not(workspace):
+    gap = {"field": "name", "label": "Name", "help": "A short name for the service."}
+    fields = {status: SetupFieldRead(path=f"{OFFER}[0]", label="Service 1", confidence="provided", status="invalid",
+                                     missing_fields=missing)
+              for status, missing in (("created", [gap]), ("refused", []))}
+    value = {"name": "Support", "default_billing_rate": 150}
+    # The refusal comes first: nothing is created by a row that was never usable.
+    for status in ("refused", "created"):
+        assert apply_row(workspace, CLIENT_ORG, OFFER, fields[status], value, OLIVE)["status"] == status
 
 
 def test_wrong_tenant_cannot_create(workspace):

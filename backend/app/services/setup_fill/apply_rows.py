@@ -15,7 +15,8 @@ from app.schemas.offering import OfferingCreate, OfferingUpdate
 from app.schemas.setup_fill import ContractDraft, OfferingDraft, SetupFieldRead
 from app.services import contract_library, offerings
 from app.services.creation_defaults import MissingCampaignRate
-from app.services.setup_fill.targets import _offering
+from app.services.setup_fill.sections import SECTIONS
+from app.services.setup_fill.targets import _offering, plain, together
 
 
 def _result(field, status, message, **extra):
@@ -106,7 +107,8 @@ def apply_row(session: Session, organization_id: UUID, section: str, field: Setu
     match = re.fullmatch(re.escape(section) + r"\[([0-9]{1,4})\]", field.path)
     if not organization_id or organization_of(session) != organization_id or not match:
         return _result(field, "refused", "Review this row in the correct workspace.")
-    if field.status not in {"new_item", "duplicate"}:
+    # An item read without a required detail is reviewed as invalid. The caller only passes it on once completed.
+    if field.status not in {"new_item", "duplicate"} and not field.missing_fields:
         return _result(field, "refused", "Review this row before applying it.")
     try:
         if section == "contracts.library":
@@ -121,9 +123,8 @@ def apply_row(session: Session, organization_id: UUID, section: str, field: Setu
     except RequestValidationError as exc:
         return _result(field, "refused", exc.errors()[0]["msg"])
     except ValidationError as exc:
-        error = exc.errors(include_input=False)[0]
-        label = " ".join(str(part).replace("_", " ") for part in error["loc"])
-        return _result(field, "refused", f"Check {label or 'this row'}. {error['msg']}")
+        errors = exc.errors(include_input=False, include_url=False)
+        return _result(field, "refused", together([plain(error, SECTIONS.get(section)) for error in errors], 300))
     except (DataError, IntegrityError):
         session.rollback()
         return _result(field, "refused", "Another change prevented saving this row. Review it again.")
