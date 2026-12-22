@@ -4,10 +4,10 @@ import colorsys
 import json
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from io import BytesIO
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 
 @dataclass
@@ -22,6 +22,10 @@ class SiteIdentity:
     links: list[str]
     stylesheets: list[str]
     colors: dict
+    # Where each identity value was read, the likeliest logos in order, and the phone, which is never proposed.
+    sources: dict[str, str] = field(default_factory=dict)
+    logos: list[dict] = field(default_factory=list)
+    phone: str = ""
 
 
 def _clean(value):
@@ -29,6 +33,25 @@ def _clean(value):
         return ""
     value = value.replace("\0", "").encode("utf-8", errors="ignore").decode()
     return " ".join(value.split())
+
+
+def _plain(text):
+    """Letters and digits only, to compare what two parts of a page say."""
+    return re.sub(r"[\W_]+", "", text).casefold()
+
+
+# schema.org types that are a business. It has hundreds more (Dentist, Plumber), so any other item that names itself
+# and says how to reach it also counts, unless it describes a person, a page or something for sale.
+_BUSINESS = frozenset(("Organization", "Corporation", "LocalBusiness", "ProfessionalService", "LegalService",
+                       "FinancialService", "MedicalBusiness", "Store", "Restaurant", "NGO", "EducationalOrganization",
+                       "GovernmentOrganization"))
+_NOT_BUSINESS = frozenset(("Person", "WebSite", "WebPage", "Product", "Event", "Place"))
+
+
+def _kinds(item):
+    types = item.get("@type")
+    return {re.split("[/#:]", kind)[-1] for kind in (types if isinstance(types, list) else [types])
+            if isinstance(kind, str)}
 
 
 def _organization(script):
@@ -40,22 +63,45 @@ def _organization(script):
         return {}
     if isinstance(data, dict) and "@graph" in data:
         data = data["@graph"]
-    for item in data if isinstance(data, list) else [data]:
-        if not isinstance(item, dict):
-            continue
-        types = item.get("@type")
-        if any(kind in ("Organization", "LocalBusiness", "Corporation")
-               for kind in (types if isinstance(types, list) else [types])):
+    items = [item for item in (data if isinstance(data, list) else [data]) if isinstance(item, dict)]
+    for item in items:
+        if _kinds(item) & _BUSINESS:
+            return item
+    for item in items:
+        if (_clean(item.get("name")) and not _kinds(item) & _NOT_BUSINESS
+                and any(item.get(key) for key in ("address", "telephone", "logo", "legalName", "sameAs"))):
             return item
     return {}
+
+
+def _image(fields):
+    """A lazy-loaded image keeps a placeholder in src and its real address in another attribute."""
+    for key in ("src", "data-src", "data-lazy-src", "data-original"):
+        link = _clean(fields.get(key))
+        if link and not link.lower().startswith("data:"):
+            return link
+    sized = [(float(size), link) for key in ("srcset", "data-srcset")
+             for link, size in re.findall(r"(?:^|,)\s*(\S+?)\s+(\d+(?:\.\d+)?)[wx]\s*(?=,|$)",
+                                          _clean(fields.get(key))[:8000])
+             if not link.lower().startswith("data:")]
+    return max(sized)[1] if sized else ""
+
+
+def _joined(base, link):
+    """One spelling for a link, so the same image is not listed twice. A malformed link stays as written."""
+    try:
+        return urljoin(base, link)
+    except ValueError:
+        return link
 
 
 class _Site(HTMLParser):
     def __init__(self):
         super().__init__()
-        self.site = self.title = self.description = self.phone = self.email = ""
+        self.site = self.title = self.description = self.phone = self.email = self.phone_text = ""
         self.in_title = self.in_footer = self.in_address = self.json_ld = False
         self.hidden = None
+        self.dialled = None
         self.company = {}
         self.visible = []
         self.footer = []
@@ -65,7 +111,9 @@ class _Site(HTMLParser):
         self.styles = []
         self.styles_size = 0
         self.in_header = self.in_nav = False
-        self.apple = self.social = self.image = self.theme = ""
+        self.apple = self.social = self.theme = ""
+        self.images = []
+        self.social_size = {}
 
     def _style(self, value):
         if value and self.styles_size < 300_000:
@@ -88,9 +136,12 @@ class _Site(HTMLParser):
             self.in_header = True
         elif tag == "nav":
             self.in_nav = True
-        elif tag == "img" and self.in_header and not self.image:
-            if any("logo" in _clean(fields.get(key)).casefold() for key in ("class", "alt", "id", "src")):
-                self.image = _clean(fields.get("src"))
+        elif tag == "img" and self.in_header and len(self.images) < 4:
+            link = _image(fields)
+            named = (fields.get("class"), fields.get("alt"), fields.get("id"), link)
+            if (link and len(link) <= 2048 and link not in self.images
+                    and any("logo" in _clean(text).casefold() for text in named)):
+                self.images.append(link)
         elif tag == "link":
             rel = _clean(fields.get("rel")).lower().split()
             href = _clean(fields.get("href"))
@@ -106,8 +157,10 @@ class _Site(HTMLParser):
             key = _clean(fields.get("property") or fields.get("name")).lower()
             if key in ("theme-color", "msapplication-tilecolor") and not self.theme:
                 self.theme = _clean(fields.get("content"))
-            elif key == "og:image":
+            elif key == "og:image" and not self.social:
                 self.social = _clean(fields.get("content"))
+            elif key in ("og:image:width", "og:image:height"):
+                self.social_size.setdefault(key[9:], _clean(fields.get("content")))
             elif key == "og:site_name":
                 self.site = _clean(fields.get("content"))
             elif key == "description":
@@ -119,6 +172,7 @@ class _Site(HTMLParser):
                 self.links.append(link)
             if link.lower().startswith("tel:") and not self.phone:
                 self.phone = link[4:]
+                self.dialled = []
             elif link.lower().startswith("mailto:") and not self.email:
                 self.email = link[7:]
 
@@ -136,6 +190,10 @@ class _Site(HTMLParser):
             self.in_footer = False
         elif tag == "address":
             self.in_address = False
+        elif tag == "a" and self.dialled is not None:
+            # A site shows "(512) 967-3270" where its link holds "5129673270".
+            self.phone_text = " ".join(self.dialled)
+            self.dialled = None
 
     def handle_data(self, data):
         if self.json_ld and not self.company:
@@ -148,6 +206,8 @@ class _Site(HTMLParser):
             self.title = text
         else:
             self.visible.append(text)
+            if self.dialled is not None and len(self.dialled) < 4:
+                self.dialled.append(text)
             if self.in_footer:
                 self.footer.append(text)
             if self.in_address:
@@ -166,6 +226,84 @@ def _address(value):
     return [value.get("streetAddress"), city, country]
 
 
+def phone_like(text):
+    """A phone number, however it is spaced or labelled. A ZIP code is not one."""
+    text = _clean(text)
+    if len(text) > 60 or re.fullmatch(r"\d{5}(?:-\d{4})?", text):
+        return False
+    number = re.fullmatch(r"(?:(?:tel|telephone|phone|fax|mobile|cell|call(?: us)?)\b[\s:.]*)?([\d\s+().\-/]+?)"
+                          r"(?:\s*(?:ext\.?|extension|x|#)\s*\d{1,6})?", text, re.IGNORECASE)
+    return bool(number) and 8 <= sum(char.isdigit() for char in number[1]) <= 15
+
+
+_STATES = frozenset("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY "
+                    "NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY PR GU VI AS MP".split())
+_CITY = re.compile(r"[A-Za-z][A-Za-z .'-]{1,60}?,? ([A-Z]{2}) \d{5}(?:-\d{4})?")
+_STREET = re.compile(r"\d+[A-Za-z]?(?:-\d+)? \S")
+
+
+def _visible_address(visible):
+    """A guess, so it must be the only reading: one US city line on the page, under a line that starts with a street
+    number. Two offices, or a city with no street above it, give no address."""
+    cities, found = set(), []
+    for above, line in zip(["", *visible], visible):
+        above, line = above.rstrip(" ,"), line.rstrip(" ,")
+        city = _CITY.fullmatch(line)
+        if not city or city[1] not in _STATES:
+            continue
+        cities.add(_plain(line))
+        if _STREET.match(above) and len(above) <= 160 and not phone_like(above) and not _CITY.fullmatch(above):
+            found.append([above, line])
+    if len(cities) == 1 and len({_plain(street) for street, _ in found}) == 1:
+        return found[0]
+    return []
+
+
+_CREDIT = re.compile(r"\b(?:design(?:ed)?|develop(?:ed)?|power(?:ed)?|built|made|created|crafted|hosted|(?:web)?site)"
+                     r" by\b|site design", re.IGNORECASE)
+
+
+def _footer(line):
+    """The site's own words from a copyright line: no agency credit and no separator left dangling by a link."""
+    marks = Counter(re.findall("[|·•]", line)).most_common(1)
+    parts = [part.strip() for part in re.split("[|·•]", _clean(line))]
+    kept = [part for part in parts if part and not _CREDIT.search(part)]
+    return (f" {marks[0][0]} " if marks else " ").join(kept).strip(" |·•–—-/,:;")
+
+
+_PAGES = frozenset(("home", "homepage", "welcome", "about", "aboutus", "contact", "contactus", "services", "blog"))
+
+
+def _site_name(title, host):
+    """The company's part of a page title such as "Print for schools | Brightline": the part that matches the
+    site's address, else the shortest part that is not the name of a page."""
+    parts = [part.strip() for part in re.split(r" \| | - | – | — | · |: ", title) if part.strip()]
+    labels = {_plain(label) for label in host.split(".")[:-1]} - {"www", "shop", "store", "blog", "app", "co", ""}
+    for part in parts:
+        if _plain(part) in labels:
+            return part
+    return min([part for part in parts if _plain(part) not in _PAGES] or parts, key=len, default="")
+
+
+def _logos(logo, site, base):
+    """Likeliest first: the logo the site names, the images in its header, a sharing image that looks like a wordmark,
+    and last its small square icon."""
+    width, height = (int(size) if size.isdecimal() and len(size) < 7 else 0
+                     for size in (site.social_size.get(side, "") for side in ("width", "height")))
+    found = [(_clean(logo.get("url") if isinstance(logo, dict) else logo), "structured")]
+    found += [(link, "header") for link in site.images]
+    if "logo" in site.social.partition("?")[0].rsplit("/", 1)[-1].casefold() or width >= 2.5 * height > 0:
+        found.append((site.social, "social"))
+    found.append((site.apple, "icon"))
+    logos, seen = [], set()
+    for link, source in found:
+        # A header image that is also the sharing image is listed once, as the header image it is.
+        if link and len(link) <= 2048 and (address := _joined(base, link)) not in seen:
+            seen.add(address)
+            logos.append({"url": link, "source": source})
+    return logos
+
+
 def read_identity(html: str, url: str) -> SiteIdentity:
     site = _Site()
     site.feed(html)
@@ -175,33 +313,46 @@ def read_identity(html: str, url: str) -> SiteIdentity:
     location = urlsplit(url)
     identity = {}
     evidence = {}
+    sources = {}
 
-    def add(key, text, limit):
+    def add(key, text, limit, source, seen=None):
         value = _clean(text)
         if value and len(value) <= limit:
-            identity[key] = evidence[key] = value
+            identity[key] = value
+            evidence[key] = seen or value
+            sources[key] = source
 
-    add("website", f"{location.scheme}://{location.netloc}/", 200)
-    add("prepared_by", _clean(company.get("name")) or site.site or site.title, 120)
-    add("legal_name", company.get("legalName"), 160)
-    footer = next((line for line in site.footer if "©" in line), None)
-    add("footer", footer or next((line for line in site.visible if "©" in line), None), 160)
-    phone = _clean(company.get("telephone")) or site.phone
-    address = _address(company.get("address")) or site.address
-    lines = [line for value in address if (line := _clean(value)) and len(line) <= 160][:6]
-    if phone and len(phone) <= 160 and phone not in lines:
-        lines = [*lines[:5], phone]
-    if lines:
-        identity["address_lines"] = lines
-        evidence["address_lines"] = "\n".join(lines)
-    logo = company.get("logo")
+    add("website", f"{location.scheme}://{location.netloc}/", 200, "url")
+    if name := _clean(company.get("name")):
+        add("prepared_by", name, 120, "structured")
+    elif site.site:
+        add("prepared_by", site.site, 120, "site_name")
+    else:
+        add("prepared_by", _site_name(site.title, location.hostname or ""), 120, "title", site.title[:300])
+    add("legal_name", company.get("legalName"), 160, "structured")
+    marked = [line for lines in (site.footer, site.visible) for line in lines if "©" in line]
+    add("footer", next((footer for line in marked if (footer := _footer(line))), None), 160, "copyright")
+    listed = _clean(company.get("telephone"))
+    said = {_plain(text) for text in (listed, site.phone, site.phone_text)} - {""}
+    for source, found in (("structured", _address(company.get("address"))), ("address_element", site.address),
+                          ("text", _visible_address(site.visible))):
+        # A phone number is never a line of the address, however the site marks it up.
+        lines = [line for value in found if (line := _clean(value)) and len(line) <= 160
+                 and not phone_like(line) and _plain(line) not in said][:6]
+        if lines:
+            identity["address_lines"] = lines
+            evidence["address_lines"] = "\n".join(lines)
+            sources["address_lines"] = source
+            break
+    phone = listed or (site.phone_text if phone_like(site.phone_text) else site.phone)
+    logos = _logos(company.get("logo"), site, url)
     links = company.get("sameAs", [])
-    logo = _clean(logo.get("url") if isinstance(logo, dict) else logo) or site.apple or site.social or site.image
     return SiteIdentity(identity, evidence, "\n".join(site.visible)[:40_000], site.description[:1000],
                         (_clean(company.get("email")) or site.email)[:320],
-                        logo[:2048],
+                        logos[0]["url"] if logos else "",
                         [_clean(x)[:2048] for x in (links[:10] if isinstance(links, list) else [links]) if _clean(x)],
-                        site.links, site.stylesheets, css_colors("\n".join(site.styles), site.theme))
+                        site.links, site.stylesheets, css_colors("\n".join(site.styles), site.theme),
+                        sources, logos, phone[:40])
 
 
 def _hex(rgb):
@@ -220,20 +371,57 @@ def _color(text):
     return value if max(rgb) - min(rgb) > 16 else None
 
 
+# WordPress defines these on every site, whatever its brand.
+_WORDPRESS = re.compile(
+    r"(?<![\w-])--(?:wp-admin-[\w-]*|wp-block-synced-color[\w-]*|wp--preset--color--(?:pale-pink|vivid-red"
+    r"|luminous-vivid-orange|luminous-vivid-amber|light-green-cyan|vivid-green-cyan|pale-cyan-blue|vivid-cyan-blue"
+    r"|vivid-purple|cyan-bluish-gray))\s*:[^;{}\n]*")
+_DEFINITION = re.compile(r"(?<![\w-])(--[\w-]{1,80})\s*:\s*([^;{}\n]{1,200})")
+_USE = re.compile(r"var\(\s*(--[\w-]{1,80})")
+
+
+def _uses(css):
+    """The CSS without its var(...) expressions, and how often each variable is used. A fallback inside one is never
+    counted: it is the theme's default, which shows only on a site that sets no color of its own."""
+    used, kept, position = Counter(), [], 0
+    for use in _USE.finditer(css):
+        if use.start() < position:
+            continue
+        depth, end = 1, use.end()
+        while depth and end < min(len(css), use.end() + 400):
+            depth += (css[end] == "(") - (css[end] == ")")
+            end += 1
+        used[use[1]] += 1
+        kept.append(css[position:use.start()])
+        position = end
+    kept.append(css[position:])
+    return " ".join(kept), used
+
+
 def css_colors(css, theme=""):
-    """Keep only a small histogram and named brand hints from each stylesheet."""
-    named = {}
+    """Keep only small tables from each stylesheet: brand hints by role, literal colors, and the variables it defines
+    and uses. palette() resolves the variables, because a stylesheet often uses ones that only the page defines."""
+    css = _WORDPRESS.sub(" ", css)
+    named, defined = [], {}
     if primary := _color(theme):
-        named["primary"] = primary
-    for name, raw in re.findall(r"--([\w-]{1,80})\s*:\s*(#[0-9a-fA-F]{3,6})\b", css):
-        color = _color(raw)
-        if color:
-            for role in ("accent", "highlight", "primary", "brand"):
-                if role in name.lower():
-                    named.setdefault("primary" if role == "brand" else role, color)
-                    break
-    counts = Counter(value for raw in re.findall(r"#[0-9a-fA-F]{3,6}\b", css) if (value := _color(raw)))
-    return {"named": named, "counts": dict(counts.most_common(64))}
+        named.append(["primary", primary])
+    for name, text in _DEFINITION.findall(css):
+        color = re.match(r"#[0-9a-fA-F]+\b", text)
+        other = _USE.match(text)
+        value = _color(color[0]) if color else other[1] if other else None
+        if not value:
+            continue
+        if len(defined) < 256:
+            defined.setdefault(name, value)
+        for role in ("accent", "highlight", "primary", "brand"):
+            if role in name.lower():
+                if len(named) < 32:
+                    named.append(["primary" if role == "brand" else role, value])
+                break
+    literal, used = _uses(css)
+    counts = Counter(value for raw in re.findall(r"#[0-9a-fA-F]{3,6}\b", literal) if (value := _color(raw)))
+    return {"named": named, "counts": dict(counts.most_common(64)), "defined": defined,
+            "used": dict(used.most_common(256))}
 
 
 def _contrast(color, minimum):
@@ -247,19 +435,68 @@ def _contrast(color, minimum):
 
 
 def palette(sources, logo):
+    """A color for each role, the same colors darkened to carry white text, and how each was chosen: "named" by the
+    site for that role, most used in its styles ("frequency"), or taken from the logo ("logo")."""
     from app.schemas.org_settings import MIN_CONTRAST_WITH_WHITE
 
-    originals, counts = {}, Counter()
+    defined = {}
     for source in sources:
-        for role, color in source["named"].items():
-            originals.setdefault(role, color)
+        for name, value in source.get("defined", {}).items():
+            defined.setdefault(name, value)
+
+    def resolve(value):
+        for _ in range(8):
+            if not value or value.startswith("#"):
+                return value
+            value = defined.get(value)
+        return None
+
+    chosen, how, counts = {}, {}, Counter()
+    for source in sources:
+        for role, value in source["named"]:
+            if role not in chosen and (color := resolve(value)):
+                chosen[role], how[role] = color, "named"
         counts.update(source["counts"])
-    ranked = [value for value, _ in counts.most_common()] or logo
+        for name, count in source.get("used", {}).items():
+            if color := resolve(name):
+                counts[color] += count
+    ranked, guess = [value for value, _ in counts.most_common()], "frequency"
+    if not ranked:
+        ranked, guess = logo, "logo"
     for role in MIN_CONTRAST_WITH_WHITE:
-        available = next((color for color in ranked if color not in originals.values()), None)
-        if role not in originals and available:
-            originals[role] = available
-    return originals, {role: _contrast(value, MIN_CONTRAST_WITH_WHITE[role]) for role, value in originals.items()}
+        available = next((color for color in ranked if color not in chosen.values()), None)
+        if role not in chosen and available:
+            chosen[role], how[role] = available, guess
+    originals = {role: chosen[role] for role in MIN_CONTRAST_WITH_WHITE if role in chosen}
+    return originals, {role: _contrast(value, MIN_CONTRAST_WITH_WHITE[role]) for role, value in originals.items()}, how
+
+
+def _lost_on_white(image):
+    """How much of a logo disappears on a white page: the share of its opaque pixels that are near white and reach
+    the transparent background, directly or through other such pixels. White lettering inside a solid badge is not
+    reached, and an image with no transparency loses nothing. Nor does one whose darker part never touches the
+    transparent background: the white around it is then a card or an outline that the picture brings along."""
+    width = image.width
+    clear = [value <= 128 for value in image.getchannel("A").tobytes()]
+    pale = [value > 216 for value in image.convert("L").tobytes()]
+    seen = bytearray(clear)
+    queue = [index for index, value in enumerate(clear) if value]
+    lost, exposed = 0, False
+    while queue:
+        index = queue.pop()
+        column = index % width
+        for near in (index - width, index + width, index - 1 if column else -1, index + 1 if column + 1 < width else -1):
+            if not 0 <= near < len(seen) or seen[near]:
+                continue
+            if pale[near]:
+                seen[near] = 1
+                lost += 1
+                queue.append(near)
+            elif clear[index]:
+                exposed = True
+    opaque = len(clear) - sum(clear)
+    dark = sum(not hidden and not light for hidden, light in zip(clear, pale))
+    return round(lost / opaque, 3) if opaque and (exposed or dark * 100 <= opaque) else 0.0
 
 
 def convert_logo(data):
@@ -273,12 +510,15 @@ def convert_logo(data):
     result = {}
     for key, size in (("png", 1600), ("preview", 200)):
         image.thumbnail((size, size), Image.Resampling.LANCZOS)
+        if key == "png":
+            result["width"], result["height"] = image.size
         buffer = BytesIO()
         image.save(buffer, format="PNG")
         if buffer.tell() >= LOGO_MAX_BYTES:
             raise ValueError
         result[key] = base64.b64encode(buffer.getvalue()).decode("ascii")
     colors = image.quantize(colors=8).convert("RGBA").getcolors()
-    result["palette"] = [value for _, rgb in sorted(colors, reverse=True)
-                         if rgb[3] > 128 and (value := _color(_hex(rgb[:3])))]
+    result["palette"] = list(dict.fromkeys(value for _, rgb in sorted(colors, reverse=True)
+                                           if rgb[3] > 128 and (value := _color(_hex(rgb[:3])))))
+    result["near_white"] = _lost_on_white(image)
     return result
