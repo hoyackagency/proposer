@@ -111,20 +111,29 @@ def _bare(words):
     return words[1:] if len(words) > 1 and words[0] in ("a", "an", "the") else words
 
 
+def _no_name(words):
+    return len("".join(words)) < 2 or " ".join(words) in _NO_NAME
+
+
 def names_client(name, text, whole=False) -> bool:
     """Whether a text holds a client's name as whole words: however it is cased or punctuated, with or without the
     legal form after it. Never part of a longer word. With `whole`, whether the text is that name and nothing more
-    than an article before it. One letter, bare punctuation and a stand-in such as Confidential are not names."""
+    than an article before it. One letter, bare punctuation and a stand-in such as Confidential are not names. A name
+    that is only one letter or a stand-in once its legal form is taken off ("X Corp", "Unknown LLC") is looked for as
+    written, legal form included: it is still a client's name."""
     if not isinstance(name, str) or not isinstance(text, str):
         return False
     for umlauts in (False, True):
-        core = _words(name, umlauts)
+        full = _words(name, umlauts)
+        if len(full) > 1 and full[0] == "the":
+            del full[0]
+        core = list(full)
         while len(core) > 1 and core[-1] in _LEGAL:
             core.pop()
-        if len(core) > 1 and core[0] == "the":
-            del core[0]
-        if len("".join(core)) < 2 or " ".join(core) in _NO_NAME:
-            return False
+        if _no_name(core):
+            if core == full or _no_name(full):
+                return False
+            core = full
         words = _words(text, umlauts)
         if whole:
             if _bare(words) == _bare(core):

@@ -282,6 +282,20 @@ def test_the_name_is_found_in_every_printed_detail_however_it_is_written(change,
     assert field.status == "new_item" and not field.default_accept and field.note == NAMES_CLIENT.format(where)
 
 
+@pytest.mark.parametrize(("name", "summary", "found"), [
+    # One letter or a stand-in once the legal form is off is still a client's name: it is looked for as written.
+    ("X Corp", "Rebuilt the depot for X Corp.", True), ("Unknown LLC", "Moved Unknown, LLC to a new system.", True),
+    ("The X Company", "Rebuilt the depot for X Company.", True),
+    # The bare letter or the stand-in elsewhere in the text is not that client.
+    ("X Corp", "Marked each bay with an X.", False), ("Unknown LLC", "The cause was unknown.", False),
+    # No name at all once nothing follows it.
+    ("Unknown", "The cause was unknown.", False), ("X", "Marked each bay with an X.", False)])
+def test_a_name_that_is_short_or_a_stand_in_without_its_legal_form_is_looked_for_as_written(name, summary, found):
+    field = project({**NAMED, "client_name": name, "summary": summary})
+    assert field.status == "new_item" and field.default_accept is not found
+    assert field.note == (NAMES_CLIENT.format("the summary") if found else None)
+
+
 @pytest.mark.parametrize(("name", "kind"), [
     ("Acme Logistics Inc.", "Acme Logistics, a regional distributor"), ("Acme Logistics", "Acme-Logistics distribution"),
     ("Müller GmbH", "Mueller GmbH supplier"), ("IT", "IT services firm")])
