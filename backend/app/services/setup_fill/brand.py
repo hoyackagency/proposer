@@ -268,7 +268,8 @@ def _footer(line):
     marks = Counter(re.findall("[|·•]", line)).most_common(1)
     parts = [part.strip() for part in re.split("[|·•]", _clean(line))]
     kept = [part for part in parts if part and not _CREDIT.search(part)]
-    return (f" {marks[0][0]} " if marks else " ").join(kept).strip(" |·•–—-/,:;")
+    footer = (f" {marks[0][0]} " if marks else " ").join(kept).strip(" |·•–—-/,:;")
+    return footer if _plain(footer) else ""
 
 
 _PAGES = frozenset(("home", "homepage", "welcome", "about", "aboutus", "contact", "contactus", "services", "blog"))
@@ -277,7 +278,7 @@ _PAGES = frozenset(("home", "homepage", "welcome", "about", "aboutus", "contact"
 def _site_name(title, host):
     """The company's part of a page title such as "Print for schools | Brightline": the part that matches the
     site's address, else the shortest part that is not the name of a page."""
-    parts = [part.strip() for part in re.split(r" \| | - | – | — | · |: ", title) if part.strip()]
+    parts = [part.strip() for part in re.split(r" \| | - | – | — | · |: ", title) if _plain(part)]
     labels = {_plain(label) for label in host.split(".")[:-1]} - {"www", "shop", "store", "blog", "app", "co", ""}
     for part in parts:
         if _plain(part) in labels:

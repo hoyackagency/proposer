@@ -363,6 +363,7 @@ def test_address_fallback_needs_one_unambiguous_match(body, expected):
     ("© 2026 Brightline Studio", "© 2026 Brightline Studio"),
     ("© 2026 Brightline Studio. All rights reserved. —", "© 2026 Brightline Studio. All rights reserved."),
     ("© 2026 Brightline Studio. Site design by Example Agency", ""),
+    ("© | | · •", ""), ("©", ""),
 ])
 def test_footer_is_trimmed(line, expected):
     assert brand._footer(line) == expected
@@ -384,7 +385,8 @@ def test_footer_comes_from_the_first_copyright_line_with_words_of_the_site():
     ("Shop | Brightline", "shop.brightline.example", "Brightline"),
     ("Brightline", "brightline.example", "Brightline"),
     ("Well-known print-shop", "other.example", "Well-known print-shop"),
-    ("", "brightline.example", ""),
+    ("", "brightline.example", ""), (" |  -  | : ", "brightline.example", ""),
+    ("★ | Brightline", "other.example", "Brightline"),
 ])
 def test_site_name_from_a_page_title(title, host, expected):
     assert brand._site_name(title, host) == expected
