@@ -21,6 +21,10 @@ def register(mcp: Any, client: ProposerClient) -> None:
     def answer_setup_question(section: str, answer: str) -> dict:
         """Turn an answer into proposed changes for one step. Show the review and wait for the owner to agree.
 
+        A row whose status is invalid and that has missing_fields was read but cannot be saved yet: missing_fields
+        lists the details to ask the owner for (each with a label, help and an example) and proposed holds what was
+        read. Never guess a missing detail. A row that is invalid without missing_fields cannot be used:
+        invalid_reason says why.
         For contracts, pass only the approved duration or the owner's exact labelled text.
         Never draft, infer or rewrite a contract. Ask for confirmation even for unchanged terms.
         """
@@ -35,7 +39,11 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
     @mcp.tool()
     def get_setup_fill(fill_id: str) -> dict:
-        """Read a setup review by id, including proposed changes and anything needing attention."""
+        """Read a setup review by id, including proposed changes and anything needing attention.
+
+        A row with missing_fields lists details to ask the owner for before that row can be saved; its proposed
+        value is what was read.
+        """
         try:
             uid = UUID(fill_id)
         except ValueError:
@@ -48,6 +56,10 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         Pass the accepted field paths. Use "all" only if the owner approved every proposed change,
         including any replacements, rates and permission to name clients. Requires setup access.
+        "all" leaves out rows that are invalid, including rows with missing_fields. To save a row with
+        missing_fields, ask the owner for each missing detail, then pass the row's path in accept and the whole
+        item in edits: {path: the row's proposed values plus every missing detail}. A selection that cannot be
+        saved is refused with a sentence saying what to correct, and the review can be applied again.
         """
         try:
             uid = UUID(fill_id)

@@ -23,8 +23,11 @@ def register(mcp: Any, client: ProposerClient) -> None:
     def update_company_profile(profile: dict) -> dict:
         """Replace your workspace's company profile. Send the full object from get_company_profile with your edits:
         policies (list of strings), facts (list of plain statements the writer may use; they do not override; at
-        most 50 of at most 300 characters), past_performance (entries with unique slug ids, title, client_type,
-        client_name, may_name_client (default false = anonymous), summary, outcomes, tags, active),
+        most 50 of at most 300 characters), past_performance (each entry needs a unique slug id, a title, a
+        client_type and a summary; client_type is the kind of client the work was for, in a few words and without
+        the client's name, such as "independent retailer": it stands in for the name wherever the client is not
+        named, so never put the name in it and ask the owner when you do not know it; client_name is used only
+        when may_name_client is true (default false = anonymous); outcomes, tags and active are optional),
         prepared_by (the name printed as "Prepared by" on every cover and as the version history author),
         default_support_annual_percent, default_payment_terms, check_severities (export check id -> "block" | "warn" |
         "off"), and the owner-only internal fields exactly as read. This is a full replace: send every field back,
