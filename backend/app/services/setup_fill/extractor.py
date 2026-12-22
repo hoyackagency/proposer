@@ -177,7 +177,8 @@ def _collect(group, result, source, findings):
             for answer in part:
                 item = _item(answer, source)
                 name = item.value if isinstance(item.value, str) else item.value.get("name") or item.value.get("title")
-                if name and not targets.blank(name):
+                # A rule or a fact is its own text. A service or a project is known by a name, and N/A is not one.
+                if name and (name.strip() if isinstance(item.value, str) else not targets.blank(name)):
                     _store(findings, (key, grounding.normalize(name)), item)
                 elif isinstance(item.value, dict) and item.value:
                     # Unnamed, but read: keep it so the review can ask for the name. Keyed by its content, so the

@@ -89,7 +89,8 @@ def _matching(section, item, index, supplied_id, settings, offerings, contracts)
 
 
 # Legal forms written after a company's name. "Acme Inc." and "Acme" name the same client.
-_LEGAL = frozenset("inc incorporated llc llp lp ltd limited plc gmbh ag co company corp corporation sa bv nv pty".split())
+_LEGAL = frozenset(("inc", "incorporated", "llc", "llp", "lp", "ltd", "limited", "plc", "gmbh", "ag", "co", "company",
+                    "corp", "corporation", "sa", "bv", "nv", "pty"))
 # What is written where a name is withheld or unknown. None of these is a name.
 _NO_NAME = targets.STAND_INS | {"confidential", "undisclosed", "anonymous", "withheld"}
 _UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue"})

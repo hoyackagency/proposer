@@ -204,7 +204,8 @@ def test_an_empty_answer_for_a_required_detail_is_asked_for_instead_of_failing_t
     """A model that writes "" where it knows nothing must not cost the owner every project it did read."""
     work = {"title": "", "client_type": "", "summary": " ", "client_name": "", "outcomes": [quote("Cut picking time", "x")]}
     (section,), _ = read(("experience.past_performance",), {"past_performance": [
-        quote({**WORK, "client_type": ""}, "x"), quote(work, "x"), quote({**WORK, "title": "Depot move", "client_type": "Shop"}, "x")]})
+        quote({**WORK, "client_type": ""}, "x"), quote(work, "x"),
+        quote({**WORK, "title": "Depot move", "client_type": "Shop"}, "x")]})
     first, blank, whole = section.fields
     assert section.state == "ready" and whole.status == "new_item"
     assert first.proposed == WORK and [gap.field for gap in first.missing_fields] == ["client_type"]
@@ -318,6 +319,11 @@ def test_a_stand_in_for_a_required_detail_counts_as_missing(member, stand_in):
     assert service.label == "Service 1" and [gap.field for gap in service.missing_fields] == ["name"]
     (section,), _ = read(("experience.past_performance",), {"past_performance": [quote({**WORK, "client_type": stand_in}, "x")]})
     assert [gap.field for gap in section.fields[0].missing_fields] == ["client_type"]
+    # Two services the assistant could not name are two services, each asked about.
+    (services,), _ = read(("services.offerings",), {"offerings": [quote({"name": stand_in, "description": "Monitoring"}, "x"),
+                                                                  quote({"name": stand_in, "description": "Help desk"}, "x")]})
+    assert [(row.label, row.proposed) for row in services.fields] == [
+        ("Service 1", {"description": "Monitoring"}), ("Service 2", {"description": "Help desk"})]
     # Typed into the row, it is no more of an answer.
     fill, url, apply_url = start(member, doc(experience={"past_performance": [WORK]}))
     path = fill["sections"][0]["fields"][0]["path"]
