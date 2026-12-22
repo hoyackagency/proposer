@@ -18,6 +18,7 @@ from app.services.setup_fill import diff, parse, retention, sources
 from app.services.upload_guard import MAX_UPLOAD_BYTES
 
 SETUP_FILL_MODEL_JOBS_PER_DAY = 40
+NO_READER = "We can't read documents in this workspace yet. Paste a reply from your own AI, or fill in the fields by hand."
 
 
 def require_model_allowed(session, principal):
@@ -119,9 +120,13 @@ def start(session, principal, membership_id, *, text=None, file=None, scope=None
     try:
         document, _ = reader(text.encode("utf-8"))
     except HTTPException as exc:
-        if (csv or not isinstance(exc.detail, dict) or exc.detail.get("code") != "no_structured_reply"
-                or not get_settings().setup_fill_worker_enabled or not runtime_resolver.gateway_enabled()):
+        if csv or not isinstance(exc.detail, dict) or exc.detail.get("code") != "no_structured_reply":
             raise
+        if not get_settings().setup_fill_worker_enabled or not runtime_resolver.gateway_enabled():
+            if file is None:
+                raise
+            # Nobody expects a résumé or a brochure to hold a setup block. Say what this workspace can do instead.
+            raise HTTPException(422, {"code": "no_structured_reply", "message": NO_READER}) from None
         from app.services.setup_fill import extractor
         if not text.strip() or "\0" in text or not extractor.groups(scope):
             raise HTTPException(422, "Choose a supported section and supply text for the assistant to read.") from None

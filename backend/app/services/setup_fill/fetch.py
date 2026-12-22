@@ -24,12 +24,19 @@ MAX_REDIRECTS = 3
 MAX_CSS = 300_000
 MAX_LOGO = 5_000_000
 TIMEOUT_SECONDS = 10
-INVALID = "Enter a public website address starting with http:// or https://."
+INVALID = "Enter a website address, such as yourcompany.com."
 PRIVATE = "Use a public website address. Private addresses cannot be read."
 TIMED_OUT = "The website took too much time to respond. Try again or paste the page text."
 REFUSED = "We could not read this public page. Check the address or paste the page text."
-LINKEDIN = ("LinkedIn pages need a sign-in, so we can't read them. In LinkedIn, open the profile, choose More, "
-            "then Save to PDF, and upload that file, or paste the profile text.")
+UNREADABLE = "Choose a website page with readable HTML, or paste the text."
+TURNED_AWAY = "This site turned our reader away. Paste the page text or upload a file instead."
+NOT_FOUND = "We couldn't find that page. Check the address."
+PROBLEM = "The website had a problem. Try again later, or paste the page text."
+FILE = "That address is a file, not a web page. Upload the file instead."
+REDIRECTED = "This address sends visitors somewhere we can't read. Enter the final page address."
+LINKEDIN = ("LinkedIn only shows profiles to signed-in members, so we can't read this address. Upload your profile "
+            "as a PDF instead: on your LinkedIn profile choose Resources (or More), then Save to PDF. "
+            "You can also paste the profile text.")
 _DNS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="setup-dns")
 _DNS_SLOTS = BoundedSemaphore(4)
 
@@ -289,6 +296,17 @@ class Asset:
     media_type: str
 
 
+def _unreadable(response, kind):
+    """Why the page a person asked for was not read. Styles, logos and client documents are never explained."""
+    if response.status_code in (401, 403, 429, 503):
+        return TURNED_AWAY
+    if response.status_code in (404, 410):
+        return NOT_FOUND
+    if response.status_code >= 500:
+        return PROBLEM
+    return FILE if response.is_success and kind else UNREADABLE
+
+
 def _read_page(response, url, deadline, resource):
     kind = response.headers.get("content-type", "").partition(";")[0].strip().lower()
     types, limit = {
@@ -298,7 +316,7 @@ def _read_page(response, url, deadline, resource):
         "logo": (("image/jpeg", "image/png", "image/webp", "image/svg+xml"), MAX_LOGO),
     }[resource]
     if not response.is_success or kind not in types:
-        raise ValueError("Choose a website page with readable HTML, or paste the text.")
+        raise ValueError(_unreadable(response, kind) if resource == "html" else UNREADABLE)
     # Reject compressed streams before httpx can expand a single chunk without a bound.
     if response.headers.get("content-encoding", "identity").lower() != "identity":
         raise ValueError(REFUSED)
@@ -358,9 +376,16 @@ def fetch_page(checked: CheckedUrl, deadline: float, *, resource="html", same_ho
                 raise ValueError(REFUSED)
             if hop == MAX_REDIRECTS:
                 break
-            if same_host and normalize_url(result).raw_host != same_host:
-                raise ValueError(PRIVATE)
-            checked = check_url(result, deadline)
+            try:
+                if same_host and normalize_url(result).raw_host != same_host:
+                    raise ValueError(PRIVATE)
+                checked = check_url(result, deadline)
+            except ValueError as refusal:
+                # The address asked for was a good one. It is where the site sends its visitors that is not: a port
+                # or another scheme. Telling the person to enter a website address would send them in a circle.
+                if str(refusal) != INVALID:
+                    raise
+                raise ValueError(REDIRECTED) from None
         raise ValueError("The site redirected too many times. Paste the final page address.")
     except httpx.TimeoutException:
         raise ValueError(TIMED_OUT) from None

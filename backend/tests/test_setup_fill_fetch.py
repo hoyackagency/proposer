@@ -16,6 +16,9 @@ BLOCKED_URLS = (
     "https://private.example/", "https://mixed.example/", "http://2130706433/", "ftp://x/", "file:///etc/passwd",
     "https://brightline.example:8443/", "https://user:password@brightline.example/", "https://brightline.example:0/",
     "http://[fe80::1%25eth0]/", "https://unknown.example/", "https://127.0.0.1.nip.io/",
+    # Typed without a scheme. The website reader adds https:// to a bare company.com, and must rescue none of these.
+    "2130706433", "localhost", "localhost:3000", "127.0.0.1", "10.0.0.5:80", "[::1]", "private.example",
+    "mixed.example/about", "127.0.0.1.nip.io", "brightline.example:8443", "user:password@brightline.example",
 )
 
 
@@ -105,6 +108,63 @@ def test_page_limits_and_timeouts(monkeypatch):
     mock(monkeypatch, slow)
     with pytest.raises(ValueError, match="time"):
         fetch.fetch_page(fetch.check_url(URL), clock[0] + 25)
+
+
+@pytest.mark.parametrize(("response", "message"), [
+    (httpx.Response(403, headers={"content-type": "text/html"}), fetch.TURNED_AWAY),
+    (httpx.Response(401), fetch.TURNED_AWAY),
+    (httpx.Response(429, headers={"content-type": "application/json"}), fetch.TURNED_AWAY),
+    (httpx.Response(503, headers={"content-type": "text/html"}), fetch.TURNED_AWAY),
+    (httpx.Response(404, headers={"content-type": "text/html"}), fetch.NOT_FOUND),
+    (httpx.Response(410), fetch.NOT_FOUND),
+    (httpx.Response(500, headers={"content-type": "text/html"}), fetch.PROBLEM),
+    (httpx.Response(502), fetch.PROBLEM),
+    (httpx.Response(200, headers={"content-type": "application/pdf"}), fetch.FILE),
+    (httpx.Response(200, headers={"content-type": "text/plain"}), fetch.FILE),
+    (httpx.Response(200), fetch.UNREADABLE),
+    (httpx.Response(400, headers={"content-type": "text/html"}), fetch.UNREADABLE),
+])
+def test_a_page_that_cannot_be_read_says_why(monkeypatch, response, message):
+    mock(monkeypatch, lambda _: response)
+    with pytest.raises(ValueError) as error:
+        fetch.fetch_page(fetch.check_url(URL), monotonic() + 20)
+    assert str(error.value) == message
+    # Styles, logos and OAuth client documents share the reader. Nobody is told that a stylesheet "is a file".
+    for resource in ("css", "logo", "metadata"):
+        with pytest.raises(ValueError) as error:
+            fetch.fetch_page(fetch.check_url(URL), monotonic() + 20, resource=resource)
+        assert str(error.value) == fetch.UNREADABLE
+
+
+def test_a_redirect_that_cannot_be_followed_is_not_blamed_on_the_address_asked_for(monkeypatch):
+    for target, message in (("https://brightline.example:8443/", fetch.REDIRECTED), ("ftp://x/", fetch.REDIRECTED),
+                            ("http://localhost/", fetch.PRIVATE), ("https://private.example/", fetch.PRIVATE),
+                            ("https://www.linkedin.com/company/x", fetch.LINKEDIN)):
+        mock(monkeypatch, lambda _, target=target: httpx.Response(302, headers={"location": target}))
+        with pytest.raises(ValueError) as error:
+            fetch.fetch_page(fetch.check_url(URL), monotonic() + 20)
+        assert str(error.value) == message, target
+    # A client document is never followed anywhere, and a style or a logo on another host is refused as before.
+    mock(monkeypatch, lambda _: httpx.Response(302, headers={"location": "https://brightline.example:8443/"}))
+    with pytest.raises(ValueError) as error:
+        fetch.fetch_page(fetch.check_url(URL), monotonic() + 20, resource="metadata")
+    assert str(error.value) == fetch.REFUSED
+    with pytest.raises(ValueError) as error:
+        fetch.fetch_page(fetch.check_url(URL), monotonic() + 20, resource="css", same_host=b"brightline.example")
+    assert str(error.value) == fetch.REDIRECTED
+
+
+def test_shared_guard_rescues_nothing_and_keeps_its_linkedin_advice():
+    for url in ("brightline.example", "www.brightline.example/about", "linkedin.com/in/example"):
+        with pytest.raises(ValueError) as error:
+            fetch.normalize_url(url)
+        assert str(error.value) == fetch.INVALID == "Enter a website address, such as yourcompany.com."
+    with pytest.raises(ValueError) as error:
+        fetch.normalize_url("https://www.linkedin.com/in/example")
+    assert str(error.value) == fetch.LINKEDIN and "Save to PDF" in fetch.LINKEDIN
+    # Other sign-in and social hosts are a matter for the typed address only: a logo or a client document may live there.
+    for url in ("https://lnkd.in/abc", "https://www.facebook.com/brightline", "https://x.com/brightline"):
+        assert fetch.normalize_url(url).host
 
 
 def test_client_is_isolated_and_public_ipv6_works():
