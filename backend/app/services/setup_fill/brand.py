@@ -132,6 +132,7 @@ class _Site(HTMLParser):
         self.company = {}
         self.visible = []
         self.rights = []
+        self.rights_from = [0, 0]
         self.unnamed = False
         self.addresses = []
         self.new_line = True
@@ -256,7 +257,7 @@ class _Site(HTMLParser):
             self.visible.append(text)
             if self.dialled is not None and len(self.dialled) < 4:
                 self.dialled.append(text)
-            if self.unnamed or "©" in text and sum(inside == self.in_footer for inside, _ in self.rights) < 16:
+            if self.unnamed or "©" in text and self.rights_from[self.in_footer] < 16:
                 # A copyright line whose year or owner sits in an element of its own, as in "© <span>2026</span>
                 # Brightline", is read on until it names its owner. It is not read across a link, which is as often
                 # the first of the privacy and terms links as it is the owner, nor into the next block.
@@ -264,7 +265,8 @@ class _Site(HTMLParser):
                     self.rights[-1][1] = f"{self.rights[-1][1]} {text}"[:400]
                 else:
                     self.rights.append([self.in_footer, text[:400]])
-                self.unnamed = not _owner(self.rights[-1][1])
+                    self.rights_from[self.in_footer] += 1
+                self.unnamed = len(self.rights[-1][1]) < 400 and not _owner(self.rights[-1][1])
             if self.in_address:
                 # "Salem", ",", "OR" and "97301", each in its own element, are one line of the address.
                 lines = self.addresses[-1]
@@ -324,7 +326,8 @@ def _visible_address(visible):
         if not city or city[1] not in _STATES:
             continue
         cities.add(_plain(line))
-        if len(above) <= 160 and _STREET.match(above) and not _phone_in(above) and not _CITY.fullmatch(above):
+        if (len(above) <= 160 and _STREET.match(above) and "@" not in above and not _phone_in(above)
+                and not _CITY.fullmatch(above)):
             found.append([above, line])
     if len(cities) == 1 and len({_plain(street) for street, _ in found}) == 1:
         return found[0]

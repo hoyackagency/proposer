@@ -505,6 +505,7 @@ def test_an_address_element_is_proposed_only_when_it_reads_as_one_address(member
     ("<p>Find us in</p><p>Salem OR 97301</p>", None),
     ("<p>(503) 555-0188</p><p>Salem OR 97301</p>", None),
     ("<p>512 967 3270 (office)</p><p>Salem OR 97301</p>", None),
+    ("<p>77 Mill Rd · office@brightline.example</p><p>Salem OR 97301</p>", None),
     ("<p>77 Mill Rd</p><p>Salem ZZ 97301</p>", None),
     ("<p>77 Mill Rd, Salem OR 97301</p>", None),
     ("<p>77 Mill Rd</p><p>Salem OR 97301 is where we began</p>", None),
