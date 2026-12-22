@@ -210,16 +210,17 @@ def _record_fields(section, items, settings, offerings, contracts, warnings, csv
             item.pop(key, None)  # left blank, which is the same as left out
         item = SetupDocument.model_validate(part).model_dump(mode="json", exclude_none=True)[section.step][section.key][0]
         naming_client = _naming(section, item)
-        if gaps:
-            # Read, but not complete: the owner sees it and adds the detail. Until then it has no settled name to
-            # match saved items by, so a repeat of a saved item is caught when it is applied.
+        # Saved items are known by their name or title. Without it a repeat of a saved item cannot be told yet, and
+        # is caught when it is applied. With it, a repeat is said now, whatever else the row lacks.
+        matches = [] if naming in gaps else _matching(section, item, index, supplied_id, settings, offerings, contracts)
+        if gaps and not matches:
+            # Read, but not complete: the owner sees it and adds the detail.
             field.proposed = item
             field.missing_fields = [targets.missing_field(section, key) for key in gaps]
             wanted = targets.listed([f"a {gap.label.lower()}" for gap in field.missing_fields])
             field.note = " ".join(filter(None, [f"{where}Add {wanted} to use this {kind.lower()}.", *notes, naming_client]))
             yield field
             continue
-        matches = _matching(section, item, index, supplied_id, settings, offerings, contracts)
         if len(matches) > 1:
             field.invalid_reason = (f"{where}This {kind.lower()} matches more than one saved item. "
                                     f"Check the {targets.label(section, naming).lower()}.")

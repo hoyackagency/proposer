@@ -452,21 +452,46 @@ def test_a_repeat_of_a_saved_item_is_caught_when_a_completed_row_is_applied(memb
     assert member.post(first, json={"accept": ["experience.past_performance[0]"]}).status_code == 200
     db_session.add(Campaign(organization_id=CLIENT_ORG, name="Managed IT", kind="offering", offering_key="managed_it"))
     db_session.commit()
-    fill, _, apply_url = start(member, doc(experience={"past_performance": [{**WORK, "title": "warehouse System rollout"}]},
+    untitled = {"client_type": "Distributor", "summary": WORK["summary"]}
+    fill, _, apply_url = start(member, doc(experience={"past_performance": [untitled]},
                                            services={"offerings": [{"description": "Monitoring"}]}))
     service, project = (section["fields"][0] for section in fill["sections"])
-    # A row with gaps has no settled name yet, so the review does not match it against saved items.
+    # A row without its title or name has nothing to match saved items by, so the review cannot tell yet.
     for field in (service, project):
         assert field["status"] == "invalid" and field["missing_fields"] and field["current"] is None
         assert "Matches" not in field["note"]
-    edits = {project["path"]: {**project["proposed"], "client_type": "Distributor"},
-             service["path"]: {**service["proposed"], "name": "managed it"}}
+    edits = {project["path"]: {**project["proposed"], "title": "warehouse System rollout"},
+             service["path"]: {**service["proposed"], "name": "managed it", "default_billing_rate": 150}}
     result = member.post(apply_url, json={"accept": list(edits), "edits": edits})
     assert result.status_code == 200, result.text
     assert result.json()["past_performance"][0] == {
         "path": project["path"], "status": "skipped", "message": "This title is already in past performance.", "key": None}
     offering, = result.json()["offerings"]
     assert offering["status"] == "skipped" and "already has this name" in offering["message"]
+    assert len(member.get(SETTINGS).json()["settings"]["writer"]["past_performance"]) == 1
+
+
+def test_a_saved_project_read_again_without_a_detail_is_shown_as_saved_not_asked_about(member):
+    """The title is what a repeat is known by. Asking for a client type first and skipping the row afterwards wastes
+    the owner's typing and the review."""
+    saved = {**WORK, "client_type": "Distributor"}
+    _, _, first = start(member, doc(experience={"past_performance": [saved]}))
+    assert member.post(first, json={"accept": ["experience.past_performance[0]"]}).status_code == 200
+    again = [{**WORK, "title": "warehouse System rollout"}, {**WORK, "title": "Depot move"},
+             {"client_type": "Distributor", "summary": "No title yet."}]
+    fill, url, apply_url = start(member, doc(experience={"past_performance": again}))
+    repeat, new, untitled = fill["sections"][0]["fields"]
+    assert (repeat["status"], repeat["missing_fields"], repeat["default_accept"]) == ("duplicate", [], False)
+    assert repeat["current"] == {"id": "warehouse-system-rollout", "title": WORK["title"]}
+    assert repeat["note"] == "Matches saved item warehouse-system-rollout." and repeat["invalid_reason"] is None
+    assert repeat["proposed"]["title"] == "warehouse System rollout" and "client_type" not in repeat["proposed"]
+    # A project that is not saved yet, and one with no title to know it by, are still asked about.
+    assert new["status"] == untitled["status"] == "invalid"
+    assert [gap["field"] for gap in new["missing_fields"]] == ["client_type"]
+    assert [gap["field"] for gap in untitled["missing_fields"]] == ["title"]
+    done = member.post(apply_url, json={"accept": [repeat["path"]]})
+    assert done.status_code == 200 and done.json()["past_performance"] == [
+        {"path": repeat["path"], "status": "skipped", "message": "Already in past performance.", "key": None}]
     assert len(member.get(SETTINGS).json()["settings"]["writer"]["past_performance"]) == 1
 
 
