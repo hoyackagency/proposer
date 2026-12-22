@@ -248,8 +248,15 @@ def _validate(group, change, settings, missing) -> list[dict]:
     return errors
 
 
-def _blank(value) -> bool:
-    return value is None or isinstance(value, str) and not value.strip()
+# Written where nothing is known. None of these is a name, a title, a summary or a kind of client.
+STAND_INS = frozenset(("na", "n a", "none", "unknown", "tbd", "not specified", "not stated", "not known", "not given",
+                       "not provided"))
+
+
+def blank(value) -> bool:
+    """Nothing to keep: left out, only spaces or punctuation, or a stand-in such as N/A or Unknown."""
+    return value is None or (isinstance(value, str)
+                             and " ".join(re.findall(r"[^\W_]+", value.casefold())) in {"", *STAND_INS})
 
 
 def _check(section, value, settings: OrgSettings) -> Issues:
@@ -258,7 +265,7 @@ def _check(section, value, settings: OrgSettings) -> Issues:
     required = REQUIRED.get(section.id, ())
     if required and isinstance(value, list):
         # A required detail left blank is one left out. The item is kept and the review asks for the detail.
-        value = [{key: item[key] for key in item if key not in required or not _blank(item[key])}
+        value = [{key: item[key] for key in item if key not in required or not blank(item[key])}
                  if isinstance(item, dict) else item for item in value]
         issues.missing = {index: gaps for index, item in enumerate(value) if isinstance(item, dict)
                           and (gaps := [key for key in required if key not in item])}

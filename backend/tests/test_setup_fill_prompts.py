@@ -30,6 +30,10 @@ def test_field_guide_says_what_an_item_needs_only_where_it_applies():
     for field in ("title", "client_type", "summary"):
         line = next(line for line in work.splitlines() if line.startswith(f"- `{field}`"))
         assert line.endswith("Required")
+    # The assistant reads text it cannot ask about, so its guide says what to do when the text does not say.
+    reading = prompts.field_guide("section:experience.past_performance", reading=True)
+    assert "city council. Leave it out when the text gives no hint" in reading and "city council. Required" not in reading
+    assert reading.replace("Leave it out when the text gives no hint", "Required") == work
     # A past project is printed through its text, so only client_name may hold the client's name.
     for field in ("title", "summary", "outcomes"):
         assert "without the client's name" in next(line for line in work.splitlines() if line.startswith(f"- `{field}`"))

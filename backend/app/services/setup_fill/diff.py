@@ -91,8 +91,7 @@ def _matching(section, item, index, supplied_id, settings, offerings, contracts)
 # Legal forms written after a company's name. "Acme Inc." and "Acme" name the same client.
 _LEGAL = frozenset("inc incorporated llc llp lp ltd limited plc gmbh ag co company corp corporation sa bv nv pty".split())
 # What is written where a name is withheld or unknown. None of these is a name.
-_NO_NAME = frozenset(("confidential", "undisclosed", "anonymous", "withheld", "unknown", "none", "na", "n a", "tbd",
-                      "not specified", "not stated"))
+_NO_NAME = targets.STAND_INS | {"confidential", "undisclosed", "anonymous", "withheld"}
 _UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue"})
 # The details of a past project that are printed in a proposal whether or not its client may be named.
 _PRINTED = ("title", "client_type", "summary", "outcomes", "tags")
@@ -150,7 +149,7 @@ def _label(section, raw, index, csv):
     """The item's own name for its card. Built from raw input: the name may be absent or not text."""
     kind, naming = ITEMS[section.id]
     name = raw.get(naming) if isinstance(raw, dict) else None
-    name = " ".join(name.split())[:80].rstrip() if isinstance(name, str) else ""
+    name = " ".join(name.split())[:80].rstrip() if isinstance(name, str) and not targets.blank(name) else ""
     label = f"{kind}: {name}" if name else f"{kind} {index + 1}"
     return f"{label} (row {index + 2})" if csv else label
 

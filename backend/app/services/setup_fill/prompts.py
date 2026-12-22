@@ -94,7 +94,12 @@ _GUIDE = {
 }
 
 
-def field_guide(scope: str) -> str:
+# How a line of the guide ends for the assistant that reads a text. A person's own AI can ask them for a required
+# detail. The reader has nobody to ask, and "Required" beside a rule to leave a detail out invites an answer like N/A.
+_READING = {"experience.past_performance.client_type": "Leave it out when the text gives no hint"}
+
+
+def field_guide(scope: str, reading: bool = False) -> str:
     """Human-readable help for the same fields the extraction prompt asks about."""
     lines = []
     for section in for_scope(scope):
@@ -104,6 +109,8 @@ def field_guide(scope: str) -> str:
             for field in sample:
                 label = (_GUIDE.get(f"{section.id}.{field}")
                          or _GUIDE.get(field, field.replace("_", " ").capitalize()))
+                if reading and f"{section.id}.{field}" in _READING:
+                    label = label.removesuffix("Required") + _READING[f"{section.id}.{field}"]
                 lines.append(f"- `{field}` — {label}")
         lines.append("")
     return "\n".join(lines)
