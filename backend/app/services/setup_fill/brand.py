@@ -85,17 +85,26 @@ def _organization(script):
     return {}
 
 
+def _largest(srcset):
+    """The address of the largest picture a srcset lists. It is split by hand and only its start is read: a page
+    chooses this text, and a pattern that retries from every comma would let it hold the reader for seconds."""
+    best = (0.0, "")
+    for entry in re.sub(r"(?<=\d[wx]),(?=\S)", ", ", _clean(srcset)[:2000]).split(", "):
+        link, _, size = entry.strip().rpartition(" ")
+        if (link and size[-1:] in ("w", "x") and size[:-1].replace(".", "", 1).isdecimal()
+                and not link.lower().startswith("data:")):
+            best = max(best, (float(size[:-1]), link))
+    return best[1]
+
+
 def _image(fields):
-    """A lazy-loaded image keeps a placeholder in src and its real address in another attribute."""
-    for key in ("src", "data-src", "data-lazy-src", "data-original"):
-        link = _clean(fields.get(key))
+    """A lazy-loaded image keeps its real address outside src, where a placeholder sits: an empty data: image or a
+    blank file. So the lazy attributes are read first."""
+    for key in ("data-src", "data-lazy-src", "data-original", "data-srcset", "src", "srcset"):
+        link = _largest(fields.get(key)) if key.endswith("srcset") else _clean(fields.get(key))
         if link and not link.lower().startswith("data:"):
             return link
-    sized = [(float(size), link) for key in ("srcset", "data-srcset")
-             for link, size in re.findall(r"(?:^|,)\s*(\S+?)\s+(\d+(?:\.\d+)?)[wx]\s*(?=,|$)",
-                                          _clean(fields.get(key))[:8000])
-             if not link.lower().startswith("data:")]
-    return max(sized)[1] if sized else ""
+    return ""
 
 
 def _joined(base, link):
@@ -124,6 +133,8 @@ class _Site(HTMLParser):
         self.in_header = self.in_nav = False
         self.apple = self.social = self.theme = ""
         self.images = []
+        self.pictures = 0
+        self.first = (set(), "")
         self.social_size = {}
 
     def _style(self, value):
@@ -147,12 +158,20 @@ class _Site(HTMLParser):
             self.in_header = True
         elif tag == "nav":
             self.in_nav = True
-        elif tag == "img" and self.in_header and len(self.images) < 4:
+        elif tag == "img" and self.in_header and len(self.images) < 4 and self.pictures < 20:
+            self.pictures += 1
             link = _image(fields)
-            named = (fields.get("class"), fields.get("alt"), fields.get("id"), link)
+            styled, alt, name = (_clean(fields.get(key)).casefold() for key in ("class", "alt", "id"))
             if (link and len(link) <= 2048 and link not in self.images
-                    and any("logo" in _clean(text).casefold() for text in named)):
-                self.images.append(link)
+                    and any("logo" in text for text in (styled, alt, name, link.casefold()))):
+                # The first is the site's logo. A later one is listed only as another version of it, such as the
+                # dark one for a sticky header: it is styled as the same logo or described in the same words. A
+                # strip of client logos in the same header is neither.
+                marks = ({word for word in styled.split() if "logo" in word}, alt)
+                if not self.images:
+                    self.first = marks
+                if not self.images or marks[0] & self.first[0] or (alt and alt == self.first[1]):
+                    self.images.append(link)
         elif tag == "link":
             rel = _clean(fields.get("rel")).lower().split()
             href = _clean(fields.get("href"))
@@ -548,10 +567,16 @@ def _lost_on_white(image):
     """How much of a logo disappears on a white page: the share of its opaque pixels that are near white and reach
     the transparent background, directly or through other such pixels. White lettering inside a solid badge is not
     reached, and an image with no transparency loses nothing. Nor does one whose darker part never touches the
-    transparent background: the white around it is then a card or an outline that the picture brings along."""
+    transparent background: the white around it is then a card or an outline that the picture brings along. On a
+    small preview a thin outline is a pixel wide and broken in places, so near white that lies within two pixels of
+    the darker part is not counted either: what goes missing there is an edge, and the shape it surrounds stays."""
+    from PIL import Image, ImageFilter
+
     width = image.width
     clear = [value <= 128 for value in image.getchannel("A").tobytes()]
     pale = [value > 216 for value in image.convert("L").tobytes()]
+    ink = Image.frombytes("L", image.size, bytes(255 * (not hidden and not light) for hidden, light in zip(clear, pale)))
+    edge = ink.filter(ImageFilter.MaxFilter(5)).tobytes()
     seen = bytearray(clear)
     queue = [index for index, value in enumerate(clear) if value]
     lost, exposed = 0, False
@@ -563,7 +588,7 @@ def _lost_on_white(image):
                 continue
             if pale[near]:
                 seen[near] = 1
-                lost += 1
+                lost += not edge[near]
                 queue.append(near)
             elif clear[index]:
                 exposed = True

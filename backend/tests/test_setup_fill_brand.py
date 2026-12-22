@@ -5,7 +5,7 @@ from uuid import UUID
 
 import httpx
 import pytest
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from app.core.config import get_settings
 from app.models import SetupFill
@@ -47,13 +47,15 @@ ICON = drawing((180, 180), CLEAR, ((.1, .1, .9, .9), "#7A3CFF"))
 WORDS = "<p>" + "Brightline prints teaching materials for independent schools. " * 5 + "</p>"
 
 
-def serve(monkeypatch, html, files=None):
+def serve(monkeypatch, html, files=None, before=None):
     """Answer the home page and the given paths. Everything else is missing. Returns the paths asked for."""
     seen = []
 
     def reader(request):
         path = request.url.path
         seen.append(path)
+        if before:
+            before(path)
         body = html if path == "/" else (files or {}).get(path)
         if body is None:
             return httpx.Response(404, headers={"Content-Type": "text/html"}, text="Not found")
@@ -161,14 +163,19 @@ def test_logo_candidates_in_order():
         return [(item["source"], item["url"]) for item in brand.read_identity(html, base).logos]
 
     blank = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw=="
-    # A lazy-loaded image keeps its address outside src. A srcset gives its largest picture.
+    # A lazy-loaded image keeps its address outside src, where a placeholder sits: an empty data: image or a blank
+    # file. A srcset gives its largest picture. Four versions of the site's logo are listed at most.
     lazy = (f'<header><img class="custom-logo" src="{blank}" data-src="/a.png">'
-            f'<img id="site-logo" src="{blank}" data-lazy-src="/b.png"><img alt="Company logo" data-original="/c.png">'
-            f'<img class="logo" src="{blank}" srcset="{blank} 1w, /d-300.png 300w, /d-1200.png 1200w,/d-600.png 600w">'
-            '<img class="logo" src="/fifth.png"></header><img class="logo" src="/outside-the-header.png">')
+            '<img class="custom-logo sticky" src="/blank.gif" data-lazy-src="/b.png">'
+            '<img class="custom-logo" data-original="/c.png">'
+            f'<img class="custom-logo" src="{blank}" srcset="{blank} 1w, /d-300.png 300w, /d-1200.png 1200w,/d-600.png 600w'
+            '"><img class="custom-logo" src="/fifth.png"></header><img class="logo" src="/outside-the-header.png">')
     assert logos(lazy) == [("header", "/a.png"), ("header", "/b.png"), ("header", "/c.png"), ("header", "/d-1200.png")]
     assert logos(f'<header><img class="logo" src="{blank}" data-srcset="/x1.png 1x, /x2.png 2x"></header>') == [
         ("header", "/x2.png")]
+    assert logos('<header><img alt="Logo" src="/blank.gif" data-srcset="/small.png 300w, /large.png 900w"></header>') == [
+        ("header", "/large.png")]
+    assert logos('<header><img alt="Logo" src="/logo.png" srcset="/logo-2x.png 2x"></header>') == [("header", "/logo.png")]
     assert logos(f'<header><img class="logo" src="{blank}"><img src="/photo.png" alt="Our team"></header>') == []
     # The same picture is listed once, and only a named logo or a wide wordmark is taken from the sharing image.
     assert logos(KADENCE) == [("header", "/media/wordmark-light.png"),
@@ -186,6 +193,40 @@ def test_logo_candidates_in_order():
               '<header><img class="logo" src="/stated.png"><img class="logo" src="https://[bad/logo.png"></header>')
     assert logos(stated + head.format("/share.jpg", "")) == [
         ("structured", "/stated.png"), ("header", "https://[bad/logo.png"), ("icon", "/icon.png")]
+
+
+def test_a_later_header_image_is_listed_only_as_another_version_of_the_first():
+    def listed(*images):
+        return [item["url"] for item in brand.read_identity("<header>" + "".join(images) + "</header>", URL).logos]
+
+    own = '<img class="site-logo" src="/logo.png" alt="Brightline">'
+    # The dark version for a sticky header is styled as the same logo, or described in the same words.
+    assert listed(own, '<img class="sticky site-logo" src="/dark.png" alt="">') == ["/logo.png", "/dark.png"]
+    assert listed(own, '<img src="/logo-dark.png" alt="BRIGHTLINE">') == ["/logo.png", "/logo-dark.png"]
+    # Other companies' logos in the same header are not this company's, whatever they are called.
+    for other in ('<img src="/img/client-logos.png" alt="Client logos">', '<img id="logo-strip" src="/strip.png">',
+                  '<img class="client-logo" src="/acme.png" alt="Acme">', '<img class="partner" src="/acme-logo.png">'):
+        assert listed(own, other, other.replace(".png", "-2.png")) == ["/logo.png"], other
+    assert listed('<img src="/logo.png" alt="">', '<img src="/client-logos.png" alt="">') == ["/logo.png"]
+
+
+def test_srcset_is_split_by_hand_and_a_header_full_of_images_is_bounded(monkeypatch):
+    from time import perf_counter
+
+    assert brand._largest("/a.png 1x, /b.png 2.5x,/c.png 2x") == "/b.png"
+    # A comma inside an address is not the end of an entry, and a data: picture is never the answer.
+    assert brand._largest("/w_300,h_60/a.png 300w, data:image/png;base64,AAAA 900w, /plain.png") == "/w_300,h_60/a.png"
+    for nothing in (None, "", "," * 9000, "/a.png", "/a.png nanw, /b.png infx, /c.png -2x, /d.png 1e3w"):
+        assert brand._largest(nothing) == ""
+    assert brand._largest("/a.png 1x, " + "x" * 2000 + ", /z.png 9x") == "/a.png"
+    # A page of two megabytes that is all header images with long lists costs no more than twenty short reads.
+    hostile = '<img class="logo" srcset="' + "," * 8000 + '">'
+    asked = []
+    original = brand._image
+    monkeypatch.setattr(brand, "_image", lambda fields: asked.append(fields) or original(fields))
+    started = perf_counter()
+    read = brand.read_identity("<header>" + hostile * 250 + '<img class="logo" src="/late.png"></header>', URL)
+    assert len(asked) == 20 and read.logos == [] and perf_counter() - started < 5
 
 
 def test_guarded_extras_keep_same_host_across_redirects_and_enforce_type_caps(monkeypatch):
@@ -438,6 +479,53 @@ def test_site_icon_is_the_last_resort_and_arrives_unticked(member, monkeypatch, 
     assert fields[LOGO]["evidence"] == "Logo image in your site header"
 
 
+def test_the_sites_own_header_logo_is_not_outdone_by_a_wider_image(member, monkeypatch, db_session):
+    head = ('<link rel="apple-touch-icon" href="/icon.png"><meta property="og:image" content="/share-logo.png">'
+            "<title>Brightline</title>")
+    own = drawing((220, 60), CLEAR, (LEFT, "#101828"))
+    strip = drawing((1200, 120), CLEAR, (LEFT, "#B3261E"), (RIGHT, "#0D6EFD"))
+    files = {"/logo.png": own, "/img/client-logos.png": strip, "/share-logo.png": strip, "/icon.png": ICON}
+    seen = serve(monkeypatch, head + '<header><img class="site-logo" src="/logo.png" alt="Brightline">'
+                 '<img src="/img/client-logos.png" alt="Client logos"></header>' + WORDS, files)
+    fields, warnings, stored = read(member, db_session)
+    # The strip of client logos is wider, and so is the sharing image. Neither is this company's logo in its header,
+    # so neither is fetched to outdo it, and the colors proposed are not theirs.
+    assert [path for path in seen if path != "/"] == ["/logo.png"] and warnings == []
+    assert Image.open(io.BytesIO(stored)).size == (220, 60)
+    assert (fields[LOGO]["confidence"], fields[LOGO]["default_accept"]) == ("medium", True)
+    assert fields[LOGO]["evidence"] == "Logo image in your site header"
+    assert fields[COLORS]["evidence"].startswith("Main colors in your logo: ")
+    # Every shade is the dark ink of the company's own logo, not the red or the blue of the strip.
+    assert all(max(bytes.fromhex(color[1:])) < 0x40 for color in fields[COLORS]["original"].values())
+    # The logo the site names as data is its own too, however small. A guess does not replace it.
+    stated = '<script type="application/ld+json">{"@type":"Organization","name":"Co","logo":"/logo.png"}</script>'
+    seen = serve(monkeypatch, head + stated + WORDS, files)
+    fields, _, stored = read(member, db_session)
+    assert [path for path in seen if path != "/"] == ["/logo.png"] and Image.open(io.BytesIO(stored)).size == (220, 60)
+    assert (fields[LOGO]["confidence"], fields[LOGO]["default_accept"]) == ("high", True)
+
+
+def test_a_lazy_loading_placeholder_is_never_the_logo(member, monkeypatch, db_session):
+    icon = '<link rel="apple-touch-icon" href="/icon.png"><title>Brightline</title>'
+    files = {"/blank.png": drawing((1, 1), CLEAR), "/logo.png": drawing((800, 200), CLEAR, (LEFT, "#101828")),
+             "/favicon-32.png": drawing((32, 32), CLEAR, ((0, 0, 1, 1), "#7A3CFF")), "/icon.png": ICON}
+    # The real address is in the lazy attribute. The blank file in src is not asked for.
+    seen = serve(monkeypatch, icon + '<header><img class="logo lazy" src="/blank.png" data-src="/logo.png"></header>'
+                 + WORDS, files)
+    fields, warnings, stored = read(member, db_session)
+    assert [path for path in seen if path != "/"] == ["/logo.png"] and Image.open(io.BytesIO(stored)).size == (800, 200)
+    assert fields[LOGO]["default_accept"] and warnings == []
+    # A page that gives only a placeholder, or a picture too small to print, falls back on its icon, as a guess.
+    for small in ("/blank.png", "/favicon-32.png"):
+        seen = serve(monkeypatch, icon + header(small), files)
+        fields, warnings, stored = read(member, db_session)
+        assert [path for path in seen if path != "/"] == [small, "/icon.png"] and warnings == []
+        assert Image.open(io.BytesIO(stored)).size == (180, 180)
+        assert not fields[LOGO]["default_accept"] and fields[LOGO]["evidence"].startswith("Your site icon")
+    serve(monkeypatch, "<title>Brightline</title>" + header("/blank.png"), files)
+    assert LOGO not in read(member, db_session)[0]
+
+
 def test_light_logo_is_used_only_when_nothing_else_is_left(member, monkeypatch, db_session):
     advice = "Your site's logo is a light version made for dark backgrounds. Upload a dark version in the company card."
     serve(monkeypatch, header("/light.png"), {"/light.png": LIGHT})
@@ -474,6 +562,57 @@ def test_near_white_rule_only_applies_to_a_transparent_image(member, monkeypatch
         serve(monkeypatch, header("/logo.png"), {"/logo.png": picture})
         fields, warnings, _ = read(member, db_session)
         assert warnings == [] and fields[LOGO]["default_accept"]
+
+
+def test_dark_lettering_with_a_thin_white_outline_is_not_a_light_logo(member, monkeypatch, db_session):
+    from time import monotonic
+
+    def wordmark(ink, stroke, edge, size=(1000, 200), font=120):
+        picture = Image.new("RGBA", size, CLEAR)
+        ImageDraw.Draw(picture).text((40, 20), "Brightline", font=ImageFont.load_default(size=font), fill=ink,
+                                     stroke_width=stroke, stroke_fill=edge)
+        output = io.BytesIO()
+        picture.save(output, format="PNG")
+        return output.getvalue()
+
+    def lost(picture):
+        return website._parse(picture, "logo", monotonic() + 10)["near_white"]
+
+    # On the small preview these outlines are about a pixel wide and broken in places. The lettering prints well.
+    for stroke in (2, 3, 4, 6, 10):
+        assert lost(wordmark("#101828", stroke, "#FFFFFF")) == 0, stroke
+    assert lost(wordmark("#101828", 12, "#FFFFFF", (2400, 480), 300)) == 0
+    serve(monkeypatch, '<link rel="apple-touch-icon" href="/icon.png">' + header("/logo.png"),
+          {"/logo.png": wordmark("#101828", 6, "#FFFFFF"), "/icon.png": ICON})
+    fields, warnings, stored = read(member, db_session)
+    assert warnings == [] and Image.open(io.BytesIO(stored)).size == (1000, 200) and fields[LOGO]["default_accept"]
+    # White lettering is still lost, alone or beside a colored mark.
+    assert lost(wordmark("#FFFFFF", 0, None)) == 1
+    marked = Image.open(io.BytesIO(wordmark("#FFFFFF", 0, None)))
+    ImageDraw.Draw(marked).rectangle((0, 150, 60, 199), fill="#7A3CFF")
+    output = io.BytesIO()
+    marked.save(output, format="PNG")
+    assert lost(output.getvalue()) > 0.4
+
+
+def test_the_logo_tries_share_one_time_budget(member, monkeypatch, db_session):
+    from time import monotonic
+
+    from app.services.setup_fill import fetch
+
+    clock = [monotonic()]
+    monkeypatch.setattr(fetch, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(website, "monotonic", lambda: clock[0])
+
+    def slow(path):
+        clock[0] += 11 if path == "/1.png" else 0
+
+    wide = drawing((800, 200), CLEAR, (LEFT, "#101828"))
+    seen = serve(monkeypatch, header("/1.png", "/2.png"), {"/1.png": wide, "/2.png": wide}, slow)
+    fields, warnings, _ = read(member, db_session)
+    # The first image took longer than one try may. The second is not given a try of its own on top of that.
+    assert seen == ["/", "/1.png"] and LOGO not in fields
+    assert warnings == ["Some links could not be read in time. We used the pages available."]
 
 
 def test_logo_reads_are_bounded_and_an_unreadable_logo_gives_advice_only_when_none_is_found(member, monkeypatch, db_session):

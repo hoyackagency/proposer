@@ -52,6 +52,8 @@ FOUND = {"title": "From your page title: ", "text": "From the text on your site:
          "linked": "From another page of your site:\n"}
 COLORS_FOUND = {"named": "Brand colors named in your site's styles",
                 "frequency": "Most used colors in your site's styles", "logo": "Main colors in your logo"}
+# The site's own logo: the one it names as data, and the one in its header in whichever version.
+OWN_LOGO = ("structured", "header")
 LOGO_FOUND = {
     "structured": "The logo your site lists for search engines",
     "header": "Logo image in your site header",
@@ -113,22 +115,34 @@ def _linked(base, links, count, kind, deadline, warnings):
 
 
 def _logo(base, candidates, deadline, warnings):
-    """The first of three candidates that prints well on a white page: at least 300 pixels wide, and not a light
-    version made for a dark header. A narrower image, then a light one, is kept only when nothing better was read.
-    The three tries share the time one try had, so a slow image host cannot use up the whole read."""
+    """The first of three candidates that prints well on a white page: not a light version made for a dark header,
+    and at least 300 pixels wide when the site has its own logo in more than one file. A narrow version of the site's
+    own logo still comes before a sharing image or an icon, which are guesses and are then not fetched. A light one
+    is kept only when nothing else was read. The three tries share the time one try had, so a slow image host cannot
+    use up the whole read."""
     sources = {item["url"]: item["source"] for item in reversed(candidates)}
     until = min(deadline, monotonic() + fetch.TIMEOUT_SECONDS)
     narrow = light = None
     svg = False
-    for href, logo in _linked(base, [item["url"] for item in candidates], 3, "logo", until, warnings):
+
+    def wanted():
+        for item in candidates:
+            if narrow and item["source"] not in OWN_LOGO:
+                return
+            yield item["url"]
+
+    for href, logo in _linked(base, wanted(), 3, "logo", until, warnings):
         if logo is None:
             svg = True
+            continue
+        # A lazy-loading placeholder or a tracking pixel is no logo, whatever it is called.
+        if max(logo["width"], logo["height"]) < 48 or min(logo["width"], logo["height"]) < 16:
             continue
         logo["source"] = sources[href]
         # A tenth of the picture lost on white takes a word out of a wordmark. A cover prints the logo 520 pixels wide.
         if logo["near_white"] >= 0.1:
             light = light or logo
-        elif logo["width"] < 300:
+        elif logo["width"] < 300 and logo["source"] in OWN_LOGO:
             narrow = narrow or logo
         else:
             return logo
