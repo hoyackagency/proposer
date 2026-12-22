@@ -45,13 +45,17 @@ def _blank_is_absent(data):
 
 
 Experience = create_model(
-    "Experience", __base__=schema.ExperienceDraft, outcomes=(list[Quote[str]] | None, None),
+    "Experience", __base__=schema.ExperienceDraft,
     __validators__={"blank_is_absent": model_validator(mode="before")(_blank_is_absent)},
-    title=_described("title", "A short name for the work. Write one from the source when it has no heading."),
+    outcomes=(list[Quote[str]] | None,
+              Field(default=None, description="The results of the work, each without the client's name.")),
+    title=_described("title", "A short name for the work, without the client's name. Write one from the source when "
+                              "it has no heading."),
     client_type=_described("client_type", "The kind of client the work was for, such as its industry, size or sector, "
                                           "in a few words. Never the client's name. Leave it out when the source "
                                           "gives no hint."),
-    summary=_described("summary", "What was done, in one to three sentences written from the source."))
+    summary=_described("summary", "What was done, in one to three sentences written from the source, without the "
+                                  "client's name."))
 
 _LISTS = {"experience.past_performance": Experience, "services.offerings": schema.OfferingDraft,
           "facts.facts": str, "facts.rules": str}
@@ -61,6 +65,8 @@ _LIST_RULES = {
     "experience.past_performance": (
         "The one exception is a past project. Every past project needs a title, a client_type and a summary, and you "
         "may write these three in your own words from what the source says about the work and the client. "
+        # A past project is printed through its own text. Only client_name is held back when a client is not named.
+        "Write the title, the summary and every outcome without the client's name: it goes only in client_name. "
         "client_type is the kind of client, such as its industry, size or sector, and never contains the client's "
         "name. When the source gives no hint of the kind of client, leave client_type out. "),
     "services.offerings": "Every service needs a name. Use the name the source gives it. ",
@@ -128,9 +134,10 @@ def windows(text):
 
 
 def _names_client(value):
-    """A client type stands in for the client's name wherever the client is not named, so it must not hold the name."""
-    kind, name = (grounding.normalize(value.get(key) or "") for key in ("client_type", "client_name"))
-    return bool(name) and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", kind) is not None
+    """A client type stands in for the client's name wherever the client is not named, so it must not hold the name.
+    Words that are the name and the type at once, such as City council, are kept: the review asks the owner which."""
+    name, kind = value.get("client_name"), value.get("client_type")
+    return diff.names_client(name, kind) and not diff.names_client(name, kind, whole=True)
 
 
 def _item(answer, source):

@@ -88,6 +88,64 @@ def _matching(section, item, index, supplied_id, settings, offerings, contracts)
             if entry.id in (supplied_id, derived) or _normalized(entry.title) == title]
 
 
+# Legal forms written after a company's name. "Acme Inc." and "Acme" name the same client.
+_LEGAL = frozenset("inc incorporated llc llp lp ltd limited plc gmbh ag co company corp corporation sa bv nv pty".split())
+# What is written where a name is withheld or unknown. None of these is a name.
+_NO_NAME = frozenset(("confidential", "undisclosed", "anonymous", "withheld", "unknown", "none", "na", "n a", "tbd",
+                      "not specified", "not stated"))
+_UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue"})
+# The details of a past project that are printed in a proposal whether or not its client may be named.
+_PRINTED = ("title", "client_type", "summary", "outcomes", "tags")
+
+
+def _words(text, umlauts):
+    """Words only, for comparing: no case, accents or punctuation. An umlaut is read both ways, as u and as ue."""
+    text = unicodedata.normalize("NFKC", text).casefold()
+    if umlauts:
+        text = text.translate(_UMLAUTS)
+    plain = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return re.findall(r"[^\W_]+", plain)
+
+
+def _bare(words):
+    return words[1:] if len(words) > 1 and words[0] in ("a", "an", "the") else words
+
+
+def names_client(name, text, whole=False) -> bool:
+    """Whether a text holds a client's name as whole words: however it is cased or punctuated, with or without the
+    legal form after it. Never part of a longer word. With `whole`, whether the text is that name and nothing more
+    than an article before it. One letter, bare punctuation and a stand-in such as Confidential are not names."""
+    if not isinstance(name, str) or not isinstance(text, str):
+        return False
+    for umlauts in (False, True):
+        core = _words(name, umlauts)
+        while len(core) > 1 and core[-1] in _LEGAL:
+            core.pop()
+        if len(core) > 1 and core[0] == "the":
+            del core[0]
+        if len("".join(core)) < 2 or " ".join(core) in _NO_NAME:
+            return False
+        words = _words(text, umlauts)
+        if whole:
+            if _bare(words) == _bare(core):
+                return True
+        elif any(words[at:at + len(core)] == core for at in range(len(words))):
+            return True
+    return False
+
+
+def _naming(section, item):
+    """A sentence for a past project whose own text names a client that proposals may not name. The project is
+    printed through that text, so the owner decides: take the name out, or allow it."""
+    name = item.get("client_name")
+    if section.id != "experience.past_performance" or not name or item.get("may_name_client") is True:
+        return None
+    found = [f"the {targets.label(section, key).lower()}" for key in _PRINTED
+             if any(names_client(name, text) for text in (item[key] if isinstance(item.get(key), list) else [item.get(key)]))]
+    return (f"The client's name appears in {targets.listed(found)}. Remove it, or allow proposals to name this client."
+            if found else None)
+
+
 def _label(section, raw, index, csv):
     """The item's own name for its card. Built from raw input: the name may be absent or not text."""
     kind, naming = ITEMS[section.id]
@@ -152,13 +210,14 @@ def _record_fields(section, items, settings, offerings, contracts, warnings, csv
         for key in gaps:
             item.pop(key, None)  # left blank, which is the same as left out
         item = SetupDocument.model_validate(part).model_dump(mode="json", exclude_none=True)[section.step][section.key][0]
+        naming_client = _naming(section, item)
         if gaps:
             # Read, but not complete: the owner sees it and adds the detail. Until then it has no settled name to
             # match saved items by, so a repeat of a saved item is caught when it is applied.
             field.proposed = item
             field.missing_fields = [targets.missing_field(section, key) for key in gaps]
             wanted = targets.listed([f"a {gap.label.lower()}" for gap in field.missing_fields])
-            field.note = " ".join([f"{where}Add {wanted} to use this {kind.lower()}.", *notes])
+            field.note = " ".join(filter(None, [f"{where}Add {wanted} to use this {kind.lower()}.", *notes, naming_client]))
             yield field
             continue
         matches = _matching(section, item, index, supplied_id, settings, offerings, contracts)
@@ -171,12 +230,14 @@ def _record_fields(section, items, settings, offerings, contracts, warnings, csv
         current = matches[0] if matches else None
         if current:
             notes.append(f"Matches saved item {current.get('key') or current['id']}.")
+        elif naming_client:
+            notes.append(naming_client)  # shown as read and left for the owner to select: never rewritten or refused
         if section.id == "experience.past_performance":
             item["id"] = current["id"] if current else _slug(item["title"], used)
         field.proposed = item
         field.current = current
         field.status = "duplicate" if current else "new_item"
-        field.default_accept = not current and not item.get("may_name_client", False)
+        field.default_accept = not current and not item.get("may_name_client", False) and not naming_client
         field.note = " ".join(notes) or None
         yield field
 

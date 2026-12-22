@@ -30,6 +30,10 @@ def test_field_guide_says_what_an_item_needs_only_where_it_applies():
     for field in ("title", "client_type", "summary"):
         line = next(line for line in work.splitlines() if line.startswith(f"- `{field}`"))
         assert line.endswith("Required")
+    # A past project is printed through its text, so only client_name may hold the client's name.
+    for field in ("title", "summary", "outcomes"):
+        assert "without the client's name" in next(line for line in work.splitlines() if line.startswith(f"- `{field}`"))
+    assert "- `client_name` — The client's name, only when the text gives it. Put the name nowhere else" in work
     assert "- `name` — The name the source gives the service. Required" in prompts.field_guide("section:services.offerings")
     # The same field name in another section keeps its own meaning.
     assert "- `title` — Title" in prompts.field_guide("section:contracts.library")

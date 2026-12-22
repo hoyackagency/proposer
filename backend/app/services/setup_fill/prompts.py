@@ -77,13 +77,16 @@ _GUIDE = {
     "include_glance": "Include an engagement summary",
     "include_visuals": "Include graphical covers",
     # Keyed by section where one field name means different things, or where an item cannot be saved without it.
-    "experience.past_performance.title": ("Short name for the work. Write one from the text when it has no heading. "
-                                          "Required"),
+    "experience.past_performance.title": ("Short name for the work, without the client's name. Write one from the "
+                                          "text when it has no heading. Required"),
     "experience.past_performance.client_type": ("The kind of client the work was for, in a few words and without the "
                                                 "client's name, such as independent retailer or city council. "
                                                 "Required"),
-    "experience.past_performance.client_name": "The client's name, only when the text gives it",
-    "experience.past_performance.summary": "What was done, in one to three sentences from the text. Required",
+    "experience.past_performance.client_name": ("The client's name, only when the text gives it. Put the name "
+                                                "nowhere else"),
+    "experience.past_performance.summary": ("What was done, in one to three sentences from the text and without the "
+                                            "client's name. Required"),
+    "experience.past_performance.outcomes": "Verified results of the work, each without the client's name",
     "experience.past_performance.tags": "Short topic words, such as retail or integration",
     "services.offerings.name": "The name the source gives the service. Required",
     "services.offerings.description": "What the service is, in a sentence or two",

@@ -205,6 +205,96 @@ def test_an_empty_answer_for_a_required_detail_is_asked_for_instead_of_failing_t
         ("Service 2", "Add a name to use this service.", {"description": "Help desk"})]
 
 
+NAMED = {**WORK, "client_type": "Regional distributor"}  # the client is Acme Logistics and may not be named
+NAMES_CLIENT = "The client's name appears in {}. Remove it, or allow proposals to name this client."
+
+
+def project(document, **kwargs):
+    field, = review(doc(experience={"past_performance": [document]}), **kwargs)["experience.past_performance"].fields
+    return field
+
+
+def test_text_that_names_a_client_who_may_not_be_named_is_shown_unticked_with_a_note(member):
+    """A past project is printed through its own text, so the name must not sit there unless proposals may use it."""
+    told = {**NAMED, "summary": "Replaced the warehouse system for ACME  Logistics."}
+    note = NAMES_CLIENT.format("the summary")
+    structured = project(told)
+    assert structured.status == "new_item" and not structured.default_accept and structured.note == note
+    assert structured.proposed["summary"] == told["summary"] and not structured.missing_fields  # shown as read
+    (section,), _ = read(("experience.past_performance",), {"past_performance": [quote(told, "replaced the warehouse")]},
+                         "We replaced the warehouse system.")
+    read_by_model, = section.fields
+    assert (read_by_model.status, read_by_model.confidence, read_by_model.default_accept, read_by_model.note) == (
+        "new_item", "high", False, note)
+    from_csv = project(told, csv=True)
+    assert from_csv.label == "Past project: Warehouse system rollout (row 2)" and from_csv.note == note
+    assert not from_csv.default_accept
+    # Already held for consent, so not flagged a second time. A name inside a longer word is no mention of it.
+    allowed = project({**told, "may_name_client": True})
+    assert allowed.note is None and not allowed.default_accept
+    inside = project({**NAMED, "client_name": "Art", "summary": "Started a partnership with a smart retailer."})
+    assert inside.note is None and inside.default_accept
+    assert project(NAMED).default_accept and project({**told, "client_name": None}).default_accept
+    # A row that still lacks a detail says both things. The owner decides: a noted row can still be saved as read.
+    gap = project({key: told[key] for key in told if key != "client_type"})
+    assert gap.missing_fields and gap.note == "Add a client type to use this past project. " + note
+    fill, _, apply_url = start(member, doc(experience={"past_performance": [told]}))
+    path = fill["sections"][0]["fields"][0]["path"]
+    assert fill["sections"][0]["fields"][0]["note"] == note
+    done = member.post(apply_url, json={"accept": [path]})
+    assert done.status_code == 200 and done.json()["past_performance"][0]["status"] == "created"
+    assert member.get(SETTINGS).json()["settings"]["writer"]["past_performance"][0]["summary"] == told["summary"]
+
+
+@pytest.mark.parametrize(("change", "where"), [
+    ({"title": "Acme Logistics warehouse rollout"}, "the title"),
+    ({"outcomes": ["Cut picking time", "Trained the Acme-Logistics team"]}, "the outcomes"),
+    ({"tags": ["retail", "acme logistics"]}, "the tags"),
+    ({"title": "Rollout at Acme Logistics", "summary": "Moved Acme Logistics, Inc. to a new system."},
+     "the title and the summary"),
+    # The name as the client type: the type is printed wherever the client is not named.
+    ({"client_type": "Acme Logistics"}, "the client type"),
+    ({"client_type": "Acme-Logistics distribution"}, "the client type"),
+    # The legal form after a name, its punctuation and an umlaut written out are the same name.
+    ({"client_name": "Acme Logistics Inc.", "summary": "Moved Acme Logistics' depot."}, "the summary"),
+    ({"client_name": "Acme Logistics Co., Ltd.", "client_type": "Acme Logistics, a regional distributor"},
+     "the client type"),
+    ({"client_name": "Müller GmbH", "client_type": "Mueller GmbH supplier"}, "the client type"),
+    ({"client_name": "Mueller", "summary": "Rebuilt the Müller warehouse."}, "the summary"),
+    ({"client_name": "The Birch Market", "tags": ["birch market"]}, "the tags"),
+])
+def test_the_name_is_found_in_every_printed_detail_however_it_is_written(change, where):
+    field = project({**NAMED, **change})
+    assert field.status == "new_item" and not field.default_accept and field.note == NAMES_CLIENT.format(where)
+
+
+@pytest.mark.parametrize(("name", "kind"), [
+    ("Acme Logistics Inc.", "Acme Logistics, a regional distributor"), ("Acme Logistics", "Acme-Logistics distribution"),
+    ("Müller GmbH", "Mueller GmbH supplier"), ("IT", "IT services firm")])
+def test_the_assistant_never_keeps_a_client_type_that_holds_the_name(name, kind):
+    (section,), _ = read(("experience.past_performance",), {"past_performance": [
+        quote({**WORK, "client_name": name, "client_type": kind}, "x")]})
+    field, = section.fields
+    assert field.status == "invalid" and [gap.field for gap in field.missing_fields] == ["client_type"]
+    assert field.proposed["client_name"] == name and "client_type" not in field.proposed
+
+
+@pytest.mark.parametrize(("name", "kind", "ticked"), [
+    # Not a name at all: nothing to guard, and a good client type is kept.
+    ("-", "small - medium business", True), ("A", "a regional distributor", True),
+    ("Confidential", "Confidential fintech client", True), ("N/A", "n/a reseller", True),
+    # The same words as name and as type. Which one they are is the owner's call, so both stay and the row waits.
+    ("City Council", "city council", False), ("a regional bank", "A regional bank", False),
+    ("City council", "a city council", False), ("Acme Logistics", "Acme Logistics", False)])
+def test_a_client_name_that_is_no_name_does_not_cost_a_good_client_type(name, kind, ticked):
+    (section,), _ = read(("experience.past_performance",), {"past_performance": [
+        quote({**WORK, "client_name": name, "client_type": kind}, "x")]})
+    field, = section.fields
+    assert field.status == "new_item" and field.proposed["client_type"] == kind and field.proposed["client_name"] == name
+    assert field.default_accept is ticked
+    assert field.note == (None if ticked else NAMES_CLIENT.format("the client type"))
+
+
 def test_the_prompt_states_what_a_project_needs_inside_its_first_rule():
     prompt = extractor.system_prompt(("experience.past_performance",))
     assert prompt.startswith("Extract only facts explicitly stated in the supplied source. The one exception is a past "
@@ -212,7 +302,15 @@ def test_the_prompt_states_what_a_project_needs_inside_its_first_rule():
     assert "never contains the client's name" in prompt and "leave client_type out" in prompt
     assert prompt.index("leave client_type out") < prompt.index("Omit unknown values")
     assert "such as independent retailer or city council. Required" in prompt  # the field guide
-    assert '"description":"A short name for the work.' in prompt  # the schema
+    assert '"description":"A short name for the work, without the client\'s name.' in prompt  # the schema
+    # The client's name has one place. Everything else that is printed is written without it: the rule says so, and
+    # the field guide and the schema repeat it for the title, the summary and the outcomes.
+    assert "Write the title, the summary and every outcome without the client's name: it goes only in client_name." in prompt
+    assert prompt.index("it goes only in client_name") < prompt.index("Omit unknown values")
+    for meaning in ("What was done, in one to three sentences written from the source, without the client's name.",
+                    "The results of the work, each without the client's name."):
+        assert f'"description":"{meaning}"' in prompt
+    assert "- `outcomes` — Verified results of the work, each without the client's name\n" in prompt
     # The rule follows the section wherever it sits in its group.
     for group in (("services.commercial", "services.offerings"), ("services.offerings", "services.commercial")):
         assert "Every service needs a name. Use the name the source gives it." in extractor.system_prompt(group)
