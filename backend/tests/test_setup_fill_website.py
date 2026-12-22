@@ -282,26 +282,71 @@ def test_an_address_on_a_linked_page_is_used_when_the_home_page_states_none(memb
             '<a href="/about">About</a><a href="/contact">Contact</a>')
     about = ('<title>About</title><p>We print for schools.</p><p>77 Mill Rd,</p><p>Salem OR 97301</p>'
              '<script type="application/ld+json">{"@type":"Organization","name":"A school we print for"}</script>')
-    contact = ("<title>Contact</title><address>One Elm St<br>Salem, OR 97301<br>Phone: (503) 555-0188<br>"
+    contact = ("<title>Contact</title><address>1 Elm St<br>Salem, OR 97301<br>Phone: (503) 555-0188<br>"
                "+1 503 555 0188</address>")
     pages = {"/": home, "/about": about, "/contact": contact}
-    mock(monkeypatch, lambda request: page(pages[request.url.path]))
-    fields = {field["path"]: field for field in
-              member.post(ROOT, data={"url": URL, "scope": IDENTITY}).json()["sections"][0]["fields"]}
-    address = fields["business.identity.address_lines"]
-    # The contact page marks its address up. That beats the guess from the about page's text, which came first.
-    assert address["proposed"] == ["One Elm St", "Salem, OR 97301"]
-    assert (address["confidence"], address["default_accept"]) == ("medium", True)
-    # Nothing else is replaced. The home page's own name stands, though a later page states some name as data.
-    assert fields["business.identity.prepared_by"]["proposed"] == "Brightline"
-    assert fields["business.identity.prepared_by"]["confidence"] == "medium"
-    del pages["/contact"]
-    mock(monkeypatch, lambda request: page(pages.get(request.url.path, "<p>Nothing here.</p>")))
-    guessed = next(field for field in member.post(ROOT, data={"url": URL, "scope": IDENTITY}).json()["sections"][0]["fields"]
-                   if field["path"] == "business.identity.address_lines")
+    fields = site(member, monkeypatch, pages)
+    # The first linked page to give an address supplies it. Here that is a guess from the about page's text.
+    guessed = fields["address_lines"]
     assert guessed["proposed"] == ["77 Mill Rd", "Salem OR 97301"]
     assert (guessed["confidence"], guessed["default_accept"]) == ("medium", False)
     assert guessed["evidence"] == "From the text on your site:\n77 Mill Rd\nSalem OR 97301"
+    # Nothing is replaced. The home page's own name stands, though a later page states some name as data.
+    assert (fields["prepared_by"]["proposed"], fields["prepared_by"]["confidence"]) == ("Brightline", "medium")
+    del pages["/about"]
+    address = site(member, monkeypatch, pages)["address_lines"]
+    # The contact page marks its address up as a street over a city, which is plain to see.
+    assert address["proposed"] == ["1 Elm St", "Salem, OR 97301"]
+    assert (address["confidence"], address["default_accept"]) == ("medium", True)
+
+
+def site(member, monkeypatch, pages):
+    """Read a site made of these pages. Returns the proposed company details by name."""
+    monkeypatch.setattr(get_settings(), "setup_fill_website_enabled", True)
+    mock(monkeypatch, lambda request: page(pages.get(request.url.path, "<p>Nothing here.</p>")))
+    response = member.post(ROOT, data={"url": URL, "scope": IDENTITY})
+    assert response.status_code == 200, response.text
+    return {field["path"].rsplit(".", 1)[-1]: field for field in response.json()["sections"][0]["fields"]}
+
+
+def test_a_linked_page_never_replaces_what_the_home_page_gives(member, monkeypatch):
+    links = '<title>Brightline</title><a href="/about">About</a><a href="/work">Work</a>'
+    byline = "<title>About</title><article><address>By <a>Rowan Pine</a></address><p>How we print.</p></article>"
+    client = ('<title>Work</title><script type="application/ld+json">{"@type":"Organization",'
+              '"name":"Lakeside School District","legalName":"Lakeside SD 7J","address":{"streetAddress":"500 Lake Ave",'
+              '"addressLocality":"Bend","addressRegion":"OR","postalCode":"97701"}}</script>')
+    # A correct guess on the home page is not swapped for something a linked page marks up or states as data.
+    guess = site(member, monkeypatch, {"/": links + "<p>77 Mill Rd</p><p>Salem OR 97301</p>", "/about": byline,
+                                       "/work": client})["address_lines"]
+    assert (guess["proposed"], guess["confidence"], guess["default_accept"]) == (
+        ["77 Mill Rd", "Salem OR 97301"], "medium", False)
+    marked = site(member, monkeypatch, {"/": links + "<address>77 Mill Rd<br>Salem, OR 97301</address>",
+                                        "/work": client})["address_lines"]
+    assert (marked["proposed"], marked["confidence"], marked["default_accept"]) == (
+        ["77 Mill Rd", "Salem, OR 97301"], "medium", True)
+
+
+def test_structured_data_on_a_linked_page_is_the_companys_only_when_it_names_the_company(member, monkeypatch):
+    links = '<title>Brightline</title><a href="/contact">Contact</a><a href="/work">Work</a>'
+    block = ('<script type="application/ld+json">{{"@type":"Organization","name":"{}","legalName":"{}",'
+             '"address":{{"streetAddress":"500 Lake Ave","addressLocality":"Bend","addressRegion":"OR",'
+             '"postalCode":"97701"}}}}</script>')
+    # A case study describes the client. Its details fill what the home page leaves out, but only as a guess.
+    fields = site(member, monkeypatch, {"/": links, "/work": block.format("Lakeside School District", "Lakeside SD 7J")})
+    for key, proposed in (("address_lines", ["500 Lake Ave", "Bend OR 97701"]), ("legal_name", "Lakeside SD 7J")):
+        assert (fields[key]["proposed"], fields[key]["confidence"], fields[key]["default_accept"]) == (
+            proposed, "medium", False)
+    assert fields["address_lines"]["evidence"] == "From another page of your site:\n500 Lake Ave\nBend OR 97701"
+    assert fields["prepared_by"]["proposed"] == "Brightline"
+    # The contact page of the same company states its own details.
+    own = block.format("Brightline Studio", "Brightline Studio LLC")
+    fields = site(member, monkeypatch, {"/": links, "/contact": own})
+    for key, proposed in (("address_lines", ["500 Lake Ave", "Bend OR 97701"]), ("legal_name", "Brightline Studio LLC")):
+        assert (fields[key]["proposed"], fields[key]["confidence"], fields[key]["default_accept"]) == (
+            proposed, "high", True)
+    assert brand.same_company("Smith & Lee", "Smith & Lee LLP") and brand.same_company("HOYACK agency", "Hoyack")
+    for one, other in (("Brightline", "Lakeside School District"), ("Brightline", ""), ("", ""), ("Co", "Costco")):
+        assert not brand.same_company(one, other)
 
 
 @pytest.mark.parametrize(("text", "expected"), [
@@ -322,9 +367,9 @@ def test_phone_is_never_an_address_line():
     assert read.phone == "(503) 555-0188"
     assert "5035550188" not in str(read.identity) and "555-0188" not in str(read.identity)
     marked = brand.read_identity(
-        '<address>Brightline<br>One Elm St<br>Salem OR 97301-1234<br>97301-1234<br>Call us: 503.555.0188<br>'
+        '<address>Brightline<br>410 Harbor Way<br>Salem OR 97301-1234<br>97301-1234<br>Call us: 503.555.0188<br>'
         '<a href="tel:1-800-BRIGHT-1">1-800-BRIGHT-1</a></address>', URL)
-    assert marked.identity["address_lines"] == ["Brightline", "One Elm St", "Salem OR 97301-1234", "97301-1234"]
+    assert marked.identity["address_lines"] == ["410 Harbor Way", "Salem OR 97301-1234"]
     assert marked.sources["address_lines"] == "address_element" and marked.phone == "1-800-BRIGHT-1"
     listed = brand.read_identity(
         '<script type="application/ld+json">{"@type":"Organization","name":"Co","telephone":"503 555 0188",'
@@ -332,6 +377,61 @@ def test_phone_is_never_an_address_line():
     assert listed.identity["address_lines"] == ["One Elm St", "Salem OR 97301"] and listed.phone == "503 555 0188"
     only = brand.read_identity('<address><a href="tel:5035550188">503-555-0188</a></address>', URL)
     assert "address_lines" not in only.identity
+
+
+@pytest.mark.parametrize(("line", "expected"), [
+    ("P: (503) 555-0188", True), ("F: (503) 555-0199", True), ("Office: 503-555-0188", True),
+    ("Toll Free: 1-800-555-0188", True), ("Ph: 503 555 0188", True), ("Phone Number: 503.555.0188", True),
+    ("Call us at 503 555 0188", True), ("📞 (503) 555-0188", True), ("(503) 555-0188 | (503) 555-0199", True),
+    ("512-967-3270 (office)", True), ("512 967 3270 (office)", True), ("+44 20 7946 0958 (London)", True),
+    ("5035550188", True), ("410 Harbor Way Ste 12", False), ("Salem OR 97301-1234", False), ("97301-1234", False),
+    ("Suite 1200 10500 Main St", False), ("Unit 12 10500 12th Ave", False), ("PO Box 1234567", False),
+    ("Floor 22, 1000 2nd Ave", False), ("12-14 High Street", False), ("London SW1A 1AA", False),
+])
+def test_a_phone_number_is_found_anywhere_in_a_line(line, expected):
+    assert brand._phone_in(line) is expected
+
+
+def test_an_address_element_is_proposed_only_when_it_reads_as_one_address(member, monkeypatch):
+    def block(html):
+        read = brand.read_identity(html, URL)
+        return read.identity.get("address_lines"), read.sources.get("address_lines")
+
+    contact = ("<strong>Phone:</strong> <a href='tel:5035550188'>(503) 555-0188</a><br><strong>Email:</strong> "
+               "<a href='mailto:office@brightline.example'>office@brightline.example</a>")
+    # A street line over a city line is the site's own statement of its address. The name above it, a label left
+    # dangling, an email, a phone number and whatever follows the city are not lines of it.
+    assert block(f"<address>Brightline Studio<br>Visit us:<br>410 Harbor Way,<br>Ste 12<br>{contact}<br>"
+                 "Salem, OR 97301<br>Mon to Fri 8 to 5<br>brightline.example</address>") == (
+        ["410 Harbor Way", "Ste 12", "Salem, OR 97301"], "address_element")
+    for phone in ("P: (503) 555-0188", "Office: 503-555-0188", "Toll Free: 1-800-555-0188", "Call us at 503 555 0188",
+                  "📞 (503) 555-0188", "(503) 555-0188 | (503) 555-0199", "512-967-3270 (office)"):
+        assert block(f"<address>410 Harbor Way<br>{phone}<br>Salem, OR 97301<br>{phone}</address>") == (
+            ["410 Harbor Way", "Salem, OR 97301"], "address_element"), phone
+    # Anything else in the element is a guess: no street number, a post box, another country's format.
+    assert block(f"<address>One Elm St<br>Salem, OR 97301<br>{contact}</address>") == (
+        ["One Elm St", "Salem, OR 97301"], "text")
+    assert block("<address>PO Box 12<br>Salem OR 97301</address>") == (["PO Box 12", "Salem OR 97301"], "text")
+    assert block("<address>12 High Street<br>London SW1A 1AA<br>T: 020 7946 0958</address>")[1] == "text"
+    assert block("<address>410 Harbor Way<br>Salem ZZ 97301</address>")[1] == "text"
+    # An author's name, a name with no number in it, and contact details alone are not an address.
+    for other in ("<article><address>By <a>Rowan Pine</a></address></article>", "<address>Brightline, Salem</address>",
+                  f"<address>{contact}</address>"):
+        assert block(other) == (None, None), other
+    office = "<address>410 Harbor Way<br>Salem, OR 97301</address>"
+    # Two offices are never merged, and neither is chosen. The same office twice, or beside a byline, is one office.
+    assert block(office + "<address>9 Dock St<br>Astoria, OR 97103</address>") == (None, None)
+    assert block(office + "<p>Hours</p><address>410 Harbor Way,<br>Salem, OR 97301</address>"
+                 "<address>By Rowan Pine</address>") == (["410 Harbor Way", "Salem, OR 97301"], "address_element")
+    # A street and city in loose text are a cleaner guess than a block that does not read as an address.
+    assert block("<address>Dock 4<br>Harbor Building</address><p>77 Mill Rd</p><p>Salem OR 97301</p>") == (
+        ["77 Mill Rd", "Salem OR 97301"], "text")
+    # Only the plain statement arrives ticked.
+    for html, ticked in ((office, True), ("<address>One Elm St<br>Salem, OR 97301</address>", False)):
+        address = site(member, monkeypatch, {"/": "<title>Brightline</title>" + html})["address_lines"]
+        assert (address["confidence"], address["default_accept"]) == ("medium", ticked)
+    assert site(member, monkeypatch, {"/": "<title>Brightline</title><address>One Elm St<br>Salem, OR 97301</address>"})[
+        "address_lines"]["evidence"] == "From the text on your site:\nOne Elm St\nSalem, OR 97301"
 
 
 @pytest.mark.parametrize(("body", "expected"), [
@@ -346,6 +446,7 @@ def test_phone_is_never_an_address_line():
     ("<p>77 Mill Rd</p><p>Salem OR 97301</p><p>78 Mill Rd</p><p>Salem OR 97301</p>", None),
     ("<p>Find us in</p><p>Salem OR 97301</p>", None),
     ("<p>(503) 555-0188</p><p>Salem OR 97301</p>", None),
+    ("<p>512 967 3270 (office)</p><p>Salem OR 97301</p>", None),
     ("<p>77 Mill Rd</p><p>Salem ZZ 97301</p>", None),
     ("<p>77 Mill Rd, Salem OR 97301</p>", None),
     ("<p>77 Mill Rd</p><p>Salem OR 97301 is where we began</p>", None),
@@ -362,8 +463,19 @@ def test_address_fallback_needs_one_unambiguous_match(body, expected):
     ("© 2026 Brightline Studio • Website by Example Agency • Salem", "© 2026 Brightline Studio • Salem"),
     ("© 2026 Brightline Studio", "© 2026 Brightline Studio"),
     ("© 2026 Brightline Studio. All rights reserved. —", "© 2026 Brightline Studio. All rights reserved."),
-    ("© 2026 Brightline Studio. Site design by Example Agency", ""),
-    ("© | | · •", ""), ("©", ""),
+    # A credit is cut from where it starts. What the owner says before it, in the same sentence or not, stays.
+    ("© 2026 Brightline Studio. Site design by Example Agency", "© 2026 Brightline Studio."),
+    ("© 2026 Acme Corp. All rights reserved. Website by XYZ Agency.", "© 2026 Acme Corp. All rights reserved."),
+    ("Copyright © 2019–2026 Brightline – Web design & development by Example Agency", "Copyright © 2019–2026 Brightline"),
+    ("© 2026 | Brightline | Designed and built by Example Agency | Privacy", "© 2026 | Brightline | Privacy"),
+    # A company's own name can hold the words of a credit.
+    ("© 2026 | Austin Website Design Co | All Rights Reserved", "© 2026 | Austin Website Design Co | All Rights Reserved"),
+    ("© 2026 Built By Design LLC. All rights reserved.", "© 2026 Built By Design LLC. All rights reserved."),
+    ("© 2026 | Made by Hand Co | All Rights Reserved", "© 2026 | Made by Hand Co | All Rights Reserved"),
+    ("© 2026 | Brightline | Made by Hand Co | All Rights Reserved", "© 2026 | Brightline | All Rights Reserved"),
+    # A line that names nobody is not a footer.
+    ("© 2026 Built by Example Agency", ""), ("© 2026", ""), ("Copyright (c) 2019-2026. All rights reserved.", ""),
+    ("© 2026 | All Rights Reserved", ""), ("© | | · •", ""), ("©", ""),
 ])
 def test_footer_is_trimmed(line, expected):
     assert brand._footer(line) == expected
@@ -374,6 +486,12 @@ def test_footer_comes_from_the_first_copyright_line_with_words_of_the_site():
     credited = "<p>© 2026 Built by Example Agency</p><p>© 2026 | Brightline | <a href='/privacy'>Privacy</a></p>"
     assert brand.read_identity(credited, URL).identity["footer"] == "© 2026 | Brightline"
     assert "footer" not in brand.read_identity("<p>© 2026 Built by Example Agency</p>", URL).identity
+    # When the footer element holds a copyright line, no line from elsewhere on the page stands in for it.
+    quoted = "<p>“We ♥ Brightline” © 2019 Jane Doe Photography</p>"
+    for own in ("<p>&copy; <span>2026</span> Brightline</p>", "&copy; 2026 <a>Brightline</a>. All rights reserved."):
+        assert "footer" not in brand.read_identity(f"{quoted}<footer>{own}</footer>", URL).identity
+    assert brand.read_identity(f"{quoted}<footer><p>© 2026 Built by Example Agency</p><p>© 2026 Brightline</p></footer>",
+                               URL).identity["footer"] == "© 2026 Brightline"
 
 
 @pytest.mark.parametrize(("title", "host", "expected"), [
@@ -401,23 +519,40 @@ def test_company_name_sources():
         return brand.read_identity('<title>Smith &amp; Lee | Attorneys at law</title><script type="application/ld+json">'
                                    + item + "</script>", URL)
 
-    # Types beyond Organization, and any other business that names itself and says how to reach it.
+    # Types beyond Organization, and any other business that names itself and gives an address or a phone number.
     firm = structured('{"@context":"https://schema.org","@type":"LegalService","name":"Smith & Lee LLP",'
                       '"telephone":"+1 503 555 0100"}')
     assert firm.identity["prepared_by"] == "Smith & Lee LLP" and firm.sources["prepared_by"] == "structured"
     assert firm.phone == "+1 503 555 0100" and "address_lines" not in firm.identity
     graph = ('[{"@type":"WebSite","name":"elm.example","sameAs":["https://x.example"]},'
-             '{"@type":"Plumber","name":"Elm Dental","sameAs":["https://social.example/elm"]}]')
+             '{"@type":"Plumber","name":"Elm Dental","telephone":"+1 503 555 0100"}]')
     for item in ('{"@type":"Dentist","name":"Elm Dental","address":{"streetAddress":"One Elm St"}}',
-                 '{"@type":["Thing","https://schema.org/Corporation"],"name":"Elm Dental"}', graph):
+                 '{"@type":["Thing","https://schema.org/Corporation"],"name":"Elm Dental"}',
+                 '{"@type":"SteakHouse","name":"Elm Dental","telephone":"+1 503 555 0100"}',
+                 '{"@type":"Thing","name":"Elm Dental","legalName":"Elm Dental PC"}', graph):
         assert structured(item).identity["prepared_by"] == "Elm Dental"
-    # A person, a page or a bare name is not the company. The title's guess stands, marked as a guess.
+    # A person, a page or a bare name is not the company. Neither is a home for sale, an event, a book, a post, a
+    # brand the company stocks, a service it offers, a sight or a help desk, whatever each one lists. The title's
+    # guess stands, marked as a guess, and none of their details is proposed.
+    place = '"address":{"streetAddress":"412 Oak St","addressLocality":"Salem","addressRegion":"OR","postalCode":"97301"}'
     for item in ('{"@type":"Person","name":"Rowan Pine","sameAs":["https://social.example/rowan"],"telephone":"1"}',
                  '{"@type":"WebSite","name":"smithlee.example","sameAs":["https://social.example/s"]}',
                  '{"@type":"Dentist","name":"Elm Dental"}', '{"@type":"Product","name":"Brace","logo":"/b.png"}',
+                 '{"@type":"Dentist","name":"Elm Dental","sameAs":["https://social.example/elm"],"logo":"/elm.png"}',
+                 '{"@type":"SingleFamilyResidence","name":"412 Oak St, 3 bed 2 bath",%s}' % place,
+                 '{"@type":"House","name":"412 Oak St",%s}' % place,
+                 '{"@type":"TouristAttraction","name":"Silver Falls",%s}' % place,
+                 '{"@type":"MusicEvent","name":"Summer Jam 2026","sameAs":["https://x.example"],"telephone":"1"}',
+                 '{"@type":"Book","name":"Print for schools","sameAs":["https://x.example"]}',
+                 '{"@type":"BlogPosting","name":"Ten poster ideas","sameAs":["https://x.example"]}',
+                 '{"@type":"Brand","name":"Kohler","logo":"/kohler.png"}',
+                 '{"@type":"Service","name":"Roof repair","logo":"/roof.png","telephone":"+1 503 555 0100"}',
+                 '{"@type":"ContactPoint","name":"Customer service","telephone":"+1 503 555 0100"}',
+                 '{"name":"Elm Dental","telephone":"+1 503 555 0100"}',
                  '{"name":"", "telephone":"+1 503 555 0100"}', "[1, null]", "not json"):
         read = structured(item)
-        assert read.identity["prepared_by"] == "Smith & Lee" and read.sources["prepared_by"] == "title"
+        assert read.identity["prepared_by"] == "Smith & Lee" and read.sources["prepared_by"] == "title", item
+        assert "address_lines" not in read.identity and read.logos == [], item
 
 
 def test_review_marks_each_value_by_where_it_was_read(db_session):

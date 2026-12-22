@@ -44,11 +44,12 @@ _BARE = re.compile(r"(?:[^\W_]+(?:-+[^\W_]+)*\.)+(?:[^\W\d_]{2,}|xn--[a-z0-9-]+)
 TRUST = {
     **dict.fromkeys(("url", "structured", "named"), ("high", True)),
     **dict.fromkeys(("site_name", "address_element", "copyright", "header"), ("medium", True)),
-    **dict.fromkeys(("title", "text", "frequency", "logo", "social", "icon"), ("medium", False)),
+    **dict.fromkeys(("title", "text", "linked", "frequency", "logo", "social", "icon"), ("medium", False)),
 }
 GUESS = ("medium", False)
 # The "Why?" beside a value says where it was found. A value the site states is its own evidence.
-FOUND = {"title": "From your page title: ", "text": "From the text on your site:\n"}
+FOUND = {"title": "From your page title: ", "text": "From the text on your site:\n",
+         "linked": "From another page of your site:\n"}
 COLORS_FOUND = {"named": "Brand colors named in your site's styles",
                 "frequency": "Most used colors in your site's styles", "logo": "Main colors in your logo"}
 LOGO_FOUND = {
@@ -141,11 +142,6 @@ def _logo(base, candidates, deadline, warnings):
     return {}
 
 
-def _strength(source):
-    confidence, ticked = TRUST.get(source, GUESS)
-    return confidence == "high", ticked
-
-
 def read_site(page, deadline, include_brand, warnings):
     base = httpx.URL(page.url)
     origin = str(base.copy_with(path="/", query=None, fragment=None))
@@ -163,12 +159,16 @@ def read_site(page, deadline, include_brand, warnings):
     pages = [home, *(data for _, data in _linked(base, home["links"], 4, "html", optional, warnings))]
     values, evidence, sources = {}, {}, {}
     for data in pages:
+        # A linked page's structured data may describe someone else, such as a client in a case study. It is the
+        # company's own statement only when it names the company the home page names.
+        named = data["identity"].get("prepared_by") if data["sources"].get("prepared_by") == "structured" else ""
+        own = data is home or brand.same_company(named, home["identity"].get("prepared_by"))
         for key, value in data["identity"].items():
-            source = data["sources"][key]
-            # The first page to give a value keeps it. Only an address is replaced, by one a later page states more
-            # plainly: a contact page often marks up the address that an earlier page shows as loose text.
-            if key not in values or (key == "address_lines" and _strength(source) > _strength(sources[key])):
-                values[key], evidence[key], sources[key] = value, data["evidence"][key], source
+            # The first page to give a value keeps it: a linked page only fills what the home page leaves out.
+            if key not in values:
+                source = data["sources"][key]
+                values[key], evidence[key] = value, data["evidence"][key]
+                sources[key] = source if own or source != "structured" else "linked"
     text = "\n\n".join(data["text"] for data in pages).strip()
     if len(text) < 200:
         warnings.append(SHORT)

@@ -40,12 +40,22 @@ def _plain(text):
     return re.sub(r"[\W_]+", "", text).casefold()
 
 
+def same_company(one, other):
+    """Whether two names are one company's, as "Brightline" and "Brightline Studio LLC" are."""
+    one, other = (set(re.findall(r"\w+", _clean(name).casefold())) for name in (one, other))
+    return bool(one and other) and (one <= other or other <= one)
+
+
 # schema.org types that are a business. It has hundreds more (Dentist, Plumber), so any other item that names itself
-# and says how to reach it also counts, unless it describes a person, a page or something for sale.
+# and gives an address or a phone number also counts, unless its type is one of a person, a place, a page, a listing
+# or something for sale, or a more specific kind of one (SingleFamilyResidence, MusicEvent, BlogPosting). A logo or
+# social links are not enough: a brand, a book and a blog post have those too. Only a company has a legal name.
 _BUSINESS = frozenset(("Organization", "Corporation", "LocalBusiness", "ProfessionalService", "LegalService",
                        "FinancialService", "MedicalBusiness", "Store", "Restaurant", "NGO", "EducationalOrganization",
                        "GovernmentOrganization"))
-_NOT_BUSINESS = frozenset(("Person", "WebSite", "WebPage", "Product", "Event", "Place"))
+_NOT_BUSINESS = re.compile(r"^(?:Person|Place|House|Room|Suite|City|Country|State)$|(?:WebSite|WebPage|Product|Event"
+                           r"|Residence|Apartment|ApartmentComplex|Accommodation|Attraction|Listing|Posting|Article"
+                           r"|Book|Application|Brand|Service|ContactPoint|Offer)$")
 
 
 def _kinds(item):
@@ -68,8 +78,9 @@ def _organization(script):
         if _kinds(item) & _BUSINESS:
             return item
     for item in items:
-        if (_clean(item.get("name")) and not _kinds(item) & _NOT_BUSINESS
-                and any(item.get(key) for key in ("address", "telephone", "logo", "legalName", "sameAs"))):
+        kinds = _kinds(item)
+        if _clean(item.get("name")) and (item.get("legalName") or kinds and (item.get("address") or item.get("telephone"))
+                                         and not any(_NOT_BUSINESS.search(kind) for kind in kinds)):
             return item
     return {}
 
@@ -105,7 +116,7 @@ class _Site(HTMLParser):
         self.company = {}
         self.visible = []
         self.footer = []
-        self.address = []
+        self.addresses = []
         self.links = []
         self.stylesheets = []
         self.styles = []
@@ -153,6 +164,8 @@ class _Site(HTMLParser):
             self.in_footer = True
         elif tag == "address":
             self.in_address = True
+            if len(self.addresses) < 8:
+                self.addresses.append([])
         elif tag == "meta":
             key = _clean(fields.get("property") or fields.get("name")).lower()
             if key in ("theme-color", "msapplication-tilecolor") and not self.theme:
@@ -210,8 +223,8 @@ class _Site(HTMLParser):
                 self.dialled.append(text)
             if self.in_footer:
                 self.footer.append(text)
-            if self.in_address:
-                self.address.append(text)
+            if self.in_address and self.addresses and len(self.addresses[-1]) < 24:
+                self.addresses[-1].append(text)
 
 
 def _address(value):
@@ -236,6 +249,17 @@ def phone_like(text):
     return bool(number) and 8 <= sum(char.isdigit() for char in number[1]) <= 15
 
 
+def _phone_in(line):
+    """A phone number anywhere in a line, as in "Office: 503-555-0188" or "512 967 3270 (office)". A ZIP code with its
+    four more digits is not one, and neither are a suite number and a street number written side by side."""
+    if phone_like(line):
+        return True
+    for run in re.findall(r"(?<![\w.])[+(]?\d[\d\s().\-/]{5,}\d(?!\w)", line):
+        if 8 <= sum(char.isdigit() for char in run) <= 15 and not re.fullmatch(r"\d{5}-\d{4}|\d+\s+\d+", run):
+            return True
+    return False
+
+
 _STATES = frozenset("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY "
                     "NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY PR GU VI AS MP".split())
 _CITY = re.compile(r"[A-Za-z][A-Za-z .'-]{1,60}?,? ([A-Z]{2}) \d{5}(?:-\d{4})?")
@@ -252,24 +276,69 @@ def _visible_address(visible):
         if not city or city[1] not in _STATES:
             continue
         cities.add(_plain(line))
-        if _STREET.match(above) and len(above) <= 160 and not phone_like(above) and not _CITY.fullmatch(above):
+        if len(above) <= 160 and _STREET.match(above) and not _phone_in(above) and not _CITY.fullmatch(above):
             found.append([above, line])
     if len(cities) == 1 and len({_plain(street) for street, _ in found}) == 1:
         return found[0]
     return []
 
 
-_CREDIT = re.compile(r"\b(?:design(?:ed)?|develop(?:ed)?|power(?:ed)?|built|made|created|crafted|hosted|(?:web)?site)"
-                     r" by\b|site design", re.IGNORECASE)
+def _marked_address(blocks, said):
+    """What the page's <address> elements give, and whether it reads as one street address. The element holds any
+    contact detail, an author's name included, so a label left dangling, an email and a phone number are left out, and
+    nothing after the city line is kept. Lines without a number are not an address, and two different blocks are two
+    offices: neither is proposed. Only a street line over a city line is the site's own statement. Any other block is
+    a guess."""
+    found = {}
+    for block in blocks:
+        lines, city = [], None
+        for text in block:
+            line = _clean(text).rstrip(" ,")
+            if not line or len(line) > 160 or line.endswith(":") or "@" in line or _plain(line) in said or _phone_in(line):
+                continue
+            lines.append(line)
+            city = _CITY.fullmatch(line)
+            if city and city[1] in _STATES:
+                break
+        if not any(char.isdigit() for line in lines for char in line):
+            continue
+        street = next((at for at, line in enumerate(lines[:-1]) if _STREET.match(line)), None)
+        stated = bool(city) and city[1] in _STATES and street is not None and len(lines) - street <= 6
+        lines = lines[street:] if stated else lines[:6]
+        found.setdefault(_plain("".join(lines)), (lines, stated))
+    return next(iter(found.values())) if len(found) == 1 else ([], False)
+
+
+# Where an agency's credit starts: "Site designed by", "Website by", "Powered by". A company can be called Austin
+# Website Design Co, so the word "by" is what makes it a credit.
+_CREDIT = re.compile(r"\b(?:(?:web\s?site|site|web)\s+)?(?:design(?:ed)?\s*(?:&|and)\s*)?(?:design(?:ed)?"
+                     r"|develop(?:ed|ment)?|power(?:ed)?|built|made|created|crafted|hosted|maintained)\s+by\b"
+                     r"|\b(?:web\s?site|site)\s+by\b", re.IGNORECASE)
+_RIGHTS = re.compile(r"©|\(c\)|\bcopyright\b|\ball rights reserved\b|\b(?:19|20)\d\d\b", re.IGNORECASE)
+
+
+def _owner(text):
+    """Whether a copyright line names anyone: more than the sign, the year and "All rights reserved"."""
+    return bool(_plain(_RIGHTS.sub(" ", text)))
 
 
 def _footer(line):
-    """The site's own words from a copyright line: no agency credit and no separator left dangling by a link."""
+    """The site's own words from a copyright line: no agency credit, no separator left dangling by a link, and
+    nothing at all when the line names nobody. A credit is cut from where it starts, so the owner's words before it in
+    the same sentence stay."""
     marks = Counter(re.findall("[|·•]", line)).most_common(1)
     parts = [part.strip() for part in re.split("[|·•]", _clean(line))]
-    kept = [part for part in parts if part and not _CREDIT.search(part)]
-    footer = (f" {marks[0][0]} " if marks else " ").join(kept).strip(" |·•–—-/,:;")
-    return footer if _plain(footer) else ""
+    kept, owner = [], False
+    for at, part in enumerate(parts):
+        credit = _CREDIT.search(part)
+        # "Built By Design LLC", straight after the year and with its rights reserved, is the owner and not a credit.
+        if credit and (owner or _owner(part[:credit.start()]) or "rights reserved" not in " ".join(
+                (part[credit.end():], *parts[at + 1:])).casefold()):
+            part = part[:credit.start()].strip(" –—-/,:;")
+        if part:
+            kept.append(part)
+            owner = owner or _owner(part)
+    return (f" {marks[0][0]} " if marks else " ").join(kept).strip(" |·•–—-/,:;") if owner else ""
 
 
 _PAGES = frozenset(("home", "homepage", "welcome", "about", "aboutus", "contact", "contactus", "services", "blog"))
@@ -331,15 +400,18 @@ def read_identity(html: str, url: str) -> SiteIdentity:
     else:
         add("prepared_by", _site_name(site.title, location.hostname or ""), 120, "title", site.title[:300])
     add("legal_name", company.get("legalName"), 160, "structured")
-    marked = [line for lines in (site.footer, site.visible) for line in lines if "©" in line]
-    add("footer", next((footer for line in marked if (footer := _footer(line))), None), 160, "copyright")
+    # The copyright line is the footer element's. Only a page without one is searched for another such line, which
+    # may then be a photographer's or a quoted customer's.
+    rights = [line for line in site.footer if "©" in line] or [line for line in site.visible if "©" in line]
+    add("footer", next((footer for line in rights if (footer := _footer(line))), None), 160, "copyright")
     listed = _clean(company.get("telephone"))
     said = {_plain(text) for text in (listed, site.phone, site.phone_text)} - {""}
-    for source, found in (("structured", _address(company.get("address"))), ("address_element", site.address),
-                          ("text", _visible_address(site.visible))):
-        # A phone number is never a line of the address, however the site marks it up.
-        lines = [line for value in found if (line := _clean(value)) and len(line) <= 160
-                 and not phone_like(line) and _plain(line) not in said][:6]
+    # A phone number is never a line of the address, however the site marks it up.
+    stated = [line for value in _address(company.get("address")) if (line := _clean(value)) and len(line) <= 160
+              and not phone_like(line) and _plain(line) not in said][:6]
+    marked, plain = _marked_address(site.addresses, said)
+    for source, lines in (("structured", stated), ("address_element", marked if plain else []),
+                          ("text", _visible_address(site.visible)), ("text", marked)):
         if lines:
             identity["address_lines"] = lines
             evidence["address_lines"] = "\n".join(lines)
