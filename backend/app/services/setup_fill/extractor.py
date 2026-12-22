@@ -201,12 +201,25 @@ def extract_section(group, text, profile):
     return findings
 
 
+_PHONE_LABEL = re.compile(r"(?:telephone|tel|phone|ph|mobile|mob|cell|fax|[tpmf])\s*[.:]?\s*(?=[+(0-9])", re.IGNORECASE)
+_EXTENSION = re.compile(r"\s*(?:x|ext\.?|extension)\s*[0-9]{1,6}$", re.IGNORECASE)
+_DATE = re.compile(r"[0-9]{4}[-/.][0-9]{1,2}[-/.][0-9]{1,2}|[0-9]{1,2}[-/.][0-9]{1,2}[-/.][0-9]{4}")
+
+
 def _phone_only(line):
-    """A line that is only a phone number: 8 to 15 digits with spaces and + ( ) . - / between them.
-    A ZIP+4 fits that description too, and is part of the address."""
-    digits = sum(char in "0123456789" for char in line)
-    return (8 <= digits <= 15 and re.fullmatch(r"[0-9 +().\-/]+", line.strip()) is not None
-            and re.fullmatch(r"[0-9]{5}[- ][0-9]{4}", line.strip()) is None)
+    """A line that is only a phone number: 8 to 15 digits with spaces and + ( ) . - / between them, with or without
+    a label such as Tel: before it and an extension after it.
+    Digits alone may be a postcode, which is part of the address (97000-1234, 01310-100). Without a label or an
+    extension, a line counts only when it has the shape of a phone number: a leading +, a bracket, ten digits or
+    more, or three groups or more that are not a date."""
+    text = line.strip()
+    label = _PHONE_LABEL.match(text)
+    number = _EXTENSION.sub("", text[label.end():] if label else text)
+    digits = sum(char in "0123456789" for char in number)
+    if not 8 <= digits <= 15 or re.fullmatch(r"[0-9 +().\-/]+", number) is None:
+        return False
+    return (label is not None or number != text or number.startswith("+") or "(" in number or digits >= 10
+            or len(re.findall("[0-9]+", number)) >= 3 and _DATE.fullmatch(number) is None)
 
 
 def propose(findings, group, settings, offerings, warnings):

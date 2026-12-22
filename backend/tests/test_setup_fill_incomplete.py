@@ -393,6 +393,21 @@ def test_phone_only_address_line_is_left_out_and_a_zip_plus_four_is_kept():
         assert extractor._phone_only(line) is phone, line
 
 
+def test_a_postcode_stays_in_the_address_and_a_labelled_phone_line_does_not():
+    lines = ["Av. Paulista 1000", "01310-100", "Tel: +55 11 5555 0100", "Fax 503-555-0189", "503-555-0188 x12"]
+    (section,), warnings = read(("business.identity",), {"address_lines": quote(lines, "av. paulista 1000")},
+                                "Av. Paulista 1000, 01310-100")
+    field, = section.fields
+    assert field.proposed == ["Av. Paulista 1000", "01310-100"] and not warnings
+    assert field.note == "Left out a phone number. Add it to the signer's phone numbers on About you."
+    for line in ("01310-100", "12345-678", "970001234", "1234 5678", "97000-1234", "SW1A 1AA", "2026-12-22", "22/12/2026",
+                 "P.O. Box 12345678", "Tel: see our website", "Unit 4, 1234 5678"):
+        assert extractor._phone_only(line) is False, line
+    for line in ("Tel: 503-555-0188", "Phone (503) 555-0188", "T 503.555.0188", "503-555-0188 x12", "tel. 12345678",
+                 "503-555-0188 ext. 12", "Mobile: +44 7700 900123", "5035550188", "(02) 9876 5432", "22 12 34 56"):
+        assert extractor._phone_only(line) is True, line
+
+
 def start(client, document):
     fill = client.post(ROOT, data={"text": block(document)}).json()
     return fill, ROOT + "/" + fill["id"], ROOT + "/" + fill["id"] + "/apply"
