@@ -168,8 +168,9 @@ def test_logo_candidates_in_order():
     lazy = (f'<header><img class="custom-logo" src="{blank}" data-src="/a.png">'
             '<img class="custom-logo sticky" src="/blank.gif" data-lazy-src="/b.png">'
             '<img class="custom-logo" data-original="/c.png">'
-            f'<img class="custom-logo" src="{blank}" srcset="{blank} 1w, /d-300.png 300w, /d-1200.png 1200w,/d-600.png 600w'
-            '"><img class="custom-logo" src="/fifth.png"></header><img class="logo" src="/outside-the-header.png">')
+            f'<img class="custom-logo" src="{blank}" srcset="{blank} 1w, /d-300.png 300w, /d-1200.png 1200w,'
+            '/d-600.png 600w"><img class="custom-logo" src="/fifth.png"></header>'
+            '<img class="logo" src="/outside-the-header.png">')
     assert logos(lazy) == [("header", "/a.png"), ("header", "/b.png"), ("header", "/c.png"), ("header", "/d-1200.png")]
     assert logos(f'<header><img class="logo" src="{blank}" data-srcset="/x1.png 1x, /x2.png 2x"></header>') == [
         ("header", "/x2.png")]
@@ -389,10 +390,10 @@ def test_stated_values_stay_ticked_and_guessed_colors_wait_for_a_choice(site):
     # The site names this logo in its structured data.
     assert (logo["confidence"], logo["default_accept"]) == ("high", True)
     assert logo["evidence"] == "The logo your site lists for search engines"
-    # It names two of its colors. The third is only its most used one, and the three are accepted together.
+    # It states two of its colors. The third is only its most used one, and the three are accepted together.
     assert (colors["confidence"], colors["default_accept"], colors["status"]) == ("medium", False, "empty")
-    assert colors["evidence"] == ("Brand colors named in your site's styles: #3BA3FF, #F0209F. "
-                                  "Most used colors in your site's styles: #00DDAA")
+    assert colors["evidence"] == ("Your site's browser theme color: #3BA3FF. Brand colors named in your site's styles: "
+                                  "#F0209F. Most used colors in your site's styles: #00DDAA")
 
 
 def test_colors_the_site_names_for_every_role_arrive_ticked(member, monkeypatch):
@@ -403,7 +404,8 @@ def test_colors_the_site_names_for_every_role_arrive_ticked(member, monkeypatch)
     colors = fields[COLORS]
     assert colors["original"] == {"primary": "#0055AA", "accent": "#7A1F5C", "highlight": "#E4572E"}
     assert (colors["confidence"], colors["default_accept"]) == ("high", True) and warnings == []
-    assert colors["evidence"] == "Brand colors named in your site's styles: #0055AA, #7A1F5C, #E4572E"
+    assert colors["evidence"] == ("Your site's browser theme color: #0055AA. "
+                                  "Brand colors named in your site's styles: #7A1F5C, #E4572E")
     # With no style to read, the logo's own colors are a guess like any other.
     serve(monkeypatch, "<title>Brightline</title>" + header("/logo.png") + WORDS,
           {"/logo.png": drawing((800, 200), CLEAR, (LEFT, "#7A3CFF"))})
@@ -411,6 +413,67 @@ def test_colors_the_site_names_for_every_role_arrive_ticked(member, monkeypatch)
     assert colors["original"]["primary"] == "#7A3CFF"
     assert (colors["confidence"], colors["default_accept"]) == ("medium", False)
     assert colors["evidence"].startswith("Main colors in your logo: #7A3CFF")
+
+
+def test_one_color_meant_for_browsers_is_not_a_stated_set_of_brand_colors(member, monkeypatch):
+    # Styles on another host and an SVG logo leave nothing but the tags a page gives to browsers.
+    rest = ('<link rel="stylesheet" href="https://cdn.example/site.css"><title>Brightline</title>'
+            '<header><img class="logo" src="/logo.svg"></header>' + WORDS)
+    tile = '<meta name="msapplication-TileColor" content="#da532c">'
+    for tags, color, found in ((tile + '<meta name="theme-color" content="#ffffff">', "#DA532C",
+                                "A color your site gives to browsers"),
+                               (tile + '<meta name="theme-color" content="#0055AA">', "#0055AA",
+                                "Your site's browser theme color")):
+        serve(monkeypatch, tags + rest)
+        colors = read(member)[0][COLORS]
+        assert colors["original"] == {"primary": color} and colors["evidence"] == f"{found}: {color}"
+        assert (colors["confidence"], colors["default_accept"]) == ("medium", False)
+    # The tile color is the icon tool's default more often than a brand color, so any other color comes before it.
+    serve(monkeypatch, tile + "<style>a{color:#00aa55}</style>" + rest)
+    assert read(member)[0][COLORS]["original"] == {"primary": "#00AA55"}
+    # Two named roles are not three. The set is ticked only when the site states every color in it.
+    serve(monkeypatch, "<style>:root{--brand-primary:#0055aa;--color-accent:#7a1f5c}</style>" + rest)
+    colors = read(member)[0][COLORS]
+    assert colors["original"] == {"primary": "#0055AA", "accent": "#7A1F5C"}
+    assert (colors["confidence"], colors["default_accept"]) == ("medium", False)
+
+
+def test_a_library_stylesheet_does_not_name_the_brand_colors(member, monkeypatch):
+    # Bootstrap 4 calls its own blue --primary on every site that links it.
+    roles = ":root{--primary:#0d6efd;--accent:#6610f2;--highlight:#ffc107}" + "a{color:#b3261e}" * 3
+    for path in ("/assets/vendor/bootstrap/css/bootstrap.min.css", "/wp-content/plugins/kit/kit.css",
+                 "/wp-includes/css/dist/block-library/style.min.css"):
+        serve(monkeypatch, f'<title>Brightline</title><link rel="stylesheet" href="{path}">' + WORDS, {path: roles})
+        colors = read(member)[0][COLORS]
+        # The file's colors still count among the most used ones. They are a guess, led by the site's own red.
+        assert colors["original"]["primary"] == "#B3261E", path
+        assert (colors["confidence"], colors["default_accept"]) == ("medium", False), path
+        assert colors["evidence"].startswith("Most used colors in your site's styles: #B3261E"), path
+    # The same names in the site's own stylesheet, or in the page, are the site's.
+    for html, files in (('<link rel="stylesheet" href="/assets/site.css">', {"/assets/site.css": roles}),
+                        (f"<style>{roles}</style>", {})):
+        serve(monkeypatch, "<title>Brightline</title>" + html + WORDS, files)
+        colors = read(member)[0][COLORS]
+        assert colors["original"] == {"primary": "#0D6EFD", "accent": "#6610F2", "highlight": "#FFC107"}
+        assert (colors["confidence"], colors["default_accept"]) == ("high", True)
+
+
+def test_a_bundled_library_names_no_role_wherever_it_sits():
+    # One file built from Bootstrap, Material, WooCommerce and the site's own rules. Its path says nothing.
+    bundle = (":root{--bs-primary:#0d6efd;--bs-primary-text-emphasis:#052c65;--bs-highlight-bg:#fff3cd;"
+              "--mdc-theme-primary:#6200ee;--wc-primary:#7f54b3;--wc-highlight:#77a464;--el-color-primary:#409eff;"
+              "--ion-color-primary:#3880ff;--md-sys-color-primary:#6750a4}"
+              # A shade scale and the color of text on a role are not the role.
+              ":root{--color-primary-50:#eff6ff;--primary-900:#1e3a8a;--accent2:#00ff99;--on-primary:#ffeedd;"
+              "--md-sys-color-on-primary:#ffddee}" + ".btn{background:#b3261e}" * 4)
+    colors = brand.css_colors(bundle)
+    assert colors["named"] == []
+    originals, _, how = brand.palette([colors], [])
+    assert originals["primary"] == "#B3261E" and set(how.values()) == {"frequency"}
+    own = brand.css_colors(":root{--button-primary:#0055aa;--color-accent:#7a1f5c;--highlight-color:#e4572e;"
+                           "--brand-primary-color:#112233}")
+    assert own["named"] == [["primary", "#0055AA"], ["accent", "#7A1F5C"], ["highlight", "#E4572E"],
+                            ["primary", "#112233"]]
 
 
 def test_theme_built_site_proposes_its_real_logo_colors_and_address(member, monkeypatch, db_session):
@@ -639,6 +702,16 @@ def test_palette_resolves_variables_and_ignores_fallbacks():
     assert originals == {"primary": "#7A3CFF", "accent": "#E4572E", "highlight": "#0B8A6A"}
     assert how == {"primary": "frequency", "accent": "frequency", "highlight": "named"}
     assert list(originals) == list(adjusted) == ["primary", "accent", "highlight"]
+
+
+def test_a_stylesheets_variables_take_their_colors_from_the_page():
+    # A theme's stylesheet uses a palette that only the page defines. Read alone, it knows none of those colors.
+    page = brand.css_colors(":root{--ink:#123456}")
+    sheet = brand.css_colors("a{color:var(--ink)}" * 5 + "b{color:#abcdef}")
+    for sources in ([page, sheet], [sheet, page]):
+        originals, _, how = brand.palette(sources, [])
+        assert originals == {"primary": "#123456", "accent": "#ABCDEF"} and set(how.values()) == {"frequency"}
+    assert brand.palette([sheet], [])[0] == {"primary": "#ABCDEF"}
 
 
 def test_variables_resolve_across_the_page_and_its_stylesheets():

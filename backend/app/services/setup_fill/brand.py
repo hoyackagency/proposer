@@ -131,7 +131,7 @@ class _Site(HTMLParser):
         self.styles = []
         self.styles_size = 0
         self.in_header = self.in_nav = False
-        self.apple = self.social = self.theme = ""
+        self.apple = self.social = self.theme = self.tile = ""
         self.images = []
         self.pictures = 0
         self.first = (set(), "")
@@ -187,8 +187,10 @@ class _Site(HTMLParser):
                 self.addresses.append([])
         elif tag == "meta":
             key = _clean(fields.get("property") or fields.get("name")).lower()
-            if key in ("theme-color", "msapplication-tilecolor") and not self.theme:
+            if key == "theme-color" and not self.theme:
                 self.theme = _clean(fields.get("content"))
+            elif key == "msapplication-tilecolor" and not self.tile:
+                self.tile = _clean(fields.get("content"))
             elif key == "og:image" and not self.social:
                 self.social = _clean(fields.get("content"))
             elif key in ("og:image:width", "og:image:height"):
@@ -443,7 +445,7 @@ def read_identity(html: str, url: str) -> SiteIdentity:
                         (_clean(company.get("email")) or site.email)[:320],
                         logos[0]["url"] if logos else "",
                         [_clean(x)[:2048] for x in (links[:10] if isinstance(links, list) else [links]) if _clean(x)],
-                        site.links, site.stylesheets, css_colors("\n".join(site.styles), site.theme),
+                        site.links, site.stylesheets, css_colors("\n".join(site.styles), site.theme, site.tile),
                         sources, logos, phone[:40])
 
 
@@ -470,6 +472,12 @@ _WORDPRESS = re.compile(
     r"|vivid-purple|cyan-bluish-gray))\s*:[^;{}\n]*")
 _DEFINITION = re.compile(r"(?<![\w-])(--[\w-]{1,80})\s*:\s*([^;{}\n]{1,200})")
 _USE = re.compile(r"var\(\s*(--[\w-]{1,80})")
+# A component library names roles for its own defaults: Bootstrap's --bs-primary is the same blue on every site that
+# bundles it, whatever file or inline block it sits in.
+_LIBRARY = ("--bs-", "--mdc-", "--mat-", "--md-", "--ion-", "--el-", "--ant-", "--wc-", "--fa-", "--swiper-", "--tw-",
+            "--chakra-", "--mantine-", "--mui-", "--pico-", "--bulma-", "--sl-")
+# Not the role itself: a step of its shade scale (--primary-50) or the color of text placed on it (--on-primary).
+_ROLES = {role: re.compile(rf"(?<!-on-){role}(?![-_]?\d)") for role in ("accent", "highlight", "primary", "brand")}
 
 
 def _uses(css):
@@ -490,13 +498,12 @@ def _uses(css):
     return " ".join(kept), used
 
 
-def css_colors(css, theme=""):
+def css_colors(css, theme="", tile=""):
     """Keep only small tables from each stylesheet: brand hints by role, literal colors, and the variables it defines
-    and uses. palette() resolves the variables, because a stylesheet often uses ones that only the page defines."""
+    and uses. palette() resolves the variables, because a stylesheet often uses ones that only the page defines.
+    The two colors a page gives to browsers are kept apart: they are single colors, and one is often a default."""
     css = _WORDPRESS.sub(" ", css)
     named, defined = [], {}
-    if primary := _color(theme):
-        named.append(["primary", primary])
     for name, text in _DEFINITION.findall(css):
         color = re.match(r"#[0-9a-fA-F]+\b", text)
         other = _USE.match(text)
@@ -505,15 +512,14 @@ def css_colors(css, theme=""):
             continue
         if len(defined) < 256:
             defined.setdefault(name, value)
-        for role in ("accent", "highlight", "primary", "brand"):
-            if role in name.lower():
-                if len(named) < 32:
-                    named.append(["primary" if role == "brand" else role, value])
-                break
+        lowered = name.lower()
+        role = next((role for role, word in _ROLES.items() if word.search(lowered)), None)
+        if role and len(named) < 32 and not lowered.startswith(_LIBRARY):
+            named.append(["primary" if role == "brand" else role, value])
     literal, used = _uses(css)
     counts = Counter(value for raw in re.findall(r"#[0-9a-fA-F]{3,6}\b", literal) if (value := _color(raw)))
     return {"named": named, "counts": dict(counts.most_common(64)), "defined": defined,
-            "used": dict(used.most_common(256))}
+            "used": dict(used.most_common(256)), "theme": _color(theme), "tile": _color(tile)}
 
 
 def _contrast(color, minimum):
@@ -527,8 +533,10 @@ def _contrast(color, minimum):
 
 
 def palette(sources, logo):
-    """A color for each role, the same colors darkened to carry white text, and how each was chosen: "named" by the
-    site for that role, most used in its styles ("frequency"), or taken from the logo ("logo")."""
+    """A color for each role, the same colors darkened to carry white text, and how each was chosen: the browser
+    "theme" color the page states, "named" by the site for that role, most used in its styles ("frequency"), taken
+    from the logo ("logo"), or, when nothing else is known, the "tile" color the page gives to browsers. That one is
+    last because the tool that makes a site's icons fills it in with its own default."""
     from app.schemas.org_settings import MIN_CONTRAST_WITH_WHITE
 
     defined = {}
@@ -545,6 +553,8 @@ def palette(sources, logo):
 
     chosen, how, counts = {}, {}, Counter()
     for source in sources:
+        if "primary" not in chosen and (color := source.get("theme")):
+            chosen["primary"], how["primary"] = color, "theme"
         for role, value in source["named"]:
             if role not in chosen and (color := resolve(value)):
                 chosen[role], how[role] = color, "named"
@@ -559,6 +569,8 @@ def palette(sources, logo):
         available = next((color for color in ranked if color not in chosen.values()), None)
         if role not in chosen and available:
             chosen[role], how[role] = available, guess
+    if "primary" not in chosen and (tile := next((color for source in sources if (color := source.get("tile"))), None)):
+        chosen["primary"], how["primary"] = tile, "tile"
     originals = {role: chosen[role] for role in MIN_CONTRAST_WITH_WHITE if role in chosen}
     return originals, {role: _contrast(value, MIN_CONTRAST_WITH_WHITE[role]) for role, value in originals.items()}, how
 

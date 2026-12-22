@@ -34,7 +34,8 @@ ELSEWHERE = (fetch.TIMED_OUT, fetch.REFUSED, fetch.TURNED_AWAY, fetch.PROBLEM, f
              SHORT, UNAVAILABLE)
 SIGN_IN_HOSTS = ("linkedin.com", "lnkd.in")
 SOCIAL_HOSTS = ("facebook.com", "instagram.com", "x.com", "twitter.com", "tiktok.com", "youtube.com")
-LIBRARY = ("/plugins/", "splide", "swiper", "slick", "fontawesome", "font-awesome", "bootstrap")
+LIBRARY = ("/plugins/", "/wp-includes/", "/vendor/", "/node_modules/", "splide", "swiper", "slick", "fontawesome",
+           "font-awesome", "bootstrap", "tailwind", "bulma", "materialize", "uikit", "jquery")
 _BARE = re.compile(r"(?:[^\W_]+(?:-+[^\W_]+)*\.)+(?:[^\W\d_]{2,}|xn--[a-z0-9-]+)\.?(?::\d{1,5})?(?:[/?#]\S*)?",
                    re.IGNORECASE)
 
@@ -50,8 +51,9 @@ GUESS = ("medium", False)
 # The "Why?" beside a value says where it was found. A value the site states is its own evidence.
 FOUND = {"title": "From your page title: ", "text": "From the text on your site:\n",
          "linked": "From another page of your site:\n"}
-COLORS_FOUND = {"named": "Brand colors named in your site's styles",
-                "frequency": "Most used colors in your site's styles", "logo": "Main colors in your logo"}
+COLORS_FOUND = {"theme": "Your site's browser theme color", "named": "Brand colors named in your site's styles",
+                "frequency": "Most used colors in your site's styles", "logo": "Main colors in your logo",
+                "tile": "A color your site gives to browsers"}
 # The site's own logo: the one it names as data, and the one in its header in whichever version.
 OWN_LOGO = ("structured", "header")
 LOGO_FOUND = {
@@ -156,6 +158,10 @@ def _logo(base, candidates, deadline, warnings):
     return {}
 
 
+def _library(href):
+    return any(mark in href.lower() for mark in LIBRARY)
+
+
 def read_site(page, deadline, include_brand, warnings):
     base = httpx.URL(page.url)
     origin = str(base.copy_with(path="/", query=None, fragment=None))
@@ -167,9 +173,10 @@ def read_site(page, deadline, include_brand, warnings):
     logo = _logo(base, home["logos"], optional, warnings) if include_brand else {}
     styles = [home["colors"]]
     if include_brand:
-        # Theme and site styles hold the brand. A plugin's or a library's hold only their own defaults.
-        ranked = sorted(home["stylesheets"], key=lambda href: any(mark in href.lower() for mark in LIBRARY))
-        styles.extend(data for _, data in _linked(base, ranked, 2, "css", optional, warnings))
+        # Theme and site styles hold the brand. A plugin's or a library's hold only their own defaults, so they are
+        # read last, and a role one of them names (Bootstrap's --primary) is not a color this site named.
+        for href, data in _linked(base, sorted(home["stylesheets"], key=_library), 2, "css", optional, warnings):
+            styles.append({**data, "named": []} if _library(href) else data)
     pages = [home, *(data for _, data in _linked(base, home["links"], 4, "html", optional, warnings))]
     values, evidence, sources = {}, {}, {}
     for data in pages:
@@ -192,8 +199,10 @@ def read_site(page, deadline, include_brand, warnings):
         evidence["colors"] = ". ".join(
             f"{words}: {', '.join(color for role, color in originals.items() if how[role] == kind)}"
             for kind, words in COLORS_FOUND.items() if kind in how.values())
-        # One guessed color makes the whole set a guess: the three are accepted together.
-        sources["colors"] = next(kind for kind in ("logo", "frequency", "named") if kind in how.values())
+        # The three are accepted together, so the set is the site's own statement only when the site states all
+        # three. One guessed color, or a single color from a tag meant for browsers, makes it a guess.
+        stated = len(originals) == 3 and set(how.values()) <= {"theme", "named"}
+        sources["colors"] = "named" if stated else "logo" if "logo" in how.values() else "frequency"
     return values, evidence, originals, logo, text, sources
 
 
