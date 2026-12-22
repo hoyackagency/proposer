@@ -11,7 +11,7 @@ from app.schemas.setup_fill import (
 )
 from app.services.settings_store import NEUTRAL_SETTINGS
 from app.services.setup_fill import targets
-from app.services.setup_fill.sections import SECTIONS, for_scope
+from app.services.setup_fill.sections import ITEMS, SECTIONS, for_scope
 
 
 def normalize_scope(scope: list[str] | None) -> list[str]:
@@ -88,23 +88,51 @@ def _matching(section, item, index, supplied_id, settings, offerings, contracts)
             if entry.id in (supplied_id, derived) or _normalized(entry.title) == title]
 
 
+def _label(section, raw, index, csv):
+    """The item's own name for its card. Built from raw input: the name may be absent or not text."""
+    kind, naming = ITEMS[section.id]
+    name = raw.get(naming) if isinstance(raw, dict) else None
+    name = " ".join(name.split())[:80].rstrip() if isinstance(name, str) else ""
+    label = f"{kind}: {name}" if name else f"{kind} {index + 1}"
+    return f"{label} (row {index + 2})" if csv else label
+
+
+def _cut(value):
+    if isinstance(value, str):
+        return value[:300]
+    if isinstance(value, list):
+        return [_cut(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _cut(item) for key, item in value.items()}
+    return value
+
+
+def _shown(section, value):
+    """What was read, shown beside the reason it cannot be used: known details only, long text cut. Never applied."""
+    sample = section.example[0] if isinstance(section.example, list) else section.example
+    if isinstance(sample, dict):
+        value = {key: value[key] for key in sample if value.get(key) is not None} if isinstance(value, dict) else None
+    return _cut(value) or None
+
+
 def _record_fields(section, items, settings, offerings, contracts, warnings, csv):
     limit = _LIMITS.get(section.id, len(items))
+    kind, naming = ITEMS[section.id]
     if len(items) > limit:
-        label = "name" if section.id == "services.offerings" else "title"
         omitted = []
         for i, item in enumerate(items[limit:], limit + 1):
-            name = item.get(label) if isinstance(item, dict) else None
+            name = item.get(naming) if isinstance(item, dict) else None
             omitted.append(name[:160] if isinstance(name, str) and name else f"Item {i}")
         warnings.append(f"{section.title} has a limit of {limit} items per fill. Left out " + ", ".join(omitted) + ".")
     used = {entry.id for entry in settings.writer.past_performance}
     for index, raw in enumerate(items[:limit]):
-        label = f"Row {index + 2}" if csv else f"{section.title} {index + 1}"
-        field = SetupFieldRead(path=f"{section.id}[{index}]", label=label, status="invalid", confidence="provided")
-        item = dict(raw) if isinstance(raw, dict) else {}
+        where = f"Row {index + 2}. " if csv else ""
+        field = SetupFieldRead(path=f"{section.id}[{index}]", label=_label(section, raw, index, csv),
+                               status="invalid", confidence="provided")
+        item = dict(raw) if isinstance(raw, dict) else raw
         notes = []
         supplied_id = None
-        if section.id == "experience.past_performance":
+        if section.id == "experience.past_performance" and isinstance(raw, dict):
             # A supplied ID may identify a stored entry, but never becomes a new ID.
             supplied_id = item.pop("id", None)
             for key, size in (("title", 160), ("summary", 1200)):
@@ -112,15 +140,32 @@ def _record_fields(section, items, settings, offerings, contracts, warnings, csv
                     item[key] = item[key][:size]
                     notes.append(f"{key.capitalize()} shortened to {size:,} characters.")
         part = {"format": SETUP_FORMAT, "version": SETUP_VERSION, section.step: {section.key: [item]}}
-        errors = targets.validate_against(part, settings).get(section.id)
-        if errors:
-            field.invalid_reason = f"{label}. {errors[0]}"[:500]
+        issues = targets.validate_against(part, settings).get(section.id) or targets.Issues()
+        gaps = issues.missing.get(0, ())
+        if issues.problems:
+            # Not usable as read. Say everything that is wrong at once, a missing detail included.
+            lacking = [f"{targets.label(section, key)} is missing." for key in gaps]
+            field.invalid_reason = targets.together([*lacking, *issues.problems], before=where)
+            field.proposed = _shown(section, item)
             yield field
             continue
+        for key in gaps:
+            item.pop(key, None)  # left blank, which is the same as left out
         item = SetupDocument.model_validate(part).model_dump(mode="json", exclude_none=True)[section.step][section.key][0]
+        if gaps:
+            # Read, but not complete: the owner sees it and adds the detail. Until then it has no settled name to
+            # match saved items by, so a repeat of a saved item is caught when it is applied.
+            field.proposed = item
+            field.missing_fields = [targets.missing_field(section, key) for key in gaps]
+            wanted = targets.listed([f"a {gap.label.lower()}" for gap in field.missing_fields])
+            field.note = " ".join([f"{where}Add {wanted} to use this {kind.lower()}.", *notes])
+            yield field
+            continue
         matches = _matching(section, item, index, supplied_id, settings, offerings, contracts)
         if len(matches) > 1:
-            field.invalid_reason = f"{label} matches more than one saved item. Check the name."
+            field.invalid_reason = (f"{where}This {kind.lower()} matches more than one saved item. "
+                                    f"Check the {targets.label(section, naming).lower()}.")
+            field.proposed = _shown(section, item)
             yield field
             continue
         current = matches[0] if matches else None
@@ -141,8 +186,10 @@ def _fields(section, value, settings):
         saved = set(settings.writer.policies if section.id == "facts.rules" else settings.writer.facts)
         for index, item in enumerate(value):
             item = item.strip()
+            if not item:
+                continue  # nothing to save. The position still counts, so later paths keep matching their source.
             same = item in saved
-            yield SetupFieldRead(path=f"{section.id}[{index}]", label=f"{section.title} {index+1}",
+            yield SetupFieldRead(path=f"{section.id}[{index}]", label=f"{ITEMS[section.id][0]} {index+1}",
                                  proposed=item, current=item if same else None, status="same" if same else "new_item",
                                  confidence="provided", default_accept=not same)
         return
@@ -168,19 +215,21 @@ def propose(document, scope, settings, offerings=(), contracts=(), *, warnings=N
         value = group[section.key]
         if isinstance(value, list) and section.id in {*_LIMITS, "contracts.library"}:
             fields = list(_record_fields(section, value, settings, offerings, contracts, warnings, csv))
-            state = "ready" if any(f.status != "invalid" for f in fields) else "invalid" if fields else "empty"
+            # A row that only lacks a detail can still be completed and saved, so it keeps the section ready.
+            state = ("ready" if any(f.status != "invalid" or f.missing_fields for f in fields)
+                     else "invalid" if fields else "empty")
             sections.append(SetupSectionRead(id=section.id, step=section.step, title=section.title,
                                              state=state, fields=fields))
             continue
         part = {"format": document["format"], "version": document["version"],
                 section.step: {section.key: group[section.key]}}
-        errors = targets.validate_against(part, settings).get(section.id)
-        if errors:
+        issues = targets.validate_against(part, settings).get(section.id)
+        if issues:
             fields = [SetupFieldRead(path=section.id, label=section.title, status="invalid", confidence="provided",
-                                     invalid_reason=errors[0][:500])]
+                                     proposed=_shown(section, value), invalid_reason=targets.together(issues.problems))]
         else:
             clean = SetupDocument.model_validate(part).model_dump(mode="json", exclude_none=True)
             fields = list(_fields(section, clean[section.step][section.key], settings))
         sections.append(SetupSectionRead(id=section.id, step=section.step, title=section.title,
-                                         state="invalid" if errors else "ready" if fields else "empty", fields=fields))
+                                         state="invalid" if issues else "ready" if fields else "empty", fields=fields))
     return sections

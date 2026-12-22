@@ -133,6 +133,15 @@ class SetupDocument(Draft):
     proposal: Proposal | None = None
 
 
+class MissingField(Draft):
+    """One detail a list item still needs before it can be saved, worded for the person who adds it."""
+    field: str
+    label: str
+    help: str
+    example: str | None = None
+    max_length: int | None = None
+
+
 class SetupFieldRead(Draft):
     path: str
     label: str
@@ -146,6 +155,9 @@ class SetupFieldRead(Draft):
     note: str | None = None
     default_accept: bool = False
     invalid_reason: str | None = None
+    # An invalid row that lists details here was read and can be saved once an edit supplies them.
+    # Not `missing`: /setup/status already uses that name for display labels.
+    missing_fields: list[MissingField] = Field(default_factory=list)
 
 
 class SetupSectionRead(Draft):

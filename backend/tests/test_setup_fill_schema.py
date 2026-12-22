@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -8,7 +9,7 @@ from pydantic import ValidationError
 from app.schemas.company_profile import ExperienceEntry
 from app.schemas.contract import ContractCreate
 from app.schemas.offering import OfferingCreate
-from app.schemas.setup_fill import SetupDocument, SetupFillRead
+from app.schemas.setup_fill import SetupDocument, SetupFieldRead, SetupFillRead
 from app.services.settings_store import NEUTRAL_SETTINGS
 from app.services.setup_fill import sections, targets
 
@@ -54,9 +55,9 @@ def test_project_manager_fallback_only_when_blank_and_no_hidden_defaults():
 @pytest.mark.parametrize(("path", "value", "message"), [
     ("business.identity", {"colors": {"primary": "#FFFFFF"}}, "contrast"),
     ("business.identity", {"typo": "value"}, "typo"),
-    ("services.commercial", {"weekly_pace_hours": 70, "max_pace_hours": 50}, "max_pace_hours"),
-    ("services.commercial", {"quote_defaults": {"deposit_basis": "recurring_periods"}}, "deposit_period"),
-    ("experience.past_performance", [{"title": "Needs more"}], "client_type"),
+    ("services.commercial", {"weekly_pace_hours": 70, "max_pace_hours": 50}, "above max pace hours"),
+    ("services.commercial", {"quote_defaults": {"deposit_basis": "recurring_periods"}}, "Deposit period is required"),
+    ("experience.past_performance", [{"title": "Needs more", "client_type": "x" * 161}], "Client type is too long"),
     ("contracts.library", [{"title": "NDA", "kind": "nda", "body_markdown": " "}], "empty"),
     ("proposal.defaults", {"document_profile": "no_such_template"}, "Unknown planning template"),
     ("proposal.visual_style", "x" * 1501, "1500"),
@@ -67,7 +68,24 @@ def test_errors_belong_to_the_section(path, value, message):
     raw = {"format": "northstar-setup", "version": 1, step: {name: value}}
     issues = targets.validate_against(raw, NEUTRAL_SETTINGS)
     assert set(issues) == {path}
-    assert message in str(issues[path])
+    said = " ".join(issues[path].problems)
+    assert message in said
+    # People read these: no stored field name and no validator wording. One repeats the value that was sent.
+    assert not re.search("[a-z]_[a-z]|Field required|Value error|Input should", said.replace("no_such_template", ""))
+
+
+def test_missing_details_are_told_apart_from_problems():
+    """A list item that only lacks required details can still be completed. Anything else cannot be used."""
+    work = {"title": "Needs more", "summary": " ", "tags": ["retail"]}
+    raw = {"format": "northstar-setup", "version": 1,
+           "experience": {"past_performance": [{"title": "Whole", "client_type": "Shop", "summary": "Done"}, work]},
+           "services": {"offerings": [{"description": "Unnamed"}, {"name": "", "default_billing_rate": -1}]}}
+    issues = targets.validate_against(raw, NEUTRAL_SETTINGS)
+    assert issues == {
+        "experience.past_performance": targets.Issues(missing={1: ["client_type", "summary"]}),
+        "services.offerings": targets.Issues(["Default billing rate must be more than 0."], {0: ["name"], 1: ["name"]}),
+    }
+    assert all(issues.values()) and not targets.Issues()
 
 
 def test_schema_excludes_private_and_server_fields():
@@ -94,3 +112,10 @@ def test_fill_read_round_trip():
     for value in ("queued", "waiting", "running", "completed", "failed", "structured", "csv", "model", "website",
                   "empty", "same", "differs", "new_item", "duplicate", "invalid", "provided", "high", "medium", "low"):
         assert f'"{value}"' in schema
+    # A review stored before rows could list missing details still reads, and a row that lists them round-trips.
+    assert all(field.missing_fields == [] for section in fill.sections for field in section.fields)
+    gap = {"field": "client_type", "label": "Client type", "help": "The kind of client.", "example": None, "max_length": 160}
+    row = SetupFieldRead(path="experience.past_performance[0]", label="Past project 1", status="invalid",
+                         confidence="high", missing_fields=[gap])
+    assert SetupFieldRead.model_validate_json(row.model_dump_json()).missing_fields[0].model_dump() == gap
+    assert set(SetupFieldRead.model_json_schema()["$defs"]["MissingField"]["required"]) == {"field", "label", "help"}

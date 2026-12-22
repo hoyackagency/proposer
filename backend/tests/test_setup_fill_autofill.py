@@ -73,6 +73,8 @@ def test_invalid_color_does_not_block_signer(member):
     assert signer["state"] == "ready" and identity["state"] == "invalid"
     assert "contrast" in identity["fields"][0]["invalid_reason"]
     assert not identity["fields"][0]["default_accept"]
+    # The card for a section that cannot be used still shows what was read.
+    assert identity["fields"][0]["proposed"]["legal_name"] == doc["business"]["identity"]["legal_name"]
 
 
 def test_all_sections_and_markdown_upload_are_equivalent(member):
@@ -155,7 +157,13 @@ def test_past_performance_csv_separates_invalid_rows_and_requires_explicit_conse
     assert item["may_name_client"] is True and not fields[0]["default_accept"]
     assert item["outcomes"] == ["a", "b"] and item["tags"] == ["x", "y"]
     assert fields[1]["default_accept"] and fields[1]["proposed"]["may_name_client"] is False
-    assert "Row 5" in fields[-1]["invalid_reason"] and "summary" in fields[-1]["invalid_reason"]
+    # The row without a summary was read. It says what to add, keeps its row number and can be completed.
+    last = fields[-1]
+    assert last["invalid_reason"] is None and [gap["field"] for gap in last["missing_fields"]] == ["summary"]
+    assert last["note"] == "Row 5. Add a summary to use this past project." and not last["default_accept"]
+    assert last["label"] == "Past project: Missing (row 5)" and last["proposed"]["title"] == "Missing"
+    assert [f["label"] for f in fields[:2]] == ["Past project: Market (row 2)", "Past project: Hill (row 3)"]
+    assert result["sections"][0]["state"] == "ready"
 
 
 def test_offers_template_csv_upload_or_paste(member):

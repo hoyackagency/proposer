@@ -1,15 +1,18 @@
 """Map setup proposals without writing to a workspace. Validate against the same models used at save time."""
 import json
 import re
+from dataclasses import dataclass, field
+from typing import get_args
 
 from app.schemas.company_profile import ExperienceEntry
-from app.schemas.contract import ContractCreate
+from app.schemas.contract import KIND_LABELS, ContractCreate
 from app.schemas.offering import OfferingCreate
 from app.schemas.org_settings import GROUPS, OrgSettings
-from app.schemas.setup_fill import SETUP_FORMAT, SETUP_VERSION, SetupDocument
+from app.schemas.setup_fill import SETUP_FORMAT, SETUP_VERSION, MissingField, SetupDocument
 from app.services.planning_documents.templates import check_settings_write
-from app.services.setup_fill.sections import SECTIONS
+from app.services.setup_fill.sections import ITEMS, REQUIRED, SECTIONS
 from pydantic import ValidationError
+from pydantic_core.core_schema import ErrorType
 
 
 def _merge(base: dict, changes: dict) -> dict:
@@ -79,63 +82,219 @@ def to_targets(document: SetupDocument, settings: OrgSettings | None = None) -> 
     return result
 
 
-def _issues(exc: ValidationError, prefix="") -> list[str]:
-    return [f"{prefix}{'.'.join(map(str, error['loc']))} {error['msg']}".strip()
-            for error in exc.errors(include_input=False, include_url=False)]
+# The words on the settings cards, for the details of an item in each list of items.
+# A detail not listed here is called by its own name, read as words.
+LABELS = {
+    "experience.past_performance": {"title": "Title", "client_type": "Client type", "client_name": "Client name",
+                                    "may_name_client": "Client may be named", "summary": "Summary"},
+    "services.offerings": {"name": "Name", "target_client_profile": "Target client",
+                           "pricing_table": "Default pricing table"},
+    "contracts.library": {"title": "Name", "kind": "Kind", "body_markdown": "Text",
+                          "include_by_default": "Included on new proposals"},
+}
+# Choices by the words on the settings cards. Any other choice is shown as its own value, read as words.
+_CHOICES = {**KIND_LABELS, "auto": "Auto-select pricing", "t_and_m": "Time & materials", "fixed_price": "Fixed price",
+            "value_pricing": "Value pricing", "subscription": "Subscription", "license": "License"}
+SIGNER_NEEDED = "Add the name of the person who signs proposals to save these."
+_UNCLEAR = "{label} is not in the expected form."
+_SENTENCES = {
+    "missing": "{label} is missing.",
+    "string_too_long": "{label} is too long. Keep it to {max_length} characters.",
+    "too_long": "{label} has {actual_length} entries. Keep it to {max_length}.",
+    "greater_than": "{label} must be more than {gt}.",
+    "greater_than_equal": "{label} must be at least {ge}.",
+    "less_than": "{label} must be less than {lt}.",
+    "less_than_equal": "{label} must be at most {le}.",
+    "string_type": "{label} must be text.",
+    "list_type": "{label} must be a list.",
+    **dict.fromkeys(("bool_type", "bool_parsing"), "{label} must be yes or no."),
+    **dict.fromkeys(("int_type", "int_parsing", "int_from_float"), "{label} must be a whole number."),
+    **dict.fromkeys(("float_type", "float_parsing"), "{label} must be a number."),
+}
+_BUILT_IN = frozenset(get_args(ErrorType))
+_STORED = {"experience.past_performance": ExperienceEntry, "services.offerings": OfferingCreate}
 
 
-def _validate(group, change, settings):
-    if group in {"offerings", "contracts"}:
-        model = OfferingCreate if group == "offerings" else ContractCreate
-        errors = []
-        for index, item in enumerate(change):
-            try:
-                model.model_validate(item)
-            except ValidationError as exc:
-                errors.extend(_issues(exc, f"[{index}]."))
-        return errors
-    if group == "brief":
-        return []  # bounded by the setup schema, saved as an onboarding answer
-    base = getattr(settings, group).model_dump()
-    if group == "identity" and "signature" in change and base["signature"] is None:
-        base["signature"] = {"email": None, "title": "", "phones": [], "scheduling_url": None}
-    if group == "writer" and "past_performance" in change:
-        for item in change["past_performance"]:
-            ExperienceEntry.model_validate(item)
-    validated = GROUPS[group].model_validate(_merge(base, change))
-    if group == "document_defaults":
-        check_settings_write(settings, settings.model_copy(update={group: validated}))
+def listed(words: list[str], last: str = "and") -> str:
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} {last} {words[-1]}"
+
+
+def together(sentences, limit: int = 500, before: str = "") -> str:
+    """Every problem once, as whole sentences, within the room a review card gives them."""
+    kept = []
+    for sentence in dict.fromkeys(sentences):
+        if kept and len(before) + sum(map(len, kept)) + len(kept) + len(sentence) > limit:
+            break
+        kept.append(sentence)
+    return (before + " ".join(kept))[:limit]
+
+
+def label(section, key: str | None) -> str:
+    """What a person sees for one detail: the settings card's words, else the detail's own name read as words."""
+    if section is None:
+        return key.replace("_", " ").capitalize() if key else "This value"
+    sample = section.example[0] if isinstance(section.example, list) else section.example
+    if key in (None, section.key) or not isinstance(sample, dict):
+        return section.title  # the section itself, or one value or a list of lines with nothing else to name
+    if section.id == "account.person" and key == "name":
+        key = "full_name"  # where the signer's name is saved, and what the review calls it
+    return LABELS.get(section.id, {}).get(key) or key.replace("_", " ").capitalize()
+
+
+def _number(value):
+    """A limit as a person writes it: 1500 and 0, never 1,500 or 0.0."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
+
+
+def _sentence(message) -> str:
+    """A message written where a rule is checked, as a sentence: field names read as words, a capital first."""
+    text = str(message).removeprefix("Value error, ").removeprefix("Assertion failed, ").strip()
+    text = re.sub(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", lambda name: name[0].replace("_", " "), text)
+    text = text[:1].upper() + text[1:]
+    return text if text.endswith((".", "!", "?")) else text + "."
+
+
+def plain(error: dict, section=None) -> str:
+    """One validator error as a sentence a person can act on, in the words on screen.
+    Never an internal path, a field's stored name or the validator's own wording."""
+    kind, ctx = error["type"], error.get("ctx") or {}
+    names = [part for part in error["loc"] if isinstance(part, str)]
+    key = names[-1] if names else None
+    if kind == "missing" and key == "name" and section and section.id == "account.person":
+        return SIGNER_NEEDED
+    if kind == "extra_forbidden" and key:
+        return f'We do not read a detail called "{key}" here. Remove it.'
+    if kind in {"value_error", "assertion_error"}:
+        return _sentence(ctx.get("error") or error["msg"])
+    if kind not in _BUILT_IN:
+        return str(error["msg"])  # raised by this app with a sentence written for people
+    name = label(section, key)
+    if section and key == section.key and isinstance(error["loc"][-1], int) and section.id in LABELS:
+        name = f"This {ITEMS[section.id][0].lower()}"  # a whole item of the list, not one of its details
+    if kind == "string_too_short" and ctx.get("min_length") == 1:
+        return f"{name} is empty."
+    if kind in {"literal_error", "enum"}:
+        choices = [_CHOICES.get(value, value.replace("_", " "))
+                   for value in re.findall(r"'([^']*)'", str(ctx.get("expected", "")))]
+        return f"{name} must be {listed(choices, 'or')}." if choices else _UNCLEAR.format(label=name)
+    if kind == "string_pattern_mismatch" and "#" in str(ctx.get("pattern")):
+        return f"{name} must be a color such as #1A2B3C."
+    if kind == "string_pattern_mismatch" and "http" in str(ctx.get("pattern")):
+        return f"{name} must be a web address that starts with http:// or https://."
+    try:
+        return _SENTENCES.get(kind, _UNCLEAR).format(**{k: _number(v) for k, v in ctx.items()} | {"label": name})
+    except (KeyError, IndexError, ValueError):
+        return _UNCLEAR.format(label=name)
+
+
+def missing_field(section, key: str) -> MissingField:
+    """What the owner is asked for when an item was read without a required detail."""
+    stored = _STORED[section.id].model_fields[key]
+    longest = next((rule.max_length for rule in stored.metadata if hasattr(rule, "max_length")), None)
+    return MissingField(field=key, label=label(section, key), help=REQUIRED[section.id][key],
+                        example=section.example[0][key], max_length=longest)
+
+
+@dataclass
+class Issues:
+    """Why a section cannot be saved as it stands.
+    An item listed in `missing` with no problems was read and only lacks those details."""
+    problems: list[str] = field(default_factory=list)  # plain sentences
+    missing: dict[int, list[str]] = field(default_factory=dict)  # position of a list item -> required details it lacks
+
+    def __bool__(self):
+        return bool(self.problems or self.missing)
+
+
+def _errors(exc: ValidationError) -> list[dict]:
+    return exc.errors(include_input=False, include_url=False)
+
+
+def _item_errors(model, item, gaps) -> list[dict]:
+    """One list item against its stored form. A required detail already known to be missing is not a problem."""
+    try:
+        model.model_validate(item)
+    except ValidationError as exc:
+        return [error for error in _errors(exc) if not (len(error["loc"]) == 1 and error["loc"][0] in gaps)]
     return []
 
 
-def validate_against(document: SetupDocument | dict, settings: OrgSettings) -> dict[str, list[str]]:
-    """Validate each section independently so a bad color never invalidates a valid signer or vice versa."""
+def _validate(group, change, settings, missing) -> list[dict]:
+    if group in {"offerings", "contracts"}:
+        model = OfferingCreate if group == "offerings" else ContractCreate
+        return [error for index, item in enumerate(change)
+                for error in _item_errors(model, item, missing.get(index, ()))]
+    if group == "brief":
+        return []  # bounded by the setup schema, saved as an onboarding answer
+    errors = []
+    if group == "writer" and "past_performance" in change:
+        # One by one, so a project that lacks a detail says so and never hides the projects beside it.
+        change = dict(change)
+        for index, item in enumerate(change.pop("past_performance")):
+            errors.extend(_item_errors(ExperienceEntry, item, missing.get(index, ())))
+        if not change:
+            return errors
+    base = getattr(settings, group).model_dump()
+    if group == "identity" and "signature" in change and base["signature"] is None:
+        base["signature"] = {"email": None, "title": "", "phones": [], "scheduling_url": None}
+    try:
+        validated = GROUPS[group].model_validate(_merge(base, change))
+        if group == "document_defaults":
+            check_settings_write(settings, settings.model_copy(update={group: validated}))
+    except ValidationError as exc:
+        errors.extend(_errors(exc))
+    return errors
+
+
+def _blank(value) -> bool:
+    return value is None or isinstance(value, str) and not value.strip()
+
+
+def _check(section, value, settings: OrgSettings) -> Issues:
+    """One section's value against the setup schema and the models used at save time."""
+    issues = Issues()
+    required = REQUIRED.get(section.id, ())
+    if required and isinstance(value, list):
+        # A required detail left blank is one left out. The item is kept and the review asks for the detail.
+        value = [{key: item[key] for key in item if key not in required or not _blank(item[key])}
+                 if isinstance(item, dict) else item for item in value]
+        issues.missing = {index: gaps for index, item in enumerate(value) if isinstance(item, dict)
+                          and (gaps := [key for key in required if key not in item])}
+    try:
+        part = SetupDocument.model_validate({"format": SETUP_FORMAT, "version": SETUP_VERSION,
+                                             section.step: {section.key: value}})
+        errors = [error for group, change in to_targets(part, settings).items()
+                  for error in _validate(group, change, settings, issues.missing)]
+    except ValidationError as exc:
+        errors = _errors(exc)
+    issues.problems = list(dict.fromkeys(plain(error, section) for error in errors))
+    return issues
+
+
+def validate_against(document: SetupDocument | dict, settings: OrgSettings) -> dict[str, Issues]:
+    """Validate each section independently so a bad color never invalidates a valid signer or vice versa.
+    Only a section with something to report is returned, with its problems apart from the details it lacks."""
     raw = document.model_dump(exclude_none=True) if isinstance(document, SetupDocument) else document
-    errors = {}
+    found = {}
     if not isinstance(raw, dict):
-        return {"document": ["Expected a setup object."]}
+        return {"document": Issues(["Expected a setup object."])}
     header = {key: raw[key] for key in ("format", "version") if key in raw}
     try:
         SetupDocument.model_validate(header)
     except ValidationError as exc:
-        errors["document"] = _issues(exc)
+        found["document"] = Issues([plain(error) for error in _errors(exc)])
     for step, fields in raw.items():
         if step in header:
             continue
         if step not in SetupDocument.model_fields or not isinstance(fields, dict):
-            errors[step] = ["Unknown step or invalid section object."]
+            found[step] = Issues(["Unknown step or invalid section object."])
             continue
         for key, value in fields.items():
             section = f"{step}.{key}"
             if section not in SECTIONS:
-                errors[section] = ["Unknown setup section."]
-                continue
-            try:
-                part = SetupDocument.model_validate({"format": SETUP_FORMAT, "version": SETUP_VERSION, step: {key: value}})
-                for group, change in to_targets(part, settings).items():
-                    issues = _validate(group, change, settings)
-                    if issues:
-                        errors.setdefault(section, []).extend(issues)
-            except ValidationError as exc:
-                errors.setdefault(section, []).extend(_issues(exc))
-    return errors
+                found[section] = Issues(["Unknown setup section."])
+            elif issues := _check(SECTIONS[section], value, settings):
+                found[section] = issues
+    return found
