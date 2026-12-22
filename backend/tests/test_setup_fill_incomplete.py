@@ -187,6 +187,24 @@ def test_model_reply_without_client_type_is_flagged_not_rejected():
     assert third.status == "new_item" and third.proposed["client_type"] == named["client_type"]
 
 
+def test_an_empty_answer_for_a_required_detail_is_asked_for_instead_of_failing_the_section():
+    """A model that writes "" where it knows nothing must not cost the owner every project it did read."""
+    work = {"title": "", "client_type": "", "summary": " ", "client_name": "", "outcomes": [quote("Cut picking time", "x")]}
+    (section,), _ = read(("experience.past_performance",), {"past_performance": [
+        quote({**WORK, "client_type": ""}, "x"), quote(work, "x"), quote({**WORK, "title": "Depot move", "client_type": "Shop"}, "x")]})
+    first, blank, whole = section.fields
+    assert section.state == "ready" and whole.status == "new_item"
+    assert first.proposed == WORK and [gap.field for gap in first.missing_fields] == ["client_type"]
+    assert first.note == "Add a client type to use this past project."
+    assert [gap.field for gap in blank.missing_fields] == ["title", "client_type", "summary"]
+    assert blank.label == "Past project 2" and blank.proposed["outcomes"] == ["Cut picking time"]
+    (services,), _ = read(("services.offerings",), {"offerings": [quote({"name": "", "description": "Monitoring"}, "x"),
+                                                                  quote({"name": "  ", "description": "Help desk"}, "x")]})
+    assert [(field.label, field.note, field.proposed) for field in services.fields] == [
+        ("Service 1", "Add a name to use this service.", {"description": "Monitoring"}),
+        ("Service 2", "Add a name to use this service.", {"description": "Help desk"})]
+
+
 def test_the_prompt_states_what_a_project_needs_inside_its_first_rule():
     prompt = extractor.system_prompt(("experience.past_performance",))
     assert prompt.startswith("Extract only facts explicitly stated in the supplied source. The one exception is a past "

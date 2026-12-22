@@ -5,13 +5,13 @@ from dataclasses import replace
 from functools import lru_cache
 from typing import Generic, Literal, TypeVar, get_args
 
-from pydantic import Field, create_model
+from pydantic import Field, create_model, model_validator
 
 from app.core.config import get_settings
 from app.schemas import setup_fill as schema
 from app.services import hermes_client, llm_ledger
 from app.services.setup_fill import diff, grounding, prompts
-from app.services.setup_fill.sections import SECTIONS, for_scope
+from app.services.setup_fill.sections import REQUIRED, SECTIONS, for_scope
 
 MAX_SOURCE = 160_000
 WINDOW = 40_000
@@ -35,8 +35,18 @@ def _described(name, meaning):
     return schema.ExperienceDraft.model_fields[name].annotation, Field(default=None, description=meaning)
 
 
+def _blank_is_absent(data):
+    """A model may answer "" where it knows nothing. For a detail a past project cannot be saved without, that is the
+    same as leaving it out: the review asks the owner for it, and the projects read beside it are kept."""
+    if isinstance(data, dict):
+        return {key: item for key, item in data.items() if key not in REQUIRED["experience.past_performance"]
+                or not isinstance(item, str) or item.strip()}
+    return data
+
+
 Experience = create_model(
     "Experience", __base__=schema.ExperienceDraft, outcomes=(list[Quote[str]] | None, None),
+    __validators__={"blank_is_absent": model_validator(mode="before")(_blank_is_absent)},
     title=_described("title", "A short name for the work. Write one from the source when it has no heading."),
     client_type=_described("client_type", "The kind of client the work was for, such as its industry, size or sector, "
                                           "in a few words. Never the client's name. Leave it out when the source "
