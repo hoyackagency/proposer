@@ -764,9 +764,10 @@ def test_gov_saved_discovery_ids_are_hidden_in_prose_and_table_cells(session, tm
     assert draft.model_dump_json() == before
 
 
-def test_gov_write_without_a_rate_is_a_4xx_and_calls_no_model(session, monkeypatch):
+@pytest.mark.parametrize("rate", [None, 0])
+def test_gov_write_without_a_rate_is_a_4xx_and_calls_no_model(session, monkeypatch, rate):
     """OI-RATE through the route: no client rate, no override and no organization default is a 422 naming the setting
-    (BillingRateMissing), and gov.cost never runs."""
+    (BillingRateMissing), and a rate of 0 (prices not shown) is a 422 asking for a price. gov.cost never runs."""
     from app.api.deps import get_session
     from app.main import app
     from app.services.commercial import BILLING_RATE_MISSING
@@ -779,7 +780,7 @@ def test_gov_write_without_a_rate_is_a_4xx_and_calls_no_model(session, monkeypat
     # No authoritative existing quote: this scenario must obtain a new hourly price.
     for existing in session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).all():
         session.delete(existing)
-    client.billing_rate = None
+    client.billing_rate = rate
     session.add(client); session.commit()
     monkeypatch.setattr(gov, "_call_json", lambda *a, **k: pytest.fail("a gov model call ran"))
     app.dependency_overrides[get_session] = lambda: session
@@ -787,7 +788,8 @@ def test_gov_write_without_a_rate_is_a_4xx_and_calls_no_model(session, monkeypat
         response = TestClient(app).post(f"/api/v1/proposals/{proposal.id}/agents/write-proposal", json={})
     finally:
         app.dependency_overrides.clear()
-    assert response.status_code == 422 and response.json()["detail"] == BILLING_RATE_MISSING
+    assert response.status_code == 422
+    assert response.json()["detail"] == (BILLING_RATE_MISSING if rate is None else str(gov.BidNeedsPrice()))
 
 
 def test_gov_cost_asks_for_effort_high(session, monkeypatch):
