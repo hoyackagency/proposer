@@ -27,6 +27,7 @@ from app.schemas.quote import (
     check_kind_billing,
 )
 from app.services import catalog, quote
+from app.services.commercial import PriceChoiceLevel, draft_hides_prices, hides_prices_now
 from app.services.quote import ZERO, QuoteLineView, QuoteTotals
 
 STANDARD_ONLY = "quote lines are available on standard proposals"
@@ -53,6 +54,15 @@ def bound_latest_draft(session: Session, proposal: Proposal):
     if not isinstance(draft, ProposalDraft):
         return None
     return engagement_binding.bind(session, proposal, bind_standard(session, proposal, draft), charts=False)
+
+
+def hide_source(session: Session, proposal: Proposal) -> PriceChoiceLevel | None:
+    """Where the rate of 0 that hides this proposal's prices is set now, or None when they show. A usable engine offer
+    keeps its price whatever the rate is."""
+    from app.services.engine_pricing import engine_offer_view
+
+    source = hides_prices_now(session, proposal)
+    return None if source is None or engine_offer_view(session, proposal) is not None else source
 
 
 def _f(value: Decimal | None) -> float | None:
@@ -92,7 +102,8 @@ def read_quote(session: Session, proposal: Proposal) -> QuoteRead:
     lines = [_line_out(v, None) for v in quote.labor_lines(draft)]
     lines += [_line_out(v, costs[v.id]) for v in quote.stored_lines(proposal, terms)]
     return QuoteRead(lines=lines, terms=terms, totals=_totals_out(quote.totals(proposal, draft)),
-                     presets=list(QUOTE_PRESETS))
+                     presets=list(QUOTE_PRESETS), prices_hidden=draft_hides_prices(draft),
+                     hide_source=hide_source(session, proposal))
 
 
 def review_document(proposal: Proposal, draft) -> dict:

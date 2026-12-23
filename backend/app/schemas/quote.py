@@ -354,10 +354,16 @@ class QuotePresetOut(_ReadModel):
 
 
 class QuoteRead(_ReadModel):
+    """prices_hidden is the choice saved with the latest draft: its labor lines and labor total are left out, not free.
+    hide_source is where the rate of 0 that hides prices is set now (null: prices show). They differ until the draft's
+    Pricing is regenerated."""
+
     lines: list[QuoteLineOut]
     terms: QuoteTerms
     totals: QuoteTotalsOut
     presets: list[QuotePresetOut]
+    prices_hidden: bool = False
+    hide_source: Literal["proposal", "client", "workspace"] | None = None
 
 
 QUOTE_PRESETS: tuple[QuotePresetOut, ...] = (

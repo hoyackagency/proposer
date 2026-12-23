@@ -34,7 +34,8 @@ from app.services.design_tokens import HOYACK, PLAIN, Theme
 from app.services import engagement, greeting
 from app.services.engagement import GLANCE_HEADING, OUT_OF_SCOPE_POINTER, glance_markdown
 from app.services import exhibits as exhibits_service
-from app.services.commercial import stamp_valid_until, unstamped_on_failure, validity_sentence
+from app.services.commercial import (PRICES_NOT_SHOWN, SUPPORT_PRICE_NOT_SHOWN, draft_hides_prices, stamp_valid_until,
+                                     unstamped_on_failure, validity_sentence)
 from app.services.company_profile import get_profile, prepared_by
 from app.services.export_check import extract
 from app.services.engine_pricing import bind_standard, draft_run_mismatch, stale_reason
@@ -374,6 +375,8 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
         if draft:
             _add_multiline_text(doc, _upwork_safe_text(_pricing_text(proposal, draft), proposal, client), charts=charts,
                                 figures=figures("Pricing"))
+        elif hidden_estimate := _hidden_estimate(proposal, pricing):
+            _add_multiline_text(doc, _upwork_safe_text(hidden_estimate, proposal, client), figures=figures("Pricing"))
         elif pricing:
             table = doc.add_table(rows=1, cols=2)
             table.style = "Table Grid"
@@ -865,6 +868,8 @@ def _render_markdown(
     lines.extend(["", "# Pricing", ""])
     if draft:
         lines.append(_pricing_text(proposal, draft))
+    elif hidden_estimate := _hidden_estimate(proposal, pricing):
+        lines.append(hidden_estimate)
     elif pricing:
         lines.extend(
             [
@@ -928,6 +933,8 @@ def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing
                           visuals=None) -> list[tuple[str, str]]:
     if draft:
         pricing_text = _pricing_text(proposal, draft)
+    elif hidden_estimate := _hidden_estimate(proposal, pricing):
+        pricing_text = hidden_estimate
     elif pricing:
         pricing_text = "\n".join(
             [
@@ -2230,22 +2237,34 @@ def _experience_markdown(draft) -> str:
 
 
 def _pricing_text(proposal: Proposal | None, draft: ProposalDraft) -> str:
-    """The draft's Pricing section plus the optional ongoing-support offer, computed from its total, and last the
-    validity sentence of a proposal stamped with a validity date."""
+    """The draft's Pricing section, the quote tables, the optional ongoing-support offer (computed from the draft's
+    total, or without a price when the draft hides its prices), and last the validity sentence of a proposal stamped
+    with a validity date."""
     from app.services.quote import quote_markdown
     from app.services.support_pricing import pricing_paragraph, support_terms
 
-    terms = support_terms(proposal, draft)
-    support = bool(terms) and "Ongoing support (optional):" not in draft.pricing
-    block = quote_markdown(proposal, draft)
-    validity = validity_sentence(proposal)
-    if block:
-        parts = [draft.pricing.rstrip(), block] + ([pricing_paragraph(terms)] if support else [])
-    elif support:
-        parts = [draft.pricing.rstrip(), pricing_paragraph(terms)]
-    else:
-        return draft.pricing if validity is None else f"{draft.pricing.rstrip()}\n\n{validity}"
-    return "\n\n".join(parts + ([validity] if validity else []))
+    support = None
+    if draft_hides_prices(draft):
+        if proposal is not None and proposal.support_annual_percent and SUPPORT_PRICE_NOT_SHOWN not in draft.pricing:
+            support = SUPPORT_PRICE_NOT_SHOWN
+    elif (terms := support_terms(proposal, draft)) and "Ongoing support (optional):" not in draft.pricing:
+        support = pricing_paragraph(terms)
+    added = [part for part in (quote_markdown(proposal, draft), support, validity_sentence(proposal)) if part]
+    return "\n\n".join([draft.pricing.rstrip(), *added]) if added else draft.pricing
+
+
+def _hidden_estimate(proposal: Proposal | None, pricing: PricingModel | None) -> str | None:
+    """The Pricing of a proposal with no draft while its settings hide prices: the sentence, the estimate's timeline and
+    the validity date, in place of every figure. None when prices show. No draft means no saved choice, so the live one
+    decides."""
+    from app.services.quote_view import hide_source
+
+    session = library_session(proposal)
+    if session is None or hide_source(session, proposal) is None:
+        return None
+    weeks = pricing.timeline_weeks if pricing is not None else 0
+    timeline = f"Timeline: {weeks} week{'' if weeks == 1 else 's'}." if weeks else None
+    return "\n\n".join(part for part in (PRICES_NOT_SHOWN, timeline, validity_sentence(proposal)) if part)
 
 
 def _fill_msa_template(text: str, proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None, *,

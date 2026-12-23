@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Callable, Literal
 
 from app.services.document_profiles import GOV_SECTIONS
-from app.services.exhibits import THIRD_PARTY_TITLE_RE
+from app.services.exhibits import CURRENCY_RE, THIRD_PARTY_TITLE_RE
 from app.services.export_check.model import ExportFacts, ExportText, Hit, Section, excerpt
 from app.services.export_check.patterns import CONTACT_PATTERNS, address_pattern
 from app.services.visuals.slots import BY_KEY as VISUAL_SLOTS
@@ -393,6 +393,8 @@ INTERNAL_WORDING_RES = (
 
 
 def check_budget_unstated(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    if facts.prices_hidden:  # there is no price to compare the budget with
+        return []
     hits = []
     for label, pattern in (("Pricing", PRICING_HEADING_RE), ("Executive Summary", EXECUTIVE_HEADING_RE)):
         body = " ".join(" ".join(s.text for s in text.sections if pattern.search(s.heading) or pattern.search(s.top)).split())
@@ -423,11 +425,13 @@ PRICED_HEADING_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|schedule|append
 
 
 def check_stray_dollars(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    """With prices hidden, an estimate and a sentence comparing our price with the budget are reported too: either could
+    state the price."""
     sections = [s for s in _authored(text) if not s.in_sow and not PRICED_HEADING_RE.search(s.heading) and not PRICED_HEADING_RE.search(s.top)
                 and not THIRD_PARTY_TITLE_RE.search(s.heading) and not THIRD_PARTY_TITLE_RE.search(s.top)]
     hits = []
     for section in sections:
-        spans = [m.span() for m in BUDGET_SENTENCE_RE.finditer(section.text)]
+        spans = [] if facts.prices_hidden else [m.span() for m in BUDGET_SENTENCE_RE.finditer(section.text)]
         for match in DOLLAR_RE.finditer(section.text):
             if any(start <= match.start() < end for start, end in spans):
                 continue
@@ -436,7 +440,7 @@ def check_stray_dollars(text: ExportText, facts: ExportFacts) -> list[Hit]:
             start = before[-1].end() if before else 0
             after = re.search(r"[.!?](?:\s|$)|\n", section.text[match.end():])
             end = match.end() + after.start() if after else len(section.text)
-            if PROVISIONAL_RE.search(section.text[start:end]):
+            if not facts.prices_hidden and PROVISIONAL_RE.search(section.text[start:end]):
                 continue
             amount = match.group(0).replace("$", "").replace(",", "").strip()
             try:
@@ -447,6 +451,44 @@ def check_stray_dollars(text: ExportText, facts: ExportFacts) -> list[Hit]:
             hits.append(Hit(section.heading, f"Dollar amount {match.group(0)} outside Pricing and the contract",
                             excerpt(section.text, match.start(), match.end())))
     return hits
+
+
+FREE_WORDING_RE = re.compile(r"(?i)\b(?:free of charge|no (?:additional |extra )?charge|at no (?:additional |extra )?cost|complimentary)\b")
+
+
+def check_hidden_price_stated(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    """An amount in the proposal's own Pricing section, outside the quote tables. The contract repeats that section."""
+    if not facts.prices_hidden:
+        return []
+    pricing = [replace(s, text=_without_quote_tables(s.text)) for s in text.sections if s.top == "Pricing" and not s.in_contract]
+    return _finditer(pricing, [CURRENCY_RE], lambda m: "Prices are hidden on this proposal, but Pricing states one. "
+                                                       "Remove it, add it as a quote item, or set a rate.")
+
+
+def check_hidden_price_wording(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    if not facts.prices_hidden:
+        return []
+    sections = [replace(s, text=_without_quote_tables(s.text)) for s in text.sections if not s.in_contract]
+    return _finditer(sections, [FREE_WORDING_RE],
+                     lambda m: "Prices are hidden, but this text says something is free. Check that you mean it.")
+
+
+STILL_PRICED = "This draft still shows prices. Regenerate Pricing to hide them."
+
+
+def check_price_choice_proposal(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    return [Hit("Pricing", STILL_PRICED)] if facts.price_choice == "proposal" else []
+
+
+def check_price_choice_default(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    return [Hit("Pricing", STILL_PRICED)] if facts.price_choice in ("client", "workspace") else []
+
+
+def check_contract_without_price(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    contract = next((s for s in text.sections if s.in_contract), None)
+    if not facts.prices_hidden or contract is None:
+        return []
+    return [Hit(contract.top, "The attached contract has no price for this work. Check its fees section before you send it for signature.")]
 
 
 # Margin and utilization are ordinary client vocabulary ("your gross margins", "plant capacity utilization"),
@@ -572,6 +614,11 @@ REGISTRY: dict[str, Check] = {
     "engine_stale": Check(check_engine_stale, "block", "The proposal's engine offer is stale or no longer resolves; re-run or re-adopt the engines"),
     "delivery_block_too_large": Check(check_delivery_block_too_large, "block", "A priced delivery block exceeds the proposal's hour cap; decompose it explicitly"),
     "budget_unstated": Check(check_budget_unstated, "warn", "The client's stated budget, monthly band or overage is not named in Pricing and the Executive Summary"),
+    "hidden_price_stated": Check(check_hidden_price_stated, "block", "An amount in Pricing, outside the quote items, on a proposal that does not show prices"),
+    "hidden_price_wording": Check(check_hidden_price_wording, "warn", "Wording that says something is free, on a proposal that does not show prices"),
+    "price_choice_proposal": Check(check_price_choice_proposal, "block", "A draft that still shows prices after this proposal's own rate was set to 0"),
+    "price_choice_default": Check(check_price_choice_default, "warn", "A draft that still shows prices after the client's or the workspace's rate was set to 0"),
+    "contract_without_price": Check(check_contract_without_price, "warn", "A contract attached to a proposal that does not show prices"),
     "internal_wording": Check(check_internal_wording, "warn", "Internal working notes in client text: bid-team notes, intake deferrals, record ids or section ids"),
     "engine_run_changed": Check(check_engine_run_changed, "warn", "The draft was written for an earlier engine run than the current offer"),
     "chart_missing": Check(check_chart_missing, "warn", "A chart was left out of the document"),

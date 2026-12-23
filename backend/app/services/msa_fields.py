@@ -190,8 +190,11 @@ def _with_schedules(text: str, schedules: list[tuple[str, Exhibit]]) -> str:
 
 
 def _support_text(proposal: Proposal, draft: ProposalDraft) -> str:
+    from app.services.commercial import SUPPORT_PRICE_NOT_SHOWN, draft_hides_prices
     from app.services.support_pricing import sow_sentence, support_terms
 
+    if proposal.support_annual_percent and draft_hides_prices(draft):
+        return SUPPORT_PRICE_NOT_SHOWN
     terms = support_terms(proposal, draft)
     return sow_sentence(terms) if terms else "Support and maintenance are not included and are quoted on request under Section 2.3."
 
@@ -220,13 +223,16 @@ def sow_term_sentence(term: EngagementTerm | None) -> str | None:
 
 
 def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> dict[str, str]:
+    from app.services.commercial import draft_hides_prices
+
     schedules = sow_schedules(draft.exhibits)
     scope = (
         f'The Product and Services are described in {_proposal_provider(proposal)}\'s proposal "{_scalar(proposal.title)}" (sections Overview & '
         "Objectives and Solutions That Define Success), which is incorporated into this Statement of Work."
     )
+    subject = "Milestones and their scope" if draft_hides_prices(draft) else "Milestones, their scope and their prices"
     schedule = (
-        "Milestones, their scope and their prices are set out in Fees and Payment below. Client responsibilities are set "
+        f"{subject} are set out in Fees and Payment below. Client responsibilities are set "
         "out in Section 2.4 and in the incorporated proposal."
     )
     contract = getattr(draft, "engine_contract", None) or {}

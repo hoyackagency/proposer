@@ -23,10 +23,11 @@ def ids(report) -> list[str]:
 
 def test_registry_ids_and_defaults() -> None:
     assert list(REGISTRY) == ["placeholder", "msa_missing", "msa_placeholder", "upwork_leak", "raw_markdown", "total_mismatch", "quote_total_mismatch",
-                              "payment_conflict", "warranty_language", "stray_dollars", "internal_leak", "layout_overflow", "engine_stale", "delivery_block_too_large", "budget_unstated", "internal_wording", "engine_run_changed", "chart_missing",
-                              "visual_unapproved"]
+                              "payment_conflict", "warranty_language", "stray_dollars", "internal_leak", "layout_overflow", "engine_stale", "delivery_block_too_large", "budget_unstated",
+                              "hidden_price_stated", "hidden_price_wording", "price_choice_proposal", "price_choice_default", "contract_without_price",
+                              "internal_wording", "engine_run_changed", "chart_missing", "visual_unapproved"]
     warn = {k for k, c in REGISTRY.items() if c.default == "warn"}
-    assert warn == {"budget_unstated", "internal_wording", "msa_placeholder", "warranty_language", "stray_dollars", "layout_overflow", "engine_run_changed", "chart_missing", "visual_unapproved"}
+    assert warn == {"budget_unstated", "hidden_price_wording", "price_choice_default", "contract_without_price", "internal_wording", "msa_placeholder", "warranty_language", "stray_dollars", "layout_overflow", "engine_run_changed", "chart_missing", "visual_unapproved"}
 
 
 def test_delivery_block_cap_blocks_only_oversized_priced_blocks() -> None:
