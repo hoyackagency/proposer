@@ -6,6 +6,14 @@ from uuid import UUID
 from ..client import ProposerClient
 
 
+ONBOARD = """\
+Help me finish setting up my NorthStar workspace. Call get_setup_status and tell me in one or two lines what is done \
+and what is left. Then ask me one question at a time with next_setup_question. I may answer with a short reply, a long \
+text or a document; pass it to answer_setup_question. Keep each of my services separate. Show me what would change, \
+say clearly if anything is replaced, and call apply_setup_fill only after I say yes. Ask separately about prices and \
+about naming a client. I can skip any question. If only an owner can change setup, tell me so and stop."""
+
+
 def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
     def get_setup_status() -> dict:
@@ -92,3 +100,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
     def get_setup_prompt(scope: str = "master") -> dict:
         """Get the instructions for preparing a structured reply for all setup steps or just one."""
         return client.get("/setup/prompts", params={"scope": scope})
+
+    @mcp.prompt(name="onboard", title="Set up my workspace",
+                description="Finish setting up your NorthStar workspace, one question at a time.")
+    def onboard() -> str:
+        return ONBOARD

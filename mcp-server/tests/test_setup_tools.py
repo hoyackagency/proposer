@@ -1,6 +1,9 @@
+import asyncio
 from uuid import uuid4
 
 from proposer_mcp.server import INSTRUCTIONS, build_server
+from proposer_mcp.tools.setup import ONBOARD
+from tests.test_http_app import MCP_HEADERS, auth, make_client, rpc
 from tests.test_planning_tools import FakeClient, call, tool_names
 
 
@@ -45,3 +48,34 @@ def test_approved_all_can_confirm_seeded_term():
         {"path": "contracts.details.bad", "status": "invalid"}]}]}
     call(server, "apply_setup_fill", {"fill_id": uid, "accept": "all"})
     assert client.calls == [("POST", f"/setup/autofill/{uid}/apply", None, {"accept": [path], "edits": {}})]
+
+
+def test_onboard_prompt_is_listed_and_returns_one_user_message():
+    client = FakeClient()
+    server = build_server(client)
+    listed = {prompt.name: prompt for prompt in asyncio.run(server.list_prompts())}
+    assert listed["onboard"].title == "Set up my workspace"
+    assert not listed["onboard"].arguments
+    messages = asyncio.run(server.get_prompt("onboard", {})).messages
+    assert [(message.role, message.content.text) for message in messages] == [("user", ONBOARD)]
+    assert not client.calls  # reading the prompt changes and asks nothing
+
+
+def test_every_tool_the_onboard_prompt_and_first_instructions_name_exists():
+    names = tool_names(build_server(FakeClient()))
+    # Some clients read only the start of the instructions.
+    first = INSTRUCTIONS[:512]
+    assert "onboard me" in first and "only after the owner says yes" in first and "Keep services separate." in first
+    for text in (ONBOARD, first):
+        for tool in ("get_setup_status", "next_setup_question", "answer_setup_question", "apply_setup_fill"):
+            assert tool in text and tool in names
+
+
+def test_onboard_prompt_over_http_needs_sign_in():
+    with make_client() as http:
+        refused = http.post("/mcp", json=rpc("prompts/get", {"name": "onboard"}), headers=MCP_HEADERS)
+        assert refused.status_code == 401 and "NorthStar workspace" not in refused.text
+        headers = {**auth(), "MCP-Protocol-Version": "2025-06-18"}
+        assert '"onboard"' in http.post("/mcp", json=rpc("prompts/list"), headers=headers).text
+        answer = http.post("/mcp", json=rpc("prompts/get", {"name": "onboard"}), headers=headers)
+    assert answer.status_code == 200 and "Help me finish setting up my NorthStar workspace" in answer.text

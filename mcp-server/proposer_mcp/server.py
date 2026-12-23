@@ -30,6 +30,11 @@ from .tools import (
 )
 
 INSTRUCTIONS = """\
+When the person says "onboard me", or asks to set up or finish setting up the workspace, start setup: call
+get_setup_status, then next_setup_question, and ask one question at a time. Pass each answer to
+answer_setup_question. Show the proposed changes and call apply_setup_fill only after the owner says yes.
+Keep services separate.
+
 Setting up a workspace
 
 Call get_setup_status first. Ask the person one question at a time using next_setup_question.
