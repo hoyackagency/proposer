@@ -10,7 +10,7 @@ period; a preview, an export that is not persisted, a later export and a later c
 
 from datetime import date, timedelta
 from functools import wraps
-from typing import Callable, TypeVar
+from typing import Callable, Literal, TypeVar
 
 from sqlmodel import Session
 
@@ -21,6 +21,24 @@ from app.services.pricing.planning import PlanningPricingError
 from app.services.settings_store import get_org_settings, organization_for
 
 T = TypeVar("T")
+
+PriceChoiceLevel = Literal["proposal", "client", "workspace"]
+
+# What the client reads where the price would be. The contract's fees are the proposal's Pricing text, so this also
+# states that no fee is due yet. Hidden never means free: no text for a hidden price may say so.
+PRICES_NOT_SHOWN = (
+    "The price for this work is not stated here. It will be agreed in writing before the work starts, and no fee is due "
+    "for this work until then."
+)
+SUPPORT_PRICE_NOT_SHOWN = "Ongoing support is available. Its price will be agreed in writing."
+
+# The writer's instruction when prices are hidden. It replaces the rate, budget and fixed-price rules.
+HIDDEN_PRICES_WRITER_RULE = (
+    "The owner has chosen not to show prices in this proposal. State no price, rate, fee, total, deposit, discount or "
+    "budget comparison for our work. Do not say the work is free or at no charge. Do not say a price is missing or "
+    "pending. Describe scope, hours and timeline only. Items listed with their own price are shown by the application; "
+    "do not repeat their amounts."
+)
 
 BILLING_RATE_MISSING = (
     "No billing rate applies to this proposal. Set the default billing rate in Settings, under Proposals, Commercial, "
@@ -51,6 +69,31 @@ def billing_rate_for(session: Session, client: Client | None, proposal: Proposal
                      override: float | None = None) -> float:
     """resolve_billing_rate with the commercial settings of the proposal's organization (None: the session's)."""
     return resolve_billing_rate(get_org_settings(session, proposal).commercial, client, proposal, override)
+
+
+def hides_prices_now(session: Session, proposal: Proposal) -> PriceChoiceLevel | None:
+    """The live choice: the level whose rate of 0 hides prices, or None when prices show or no level has a rate.
+
+    An empty rate passes to the next level; 0 is an answer, as any other number is. It reads the settings as they are
+    now, so it is for work with no draft and for comparing a draft with the settings; a written draft keeps its own
+    choice (draft_hides_prices). It knows nothing of a rate sent with one write, or of an adopted engine offer, whose
+    price is never hidden: the caller checks for that offer first."""
+    client = session.get(Client, proposal.client_id)
+    levels: tuple[tuple[PriceChoiceLevel, float | None], ...] = (
+        ("proposal", proposal.billing_rate_override),
+        ("client", client.billing_rate if client is not None else None),
+        ("workspace", get_org_settings(session, proposal).commercial.default_billing_rate),
+    )
+    for level, rate in levels:
+        if rate is not None:
+            return level if rate == 0 else None
+    return None
+
+
+def draft_hides_prices(draft: object | None) -> bool:
+    """The choice saved with a draft (PricingCostModel.prices_hidden). False with no draft or no pricing model."""
+    model = getattr(draft, "pricing_model", None)
+    return model is not None and model.prices_hidden
 
 
 def plain_number(value: float) -> int | float:

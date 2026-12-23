@@ -120,6 +120,9 @@ class PricingCostModel(BaseModel):
     faster_option: SkipJsonSchema[FasterOption | None] = None
     engagement_term: SkipJsonSchema[EngagementTerm | None] = None
     client_dates: SkipJsonSchema[ClientDates | None] = None
+    # The owner chose not to show prices (a rate of 0). Set by code, never by the model. It does not mean free, and a
+    # total of 0 alone does not mean hidden.
+    prices_hidden: SkipJsonSchema[bool] = False
 
     @field_serializer("start_date")
     def serialize_date(self, value: date | None) -> str | None:
@@ -130,7 +133,7 @@ class PricingCostModel(BaseModel):
         data = handler(self)
         for key in ("pricing_method", "client_budget", "client_monthly_budget", "budget_gap_reason", "monthly_fee", "term_months",
                     "payment_terms", "start_date", "start_date_assumed", "blackouts", "faster_option",
-                    "engagement_term", "client_dates"):
+                    "engagement_term", "client_dates", "prices_hidden"):
             value = data.get(key)
             if value is None or value is False or value == "" or value == []:
                 data.pop(key, None)
