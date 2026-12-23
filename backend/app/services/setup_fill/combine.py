@@ -18,6 +18,8 @@ from app.services.setup_fill.sections import ITEMS
 SHARE = 0.6  # of the words of the longer of two texts
 _RANK = {"low": 0, "medium": 1, "high": 2, "provided": 3}
 _FILLER = frozenset(("service", "services", "managed", "management", "solution", "solutions", "support", "the", "and", "for"))
+_SMALL = frozenset(("the", "and", "for", "our", "your", "you", "we", "us", "with", "of", "to", "in", "on", "at", "an", "is", "are",
+                    "or", "by", "as", "it", "its", "all", "any", "from", "that", "this", "their", "them", "they", "will", "can"))
 _BUSINESS, _LEGAL_NAME = "business.identity.prepared_by", "business.identity.legal_name"
 _USUAL = "proposal.defaults.pricing_method"
 _SERVICES, _PROJECTS, _CONTRACTS = "services.offerings", "experience.past_performance", "contracts.library"
@@ -136,16 +138,28 @@ def _share(one, other):
     return len(one & other) / max(len(one), len(other)) if one and other else 0
 
 
+def _telling(text):
+    """The words that can tell two texts apart. Short ones too: PCs and Macs are not the same."""
+    return {word for word in _name_words(text) if (len(word) > 1 or word.isdigit()) and word not in _SMALL}
+
+
+def _within(one, other):
+    return any(other[at:at + len(one)] == one for at in range(len(other) - len(one) + 1))
+
+
 def _agree(path, one, other):
     """Whether two items of one name are the same item. When in doubt they are two: nothing is lost that way."""
     if path in _FOR:
-        first, second = (_longer(item.get(_FOR[path])) for item in (one, other))
-        if first and second and not first & second:
-            return False
+        first, second = (_core(_name_words(item.get(_FOR[path]))) for item in (one, other))
+        if first and second and not _within(first, second) and not _within(second, first):
+            return False  # each says who it is for, and it is not the same
     first, second = one.get(_TEXT[path]), other.get(_TEXT[path])
     if not first or not second or normalize(first) == normalize(second):
         return True
-    return path != _CONTRACTS and _share(_longer(first), _longer(second)) >= SHARE
+    if path == _CONTRACTS or _share(_longer(first), _longer(second)) < SHARE:
+        return False
+    first, second = _telling(first), _telling(second)
+    return first <= second or second <= first  # else each says something the other does not, and one would be lost
 
 
 def _empty(value):

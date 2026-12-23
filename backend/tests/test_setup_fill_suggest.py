@@ -286,3 +286,14 @@ def test_a_clients_name_that_is_dropped_still_restricts_the_text_that_holds_it()
     assert result.value["client_name"] == "Birch Market LLC" and result.value["may_name_client"] is False
     result, = grounding.verify([answer(PROJECTS, {**work, "title": "New network"}, "We built a network")], {1: text}, dropped)
     assert "client_name" not in result.value and dropped == {"Birch Market LLC", "Birch Market Holdings LLC"}
+
+
+def test_the_way_of_charging_of_another_service_is_not_this_ones():
+    text = "Managed IT keeps your computers running. Website care is billed monthly."
+    item = {"name": "Managed IT", "default_pricing_method": "subscription"}
+    stated, guess = verify(SERVICES, item, "Managed IT keeps your computers running", text)
+    assert stated.value == {"name": "Managed IT"} and (guess.origin, guess.note) == ("guess", grounding.CHARGING)
+    sold = {"name": "Managed IT", "sold_as": [{"value": "subscription", "evidence": None}]}
+    assert all("sold_as" not in one.value for one in verify(SERVICES, sold, "Managed IT keeps your computers running", text))
+    sure, = verify(SERVICES, {**item, "name": "Website care"}, "Website care is billed monthly", text)
+    assert sure.value["default_pricing_method"] == "subscription"

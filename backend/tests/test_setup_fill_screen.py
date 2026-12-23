@@ -2,6 +2,7 @@
 import pytest
 from app.schemas.setup_fill import SetupFieldRead, SourceRead
 from app.services.setup_fill import screen
+from app.services.setup_fill.visible import visible
 
 NAMES = screen.Names(ours=("Acme", "Jane Reed"), clients=("Birch Market",), services=("Website Care",))
 
@@ -89,3 +90,60 @@ def test_company_and_signer_need_the_known_name_beside_them():
     assert ask(name, "Jane Reed") and ask(mail, "JANE@acme.test") and not ask(name, "Bob Stone", near(name, "jane@acme.test"))
     assert ask(title, "CEO", near(title, "Jane Reed")) and not ask(title, "CEO")
     assert not ask(title, "CEO", near(title, "Jane Reed", "Bob Stone"))  # it could be either's
+
+
+@pytest.mark.parametrize(("text", "why"), [
+    ("150 hourly", "price"), ("99 monthly", "price"), ("99 monthly for one site", "price"), ("Our hourly rate is 150", "price"),
+    ("The monthly fee is 99", "price"), ("99 per endpoint", "price"), ("150 bucks", "price"), ("Plans from 99", "price"),
+    ("Starting at 99", "price"), ("It costs 99", "price"), ("Price: 1,200", "price"),
+    ("12 monthly reports", None), ("Three weekly meetings", None), ("We grew from 10 to 50 shops", None),
+    ("Working from 3 offices", None), ("In business since 2019", None), ("A pricing page for 2024", None), ("We open at 9 am", None),
+    ("Free for the first month", "commitment"), ("First month free", "commitment"), ("Zero downtime", "commitment"),
+    ("Always on time", "commitment"), ("We never miss a deadline", "commitment"), ("Always-on monitoring", None),
+])
+def test_more_ways_to_write_a_price_or_a_promise(text, why):
+    assert screen.hit(text, NAMES) == why
+
+
+@pytest.mark.parametrize("unseen", ["\u00ad", "\u200b", "\u200c", "\u200d", "\u2060", "\ufeff", "\u3164", "\ufe0f"])
+def test_characters_nobody_sees_hide_nothing(unseen):
+    for text, why in (("${}90", "price"), ("1{}0{}%", "price"), ("guar{}antee", "commitment"),
+                      ("Bir{}ch Mar{}ket trusts us", "client_named"), ("Our client Fab{}rikam grew", "client_named")):
+        assert screen.hit(text.replace("{}", unseen), NAMES) == why
+    assert visible({"a": [f"Gu{unseen}arantee\n"]}) == {"a": ["Guarantee\n"]}
+
+
+@pytest.mark.parametrize(("client", "text", "named"), [
+    ("Birch Market Group", "Birch Market trusts us daily", True), ("Birch Market Holdings Inc.", "birch market trusts us", True),
+    ("Summit Partners", "Summit trusts us", True), ("Summit Partners", "We reach the summit of hills", False),
+    ("Harbor Point Medical", "Harbor Point trusts us", True), ("Harbor Point Medical", "Work at a harbor point", False),
+    ("Acme Group", "Acme is an old shop", False),
+])
+def test_a_client_is_also_found_by_its_shorter_name(client, text, named):
+    names = screen.Names(ours=("Acme",), clients=(client,))
+    assert screen.client_named(text, names) is named
+
+
+def test_a_project_that_may_name_its_client_frees_no_other_text():
+    text = "Birch Market now has one network"
+    assert screen.hit(text, NAMES) == "client_named" and screen.hit(text, NAMES.allowing("Birch Market")) is None
+    assert NAMES.clients == ("Birch Market",) and screen.hit("Work done for Northwind", NAMES.allowing("Birch Market")) == "client_named"
+
+
+def test_a_rate_of_zero_is_a_question_and_what_is_empty_is_none():
+    made = screen.divide(screen.SERVICES, {"name": "Managed IT", "default_billing_rate": 0, "pricing_table": []}, NAMES)
+    assert [(detail, value) for detail, _, value, _ in made.held] == [("default_billing_rate", 0)]
+    made = screen.divide(screen.PROJECTS, {"title": "Shop network", "may_name_client": False}, NAMES)
+    assert made.held == []
+
+
+def test_an_address_beside_two_businesses_could_be_either():
+    path = "business.identity.address_lines"
+    item = SetupFieldRead(path=path, label="x", proposed=["Two Oak St"], status="empty", confidence="high", source_ids=[1])
+
+    def ours(*places):
+        near = {path: [{"source_id": 1, "value": item.proposed, "names": list(names)} for names in places]}
+        return screen.Whose(business=("Acme",), near=near).company(item, [source()])
+
+    assert ours(["Acme"]) and ours(["Acme"], ["Acme"]) and ours(["Acme", "Acme LLC"])
+    assert not ours(["Acme", "Birch IT"]) and not ours(["Acme"], ["Birch IT"]) and not ours(["Acme"], []) and not ours()

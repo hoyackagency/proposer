@@ -9,12 +9,13 @@ from typing import Any
 
 from app.schemas import setup_fill as schema
 from app.services.setup_fill import diff, targets
+from app.services.setup_fill.visible import visible
 
 _PUNCTUATION = str.maketrans("‘’“”‐‑–—", "''\"\"----")
 
 
 def normalize(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", text).casefold().translate(_PUNCTUATION).split())
+    return " ".join(unicodedata.normalize("NFKC", visible(text)).casefold().translate(_PUNCTUATION).split())
 
 
 @dataclass
@@ -230,15 +231,27 @@ def _guess(finding, value, note):
         "basis": [finding.evidence] if finding.evidence else []})
 
 
-def _charged(value, source):
-    """An item's `sold_as`, with only the ways whose own quote is in the source and says so."""
+_CHARGED = ("default_pricing_method", "pricing_method")
+
+
+def _said(value, source, quote):
+    """Whether a quote that is in the source says this way of charging. The words of another service nearby do not."""
+    return bool(quote) and normalize(quote) in source.plain and _way(value, Text(quote))
+
+
+def _stated(key, value, source, quote):
+    """The part of a detail that a source states."""
+    if key in _CHARGED:
+        return value if _said(value, source, quote) else None
+    return _keep(value, source, key)
+
+
+def _charged(finding, ways, source):
+    """What of `sold_as` is said by a quote of its own, or else by the quote of the item."""
     kept = []
-    for way in value.get("sold_as") or ():
+    for way in ways or ():
         way = way if isinstance(way, dict) else {"value": way, "evidence": None}
-        quote = way.get("evidence")
-        if quote and normalize(quote) not in source.plain:
-            continue
-        if _way(way.get("value"), Text(quote) if quote else source):
+        if _said(way.get("value"), source, way.get("evidence") or finding.evidence):
             kept.append(way)
     return kept
 
@@ -272,7 +285,7 @@ def _item(finding, source, quoted, dropped):
 def _parts(finding, source, quoted):
     naming, worded = _NAMED[finding.path], _WORDED[finding.path]
     value = {key: item for key, item in finding.value.items() if key != "sold_as"}
-    ways = _charged(finding.value, source.sure)
+    ways = _charged(finding, finding.value.get("sold_as"), source.sure)
     if targets.blank(value.get(naming)):
         value.pop(naming, None)
     name = value.get(naming)
@@ -282,13 +295,13 @@ def _parts(finding, source, quoted):
             return []
         kept = {key: part for key, item in value.items()
                 if key != naming and (part := _offer(item, source, key, key in worded)) is not None}
-        if ways := _charged(finding.value, source.full):
+        if ways := _charged(finding, finding.value.get("sold_as"), source.full):
             kept["sold_as"] = ways
         marked = not quoted or supported(name, source.full, naming)
         return [_guess(finding, {naming: name, **kept}, MARKED if marked else WORDING)]
     stated, guessed = {}, {}
     for key, item in value.items():
-        part = item if key == naming else _keep(item, source.sure, key)
+        part = item if key == naming else _stated(key, item, source.sure, finding.evidence)
         if part is not None:
             stated[key] = part
         elif key == "default_pricing_method" and ways:
@@ -299,7 +312,7 @@ def _parts(finding, source, quoted):
         stated["sold_as"] = ways
     result = [finding.model_copy(update={"value": stated})] if stated else []
     if guessed and name:
-        note = (MARKED if any(supported(item, source.full, key) for key, item in guessed.items())
+        note = (MARKED if any(_stated(key, item, source.full, finding.evidence) is not None for key, item in guessed.items())
                 else CHARGING if set(guessed) == {"default_pricing_method"} else WORDING)
         result.append(_guess(finding, {naming: name, **guessed}, note))
     return result
@@ -308,14 +321,14 @@ def _parts(finding, source, quoted):
 def _single(finding, source, quoted):
     detail = finding.path.rsplit(".", 1)[-1]
     if detail == "sold_as":  # how the whole business charges: each way has a quote of its own
-        ways = _charged({"sold_as": finding.value}, source.sure)
+        ways = _charged(finding, finding.value, source.sure)
         return [finding.model_copy(update={"value": ways})] if ways else []
-    if quoted and (part := _keep(finding.value, source.sure, detail)) is not None:
+    if quoted and (part := _stated(detail, finding.value, source.sure, finding.evidence)) is not None:
         return [finding.model_copy(update={"value": part})]
     part = _offer(finding.value, source, detail, finding.path in _WORDED_ALONE)
     if part is None:
         return []
-    marked = supported(part, source.full, detail)
+    marked = _stated(detail, part, source.full, finding.evidence) is not None
     return [_guess(finding, part, MARKED if marked else CHARGING if detail == "pricing_method" else WORDING)]
 
 

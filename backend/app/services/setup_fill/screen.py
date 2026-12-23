@@ -4,16 +4,17 @@ name. By code only, no model and no database. `decide` asks. A doubt is always a
 What the sources say about names comes from `about` and `near` of the batch row (batch.py), for the texts are gone."""
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
-from app.services.setup_fill import grounding
+from app.services.setup_fill import diff, grounding
 from app.services.setup_fill.diff import names_client
+from app.services.setup_fill.visible import visible
 
 COMPANY = "business.identity."
 PERSON = "account.person."
 BUSINESS_NAMES = ("prepared_by", "legal_name")
 # A mailbox here says nothing about who owns the site of the same name.
-_MAIL_HOSTS = frozenset(("gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com",
+MAIL_HOSTS = frozenset(("gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com",
                          "me.com", "aol.com", "proton.me", "protonmail.com", "gmx.com", "gmx.de", "web.de", "mail.com",
                          "zoho.com", "msn.com"))
 
@@ -26,16 +27,35 @@ _CODES = r"(?:usd|eur|gbp|cad|aud|nzd|chf|inr|jpy|cny|sek|nok|dkk|pln|sgd|hkd|za
 _SIGNS = "$€£¥₹"
 _UNIT = r"(?:hours?|hrs?|h|days?|weeks?|wks?|months?|mos?|years?|yrs?|users?|seats?|devices?)\b"
 _TIME = r"(?:minutes?|mins?|hours?|hrs?|days?|weeks?)\b"
+_DIGITS = r"\d[\d.,]*k?\b(?![.,]?\d)"
+_YEAR = r"(?:19|20)\d\d\b"
+_NO_AMOUNT = rf"(?!\s?(?:%|per\s?cent|pct|am\b|pm\b|{_TIME}))"  # 95 %, 9 am and 30 days are no price
+_COST = r"\b(?:rates?|fees?|prices?|priced|pricing|costs?|charges?|charged)"
+_SOLD = r"\b(?:plans?|packages?|bundles?|tiers?|subscriptions?|memberships?|retainers?)"
 _PRICE = re.compile("|".join((
     rf"[{_SIGNS}]\s?\d", rf"\d\s?k?\s?[{_SIGNS}]",
     rf"\b{_CODES}\s?\d", rf"\d\s?k?\s?{_CODES}\b",
-    rf"{_NUMBER}\s*(?:dollars?|euros?|pounds?|cents?)\b",
+    rf"{_NUMBER}\s*(?:dollars?|euros?|pounds?|cents?|bucks?|quid)\b",
     # 99 per user, 150/hour, 150 an hour, 1,200 all in per month
     rf"{_NUMBER}\s*(?:[a-z]+\s+){{0,3}}?(?:per\b|/|\ban?\b|\beach\b)\s*{_UNIT}",
+    rf"{_DIGITS}\s*per\s+(?!cent\b)[a-z]",  # 99 per endpoint
+    # 150 hourly, 99 monthly for one site. Not 12 monthly reports.
+    (r"\d[\d.,]*k?\s*(?:hourly|daily|weekly|monthly|quarterly|yearly|annual(?:ly)?)\b"
+     r"(?!\s+(?!(?:rates?|fees?|prices?|costs?|charges?|plans?|plus|for|per|and|or|with|including|in|on|billed|paid)\b)[a-z])"),
+    # The monthly fee is 99, our hourly rate for shops is 150, costs 99, price: 99
+    rf"{_COST}\s*(?:[a-z]+\s+){{0,4}}?(?:is|are|of|at|from|only|just|:|=)\s*(?:only\s+|just\s+|about\s+|around\s+)?{_DIGITS}{_NO_AMOUNT}",
+    rf"{_COST}\s+(?!{_YEAR}){_DIGITS}{_NO_AMOUNT}",
+    # Plans from 99, starting at 99, as low as 99, or "from 99" and nothing more
+    rf"{_SOLD}\s+(?:start(?:s|ing)?\s+)?(?:at|from)\s+(?!{_YEAR}){_DIGITS}{_NO_AMOUNT}",
+    rf"\bstart(?:s|ing)?\s+(?:at|from)\s+(?!{_YEAR}){_DIGITS}{_NO_AMOUNT}(?!:)", rf"\bas low as\s+{_DIGITS}{_NO_AMOUNT}",
+    rf"\bfrom\s+(?!{_YEAR}){_DIGITS}(?=\s*(?:$|[.;!)]))",
 )))
 _PERCENT = re.compile(rf"{_NUMBER}\s?(?:%|per\s?cent\b|pct\b)")
 _COMMITMENT = re.compile("|".join((
     r"\bguarantee(?:s|d|ing)?\b", r"\bwarrant(?:y|ies|ied|s)\b", r"\brefund\w*", r"\bmoney[\s-]?back\b", r"\bfree of charge\b",
+    r"\bfree\s+(?:first\b|for\s+(?:the|your|a|an|one|all|new|\d+)\b)", rf"\b{_TIME}\s+(?:is\s+|are\s+)?free\b",
+    r"\b(?:months?|years?)\s+(?:is\s+|are\s+)?free\b", r"\b(?:no|without)\s+(?:extra\s+|additional\s+)?(?:charges?|costs?)\b",
+    r"\bnever\b", r"\balways\b(?!-on\b)", r"\bzero[\s-]downtime\b",
     r"\bno[\s-]obligations?\b", r"\bcancel\w*\s+(?:\w+\s+){0,3}?any\s?time\b",
     r"\b24\s?(?:/|x|-)\s?7\b",
     rf"\bwithin\s+(?:an?\b|the\b|{_NUMBER})\s*(?:\w+\s+)?{_TIME}",
@@ -83,7 +103,7 @@ def _capital(token):
 
 def _unclear_names(text):
     """Capitalized names where a client's name usually stands. Rough on purpose: a harmless one becomes a question."""
-    tokens = unicodedata.normalize("NFKC", text).replace("’", "'").split()
+    tokens = unicodedata.normalize("NFKC", visible(text)).replace("’", "'").split()
     for at, token in enumerate(tokens):
         word = _bare(token)
         owner = re.fullmatch(r"(.+?)(?:'s|(?<=s)')", token.strip(_EDGE.replace("'", "")))
@@ -113,17 +133,57 @@ def _is(name, other):
     return names_client(name, other, whole=True) or names_client(other, name, whole=True)
 
 
+# Often left out when a company is spoken of: "Birch Market" for Birch Market Group.
+_GENERAL = frozenset(("group", "holding", "holdings", "partner", "partners", "service", "services", "solution", "solutions",
+                      "international", "global", "worldwide", "enterprises", "industries", "associates", "consulting"))
+
+
+def _short_forms(client):
+    """How else a client may be called: without a general last word, and by its first two words. The value says whether
+    the form counts only where it is written in capitals, for it may be made of ordinary words."""
+    words = diff._words(client, False) if isinstance(client, str) else []
+    while len(words) > 1 and words[-1] in diff._LEGAL:
+        words.pop()
+    if len(words) > 1 and words[0] == "the":
+        del words[0]
+    core = list(words)
+    while len(core) > 1 and core[-1] in _GENERAL:
+        core.pop()
+    forms = {" ".join(words[:2]): True} if len(words) > 2 else {}
+    return forms | ({" ".join(core): len(core) == 1} if core != words else {})
+
+
+def _in_capitals(name, text):
+    """Whether a text holds a short name with every word written as in a name."""
+    words, tokens = name.split(), [_bare(token) for token in unicodedata.normalize("NFKC", visible(text)).split()]
+    tokens = [re.sub(r"['\u2019]s?$", "", token) for token in tokens]
+    return any(all(token[:1].isupper() or token[:1].isdigit() for token in tokens[at:at + len(words)])
+               and diff._words(" ".join(tokens[at:at + len(words)]), False) == words for at in range(len(tokens)))
+
+
 @dataclass
 class Names:
-    """Every name this read knows. `ours` are the business, its people and clients proposals may name."""
+    """Every name this read knows. `ours` are the business and its people."""
     ours: tuple = ()
     clients: tuple = ()
     services: tuple = ()
 
+    def allowing(self, client):
+        """The names for one project whose own client proposals may name. The same client stays unnamed anywhere else."""
+        return replace(self, ours=(*self.ours, client, *_short_forms(client))) if client else self
+
+
+def mentions(client, text, names: Names) -> bool:
+    """Whether a text names this client, in full or in short."""
+    ours = [*names.ours, *names.services]
+    return names_client(client, text) or any(
+        (_in_capitals if capitals else names_client)(short, text) for short, capitals in _short_forms(client).items()
+        if not any(_is(own, short) for own in ours))
+
 
 def client_named(text: str, names: Names) -> bool:
     ours = [*names.ours, *names.services]
-    if any(names_client(client, text) for client in names.clients if not any(_is(own, client) for own in ours)):
+    if any(mentions(client, text, names) for client in names.clients if not any(_is(own, client) for own in ours)):
         return True
     return any(name.casefold() not in _NO_CLIENT and not any(_is(own, name) for own in ours) for name in _unclear_names(text))
 
@@ -185,15 +245,23 @@ class Divided:
     held: list = field(default_factory=list)  # (detail, position in its list or None, value, why)
 
 
-def divide(section, item, names: Names, allowed=()) -> Divided:
+def always_held(section, detail) -> bool:
+    return detail in _ALWAYS[section]
+
+
+def divide(section, item, names: Names, allowed=(), *, texts=True) -> Divided:
     """The part of an item that may be saved, and each detail that needs a yes of its own.
-    `allowed` holds (detail, value) pairs that have one."""
+    `allowed` holds (detail, value) pairs that have one. Without `texts`, only what is never part of a yes to the item:
+    its rate, its prices and the permission to name a client."""
     result = Divided(dict(item))
     for detail in _ALWAYS[section]:
         value = get(item, detail)
-        if value and (detail, value) not in allowed:
+        # A rate of 0 is a rate too. An empty price table and a permission that was not given are nothing to ask about.
+        if (value is not None if detail == "default_billing_rate" else value) and (detail, value) not in allowed:
             result.held.append((detail, None, value, detail_hit(section, detail, value, names)))
             result.item = put(result.item, detail, None)
+    if not texts:
+        return result
     for detail in _TEXTS[section]:
         value = get(item, detail)
         if (detail, value) not in allowed and (why := detail_hit(section, detail, value, names)):
@@ -234,14 +302,14 @@ class Whose:
     def _about(self, source):
         return self.about.get(str(source.id), {})
 
-    def _near(self, path, source):
-        """The names beside a detail in one source."""
-        return [name for one in self.near.get(path, ()) if one["source_id"] == source.id for name in one["names"]]
+    def _places(self, path, source):
+        """The names beside a detail, for each place in one source where it stands."""
+        return [one["names"] for one in self.near.get(path, ()) if one["source_id"] == source.id]
 
     def _own_site(self, source):
         domain = (self.email or "").rpartition("@")[2].casefold()
         host = (self._about(source).get("domain") or "").casefold().rstrip(".")
-        return (source.kind == "url" and bool(domain) and domain not in _MAIL_HOSTS
+        return (source.kind == "url" and bool(domain) and domain not in MAIL_HOSTS
                 and (host == domain or host.endswith("." + domain)))
 
     def ours(self, source) -> bool:
@@ -258,7 +326,8 @@ class Whose:
         return any(map(self.business_is, names))
 
     def company(self, item, sources) -> bool:
-        """Whether a company detail is about the business: the name beside it, in one of its sources, is a known one."""
+        """Whether a company detail is about the business: in one of its sources, it stands beside a known name of the
+        business wherever it stands, and never beside the name of another one. It could be either's then."""
         if item.path in [COMPANY + key for key in BUSINESS_NAMES] and self.business_is(item.proposed or ""):
             return any(source.id not in self.no for source in sources)
         for source in sources:
@@ -267,13 +336,12 @@ class Whose:
             if source.id in self.yes or self._own_site(source):
                 return True
             if source.kind == "url":
-                near = self._about(source).get("business", ())
-            elif item.path in [COMPANY + key for key in BUSINESS_NAMES]:
-                near = ()  # another name beside ours is not ours
-            else:
-                near = self._near(item.path, source)
-            if any(map(self.business_is, near)):
-                return True
+                if any(map(self.business_is, self._about(source).get("business", ()))):
+                    return True
+            elif item.path not in [COMPANY + key for key in BUSINESS_NAMES]:  # another name beside ours is not ours
+                places = self._places(item.path, source)
+                if places and all(names and all(map(self.business_is, names)) for names in places):
+                    return True
         return False
 
     def _could_be_the_owner(self, name):
@@ -291,7 +359,7 @@ class Whose:
         if naming and not self._could_be_the_owner(item.proposed or ""):
             return False
         for source in sources:
-            names = self._near(item.path, source)
+            names = [name for place in self._places(item.path, source) for name in place]
             # With someone else's name beside it as well, a detail could be either's.
             others = [name for name in names if "@" not in name and not self._could_be_the_owner(name)]
             if any(map(self.person_is, names)) and not others:

@@ -250,3 +250,22 @@ def test_a_yes_to_one_unclear_source_is_no_yes_to_another():
     result, = combine([service("Backups", 1, description="Nightly"), service("Backups", 2, description="Nightly", deliverables=["Report"])],
                       set())
     assert len(result.source_ids) == 1
+
+
+@pytest.mark.parametrize("one, other", [("small schools", "small shops"), ("schools in Salem", "shops in Salem")])
+def test_two_audiences_that_share_a_word_are_two_services(one, other):
+    for extra in ({}, {"description": "We run the network"}):
+        result = combine([service("Network care", 1, target_client_profile=one, **extra),
+                          service("Network care", 2, target_client_profile=other)])
+        assert names(result) == [f"Network care ({one})", f"Network care ({other})"]
+    result = combine([service("Network care", 1, target_client_profile="Schools"),
+                      service("Network care", 2, target_client_profile="schools in Salem")])
+    assert len(result) == 1  # the one says no more than the other
+
+
+def test_descriptions_that_differ_in_one_telling_word_are_kept_both():
+    text = "We repair and set up {} computers in your office"
+    first, second = combine([service("Computer help", 1, description=text.format("Windows")),
+                             service("Computer help", 2, description=text.format("Apple"))])
+    assert second.hold == "same_name" and {first.value["description"], second.value["description"]} == {
+        text.format("Windows"), text.format("Apple")}

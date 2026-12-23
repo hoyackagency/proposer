@@ -30,7 +30,14 @@ def _now():
 def recover(engine):
     with Session(engine) as session:
         for row in session.exec(select(SetupFill).where(SetupFill.path.in_(_PATHS), SetupFill.status == "running")):
-            if row.attempts:
+            work = row.result_json.get("work") if row.path == "batch" else None
+            if work and len(work["done"]) > work.get("started", 0):
+                row.attempts = 0  # only restarts without progress count
+            if work and row.attempts and not work.get("last"):
+                # What was read is kept: the next start only puts it together.
+                row.result_json = {**row.result_json, "work": {**work, "last": True}}
+                row.status, row.updated_at = "queued", _now()
+            elif row.attempts:
                 jobs.fail(session, row, "Interrupted by a restart. Start the fill again.")
             else:
                 row.attempts = 1

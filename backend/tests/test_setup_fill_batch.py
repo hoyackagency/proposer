@@ -193,7 +193,8 @@ def test_an_answer_in_an_uploaded_file_waits_and_in_a_page_is_plain_text(reader,
     site(monkeypatch, HTML.replace("<h1>", "<pre>" + reply + "</pre><h1>"))
     body = send(reader.client, urls=[URL])
     assert body["status"] == "queued" and not any(path.startswith("facts") for path in fields(body))
-    assert not any(path.startswith("facts") for path in fields(finish(reader.client, db_session, body)))
+    facts = [field["proposed"] for path, field in fields(finish(reader.client, db_session, body)).items() if path.startswith("facts")]
+    assert facts == ["We work in English."]  # only the one from before
 
 
 def test_one_bad_value_keeps_its_neighbors(reader):
@@ -481,3 +482,311 @@ def test_settings_are_read_for_the_right_workspace(reader, db_session):
     db_session.commit()
     body = send(reader.client, texts=[answer({"business": {"identity": {"legal_name": "Acme LLC"}}})])
     assert fields(body)[LEGAL]["status"] == "same" and suggest.MAX_GUESSES == 12
+
+
+# ---- after the review of 17-08, each from the reading to the saving ----
+
+RATE, SERVICE, PROJECT = "services.commercial.default_billing_rate", "services.offerings[0]", "experience.past_performance[0]"
+
+
+def save(client, body):
+    result = client.post(f"{ROOT}/{body['id']}/save-stated")
+    assert result.status_code == 200, result.text
+    return fields(result.json())
+
+
+def accept(client, body, *paths, code=200, edits=None):
+    result = client.post(f"{ROOT}/{body['id']}/apply", json={"accept": list(paths), "edits": edits or {}})
+    assert result.status_code == code, result.text
+    return result.json()
+
+
+def state(found, path):
+    field = found[path]
+    return field["decision"]["state"] if field["decision"] else field["hold"]
+
+
+def past(session):
+    session.expire_all()
+    return {entry.title: entry for entry in settings_store.get_org_settings(session, CLIENT_ORG).writer.past_performance}
+
+
+WORK = {"title": "Shop network", "client_name": "Birch Market", "client_type": "Grocer", "summary": "We rebuilt the shop network"}
+
+
+def test_a_complete_project_is_saved_without_a_click(reader, db_session):
+    body = send(reader.client, texts=[answer({"experience": {"past_performance": [WORK]}})])
+    assert state(save(reader.client, body), PROJECT) == "saved" and past(db_session)["Shop network"].summary == WORK["summary"]
+    text = "We rebuilt the till system for a grocer."
+    reader.answers = {"experience": {"past_performance": [quote({"title": "Till system", "client_type": "grocer", "summary": text}, text)]}}
+    body = finish(reader.client, db_session, send(reader.client, texts=[text]))
+    found = save(reader.client, body)
+    assert "Till system" in past(db_session) and not any(
+        field["hold"] for path, field in found.items() if path.startswith("experience"))
+
+
+def test_the_client_rules_hold_from_the_reading_to_the_undo(reader, db_session):
+    """Findings 2 to 5 of 17-08, 13."""
+    named = "Birch Market trusts us with every shop."
+    body = send(reader.client, texts=[answer({
+        "experience": {"past_performance": [{**WORK, "may_name_client": True, "outcomes": ["Birch Market now has one network."]},
+                                            {**WORK, "title": "Till repair", "summary": "New tills for Birch Market."}]},
+        "facts": {"facts": [named]}})])
+    permission, outcome, other = PROJECT + ".may_name_client", PROJECT + ".outcomes[0]", "experience.past_performance[1]"
+    found = save(reader.client, body)
+    assert [state(found, path) for path in (PROJECT, permission, outcome, other, "facts.facts[0]")] == [
+        "saved", "permission", "client_named", "client_named", "client_named"]
+    assert not past(db_session)["Shop network"].may_name_client
+    accept(reader.client, body, permission)
+    found = fields(reader.client.get(f"{ROOT}/{body['id']}").json())
+    assert [state(found, path) for path in (outcome, other, "facts.facts[0]")] == ["saved", "client_named", "client_named"]
+    undone = reader.client.post(f"{ROOT}/{body['id']}/undo", json={"paths": [permission]})
+    assert undone.status_code == 200 and undone.json()["refused"] == []
+    entry = past(db_session)["Shop network"]
+    assert (entry.may_name_client, entry.outcomes) == (False, [])
+    # A permission that is saved already frees no text of a later read.
+    accept(reader.client, body, permission)
+    body = send(reader.client, texts=[answer({"facts": {"facts": [named, "Birch Market likes our tills."]}})])
+    found = save(reader.client, body)
+    assert {state(found, path) for path in found if path.startswith("facts")} == {"client_named"}
+
+
+SIGNER = {"full_name": "Owner Person", "title": "Director", "email": "owner@acme.test"}
+
+
+def signature(session):
+    session.expire_all()
+    return settings_store.get_org_settings(session, CLIENT_ORG).identity.signature
+
+
+def test_the_signers_details_are_saved_with_the_name(reader, db_session):
+    text = "Owner Person, Director, owner@acme.test"
+    reader.answers = {"account": {key: quote(value, value) for key, value in SIGNER.items()}}
+    body = finish(reader.client, db_session, send(reader.client, texts=[text]))
+    assert {field["status"] for field in fields(body).values()} == {"empty"}
+    found = save(reader.client, body)
+    assert {state(found, f"account.person.{key}") for key in SIGNER} == {"saved"}
+    saved = signature(db_session)
+    assert (saved.name, saved.title, saved.email) == tuple(SIGNER.values())
+
+
+def test_a_yes_to_the_whole_signer_card(reader, db_session):
+    phones = [{"number": "503 555 0188", "label": "Office"}]
+    body = send(reader.client, ("reply.md", answer({"account": {"person": {**SIGNER, "phones": phones, "scheduling_url": "call me"}}}).encode()))
+    found = save(reader.client, body)
+    paths = [f"account.person.{key}" for key in ("full_name", "title", "phones")]
+    assert [state(found, path) for path in paths] == ["whose"] * 3 and signature(db_session) is None
+    assert found["account.person.scheduling_url"]["status"] == "invalid"
+    assert "full name" not in found["account.person.scheduling_url"]["invalid_reason"].lower()
+    accept(reader.client, body, *paths)
+    saved = signature(db_session)
+    assert (saved.name, saved.title, saved.phones[0].number) == ("Owner Person", "Director", "503 555 0188")
+
+
+def test_a_signer_without_a_name_is_asked_for_it(reader, db_session):
+    body = send(reader.client, texts=[answer({"account": {"person": {"title": "Director"}}})])
+    found = save(reader.client, body)
+    assert found["account.person.title"]["status"] == "empty" and found["account.person.title"]["proposed"] == "Director"
+    assert "account.person.full_name" not in found and state(found, "account.person.title") == "whose"
+    assert "name" in str(accept(reader.client, body, "account.person.title", code=422)["detail"])
+
+
+def test_details_of_another_business_beside_ours_wait(reader, db_session):
+    text = ("Dear Acme,\nour offer is below.\nKind regards,\nBirch IT\nTwo Oak St\nSalem, OR 97301\nhttps://birch.test")
+    reader.answers = {"business": {"address_lines": quote(["Two Oak St", "Salem, OR 97301"], "Two Oak St\nSalem, OR 97301"),
+                                   "website": quote("https://birch.test", "https://birch.test")}}
+    found = save(reader.client, finish(reader.client, db_session, send(reader.client, ("offer.txt", text.encode()))))
+    company = [field for path, field in found.items() if path.startswith("business.identity")]
+    assert company and not any(field["decision"] for field in company)
+    db_session.expire_all()
+    identity = settings_store.get_org_settings(db_session, CLIENT_ORG).identity
+    assert not identity.address_lines and not identity.website
+
+
+@pytest.mark.parametrize("ending", ["From: Dana Reed <dana@birch.test>", "Vendor: Birch IT", "Kind regards,\nDana Reed\nBirch IT"])
+def test_a_sender_that_is_not_ours_counts_as_another_business(reader, db_session, ending):
+    text = f"For Acme.\nTwo Oak St\nSalem, OR 97301\n{ending}"
+    reader.answers = {"business": {"address_lines": quote(["Two Oak St", "Salem, OR 97301"], "Two Oak St\nSalem, OR 97301")}}
+    found = save(reader.client, finish(reader.client, db_session, send(reader.client, texts=[text])))
+    assert state(found, "business.identity.address_lines") == "whose"
+
+
+def test_our_own_letter_is_not_another_business(reader, db_session):
+    text = "Two Oak St\nSalem, OR 97301\nKind regards,\nDana Reed\nAcme"
+    reader.answers = {"business": {"address_lines": quote(["Two Oak St", "Salem, OR 97301"], "Two Oak St\nSalem, OR 97301")}}
+    found = save(reader.client, finish(reader.client, db_session, send(reader.client, texts=[text])))
+    assert state(found, "business.identity.address_lines") == "saved"
+
+
+def test_the_distance_is_counted_from_the_value_not_from_its_quote(reader, db_session):
+    text = "Acme works in Salem.\n" + "." * 1500 + "\nBirch IT, Two Oak St, Salem"
+    reader.answers = {"business": {"address_lines": quote(["Two Oak St", "Salem"], "Salem")}}
+    body = finish(reader.client, db_session, send(reader.client, texts=[text]))
+    assert state(save(reader.client, body), "business.identity.address_lines") == "whose"
+    text = "Acme, One Elm St, Salem\n" + "." * 1500 + "\nBirch IT, One Elm St, Salem"
+    reader.answers = {"business": {"address_lines": quote(["One Elm St", "Salem"], "One Elm St, Salem")}}
+    body = finish(reader.client, db_session, send(reader.client, texts=[text]))
+    assert len(stored(db_session, body).result_json["near"]["business.identity.address_lines"]) >= 2
+
+
+@pytest.mark.parametrize("document", [
+    {"services": {"offerings": ["Managed IT"]}}, {"services": {"offerings": "Managed IT"}},
+    {"experience": {"past_performance": ["x"]}}, {"contracts": {"library": ["x"]}},
+    {"account": {"person": {"full_name": "Owner Person", "phones": ["555 0100"]}}}, {"account": {"person": {"phones": [1]}}},
+    {"experience": {"past_performance": [{**WORK, "client_name": ["Birch Market"]}]}},
+    {"services": {"offerings": [{"name": "Audits", "default_pricing_method": ["fixed_price"]}]}},
+    {"business": {"identity": {"legal_name": ["Acme LLC"]}}},
+])
+@pytest.mark.parametrize("together", [False, True])
+def test_a_wrong_shape_spoils_only_itself(reader, document, together):
+    if not together:
+        alone = send(reader.client, texts=[answer(document)])
+        assert alone["status"] == "completed" and "invalid" in {field["status"] for field in fields(alone).values()}
+        return
+    body = send(reader.client, texts=[answer({"facts": {"facts": ["We work in English."]}}), answer(document) + " "])
+    assert body["status"] == "completed" and states(body) == [("Pasted text 1", "read"), ("Pasted text 2", "read")]
+    assert state(save(reader.client, body), "facts.facts[0]") == "saved"
+
+
+def test_a_source_that_cannot_be_combined_is_left_out_alone(reader, monkeypatch, caplog):
+    combine = batch.combine.combine
+
+    def odd(found, **more):
+        if any(one.value == "Private words" for one in found):
+            raise TypeError("Private words")
+        return combine(found, **more)
+
+    monkeypatch.setattr(batch.combine, "combine", odd)
+    body = send(reader.client, texts=[answer({"facts": {"facts": ["We work in English."]}}), answer({"facts": {"facts": ["Private words"]}})])
+    assert states(body) == [("Pasted text 1", "read"), ("Pasted text 2", "failed")] and body["sources"][1]["message"] == batch.NOT_USED
+    assert [field["proposed"] for field in fields(body).values()] == ["We work in English."] and "Private words" not in caplog.text
+
+
+def test_unseen_characters_are_not_stored(reader, db_session):
+    body = send(reader.client, texts=[answer({"facts": {"facts": ["We work in Eng\u200blish.", "Guar\u00adanteed results", "A visit is $\u200b90"]}})])
+    found = save(reader.client, body)
+    assert [(field["proposed"], state(found, path)) for path, field in found.items()] == [
+        ("We work in English.", "saved"), ("Guaranteed results", "commitment"), ("A visit is $90", "price")]
+
+
+def test_a_page_with_little_text_says_so_at_its_own_row(reader, db_session, monkeypatch):
+    site(monkeypatch, "<html><head><title>Brightline Print</title></head><body><p>Hello there</p></body></html>")
+    body = finish(reader.client, db_session, send(reader.client, urls=[URL], texts=["Acme LLC"]))
+    page_row = next(source for source in body["sources"] if source["kind"] == "url")
+    assert page_row["state"] == "partly" and page_row["message"] and page_row["message"] not in body["warnings"]
+
+
+def test_a_second_restart_without_progress_ends_with_what_was_read(reader, db_session):
+    body = send(reader.client, texts=["Acme LLC. We answer every call in person."])
+    reader.answers = {"business": {"legal_name": quote("Acme LLC", "Acme LLC")}}
+    row = stored(db_session, body)
+    finding = {"path": LEGAL, "value": "Acme LLC", "evidence": "Acme LLC", "source_ids": [1], "confidence": "high"}
+
+    def stop(done, **more):
+        """The process ends in the middle of a start."""
+        work = row.result_json["work"]
+        row.result_json = {**row.result_json, "work": {**work, "done": done, "found": [finding], **more}}
+        row.status = "running"
+        db_session.commit()
+        worker.recover(db_session.bind)
+        db_session.refresh(row)
+        return row.status, row.attempts, row.result_json["work"].get("last", False)
+
+    assert stop([[0, 0]], started=0) == ("queued", 1, False)
+    assert stop([[0, 0], [0, 1]], started=1) == ("queued", 1, False)  # it got further, so it may try again
+    assert stop([[0, 0], [0, 1]], started=2) == ("queued", 1, True)
+    reader.calls.clear()
+    body = finish(reader.client, db_session, body)
+    assert reader.calls == [] and states(body) == [("Pasted text 1", "partly")] and fields(body)[LEGAL]["proposed"] == "Acme LLC"
+
+
+# ---- a new read keeps what the last one left open ----
+
+def test_a_second_read_keeps_open_questions_and_waiting_services(reader, db_session):
+    first = send(reader.client, texts=[answer({"services": {"offerings": [{"name": "Managed IT"}, {"name": "Audits"}]},
+                                               "facts": {"facts": ["Reviews cost $90.", "We work in English."]}})])
+    found = save(reader.client, first)
+    assert [state(found, path) for path in (SERVICE, RATE, "facts.facts[0]", "facts.facts[1]")] == [
+        "rate_needed", "rate_needed", "price", "saved"]
+    second = send(reader.client, texts=[answer({"services": {"offerings": [{"name": "Backups"}]}, "facts": {"facts": ["We work in Salem."]}})])
+    found = save(reader.client, second)
+    assert reader.client.get(ROOT + "/latest").json()["id"] == second["id"]
+    names = {field["proposed"]["name"] for path, field in found.items() if path.startswith("services.offerings")}
+    assert names == {"Managed IT", "Audits", "Backups"} and len(second["sources"]) == 2
+    facts = {field["proposed"]: state(found, path) for path, field in found.items() if path.startswith("facts")}
+    assert facts == {"We work in Salem.": "saved", "Reviews cost $90.": "price", "We work in English.": "saved"}
+    # The read that was carried on answers no more, and says why.
+    moved = accept(reader.client, first, RATE, code=409, edits={RATE: 80})
+    assert moved["detail"]["code"] == "fill_moved"
+    accept(reader.client, second, RATE, edits={RATE: 80})
+    db_session.expire_all()
+    assert {row.name for row in db_session.exec(select(Campaign).where(Campaign.kind == "offering"))} == names
+    english = next(path for path, field in found.items() if field["proposed"] == "We work in English.")
+    undone = reader.client.post(f"{ROOT}/{second['id']}/undo", json={"paths": [english]})
+    assert undone.json()["refused"] == []
+    db_session.expire_all()
+    assert settings_store.get_org_settings(db_session, CLIENT_ORG).writer.facts == ["We work in Salem."]
+
+
+def test_reading_one_source_again_adds_to_the_read_it_belongs_to(reader, db_session):
+    good, bad = "Reviews cost $90.", "We tidy cabling for shops."
+    reader.answers = {"facts": lambda text: {"facts": [quote(good, good)]} if good in text else hermes_client.HermesError("x"),
+                      "services": lambda text: hermes_client.HermesError("x") if bad in text else {}}
+    first = finish(reader.client, db_session, send(reader.client, ("a.txt", b"Acme. " + good.encode()), ("b.txt", bad.encode())))
+    assert "partly" in dict(states(first)).values()
+    save(reader.client, first)
+    reader.answers = {"services": {"offerings": [quote({"name": "Cabling", "description": bad}, bad)]}}
+    again = finish(reader.client, db_session, send(reader.client, ("b.txt", bad.encode())))
+    found = save(reader.client, again)
+    assert sorted(states(again)) == [("a.txt", "partly"), ("b.txt", "read")]  # one call held both, so a.txt still lacks a part
+    fact = next(path for path, field in found.items() if field["proposed"] == good)
+    assert state(found, fact) == "price"
+    service = next(field for path, field in found.items() if path == SERVICE)
+    assert service["proposed"]["name"] == "Cabling" and service["hold"] in ("rate_needed", "whose")
+    source = next(one["id"] for one in again["sources"] if one["name"] == "b.txt")
+    assert service["source_ids"] == [source]
+
+
+def test_an_answer_is_not_asked_for_twice(reader, db_session):
+    document = {"services": {"offerings": [{"name": "Managed IT"}]}, "facts": {"facts": ["Reviews cost $90.", "Audits cost $80."]}}
+    first = send(reader.client, texts=[answer(document)])
+    save(reader.client, first)
+    reader.client.post(f"{ROOT}/{first['id']}/skip", json={"paths": ["facts.facts[0]"]})
+    second = send(reader.client, texts=[answer(document), "Acme LLC"])
+    found = save(reader.client, finish(reader.client, db_session, second))
+    facts = sorted((field["proposed"], state(found, path)) for path, field in found.items() if path.startswith("facts"))
+    assert facts == [("Audits cost $80.", "price"), ("Reviews cost $90.", "skipped")]
+    assert sum(path.startswith("services.offerings") for path in found) == 1
+
+
+def test_an_earlier_read_that_cannot_be_carried_on_does_not_spoil_the_new_one(reader, monkeypatch, caplog):
+    send(reader.client, texts=[answer({"facts": {"facts": ["Reviews cost $90."]}})])
+    monkeypatch.setattr(batch.carry, "merge", lambda *args, **more: 1 / 0)
+    body = send(reader.client, texts=[answer({"facts": {"facts": ["We work in Salem."]}})])
+    assert body["status"] == "completed" and [field["proposed"] for field in fields(body).values()] == ["We work in Salem."]
+    assert "ZeroDivisionError" in caplog.text
+
+
+def test_two_reads_that_disagree_ask_which_is_right(reader, db_session):
+    save(reader.client, send(reader.client, ("a.md", answer({"business": {"identity": {"legal_name": "Acme LLC"}}}).encode())))
+    body = send(reader.client, ("b.md", answer({"business": {"identity": {"legal_name": "Acme Holdings Inc"}}}).encode()))
+    field = save(reader.client, body)[LEGAL]
+    assert field["hold"] == "conflict" and [side["value"] for side in field["options"]] == ["Acme Holdings Inc", "Acme LLC"]
+    assert [side["source_ids"] for side in field["options"]] == [[1], [2]]
+    assert states(body) == [("b.md", "read"), ("a.md", "read")]
+
+
+def test_names_without_latin_letters_do_not_replace_each_other(reader, db_session):
+    settings_store.merge_group(db_session, CLIENT_ORG, "commercial", lambda _: {"default_billing_rate": 90}, actor=OLIVE)
+    db_session.commit()
+    names, titles = ("\u4fee\u7406", "\u6e05\u6383"), ("\u5e97\u8217", "\u5b66\u6821")
+    for name, title in zip(names, titles, strict=True):
+        body = send(reader.client, texts=[answer({"services": {"offerings": [{"name": name}]},
+                                                  "experience": {"past_performance": [{**WORK, "title": title}]}})])
+        assert {field["status"] for field in fields(body).values() if field["proposed"] in ({"name": name},)} <= {"new_item"}
+        found = save(reader.client, body)
+        assert not any(field["hold"] for field in found.values()), found
+    db_session.expire_all()
+    rows = db_session.exec(select(Campaign).where(Campaign.kind == "offering")).all()
+    assert {row.name for row in rows} == set(names) and len({row.offering_key for row in rows}) == 2
+    assert set(past(db_session)) == set(titles)

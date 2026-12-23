@@ -407,3 +407,220 @@ def test_a_member_and_a_read_that_is_not_done_are_refused(batch, signed_in, db_s
     assert batch.client.post(f"{ROOT}/{batch.id}/save-stated").status_code == 409
     member = signed_in(person("member", CLIENT_ORG))
     assert member.post(f"{ROOT}/{batch.id}/apply", json={"accept": [F % 0]}).status_code == 403
+
+
+# ---- after the review of 17-08: permissions, the owner's own words, and what goes with an item ----
+
+ALLOW, OUTCOME = P % 0 + ".may_name_client", P % 0 + ".outcomes[0]"
+
+
+def projects(batch):
+    return {entry.title: entry for entry in batch.settings().writer.past_performance}
+
+
+def test_undoing_a_permission_takes_back_every_text_that_names_the_client(batch):
+    batch.add({P % 0: {**WORK, "may_name_client": True, "outcomes": ["Birch Market now has one network.", "Faster checkout."]}}).save()
+    assert [batch.state(path) for path in (P % 0, ALLOW, OUTCOME)] == ["saved", "permission", "client_named"]
+    batch.accept(ALLOW)
+    assert batch.state(OUTCOME) == "saved" and "Birch Market now has one network." in projects(batch)["Shop network"].outcomes
+    assert batch.post("undo", paths=[ALLOW])["refused"] == []
+    entry = projects(batch)["Shop network"]
+    assert not entry.may_name_client and entry.outcomes == ["Faster checkout."]
+    assert [batch.state(path) for path in (P % 0, ALLOW, OUTCOME)] == ["saved", "undone", "client_named"]
+    batch.accept(OUTCOME)  # the owner says yes to this text by itself, so it stays
+    batch.accept(ALLOW)
+    assert batch.post("undo", paths=[ALLOW])["refused"] == [] and batch.state(OUTCOME) == "saved"
+
+
+def test_a_result_saved_inside_the_project_goes_with_the_permission_too(batch):
+    batch.add({P % 0: ({**WORK, "summary": None, "may_name_client": True, "outcomes": ["Birch Market now has one network."]},
+                       {"status": "invalid", "missing_fields": [{"field": "summary", "label": "Summary", "help": "x"}]})}).save()
+    batch.accept(ALLOW)
+    value = {**batch.field(P % 0)["proposed"], "summary": "A new network.", "outcomes": ["Birch Market now has one network."]}
+    batch.accept(P % 0, edits={P % 0: value})
+    assert projects(batch)["Shop network"].outcomes == ["Birch Market now has one network."]
+    batch.post("undo", paths=[ALLOW])
+    assert projects(batch)["Shop network"].outcomes == []
+    assert "Birch Market now has one network." in [f["proposed"] for s in batch.client.get(f"{ROOT}/{batch.id}").json()["sections"]
+                                                   for f in s["fields"] if f["hold"] == "client_named"]
+
+
+def test_a_project_that_names_the_client_itself_is_undone_with_the_permission(batch):
+    named = {**WORK, "summary": "A network for Birch Market.", "may_name_client": True, "outcomes": ["Birch Market is faster."]}
+    batch.add({P % 0: named}).save()
+    assert batch.state(P % 0) == "client_named"
+    batch.accept(ALLOW)
+    assert batch.state(P % 0) == batch.state(OUTCOME) == "saved"
+    assert batch.post("undo", paths=[ALLOW])["refused"] == []
+    assert not projects(batch) and [batch.state(path) for path in (P % 0, OUTCOME)] == ["client_named", "client_named"]
+    batch.accept(ALLOW)
+    assert batch.state(P % 0) == "saved"
+    entries = [{**entry.model_dump(mode="json"), "tags": ["mine"]} for entry in batch.settings().writer.past_performance]
+    batch.write("writer", past_performance=entries)
+    refused, = batch.post("undo", paths=[ALLOW])["refused"]
+    assert refused["message"] == decide.NAMED and projects(batch)["Shop network"].may_name_client
+
+
+def test_a_permission_is_for_one_project_only(batch):
+    second = {**WORK, "title": "Till repair", "summary": "Tills for Birch Market."}
+    batch.write("commercial", default_billing_rate=90)
+    batch.add({P % 0: {**WORK, "may_name_client": True, "summary": "A network for Birch Market."}, P % 1: second,
+               F % 0: "Birch Market trusts us with every shop.",
+               S % 0: {"name": "Managed IT", "description": "Built for Birch Market."}}).save()
+    batch.accept(ALLOW)
+    assert batch.state(P % 0) == "saved"
+    assert [batch.state(path) for path in (P % 1, F % 0, S % 0 + ".description")] == ["client_named"] * 3
+    # A permission that was there before a new read frees nothing in it either.
+    batch.add({F % 0: "Birch Market trusts us with every shop.", P % 0: {**second, "title": "Birch Market tills"}}).save()
+    assert batch.state(F % 0) == batch.state(P % 0) == "client_named"
+
+
+def test_a_held_text_never_replaces_the_owners_own_words(batch):
+    rated(batch).add({S % 0: {"name": "Managed IT", "description": "Help within 4 hours", "default_billing_rate": 150,
+                              "deliverables": ["Backups", "24/7 help"]}}).save()
+    text, rate = S % 0 + ".description", S % 0 + ".default_billing_rate"
+    row = batch.services()["Managed IT"]
+    row.description, row.default_billing_rate = "My own words", 120
+    batch.session.add(row)
+    batch.session.commit()
+    batch.save()
+    assert (batch.state(text), batch.field(text)["current"]) == ("replaces", "My own words")
+    assert (batch.state(rate), batch.field(rate)["current"]) == ("replaces", 120)
+    batch.accept(S % 0 + ".deliverables[1]")  # one more entry replaces nothing
+    row = batch.services()["Managed IT"]
+    assert row.description == "My own words" and "24/7 help" in row.default_deliverables_json
+    batch.accept(text)
+    assert batch.services()["Managed IT"].description == "Help within 4 hours"
+    batch.post("undo", paths=[text])
+    assert batch.services()["Managed IT"].description == "My own words"
+
+
+def test_a_text_that_becomes_safe_is_not_saved_over_the_owners(batch):
+    batch.add({P % 0: {**WORK, "outcomes": []}, P % 1: {**WORK, "title": "Till repair"}}).save()
+    rated(batch).add({S % 0: {"name": "Managed IT", "description": "Made for Northwind"}}).save()
+    row = batch.services()["Managed IT"]
+    row.description = "My own words"
+    batch.session.add(row)
+    batch.session.commit()
+    batch.write("identity", prepared_by="Northwind")  # now the name is the business's own
+    batch.save()
+    assert batch.state(S % 0 + ".description") == "replaces" and batch.services()["Managed IT"].description == "My own words"
+
+
+def test_a_guess_adds_only_what_the_owner_left_empty(batch):
+    rated(batch).add({S % 0: {"name": "Managed IT"}, S % 1: ({"name": "Managed IT", "description": "Guessed", "exclusions": ["Tills"]},
+                                                             {"origin": "guess"}),
+                      S % 2: ({"name": "Managed IT", "description": "Guessed too"}, {"origin": "guess"})}).save()
+    row = batch.services()["Managed IT"]
+    row.description = "My own words"
+    batch.session.add(row)
+    batch.session.commit()
+    batch.accept(S % 1)
+    row = batch.services()["Managed IT"]
+    assert row.description == "My own words" and "Tills" in row.default_exclusions_json
+    assert batch.accept(S % 2)["offerings"][-1]["message"] == decide.OWN_WORDS and batch.state(S % 2) == "skipped"
+
+
+def test_a_yes_that_waited_for_the_rate_does_not_replace_a_service_made_meanwhile(batch):
+    batch.add({S % 0: ({"name": "Managed IT", "description": "Read"}, {"origin": "guess"}),
+               S % 1: ({"name": "Audits"}, {"origin": "guess"})}).save()
+    batch.accept(S % 0, S % 1)
+    other = Batch(batch.client, batch.session, batch.owner)
+    rated(other).add({S % 0: {"name": "Managed IT", "description": "By hand"}}).save()
+    batch.save()
+    assert batch.services()["Managed IT"].description == "By hand" and "Audits" in batch.services()
+    assert batch.state(S % 0) == "replaces"
+    batch.accept(S % 0)
+    assert batch.services()["Managed IT"].description == "Read"
+
+
+def test_a_yes_to_a_source_reopens_only_what_was_left_out_for_its_sake(batch):
+    sources = [{"id": 1, "kind": "file", "name": "a.pdf", "state": "read"}]
+    facts = {F % 0: "We work in English.", F % 1: "We work in Salem.", "facts.rules[0]": "Be brief."}
+    batch.add(facts, sources=sources).save()
+    batch.post("skip", paths=[F % 0])
+    batch.post("skip", paths=["source:1"])
+    batch.accept("source:1")
+    assert [batch.state(path) for path in facts] == ["skipped", "saved", "rule"]
+    batch.add({**facts, F % 1: "We work in Boise."}, sources=sources).save()
+    batch.post("skip", paths=[F % 0])
+    batch.post("skip", all=True)
+    batch.accept("source:1")
+    assert [batch.state(path) for path in facts] == ["skipped", "saved", "rule"]
+
+
+def test_a_yes_to_a_guess_or_a_replacement_is_no_yes_to_its_price(batch):
+    rated(batch).add({S % 0: {"name": "Managed IT"}}).save()
+    table = [{"milestone": "Start", "estimate": 1200}]
+    more = {"default_billing_rate": 150, "pricing_table": table}
+    batch.add({S % 0: {"name": "Managed IT", "description": "New", **more}, S % 1: ({"name": "Audits", **more}, {"origin": "guess"}),
+               P % 0: ({**WORK, "may_name_client": True}, {"origin": "guess"})}).save()
+    assert [batch.state(path) for path in (S % 0, S % 1, P % 0)] == ["replaces", "guess", "guess"]
+    for path in (S % 0, S % 1):
+        assert batch.state(path + ".default_billing_rate") == batch.state(path + ".pricing_table") == "price"
+        assert set(batch.field(path)["proposed"]) <= {"name", "description"}
+    batch.accept(S % 0, S % 1, P % 0)
+    rows = batch.services()
+    assert rows["Managed IT"].description == "New" and {row.default_billing_rate for row in rows.values()} == {90}
+    assert not projects(batch)["Shop network"].may_name_client and batch.state(ALLOW) == "permission"
+    batch.accept(S % 1 + ".default_billing_rate")
+    assert batch.services()["Audits"].default_billing_rate == 150
+
+
+def test_the_price_in_a_guess_about_a_stated_service_is_asked_at_that_service(batch):
+    rated(batch).add({S % 0: {"name": "Managed IT"}, S % 1: ({"name": "Managed IT", "default_billing_rate": 150},
+                                                             {"origin": "guess"})}).save()
+    assert batch.field(S % 1) is None and batch.state(S % 0 + ".default_billing_rate") == "price"
+    batch.accept(S % 0 + ".default_billing_rate")
+    assert batch.services()["Managed IT"].default_billing_rate == 150
+
+
+def test_the_details_of_an_item_go_and_come_back_with_it(batch):
+    rated(batch).add({S % 0: {"name": "Managed IT", "description": "Help within 4 hours", "default_billing_rate": 150,
+                              "deliverables": ["Backups", "24/7 help"]}}).save()
+    text, rate, entry = (S % 0 + end for end in (".description", ".default_billing_rate", ".deliverables[1]"))
+    batch.accept(text, rate)
+    batch.post("undo", paths=[S % 0])
+    assert [batch.state(path) for path in (S % 0, text, rate, entry)] == ["undone", "undone", "undone", "skipped"]
+    assert "first" in batch.accept(entry, code=422)["detail"] and batch.state(entry) == "skipped"
+    batch.accept(S % 0)
+    row = batch.services()["Managed IT"]
+    assert row.is_active and row.description == "Help within 4 hours"
+    assert [batch.state(path) for path in (S % 0, text, entry)] == ["saved", "saved", "commitment"]
+    assert row.default_billing_rate == 150 and batch.field(rate)["status"] == "same"  # it was switched off, not changed
+    assert batch.post("undo", paths=[text])["refused"] == [] and not batch.services()["Managed IT"].description
+
+
+def test_a_permission_is_asked_again_when_its_project_comes_back(batch):
+    batch.add({P % 0: {**WORK, "may_name_client": True, "outcomes": ["Birch Market is faster."]}}).save()
+    batch.accept(ALLOW)
+    batch.post("undo", paths=[P % 0])
+    assert [batch.state(path) for path in (P % 0, ALLOW, OUTCOME)] == ["undone"] * 3 and not projects(batch)
+    batch.accept(P % 0)
+    entry = projects(batch)["Shop network"]
+    assert (entry.may_name_client, entry.outcomes) == (False, []) and batch.state(ALLOW) == "permission"
+    assert batch.state(OUTCOME) == "client_named"
+
+
+def test_a_detail_accepted_together_with_its_item_is_in_it(batch):
+    batch.add({S % 0: ({"name": "Audits", "default_billing_rate": 150}, {"origin": "guess"}),
+               P % 0: {**WORK, "summary": "A network for Birch Market.", "may_name_client": True}}).save()
+    batch.accept(S % 0, S % 0 + ".default_billing_rate", P % 0, ALLOW)
+    assert batch.services()["Audits"].default_billing_rate == 150 and projects(batch)["Shop network"].may_name_client
+    batch.add({S % 0: {"name": "Backups", "description": "Help within 4 hours"}}).save()
+    batch.post("skip", paths=[S % 0])
+    assert batch.state(S % 0 + ".description") == "skipped"
+    assert "first" in batch.accept(S % 0 + ".description", code=422)["detail"]
+
+
+def test_odd_edits_are_refused_with_a_sentence(batch):
+    rated(batch).add({P % 0: WORK, S % 0: {"name": "Managed IT", "deliverables": ["Backups", "24/7 help"]}}).save()
+    for edit in ({"title": 5}, {"name": "Ok"}):
+        assert batch.accept(P % 0, edits={P % 0: edit})["past_performance"][-1]["status"] == "refused"
+    assert batch.accept(S % 0, edits={S % 0: {"name": 5}})["offerings"][-1]["status"] == "refused"
+    promise = S % 0 + ".deliverables[1]"
+    for edit in ([], "", 5, {}):
+        batch.accept(promise, code=422, edits={promise: edit})
+    batch.accept(promise, edits={promise: "Help\u200b desk"})
+    assert "Help desk" in batch.services()["Managed IT"].default_deliverables_json
+    assert projects(batch)["Shop network"].summary == "A new network."

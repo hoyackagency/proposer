@@ -8,22 +8,28 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
   Only decide.py writes it. jobs.read puts the three named keys on the field with that path.
 - about: what decide.py needs once the texts are gone, per source id as a string:
   {"2": {"domain": host of a web address or None, "structured": a block found in an uploaded file,
-         "business": [business and legal names the source gives], "mentions": [known names found in its text]}}.
+         "business": [business and legal names the source gives], "mentions": [known names found in its text],
+         "digest": tells the same source again in a later read, "warnings": those of `row.warnings` it caused}}.
   Known names are the workspace, the saved company and signer, the owner, and every business name in the read.
-- near: {path: [{"source_id", "value", "names": [names of a business, or of a person, within 500 characters of the
-  quote in that source]}]} for the fields of business.identity and account.person, one entry per source and value.
+- near: {path: [{"source_id", "value", "names": [names of businesses, or of people, within 500 characters]}]} for the
+  fields of business.identity and account.person, one entry for each place where the value stands in a source. A labeled
+  sender or a mail domain that is not known to be the business's counts as the name of another business.
 - clients: names of clients that were left out of the findings. No other text may hold them unasked.
+- moved: on an earlier read, the id of the one that carries it on (carry.py). It takes no more decisions.
 - work: only while the read runs, removed with the source text (jobs._finish).
   {"windows": [{"page": bool, "parts": [[source id, start, end]]}], "done": [[window, group]] read so far, "found": the
   Findings so far, "known": {"business", "people", "email"}, "site": {source id: {"originals": the colors
-  as the site gives them}}, "logo": the first site's, "spent": seconds of reading so far}.
+  as the site gives them}}, "logo": the first site's, "spent": seconds of reading so far, "started": how much was
+  done when the worker last began, "last": True when it may only finish with what is there}.
 """
 import base64
 import hashlib
 import json
+import logging
 import re
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import PureWindowsPath
 from time import monotonic
 from urllib.parse import urlsplit
@@ -44,6 +50,7 @@ from app.schemas.setup_fill import (
 from app.services import import_service, llm_roles, runtime_resolver
 from app.services.settings_store import get_org_settings, review_snapshot
 from app.services.setup_fill import (
+    carry,
     combine,
     decide,
     diff,
@@ -51,6 +58,7 @@ from app.services.setup_fill import (
     grounding,
     jobs,
     parse,
+    retention,
     screen,
     sources,
     suggest,
@@ -58,7 +66,10 @@ from app.services.setup_fill import (
     website,
 )
 from app.services.setup_fill.sections import ITEMS, SECTIONS, for_scope
+from app.services.setup_fill.visible import visible
 from app.services.upload_guard import ParserBusy, read_by
+
+LOG = logging.getLogger(__name__)
 
 ENABLED = True  # what /setup/schema reports. True once start and the decide functions work.
 MAX_ITEMS = 10  # files and pasted texts together
@@ -69,21 +80,32 @@ MAX_SERVICES = 60
 TAKE_IN_SECONDS = 90  # the web server waits 120 for this route
 SITE_SECONDS = 25  # all web addresses together
 READ_SECONDS = 20 * 60  # the worker reads one row at a time for every workspace
-NEAR = 500  # characters on each side of a quote
+NEAR = 500  # characters on each side of a value
+MAX_PLACES = 100  # looked at for one value in one source
+CARRY = timedelta(days=1)  # what an earlier read set up stays on the page this long, and longer while it has open questions
 
 TOO_LONG = "This took too long. Try it on its own."
 OUT_OF_TIME = "We ran out of time on this one. Try it on its own."
 PART_FAILED = "Some of this could not be read. Try it on its own."
 NO_TEXT = "We found no text in this file. If it is a scan, paste the text instead."
 UNREADABLE = "We could not read this one. Try again, or paste the text instead."
+NOT_USED = "We could not use what this one says. Try it on its own."
 NOT_REACHED = f"We read up to {MAX_CHARS:,} characters at once, and what came before this one used them. Try it on its own."
 IDENTITY_ONLY = "Only your company details could be read from this site."
 _COMPANY, _PERSON = "business.identity.", "account.person."
+_STAND_IN = "Name Surname"  # a signer's other details are checked beside a name, whether or not one was found
 _OPEN = ("queued", "waiting", "running")
 # Beside a signer's detail, someone who is named only by a label or by their email address is still someone else.
 _LABELED = re.compile(r"\b(?i:attn|attention|contact|dear|prepared for|signed by|cc|name)\b\s*[:,-]?\s*"
                       r"([A-Z][\w'\u2019-]+(?: [A-Z][\w'\u2019.-]*){1,2})")
 _MAILBOX = re.compile(r"\b([^\W\d_]{2,})[._-]([^\W\d_]{2,})@", re.IGNORECASE)
+# Beside a company detail, a business that is named only by a label or by its mail domain is still another business.
+_PARTY = re.compile(r"(?m)\b(?i:from|sender|sent by|on behalf of|company|client|customer|vendor|supplier|provider|contractor|"
+                    r"bill to|(?:prepared|submitted|issued) (?:by|for))[ \t]*:[ \t]*"
+                    r"([A-Z0-9][\w&'\u2019.-]*(?:[ \t]+[A-Z0-9&][\w&'\u2019.-]*){0,4})")
+_SIGNED = re.compile(r"(?m)\b(?i:regards|best wishes|sincerely|yours truly|yours faithfully|thank you|thanks)[ \t]*[,.!]?[ \t]*"
+                     r"\n\s*((?:[^\n]{2,60}(?:\n|\Z)){1,3})")
+_MAIL_DOMAIN = re.compile(r"@([\w-]+(?:\.[\w-]+)+)")
 
 
 class _Taken:
@@ -185,7 +207,8 @@ def start(session, principal, membership_id, *, files, texts, urls, scope) -> Se
     row.warnings = list(dict.fromkeys(warning for one in taken for warning in one.warnings))
     row.result_json = {
         "sources": [one.read.model_dump(mode="json") for one in taken], "sections": [], "reads": reads,
-        "about": {str(one.read.id): {"domain": one.domain, "structured": one.structured, "business": one.names, "mentions": []}
+        "about": {str(one.read.id): {"domain": one.domain, "structured": one.structured, "business": one.names, "mentions": [],
+                                         "digest": one.digest, "warnings": one.warnings}
                   for one in taken},
         "work": {"windows": windows, "done": [], "found": [item.model_dump(mode="json") for one in taken for item in one.found],
                  "known": _known(session, principal), "site": {str(one.read.id): one.site for one in taken if one.site},
@@ -197,10 +220,12 @@ def start(session, principal, membership_id, *, files, texts, urls, scope) -> Se
 
 
 def latest(session) -> SetupFill | None:
-    """The member's newest batch that did not fail. A finished one too, so that what was set up can be seen again."""
-    query = select(SetupFill).where(SetupFill.path == "batch", SetupFill.status != "failed",
-                                    SetupFill.membership_id == session.info.get("membership_id"))
-    return session.exec(query.order_by(SetupFill.created_at.desc(), SetupFill.id.desc()).limit(1)).first()
+    """The member's batch that is being read, or else the one that ended last: it carries the earlier ones on."""
+    query = select(SetupFill).where(SetupFill.path == "batch", SetupFill.membership_id == session.info.get("membership_id"))
+    newest = SetupFill.created_at.desc(), SetupFill.id.desc()
+    return (session.exec(query.where(SetupFill.status.in_(_OPEN)).order_by(*newest).limit(1)).first()
+            or session.exec(query.where(SetupFill.status == "completed").order_by(SetupFill.finished_at.desc(), *newest)
+                            .limit(1)).first())
 
 
 def _being_read(session, principal, membership_id, digest):
@@ -238,7 +263,7 @@ def _open_text(one, data, scope, deadline, reader):
         return one.fail(TOO_LONG)
     try:
         text, _, _ = sources.text_of("paste.txt" if pasted else one.read.name, data)
-        one.text = text = import_service.strip_nul_bytes(text)
+        one.text = text = visible(import_service.strip_nul_bytes(text))
         if not text.strip():
             return one.fail(NO_TEXT)
         csv = parse.has_csv_header(text)
@@ -257,6 +282,7 @@ def _open_text(one, data, scope, deadline, reader):
         return one.fail(TOO_LONG if monotonic() >= deadline else _sentence(exc))
     one.structured, one.read.from_ai = not csv and not pasted, not csv
     one.read.ours = csv or pasted
+    document = visible(document)  # JSON can spell out a character that is not in the text
     one.names = _names_of(document)
     one.found = [item for item in _of_document(document, one.read.id) if _in_scope(item, scope)]
     if not one.found:
@@ -288,7 +314,10 @@ def _open_site(one, url, scope, deadline, pages_read):
     except Exception:  # noqa: BLE001 -- one bad site must not lose the other sources, and its details are never logged
         return one.fail(UNREADABLE)
     one.domain, one.read.name = host, host
-    one.warnings = [website._advice(warning, scope, finished=True) for warning in warnings]
+    values, text = visible(values), visible(text)
+    if website.SHORT in warnings:  # said on the source itself, so that it is clear which site it is about
+        one.read.message = website._advice(website.SHORT, scope, finished=True)
+    one.warnings = [website._advice(warning, scope, finished=True) for warning in warnings if warning != website.SHORT]
     one.model = bool(pages_read and text.strip() and _groups(scope, True))
     if inline and (values.keys() - {"website"} or logo):
         one.names = [values[key] for key in screen.BUSINESS_NAMES if values.get(key)]
@@ -304,9 +333,9 @@ def _open_site(one, url, scope, deadline, pages_read):
     if one.model:
         one.text = text
     else:
-        one.read.state = "read"
+        one.read.state = "partly" if one.read.message else "read"
         if text.strip() and _groups(scope, True):
-            one.read.state, one.read.message = "partly", IDENTITY_ONLY
+            one.read.state, one.read.message = "partly", one.read.message or IDENTITY_ONLY
     return None
 
 
@@ -429,6 +458,14 @@ def read(session, row, failure):
              for at, window in enumerate(work["windows"]) for number, group in enumerate(_groups(row.scope, window["page"]))}
     done, troubled = {tuple(key) for key in work["done"]}, {}
     states = {item["id"]: dict(item) for item in row.result_json["sources"]}
+    work["started"] = len(done)
+    row.result_json = {**row.result_json, "work": work}
+    if work.get("last"):  # the worker stopped here more than once: end with what there is
+        troubled.update((source, PART_FAILED) for key in tasks if key not in done for source in tasks[key][1])
+        for source, state in states.items():
+            if state["state"] == "waiting" and source not in troubled:
+                state["state"] = "partly" if state["message"] else "read"
+        tasks = {key: task for key, task in tasks.items() if key in done}
     session.commit()
     with ThreadPoolExecutor(max_workers=3, thread_name_prefix="setup-window") as pool:
         binding = runtime_resolver.current_binding()
@@ -446,28 +483,31 @@ def read(session, row, failure):
             open_sources = {source for other in pending.values() for source in tasks[other][1]}
             for source, state in states.items():
                 if state["state"] == "waiting" and source in texts and source not in open_sources and source not in troubled:
-                    state["state"] = "read"
+                    state["state"] = "partly" if state["message"] else "read"
             work = {**work, "done": sorted(map(list, done)), "spent": spent + monotonic() - began}
             _save(session, row, work=work, sources=list(states.values()))
-    if tasks and not done and not work["found"] and not work["logo"]:
+    if not done and not work["found"] and not work["logo"]:
         jobs.fail(session, row, failure)
         return
     for source, message in troubled.items():
         read_some = any(source in tasks[key][1] for key in done) or any(source in item["source_ids"] for item in work["found"])
         states[source].update(state="partly" if read_some else "failed", message=message)
     row.result_json = {**row.result_json, "sources": list(states.values())}
-    _finish(session, row, texts, profile=profile if done else None, deadline=deadline)
+    _finish(session, row, texts, profile=profile if done and not work.get("last") else None, deadline=deadline)
 
 
 # ---- putting it together ----
 
 def _finish(session, row, texts, *, profile=None, deadline=None):
-    """Check what was found against its sources, combine it, add suggestions, and complete the row."""
+    """Check what was found against its sources, combine it, add suggestions, complete the row, and carry on what the
+    member's last read left open."""
     stored, warnings = row.result_json, list(row.warnings)
     work, known = stored["work"], stored["work"]["known"]
     plain = {key: item["text"] for key, item in texts.items()}
     clients = set()
-    found = [Finding.model_validate(item) for item in work["found"]]
+    found = [_visible(Finding.model_validate(item)) for item in work["found"]]
+    malformed = [one for one in found if _malformed(one)]
+    found = [one for one in found if not any(one is other for other in malformed)]
     found = [*(one for one in found if _by_site(one, stored)),
              *grounding.verify([one for one in found if not _by_site(one, stored)], plain, clients)]
     found = [kept for one in found if (kept := extractor.address_only(one, warnings)
@@ -475,20 +515,113 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
     about = _about(stored, found, known, plain)
     every = [SourceRead.model_validate(item) for item in stored["sources"]]
     whose = screen.Whose(business=tuple(known["business"]), people=tuple(known["people"]), email=known["email"], about=about)
-    combined = combine.combine(found, ours={one.id for one in every if whose.ours(one)}, dropped=clients)
+    combined, unused = _combine(found, {one.id for one in every if whose.ours(one)}, clients)
+    for one in every:
+        if one.id in unused:
+            one.state, one.message = "failed", NOT_USED
     settings, version = review_snapshot(session, row.organization_id)
     services, contracts = jobs.saved(session, row.organization_id, {"services": 1, "contracts": 1})
     if profile:
         guesses, warning = suggest.suggest(combined, list(texts.values()), profile=profile, scope=row.scope, settings=settings,
                                            offerings=[item.name for item in services], blocked=sorted(clients), deadline=deadline)
-        combined += guesses
+        combined += map(_visible, guesses)
         if warning:
             warnings.append(warning)
-    sections = _review(combined, row.scope, settings, services, contracts, warnings, work["site"])
+    sections = _review(combined, malformed, row.scope, settings, services, contracts, warnings, work["site"])
     if work["logo"]:
         _add_logo(sections, work["logo"], settings, version)
-    row.result_json = {**stored, "about": about, "near": _near(found, known, plain, about), "clients": sorted(clients)}
+    row.result_json = {**stored, "sources": [one.model_dump(mode="json") for one in every], "about": about,
+                       "near": _near(found, known, plain, about), "clients": sorted(clients)}
     jobs.complete(session, row, sections, list(dict.fromkeys(warnings)))
+    _carry_on(session, row)
+
+
+def _carry_on(session, row):
+    """The lock makes this wait for a decision on the earlier read, and a later decision find that it has moved."""
+    old = session.exec(select(SetupFill).where(
+        SetupFill.organization_id == row.organization_id, SetupFill.membership_id == row.membership_id,
+        SetupFill.path == "batch", SetupFill.status == "completed", SetupFill.id != row.id,
+    ).order_by(SetupFill.finished_at.desc(), SetupFill.id.desc()).limit(1).with_for_update()
+        .execution_options(populate_existing=True)).first()
+    if old is None or old.result_json.get("moved"):
+        return
+    ended = old.finished_at if old.finished_at.tzinfo else old.finished_at.replace(tzinfo=UTC)  # SQLite drops it
+    before = old.result_json
+    again = carry.read_again(row.result_json, before)
+    if not (again or carry.is_open(before) or datetime.now(UTC) - ended < CARRY):
+        return
+    picture = old.attachment if not retention.expired(old) else None
+    decided = retention.LOGO in before.get("decisions", {})
+    same = bool(picture) and picture == row.attachment
+    try:
+        result = carry.merge(row.result_json, before, logo="same" if same else "kept" if picture or decided else None)
+    except Exception as exc:  # noqa: BLE001 -- what was read now must not be lost. The earlier read stays as it is.
+        LOG.warning("An earlier setup read could not be carried on (%s).", type(exc).__name__)
+        return
+    old_warnings = [text for text in old.warnings if not any(text in before["about"][key].get("warnings", ()) for key in again)]
+    row.warnings = list(dict.fromkeys([*row.warnings, *old_warnings]))
+    row.result_json = result
+    if picture and not row.attachment and not decided:
+        row.attachment, row.attachment_type = picture, old.attachment_type
+    old.attachment = old.attachment_type = None
+    old.result_json = {**before, "moved": str(row.id)}
+    old.updated_at = datetime.now(UTC)
+    session.flush()
+
+
+def _visible(finding):
+    return finding.model_copy(update={"value": visible(finding.value), "evidence": visible(finding.evidence)})
+
+
+def _fits(value, example):
+    """Whether a value has the shape of the example. What the shape holds is checked later."""
+    if value is None:
+        return True
+    if isinstance(example, dict):
+        return isinstance(value, dict) and all(_fits(part, example[key]) for key, part in value.items() if key in example)
+    if isinstance(example, list):
+        return isinstance(value, list) and all(_fits(item, example[0]) for item in value)
+    if isinstance(example, (bool, int, float)):
+        return isinstance(value, (bool, int, float, str))
+    return isinstance(value, str)
+
+
+def _malformed(finding):
+    """Whether a value of a ready answer has a shape that cannot be compared with others. The assistant's own answers
+    were checked when they came in."""
+    if finding.confidence != "provided":
+        return False
+    section = _section_of(finding.path)
+    key = finding.path[len(section.id) + 1:]
+    if isinstance(finding.value, dict) and "sold_as" in finding.value:
+        return True  # only the assistant answers this
+    example = section.example.get(key, finding.value) if key and isinstance(section.example, dict) \
+        else section.example[0] if isinstance(section.example, list) else section.example
+    return not _fits(finding.value, example)
+
+
+def _combine(found, ours, clients):
+    """The combined findings, and the sources that had to be left out. What one source says can never lose the others."""
+    named = set(clients)
+    try:
+        combined = combine.combine(found, ours=ours, dropped=named)
+    except Exception as exc:  # noqa: BLE001 -- its text can hold what the sources say
+        LOG.warning("Setup sources could not be combined (%s). Combining them one at a time.", type(exc).__name__)
+    else:
+        clients |= named
+        return combined, set()
+    good, alone, unused = [], [], set()
+    for source in sorted({key for one in found for key in one.source_ids}):
+        part = [one for one in found if source in one.source_ids]
+        try:
+            alone += [one.model_copy(update={"similar": []}) for one in combine.combine(part, ours=ours, dropped=clients)]
+            good += [one for one in part if not any(one is other for other in good)]
+        except Exception:  # noqa: BLE001
+            unused.add(source)
+    try:
+        return combine.combine(good, ours=ours, dropped=clients), unused
+    except Exception:  # noqa: BLE001
+        return alone, unused
 
 
 def _by_site(finding, stored):
@@ -511,52 +644,109 @@ def _about(stored, found, known, plain):
     return about
 
 
-def _around(quote, text):
-    """The text within NEAR characters of a quote, or nothing when the quote is not there."""
-    match = re.search(r"\s+".join(map(re.escape, quote.split())), text, re.IGNORECASE) if quote and quote.strip() else None
-    if match:
-        return text[max(0, match.start() - NEAR):match.end() + NEAR]
-    text, quote = grounding.normalize(text), grounding.normalize(quote or "")
+def _spots(path, value):
+    """What to look for to find where a value stands: its text, the street of an address, or each phone number."""
+    if path.endswith(".address_lines") and isinstance(value, list):
+        lines = [line for line in value if isinstance(line, str) and line.strip()]
+        return [next((line for line in lines if re.search(r"\d", line)), lines[0])] if lines else []
+    if path.endswith(".phones") and isinstance(value, list):
+        return [str(line.get("number") or "") for line in value]
+    if isinstance(value, dict):
+        return [item for item in value.values() if isinstance(item, str)]
+    return [value] if isinstance(value, str) else []
+
+
+def _found(path, spot, text):
+    spot = unicodedata.normalize("NFKC", spot)
+    if path.endswith(".phones"):
+        pattern = r"(?<!\d)" + r"\D{0,3}".join(re.findall(r"\d", spot)) + r"(?!\d)" if re.search(r"\d", spot) else None
+    elif path.endswith((".website", ".scheduling_url")):
+        pattern = r"(?<![\w-])" + re.escape(grounding.web_address(spot)) + r"(?![\w-])"
+    else:
+        pattern = r"(?<!\w)" + r"\s+".join(map(re.escape, spot.split())) + r"(?!\w)" if spot.strip() else None
+    return [match.span() for match in re.finditer(pattern, text, re.IGNORECASE)] if pattern else []
+
+
+def _beside(one, text):
+    """The text within NEAR characters of each place where a value stands. A value that is not there as it is written
+    here stands where its quote does. Nothing when neither is there."""
+    text = unicodedata.normalize("NFKC", text)
+    places = [place for spot in _spots(one.path, one.value) for place in _found(one.path, spot, text)]
+    quoted = _found("", one.evidence or "", text)
+    if one.path == _PERSON + "title":  # a word like Director stands beside other people as well
+        places = [(at, end) for at, end in places if any(start <= at and end <= stop for start, stop in quoted)] or places
+    if places or quoted:
+        return [text[max(0, start - NEAR):end + NEAR] for start, end in (places or quoted)[:MAX_PLACES]]
+    text, quote = grounding.normalize(text), grounding.normalize(one.evidence or "")
     at = text.find(quote) if quote else -1
-    return text[max(0, at - NEAR):at + len(quote) + NEAR] if at >= 0 else ""
+    return [text[max(0, at - NEAR):at + len(quote) + NEAR]] if at >= 0 else []
+
+
+def _own_domain(domain, known):
+    """Whether a mail domain says nothing against the business: a public mail host, the owner's, or its name written
+    together."""
+    domain = domain.casefold().rstrip(".")
+    owner = (known["email"] or "").rpartition("@")[2].casefold()
+    if domain in screen.MAIL_HOSTS or owner and (domain == owner or domain.endswith("." + owner)):
+        return True
+    label = max((re.sub(r"[\W_]", "", part) for part in domain.split(".")[:-1]), key=len)
+    names = ["".join(combine._core(combine._name_words(name))) for name in known["business"]]
+    return len(label) >= 3 and any(name.startswith(label) for name in names)
 
 
 def _near(found, known, plain, about):
     """The names beside each detail of the company and the signer. decide.py asks them whose detail it is."""
-    companies = dict.fromkeys([*known["business"], *(name for item in about.values() for name in item["business"])])
+    given = [one.value for one in found if one.path.removeprefix(_COMPANY) in screen.BUSINESS_NAMES and isinstance(one.value, str)]
+    clients = [one.value["client_name"] for one in found if one.path == screen.PROJECTS and isinstance(one.value, dict)
+               and isinstance(one.value.get("client_name"), str)]
+    companies = dict.fromkeys([*known["business"], *(name for item in about.values() for name in item["business"]), *given, *clients])
     signers = [one for one in found if one.path == _PERSON + "full_name" and isinstance(one.value, str)]
     people = dict.fromkeys([*known["people"], *(one.value for one in signers)])
     result = {}
+
+    def note(one, source, names):
+        entry = {"source_id": source, "value": one.value, "names": list(dict.fromkeys(names))}
+        if entry not in result.setdefault(one.path, []):
+            result[one.path].append(entry)
+
     for one in found:
         person = one.path.startswith(_PERSON)
         if not person and not one.path.startswith(_COMPANY):
             continue
         for source in one.source_ids:
-            if source in plain:
-                beside = _around(one.evidence, plain[source])
+            if source not in plain:  # an answer in our format is about one business and one person
+                note(one, source, [other.value for other in signers if source in other.source_ids] if person
+                     else about[str(source)]["business"])
+            for beside in _beside(one, plain[source]) if source in plain else ():
                 names = [name for name in (people if person else companies)
                          if (name.casefold() in beside.casefold() if "@" in name else diff.names_client(name, beside))]
                 if person:
                     named = [match[1] for match in _LABELED.finditer(beside)]
                     named += [f"{match[1]} {match[2]}" for match in _MAILBOX.finditer(beside)]
                     names += [name for name in named if not any(diff.names_client(company, name) for company in companies)]
-            else:  # an answer in our format is about one business and one person
-                names = ([other.value for other in signers if source in other.source_ids] if person
-                         else about[str(source)]["business"])
-            result.setdefault(one.path, []).append({"source_id": source, "value": one.value, "names": list(dict.fromkeys(names))})
+                else:
+                    named = [match[1] for match in _PARTY.finditer(beside)]
+                    names += [name for name in named if not any(diff.names_client(own, name) for own in (*companies, *people))]
+                    names += [match[1].split("\n")[0].strip() for match in _SIGNED.finditer(beside)
+                              if not any(diff.names_client(own, match[1]) for own in (*known["business"], *known["people"]))]
+                    names += [domain for domain in _MAIL_DOMAIN.findall(beside) if not _own_domain(domain, known)]
+                note(one, source, names)
     return result
 
 
 def _unusable(section, key, value, settings):
     """Why one part of a section cannot be used, looked at by itself, or None."""
-    part = {key: value} if key else [value]
+    part = {key: value} if key else [value] if isinstance(section.example, list) else value
+    if section.id + "." == _PERSON and key and key != "full_name":
+        part["full_name"] = _STAND_IN  # a missing name is not this detail's fault. decide.py asks for it.
     issues = targets.validate_against({"format": SETUP_FORMAT, "version": SETUP_VERSION, section.step: {section.key: part}},
                                       settings).get(section.id)
     return issues and targets.together(issues.problems)
 
 
-def _review(combined, scope, settings, services, contracts, warnings, site):
-    """The combined findings as the sections of a review, through the same checks as a pasted answer."""
+def _review(combined, malformed, scope, settings, services, contracts, warnings, site):
+    """The combined findings as the sections of a review, through the same checks as a pasted answer. `malformed` ones
+    are only shown, with the reason why they cannot be used."""
     document, by_path, places, refused = {"format": SETUP_FORMAT, "version": SETUP_VERSION}, {}, {}, []
     for at, one in enumerate(combined):
         if not _in_scope(one, scope):
@@ -580,15 +770,30 @@ def _review(combined, scope, settings, services, contracts, warnings, site):
             if step.setdefault(section.key, {}).setdefault(key, one.value) is not one.value:
                 continue  # answered already
         by_path[path], places[at] = one, path
+    for one in malformed:
+        section = _section_of(one.path)
+        key = one.path[len(section.id) + 1:] or None
+        if _in_scope(one, scope):
+            refused.append((section, key, one, _unusable(section, key, one.value, settings) or "This is not in the expected form."))
+    signer = document.get("account", {}).get("person")
+    nameless = bool(signer) and "full_name" not in signer and settings.identity.signature is None
+    if nameless:
+        signer["full_name"] = _STAND_IN
     sections = diff.propose(document, scope, settings, services, contracts, warnings=warnings,
                             limits={"services.offerings": MAX_SERVICES})
+    if nameless:
+        group = next(item for item in sections if item.id + "." == _PERSON)
+        group.fields = [field for field in group.fields if field.path != _PERSON + "full_name"]
     for section, key, one, why in refused:
         group = next((item for item in sections if item.id == section.id), None)
         if group is None:
             group = SetupSectionRead(id=section.id, step=section.step, title=section.title, state="invalid")
             sections.append(group)
-        path = one.path if key else f"{section.id}[{sum(field.path.startswith(section.id + '[') for field in group.fields) + 500}]"
-        label = targets.label(section, key) if key else ITEMS[section.id][0]
+        listed = key is None and section.id in ITEMS
+        path = f"{section.id}[{sum(field.path.startswith(section.id + '[') for field in group.fields) + 500}]" if listed else one.path
+        if path in by_path:
+            continue  # another source gave one that can be used
+        label = ITEMS[section.id][0] if listed else targets.label(section, key)
         group.fields.append(SetupFieldRead(path=path, label=label, status="invalid", confidence="provided",
                                            proposed=diff._cut(one.value), invalid_reason=why))
         by_path[path] = one

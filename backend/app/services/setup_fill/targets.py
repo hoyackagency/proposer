@@ -24,16 +24,18 @@ def _merge(base: dict, changes: dict) -> dict:
     return merged
 
 
+def key_of(name: str) -> str | None:
+    """The key a service's name gives, or None for a name without Latin letters or digits."""
+    key = re.sub("[^a-z0-9]+", "_", name.lower()).strip("_")
+    if key and (not key[0].isalpha() or len(key) < 2):
+        key = f"o_{key}"
+    return key[:64] or None
+
+
 def _offering(item: dict, index: int) -> dict:
     """A draft key for validation. The apply step checks uniqueness across the workspace."""
     fields = item.copy()
-    name = fields.get("name", "")
-    key = re.sub("[^a-z0-9]+", "_", name.lower()).strip("_")
-    if not key:
-        key = f"service_{index}"
-    elif not key[0].isalpha() or len(key) < 2:
-        key = f"o_{key}"
-    profile = {"key": key[:64]}
+    profile = {"key": key_of(fields.get("name", "")) or f"service_{index}"}
     if "match_criteria" in fields:
         profile["match_criteria"] = fields.pop("match_criteria")
     for source, column in (("win_themes", "win_themes_json"), ("deliverables", "default_deliverables_json"),

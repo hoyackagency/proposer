@@ -12,6 +12,7 @@ from app.schemas.setup_fill import (
 from app.services.settings_store import NEUTRAL_SETTINGS
 from app.services.setup_fill import targets
 from app.services.setup_fill.sections import ITEMS, SECTIONS, for_scope
+from app.services.setup_fill.visible import visible
 
 
 def normalize_scope(scope: list[str] | None) -> list[str]:
@@ -31,9 +32,14 @@ def normalize_scope(scope: list[str] | None) -> list[str]:
     return result
 
 
-def _slug(title: str, used: set[str]) -> str:
+def _slug_base(title: str) -> str:
+    """Empty for a title without Latin letters or digits."""
     plain = "".join(c for c in unicodedata.normalize("NFKD", title) if not unicodedata.combining(c))
-    base = re.sub("[^a-z0-9]+", "-", plain.lower()).strip("-")[:80].rstrip("-") or "entry"
+    return re.sub("[^a-z0-9]+", "-", plain.lower()).strip("-")[:80].rstrip("-")
+
+
+def _slug(title: str, used: set[str]) -> str:
+    base = _slug_base(title) or "entry"
     slug = base
     number = 1
     while slug in used:
@@ -69,23 +75,24 @@ _LIMITS = {"experience.past_performance": 100, "services.offerings": 20}
 
 
 def _normalized(value):
-    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+    return " ".join(unicodedata.normalize("NFKC", visible(value)).casefold().split())
 
 
-def _matching(section, item, index, supplied_id, settings, offerings, contracts):
+def _matching(section, item, supplied_id, settings, offerings, contracts):
     """Return only review metadata. Ambiguous matches must never silently update an arbitrary row."""
     if section.id == "services.offerings":
-        key = targets._offering(item, index + 1)["profile"]["key"]
+        # A key made up for a name without Latin letters says nothing: the next such name gets the same one.
+        key = targets.key_of(item["name"])
         return [{"key": row.offering_key, "name": row.name, "id": str(row.id),
                  "updated_at": row.updated_at.isoformat()} for row in offerings
-                if row.offering_key == key or _normalized(row.name) == _normalized(item["name"])]
+                if key and row.offering_key == key or _normalized(row.name) == _normalized(item["name"])]
     title = _normalized(item["title"])
     if section.id == "contracts.library":
         return [{"id": str(row.id), "version": row.version, "title": row.title, "updated_at": row.updated_at.isoformat()}
                 for row in contracts if _normalized(row.title) == title]
-    derived = _slug(item["title"], set())
+    known = [key for key in (supplied_id, _slug_base(item["title"])) if key]
     return [{"id": entry.id, "title": entry.title} for entry in settings.writer.past_performance
-            if entry.id in (supplied_id, derived) or _normalized(entry.title) == title]
+            if entry.id in known or _normalized(entry.title) == title]
 
 
 # Legal forms written after a company's name. "Acme Inc." and "Acme" name the same client.
@@ -100,7 +107,7 @@ _PRINTED = ("title", "client_type", "summary", "outcomes", "tags")
 
 def _words(text, umlauts):
     """Words only, for comparing: no case, accents or punctuation. An umlaut is read both ways, as u and as ue."""
-    text = unicodedata.normalize("NFKC", text).casefold()
+    text = unicodedata.normalize("NFKC", visible(text)).casefold()
     if umlauts:
         text = text.translate(_UMLAUTS)
     plain = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
@@ -228,7 +235,7 @@ def _record_fields(section, items, settings, offerings, contracts, warnings, csv
         naming_client = _naming(section, item)
         # Saved items are known by their name or title. Without it a repeat of a saved item cannot be told yet, and
         # is caught when it is applied. With it, a repeat is said now, whatever else the row lacks.
-        matches = [] if naming in gaps else _matching(section, item, index, supplied_id, settings, offerings, contracts)
+        matches = [] if naming in gaps else _matching(section, item, supplied_id, settings, offerings, contracts)
         if gaps and not matches:
             # Read, but not complete: the owner sees it and adds the detail.
             field.proposed = item
