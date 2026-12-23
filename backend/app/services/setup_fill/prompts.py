@@ -145,24 +145,25 @@ block, with no comments or other text. Keep the format and version shown in the 
 
 
 # The short prompt asks in ordinary words, one line per step. A section has its own line only where the step's line asks
-# for something else. Prices are never asked for by amount, only the way of charging.
+# for something else. No line is broken here: the page wraps to its own width.
+# Prices are never asked for by amount, only the way of charging.
 _PLAIN = {
     "account": "My name, job title and work contact details",
     "business": "The business: its name, legal name, address and website",
-    "services": ("Each service I sell, listed separately: who it is for, what is included, and how I charge for it\n"
-                 "  (for example by the hour, a fixed price, or monthly)"),
+    "services": ("Each service I sell, listed separately: who it is for, what is included, and how I charge for it "
+                 "(for example by the hour, a fixed price, or monthly)"),
     "experience": "Work I have finished: the kind of client, what I did, and the result",
     "facts": "Facts about the business that belong in a proposal, and any writing rules I follow",
-    "contracts": ("The contract terms I already use, such as the usual length and notice period, and the exact text of any\n"
-                  "  contract I have given you, copied word for word"),
-    "proposal": ("The proposal I want to write first: who it is for, what they need, and how I like my proposals\n"
-                 "  to look"),
+    "contracts": ("The contract terms I already use, such as the usual length and notice period, and the exact text of "
+                  "any contract I have given you, copied word for word"),
+    "proposal": ("The proposal I want to write first: who it is for, what they need, and how I like my proposals "
+                 "to look"),
     "services.commercial": "How I usually charge and get paid, and how many hours a week I can deliver",
     "facts.rules": "Any writing rules I follow in a proposal",
     "facts.facts": "Facts about the business that belong in a proposal",
     "contracts.details": "The contract terms I already use, such as the usual length and notice period",
     "contracts.library": "The exact text of any contract I have given you, copied word for word",
-    "proposal.defaults": "How I usually set out a proposal: its format, how prices are shown, and whether it has pictures",
+    "proposal.defaults": "How I usually set out a proposal: its format, how prices are shown, and any pictures",
     "proposal.visual_style": "How I like the cover of a proposal to look",
     "proposal.brief": "The proposal I want to write first: who it is for and what they need",
 }
@@ -185,7 +186,7 @@ def plain(scope: str) -> str:
 Use what you already know about me and any files I have shared with you. Include what you know of:
 {wanted}
 
-Keep services separate, even if they look alike. Leave out anything you do not know. If you are not
-sure about something, put "guess:" in front of it. Leave out passwords, internal costs and private
+Keep services separate, even if they look alike. Leave out anything you do not know. If you are not \
+sure about something, put "guess:" in front of it. Leave out passwords, internal costs and private \
 details about clients. Plain text is fine.
 """
