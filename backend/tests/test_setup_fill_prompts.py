@@ -94,3 +94,31 @@ def test_csv_downloads_match_registry(http):
         assert rows[1] == template.example_row()
         assert any(";" in cell for cell in rows[1])
     assert http.get(ROOT + "/templates/nope.csv").status_code == 404
+
+
+def test_plain_prompt_for_the_whole_setup_is_short_and_lists_each_kind_of_detail(http):
+    data = http.get(ROOT + "/prompts", params={"scope": "master"}).json()
+    text = data["plain"]
+    assert text == prompts.plain("master") and len(text) < 1200
+    assert text.count("\n- ") == 5
+    for phrase in ("My name, job title", "legal name", "Each service I sell, listed separately", "Work I have finished",
+                   "writing rules I follow", "Keep services separate", 'put "guess:" in front of it', "Plain text is fine."):
+        assert phrase in text
+    # The technical prompt stays for the assistant connection and for a workspace that cannot read free text.
+    assert "```northstar-setup" in data["markdown"]
+
+
+@pytest.mark.parametrize("scope", sections.SCOPES)
+def test_plain_prompt_is_ordinary_words_and_asks_only_for_its_own_page(scope):
+    text = prompts.plain(scope)
+    for word in ("_", "`", "{", "json", "schema", "northstar-setup", "hoyack", "how much", " rate"):
+        assert word not in text.lower()
+    assert text.startswith("Please write a summary of my business") and text.endswith("Plain text is fine.\n")
+    if scope != "master":
+        assert text.count("\n- ") == 1
+    assert ("Each service I sell" in text) == (scope in {"master", "step:services", "section:services.offerings"})
+
+
+def test_plain_prompt_refuses_an_unknown_scope():
+    with pytest.raises(ValueError):
+        prompts.plain("section:nope")
