@@ -1,0 +1,299 @@
+"""What in a batch may be saved without a yes: whose it is, and whether a text holds a price, a promise or a client's
+name. By code only, no model and no database. `decide` asks. A doubt is always a question for the owner, never a save.
+
+What the sources say about names comes from `about` and `near` of the batch row (batch.py), for the texts are gone."""
+import re
+import unicodedata
+from dataclasses import dataclass, field
+
+from app.services.setup_fill import grounding
+from app.services.setup_fill.diff import names_client
+
+COMPANY = "business.identity."
+PERSON = "account.person."
+BUSINESS_NAMES = ("prepared_by", "legal_name")
+# A mailbox here says nothing about who owns the site of the same name.
+_MAIL_HOSTS = frozenset(("gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com",
+                         "me.com", "aol.com", "proton.me", "protonmail.com", "gmx.com", "gmx.de", "web.de", "mail.com",
+                         "zoho.com", "msn.com"))
+
+# ---- prices and promises ----
+
+_WORD_NUMBER = (r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty"
+                r"|seventy|eighty|ninety|hundred|thousand)")
+_NUMBER = rf"(?:\d[\d.,]*k?|\b{_WORD_NUMBER}\b)"
+_CODES = r"(?:usd|eur|gbp|cad|aud|nzd|chf|inr|jpy|cny|sek|nok|dkk|pln|sgd|hkd|zar|aed|mxn|brl)"
+_SIGNS = "$€£¥₹"
+_UNIT = r"(?:hours?|hrs?|h|days?|weeks?|wks?|months?|mos?|years?|yrs?|users?|seats?|devices?)\b"
+_TIME = r"(?:minutes?|mins?|hours?|hrs?|days?|weeks?)\b"
+_PRICE = re.compile("|".join((
+    rf"[{_SIGNS}]\s?\d", rf"\d\s?k?\s?[{_SIGNS}]",
+    rf"\b{_CODES}\s?\d", rf"\d\s?k?\s?{_CODES}\b",
+    rf"{_NUMBER}\s*(?:dollars?|euros?|pounds?|cents?)\b",
+    # 99 per user, 150/hour, 150 an hour, 1,200 all in per month
+    rf"{_NUMBER}\s*(?:[a-z]+\s+){{0,3}}?(?:per\b|/|\ban?\b|\beach\b)\s*{_UNIT}",
+)))
+_PERCENT = re.compile(rf"{_NUMBER}\s?(?:%|per\s?cent\b|pct\b)")
+_COMMITMENT = re.compile("|".join((
+    r"\bguarantee(?:s|d|ing)?\b", r"\bwarrant(?:y|ies|ied|s)\b", r"\brefund\w*", r"\bmoney[\s-]?back\b", r"\bfree of charge\b",
+    r"\bno[\s-]obligations?\b", r"\bcancel\w*\s+(?:\w+\s+){0,3}?any\s?time\b",
+    r"\b24\s?(?:/|x|-)\s?7\b",
+    rf"\bwithin\s+(?:an?\b|the\b|{_NUMBER})\s*(?:\w+\s+)?{_TIME}",
+    r"\bservice[\s-]levels?\b", r"\bslas?\b",
+    r"\bminimum\s+(?:\w+\s+){0,2}term\b", r"\bnotice\s+periods?\b", rf"{_NUMBER}[\s-]*{_TIME}'?\s+notice\b",
+    r"\bdeposits?\b", r"\bpayments?\s+(?:is\s+|are\s+)?(?:due\s+)?within\b", r"\bnet[\s-]?\d+\b",
+)))
+_SPEED = r"\b(?:respon(?:se|ses|d|ds|ding)|repl(?:y|ies|ying)|repairs?|repaired|uptime)\b"
+_WHEN = rf"(?:{_NUMBER}|\b(?:minutes?|hours?|days?|same[\s-]day|next[\s-]day|immediate(?:ly)?|overnight)\b)"
+_PROMISED = re.compile(rf"{_SPEED}[^.!?;\n]{{0,40}}?{_WHEN}|{_WHEN}[^.!?;\n]{{0,40}}?{_SPEED}")
+
+
+def price(text: str) -> bool:
+    return _PRICE.search(grounding.normalize(text)) is not None
+
+
+def percentage(text: str) -> bool:
+    return _PERCENT.search(grounding.normalize(text)) is not None
+
+
+def commitment(text: str) -> bool:
+    plain = grounding.normalize(text)
+    return _COMMITMENT.search(plain) is not None or _PROMISED.search(plain) is not None
+
+
+# ---- names of clients ----
+
+_BEFORE_A_NAME = frozenset(("for", "with", "at", "to", "client", "clients", "customer", "customers"))
+_BETWEEN = frozenset(("the", "a", "an", "our"))
+# Written in capitals and never a client.
+_NO_CLIENT = frozenset(("i", "it", "hr", "ai", "pr", "seo", "crm", "erp", "voip", "saas", "api", "pdf", "faq", "ceo", "cfo",
+                        "cto", "cio", "us", "usa", "uk", "eu"))
+_SHORT_FOR_IS = frozenset(("it", "that", "what", "here", "there", "who", "he", "she", "where", "how", "let", "when", "this"))
+_EDGE = "\"'()[]{}<>*_,;:.!?"
+
+
+def _bare(token):
+    return token.strip(_EDGE)
+
+
+def _capital(token):
+    word = _bare(token)
+    return bool(word) and word[0].isupper()
+
+
+def _unclear_names(text):
+    """Capitalized names where a client's name usually stands. Rough on purpose: a harmless one becomes a question."""
+    tokens = unicodedata.normalize("NFKC", text).replace("’", "'").split()
+    for at, token in enumerate(tokens):
+        word = _bare(token)
+        owner = re.fullmatch(r"(.+?)(?:'s|(?<=s)')", token.strip(_EDGE.replace("'", "")))
+        if owner and _capital(token) and owner[1].casefold() not in _SHORT_FOR_IS:
+            start = at
+            while start and _capital(tokens[start - 1]) and tokens[start - 1][-1] not in ",;:.!?":
+                start -= 1
+            name = " ".join([*map(_bare, tokens[start:at]), _bare(owner[1])])
+            yield name
+        if word.casefold() not in _BEFORE_A_NAME or token[-1] in ",;.!?)":
+            continue
+        start = at + 1
+        if start < len(tokens) and _bare(tokens[start]).casefold() in _BETWEEN:
+            start += 1
+        end = start
+        while end < len(tokens) and (_capital(tokens[end]) or end > start and tokens[end] in ("&", "and", "of")
+                                     and end + 1 < len(tokens) and _capital(tokens[end + 1])):
+            end += 1
+            if tokens[end - 1][-1] in ",;:.!?)":
+                break
+        if end > start:
+            yield re.sub(r"'s?$", "", " ".join(map(_bare, tokens[start:end])))
+
+
+def _is(name, other):
+    """The same name, with or without a legal ending on either side."""
+    return names_client(name, other, whole=True) or names_client(other, name, whole=True)
+
+
+@dataclass
+class Names:
+    """Every name this read knows. `ours` are the business, its people and clients proposals may name."""
+    ours: tuple = ()
+    clients: tuple = ()
+    services: tuple = ()
+
+
+def client_named(text: str, names: Names) -> bool:
+    ours = [*names.ours, *names.services]
+    if any(names_client(client, text) for client in names.clients if not any(_is(own, client) for own in ours)):
+        return True
+    return any(name.casefold() not in _NO_CLIENT and not any(_is(own, name) for own in ours) for name in _unclear_names(text))
+
+
+def hit(text, names: Names, *, result: bool = False):
+    """Why a text needs a yes before it is used, or None. A percentage counts, except in the result of finished work."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    if price(text):
+        return "price"
+    if commitment(text):
+        return "commitment"
+    if percentage(text) and not result:
+        return "price"
+    return "client_named" if client_named(text, names) else None
+
+
+# ---- the details of one service or project ----
+
+SERVICES = "services.offerings"
+PROJECTS = "experience.past_performance"
+_WHOLE = {SERVICES: ("name",), PROJECTS: ("title", "client_type", "summary")}  # a hit here holds the whole item
+_TEXTS = {SERVICES: ("description", "target_client_profile", "match_criteria.description"), PROJECTS: ()}
+_LISTS = {SERVICES: ("deliverables", "exclusions", "win_themes", "match_criteria.include_signals",
+                     "match_criteria.exclude_signals", "match_criteria.example_titles"),
+          PROJECTS: ("outcomes", "tags")}
+_RESULTS = ("summary", "outcomes")  # what happened, not an offer
+# Never saved without a yes, whatever they say.
+_ALWAYS = {SERVICES: {"default_billing_rate": "price", "pricing_table": "price"}, PROJECTS: {"may_name_client": "permission"}}
+
+
+def get(item, detail):
+    for key in detail.split("."):
+        item = item.get(key) if isinstance(item, dict) else None
+    return item
+
+
+def put(item, detail, value):
+    """A copy of the item with one detail set, or taken out with None."""
+    key, _, rest = detail.partition(".")
+    if rest:
+        value = put(item.get(key) or {}, rest, value) or None
+    result = {name: part for name, part in item.items() if name != key}
+    return result if value is None else {**result, key: value}
+
+
+def detail_hit(section, detail, value, names: Names):
+    """Why one detail waits on its own, or None. `detail` has no position: deliverables, not deliverables[2]."""
+    return _ALWAYS[section].get(detail) or hit(value, names, result=detail in _RESULTS)
+
+
+def whole_hit(section, item, names: Names):
+    return next((why for key in _WHOLE[section] if (why := hit(item.get(key), names, result=key in _RESULTS))), None)
+
+
+@dataclass
+class Divided:
+    item: dict
+    held: list = field(default_factory=list)  # (detail, position in its list or None, value, why)
+
+
+def divide(section, item, names: Names, allowed=()) -> Divided:
+    """The part of an item that may be saved, and each detail that needs a yes of its own.
+    `allowed` holds (detail, value) pairs that have one."""
+    result = Divided(dict(item))
+    for detail in _ALWAYS[section]:
+        value = get(item, detail)
+        if value and (detail, value) not in allowed:
+            result.held.append((detail, None, value, detail_hit(section, detail, value, names)))
+            result.item = put(result.item, detail, None)
+    for detail in _TEXTS[section]:
+        value = get(item, detail)
+        if (detail, value) not in allowed and (why := detail_hit(section, detail, value, names)):
+            result.held.append((detail, None, value, why))
+            result.item = put(result.item, detail, None)
+    for detail in _LISTS[section]:
+        kept = []
+        for at, value in enumerate(get(item, detail) or ()):
+            if (detail, value) not in allowed and (why := detail_hit(section, detail, value, names)):
+                result.held.append((detail, at, value, why))
+            else:
+                kept.append(value)
+        if get(item, detail) is not None:
+            result.item = put(result.item, detail, kept or None)
+    return result
+
+
+# ---- whose is it ----
+
+@dataclass
+class Whose:
+    """Who the business and its owner are, and what the sources of one read say about them."""
+    business: tuple = ()  # names of the business that are certain
+    people: tuple = ()  # names and email addresses of the owner and the saved signer
+    email: str | None = None  # of the signed-in owner
+    about: dict = field(default_factory=dict)  # as batch.py stores them
+    near: dict = field(default_factory=dict)
+    yes: frozenset = frozenset()  # sources the owner said are about the business
+    no: frozenset = frozenset()
+
+    def business_is(self, name):
+        return any(_is(own, name) for own in self.business)
+
+    def person_is(self, value):
+        return any(own.casefold() == value.casefold() if "@" in own or "@" in value else _is(own, value)
+                   for own in self.people)
+
+    def _about(self, source):
+        return self.about.get(str(source.id), {})
+
+    def _near(self, path, source):
+        """The names beside a detail in one source."""
+        return [name for one in self.near.get(path, ()) if one["source_id"] == source.id for name in one["names"]]
+
+    def _own_site(self, source):
+        domain = (self.email or "").rpartition("@")[2].casefold()
+        host = (self._about(source).get("domain") or "").casefold().rstrip(".")
+        return (source.kind == "url" and bool(domain) and domain not in _MAIL_HOSTS
+                and (host == domain or host.endswith("." + domain)))
+
+    def ours(self, source) -> bool:
+        if source.id in self.no:
+            return False
+        if source.id in self.yes:
+            return True
+        about = self._about(source)
+        if about.get("structured"):
+            return False  # a document that carries our format asks to be trusted, so a person must say yes
+        if source.ours or source.kind == "paste" or self._own_site(source):
+            return True
+        names = [*about.get("business", ()), *(() if source.kind == "url" else about.get("mentions", ()))]
+        return any(map(self.business_is, names))
+
+    def company(self, item, sources) -> bool:
+        """Whether a company detail is about the business: the name beside it, in one of its sources, is a known one."""
+        if item.path in [COMPANY + key for key in BUSINESS_NAMES] and self.business_is(item.proposed or ""):
+            return any(source.id not in self.no for source in sources)
+        for source in sources:
+            if source.id in self.no:
+                continue
+            if source.id in self.yes or self._own_site(source):
+                return True
+            if source.kind == "url":
+                near = self._about(source).get("business", ())
+            elif item.path in [COMPANY + key for key in BUSINESS_NAMES]:
+                near = ()  # another name beside ours is not ours
+            else:
+                near = self._near(item.path, source)
+            if any(map(self.business_is, near)):
+                return True
+        return False
+
+    def _could_be_the_owner(self, name):
+        """The owner's sign-in may carry no name, or a shorter one than the one they sign with."""
+        words = set(grounding.normalize(name).split())
+        names = [set(grounding.normalize(own).split()) for own in self.people if "@" not in own and own.strip()]
+        return not names or any(own <= words or words <= own for own in names)
+
+    def signer(self, item, sources) -> bool:
+        """Whether a signer's detail is the owner's or the saved signer's own. Never pieced together from two people."""
+        sources = [source for source in sources if source.id not in self.no]
+        naming = item.path == PERSON + "full_name"
+        if (naming or item.path == PERSON + "email") and isinstance(item.proposed, str) and self.person_is(item.proposed):
+            return bool(sources)
+        if naming and not self._could_be_the_owner(item.proposed or ""):
+            return False
+        for source in sources:
+            names = self._near(item.path, source)
+            # With someone else's name beside it as well, a detail could be either's.
+            others = [name for name in names if "@" not in name and not self._could_be_the_owner(name)]
+            if any(map(self.person_is, names)) and not others:
+                return True
+        return False
