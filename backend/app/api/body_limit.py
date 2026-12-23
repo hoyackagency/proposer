@@ -26,6 +26,7 @@ from app.services.upload_guard import MAX_UPLOAD_BYTES
 MULTIPART_ALLOWANCE = 64 * 1024
 
 _UPLOAD_TOO_LARGE = "The file is larger than 25 MB. Upload a smaller file."
+_BATCH_TOO_LARGE = "What you added is larger than 25 MB in all. Remove something and try again."
 _LOGO_TOO_LARGE = "The logo must be smaller than 2.5 MB."
 
 
@@ -67,6 +68,7 @@ def upload_limits(prefix: str) -> list[tuple[re.Pattern, int, str, str | None]]:
     logo = LOGO_MAX_BYTES + MULTIPART_ALLOWANCE
     table = [
         (r"/setup/autofill", upload, _UPLOAD_TOO_LARGE, None),
+        (r"/setup/autofill/batch", upload, _BATCH_TOO_LARGE, None),
         (r"/setup/interview/answer", 2 * 1024 * 1024, "Shorten the setup answer.", None),
         (rf"/setup/autofill/{segment}/apply", 4 * 1024 * 1024, "Shorten the setup edits.", None),
         (r"/imports/(?:contract|extract-text|scan-proposal)", upload, _UPLOAD_TOO_LARGE, None),

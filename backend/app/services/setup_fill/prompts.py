@@ -142,3 +142,8 @@ block, with no comments or other text. Keep the format and version shown in the 
 {sample}
 ```
 """
+
+
+def plain(scope: str) -> str | None:
+    """The short prompt a person reads before giving it to their own AI. None until package P5 writes it."""
+    return None
