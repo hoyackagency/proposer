@@ -56,13 +56,20 @@ def bound_latest_draft(session: Session, proposal: Proposal):
     return engagement_binding.bind(session, proposal, bind_standard(session, proposal, draft), charts=False)
 
 
-def hide_source(session: Session, proposal: Proposal) -> PriceChoiceLevel | None:
+def hide_source(session: Session, proposal: Proposal, draft=None) -> PriceChoiceLevel | None:
     """Where the rate of 0 that hides this proposal's prices is set now, or None when they show. A usable engine offer
-    keeps its price whatever the rate is."""
+    and a planning engagement's fee keep their price whatever the rate is. A hidden draft's own write counts as the
+    proposal: its 0 holds until the proposal's rate is changed."""
+    from app.services import proposal_writer_service as writer
     from app.services.engine_pricing import engine_offer_view
 
     source = hides_prices_now(session, proposal)
-    return None if source is None or engine_offer_view(session, proposal) is not None else source
+    latest = writer._latest_writer_run(session, proposal.id)
+    if source is None and draft_hides_prices(draft) and writer.write_hides_prices(proposal, latest):
+        source = "proposal"
+    if source is None or writer.is_planning_run(latest) or engine_offer_view(session, proposal) is not None:
+        return None
+    return source
 
 
 def _f(value: Decimal | None) -> float | None:
@@ -103,7 +110,7 @@ def read_quote(session: Session, proposal: Proposal) -> QuoteRead:
     lines += [_line_out(v, costs[v.id]) for v in quote.stored_lines(proposal, terms)]
     return QuoteRead(lines=lines, terms=terms, totals=_totals_out(quote.totals(proposal, draft)),
                      presets=list(QUOTE_PRESETS), prices_hidden=draft_hides_prices(draft),
-                     hide_source=hide_source(session, proposal))
+                     hide_source=hide_source(session, proposal, draft))
 
 
 def review_document(proposal: Proposal, draft) -> dict:

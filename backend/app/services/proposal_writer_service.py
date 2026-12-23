@@ -661,10 +661,42 @@ def _planning_review(draft: ProposalDraft, extra_fields: dict | None,
     return None, None, {"review_reasons": []}
 
 
-def _hidden_rate_field(request: ProposalWriterRequest) -> dict:
+# Beside a rate of 0 sent with a write: the proposal's own rate at that time (null: none). The 0 holds for Pricing
+# regenerations until the owner changes the proposal's rate. A run without the key is older than the meaning of 0.
+RATE_AT_WRITE = "proposal_rate_at_write"
+
+
+def _sent_zero_field(request: ProposalWriterRequest, proposal: Proposal) -> dict:
+    return {RATE_AT_WRITE: proposal.billing_rate_override} if request.billing_rate_override == 0 else {}
+
+
+def _hidden_rate_field(request: ProposalWriterRequest, source: AgentRun) -> dict:
     """A rate of 0 sent with the write itself, for the run derived from it: without it the next Pricing regeneration
     would show the prices again. A rate above 0 sent with one write is not carried, as before."""
-    return {"billing_rate_override": 0} if request.billing_rate_override == 0 else {}
+    data = _loads_dict(source.input_json)
+    if request.billing_rate_override != 0 or RATE_AT_WRITE not in data:
+        return {}
+    return {"billing_rate_override": 0, RATE_AT_WRITE: data[RATE_AT_WRITE]}
+
+
+def write_hides_prices(proposal: Proposal, run: AgentRun | None) -> bool:
+    """Whether a 0 sent with the write behind this run still hides its prices: the proposal's own rate is the same as
+    it was then."""
+    data = _loads_dict(run.input_json) if run is not None else {}
+    return (data.get("billing_rate_override") == 0 and RATE_AT_WRITE in data
+            and data[RATE_AT_WRITE] == proposal.billing_rate_override)
+
+
+def _follow_live_choice(session: Session, proposal: Proposal, latest_run: AgentRun,
+                        request: ProposalWriterRequest) -> ProposalWriterRequest:
+    """Regenerating Pricing follows the rates as they are now. A 0 sent with the write gives way once the proposal's
+    own rate has changed; a rate above 0 sent with the write gives way once a rate of 0 hides prices."""
+    sent = request.billing_rate_override
+    if sent == 0:
+        keep = write_hides_prices(proposal, latest_run)
+    else:
+        keep = sent is None or hides_prices_now(session, proposal) is None
+    return request if keep else request.model_copy(update={"billing_rate_override": None})
 
 
 def _inherited_request_fields(latest_run: AgentRun) -> dict:
@@ -682,7 +714,7 @@ def _inherited_request_fields(latest_run: AgentRun) -> dict:
             "hermes_profile": request.hermes_profile,
             "research_mode": request.research_mode,
         }
-    return {**planning, **_hidden_rate_field(request),
+    return {**planning, **_hidden_rate_field(request, latest_run),
             **({"target_budget": request.target_budget} if request.target_budget is not None else {}),
             **_rc3_request_fields(request)}
 
@@ -1091,6 +1123,7 @@ def _create_running_writer_run(
         "research_mode": request.research_mode,
         "pricing_method": request.pricing_method,
         "billing_rate_override": request.billing_rate_override,
+        **_sent_zero_field(request, proposal),
         **({"definition_snapshot_id": str(definition_snapshot_id)} if definition_snapshot_id else {}),
     }
     payload.update(_planning_request_fields(request))
@@ -1139,6 +1172,7 @@ def _writer_run_input_payload(
         "research_mode": request.research_mode,
         "pricing_method": request.pricing_method,
         "billing_rate_override": request.billing_rate_override,
+        **_sent_zero_field(request, proposal),
         **({"definition_snapshot_id": str(definition_snapshot_id)} if definition_snapshot_id else {}),
     }
     payload.update(_planning_request_fields(request))
@@ -1553,6 +1587,7 @@ def _regenerate_pricing_section(
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise ValueError("Proposal not found")
+    writer_request = _follow_live_choice(session, proposal, latest_run, writer_request)
     client = session.get(Client, proposal.client_id)
     from app.services.proposal_definition import writer_qa_records
 
@@ -1595,7 +1630,7 @@ def _regenerate_pricing_section(
             "regenerated_from_run_id": str(latest_run.id),
             "section_key": "pricing",
             "instruction": instruction,
-            **_hidden_rate_field(writer_request),
+            **_hidden_rate_field(writer_request, latest_run),
             **({"target_budget": writer_request.target_budget} if writer_request.target_budget is not None else {}),
             **_rc3_request_fields(writer_request),
             "pricing_model_id": str(cost_model_record.id) if cost_model_record else None,
@@ -1667,6 +1702,9 @@ def _writer_request_from_run(run: AgentRun) -> ProposalWriterRequest:
         recovered = _planning_identity_from_output(run).get("planning_billing")
         if recovered is not None:
             data["planning_billing"] = recovered
+    rate = data.get("billing_rate_override")
+    if rate is not None and (rate < 0 or (rate == 0 and RATE_AT_WRITE not in data)):
+        rate = None  # an older run: 0 was ignored when it was written, and a negative rate is refused now
     return ProposalWriterRequest(
         **{k: data[k] for k in RC3_REQUEST_FIELDS if data.get(k) is not None},
         target_budget=data.get("target_budget"),
@@ -1678,12 +1716,17 @@ def _writer_request_from_run(run: AgentRun) -> ProposalWriterRequest:
         hermes_profile=_stored_hermes_profile(data),
         research_mode=data.get("research_mode"),
         pricing_method=data.get("pricing_method"),
-        billing_rate_override=data.get("billing_rate_override"),
+        billing_rate_override=rate,
         engagement_kind=data.get("engagement_kind"),
         planning_tier=data.get("planning_tier"),
         planning_billing=data.get("planning_billing"),
         planning_scope_override=data.get("planning_scope_override"),
     )
+
+
+def is_planning_run(run: AgentRun | None) -> bool:
+    """Whether the run wrote a planning engagement. Its stored draft loads as a plain ProposalDraft."""
+    return run is not None and _is_planning_request(_writer_request_from_run(run))
 
 
 def default_hermes_profile(session: Session) -> str:

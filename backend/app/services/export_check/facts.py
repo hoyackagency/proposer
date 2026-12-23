@@ -58,16 +58,22 @@ def pricing_total(pricing, draft) -> float | None:
 def price_choice_facts(proposal, pricing, draft) -> dict:
     """Whether this document hides its prices (the draft's own choice; the live one when there is no draft), and where
     the rate is now 0 while the draft still shows a price worked out from hours. A price from an engine offer is never
-    hidden, and a draft with no total (free or unpriced work) shows no price to hide."""
-    from app.services.commercial import draft_hides_prices
+    hidden, and a draft with no total (free or unpriced work) shows no price to hide. A planning engagement's fee
+    cannot be hidden, so its check asks for a rate instead."""
+    from app.services import proposal_writer_service as pws
+    from app.services.commercial import draft_hides_prices, estimate_hides_prices, hides_prices_now
     from app.services.msa_template_service import library_session
     from app.services.quote_view import hide_source
 
     if draft_hides_prices(draft):
         return {"prices_hidden": True}
+    if draft is None and estimate_hides_prices(pricing):
+        return {"prices_hidden": True}
     if draft is not None and (getattr(draft, "engine_run_id", None) or pricing_total(pricing, draft) is None):
         return {}
     session = library_session(proposal)
+    if draft is not None and session is not None and pws.is_planning_run(pws._latest_writer_run(session, proposal.id)):
+        return {"price_choice": hides_prices_now(session, proposal), "planning_fee": True}
     source = hide_source(session, proposal) if session is not None else None
     return {"prices_hidden": source is not None} if draft is None else {"price_choice": source}
 

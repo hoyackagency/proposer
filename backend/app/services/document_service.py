@@ -34,8 +34,8 @@ from app.services.design_tokens import HOYACK, PLAIN, Theme
 from app.services import engagement, greeting
 from app.services.engagement import GLANCE_HEADING, OUT_OF_SCOPE_POINTER, glance_markdown
 from app.services import exhibits as exhibits_service
-from app.services.commercial import (PRICES_NOT_SHOWN, SUPPORT_PRICE_NOT_SHOWN, draft_hides_prices, stamp_valid_until,
-                                     unstamped_on_failure, validity_sentence)
+from app.services.commercial import (PRICES_NOT_SHOWN, SUPPORT_PRICE_NOT_SHOWN, draft_hides_prices, estimate_hides_prices,
+                                     stamp_valid_until, unstamped_on_failure, validity_sentence)
 from app.services.company_profile import get_profile, prepared_by
 from app.services.export_check import extract
 from app.services.engine_pricing import bind_standard, draft_run_mismatch, stale_reason
@@ -2256,12 +2256,13 @@ def _pricing_text(proposal: Proposal | None, draft: ProposalDraft) -> str:
 def _hidden_estimate(proposal: Proposal | None, pricing: PricingModel | None) -> str | None:
     """The Pricing of a proposal with no draft while its settings hide prices: the sentence, the estimate's timeline and
     the validity date, in place of every figure. None when prices show. No draft means no saved choice, so the live one
-    decides."""
+    decides; but an estimate saved at a rate of 0 holds no price, and printing its $0 would read as free work."""
     from app.services.quote_view import hide_source
 
-    session = library_session(proposal)
-    if session is None or hide_source(session, proposal) is None:
-        return None
+    if not estimate_hides_prices(pricing):
+        session = library_session(proposal)
+        if session is None or hide_source(session, proposal) is None:
+            return None
     weeks = pricing.timeline_weeks if pricing is not None else 0
     timeline = f"Timeline: {weeks} week{'' if weeks == 1 else 's'}." if weeks else None
     return "\n\n".join(part for part in (PRICES_NOT_SHOWN, timeline, validity_sentence(proposal)) if part)

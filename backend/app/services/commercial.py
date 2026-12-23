@@ -9,6 +9,7 @@ A proposal's validity date is stamped once, at its first persisted export, when 
 period; a preview, an export that is not persisted, a later export and a later change of the setting leave it as it is.
 """
 
+import json
 from datetime import date, timedelta
 from functools import wraps
 from typing import Callable, Literal, TypeVar
@@ -95,6 +96,12 @@ def draft_hides_prices(draft: object | None) -> bool:
     """The choice saved with a draft (PricingCostModel.prices_hidden). False with no draft or no pricing model."""
     model = getattr(draft, "pricing_model", None)
     return model is not None and model.prices_hidden
+
+
+def estimate_hides_prices(pricing: object | None) -> bool:
+    """A saved estimate made at a rate of 0: its money is 0 because prices are hidden, not because the work is free."""
+    stored = json.loads(getattr(pricing, "value_outputs_json", None) or "{}")
+    return isinstance(stored, dict) and stored.get("prices_hidden") is True
 
 
 def plain_number(value: float) -> int | float:

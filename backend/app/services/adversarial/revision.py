@@ -315,15 +315,21 @@ AVAILABILITY_POLICY_BASIS = (
 _AVAILABILITY_CLAIM_RE = re.compile(r"\bavailab|\bstart date|\bcapacity to start|\bbandwidth\b", re.I)
 
 
-def owner_policy_basis(claim: dict):
-    """The offer basis an owner rule gives a reviewer claim, else None.
+HIDDEN_PRICE_POLICY_BASIS = (
+    "Owner rule: the owner has chosen not to show prices for this work; a missing price, rate or total is intended and "
+    "never holds a draft."
+)
+
+
+def owner_policy_basis(claim: dict, *, hidden: bool = False):
+    """The offer basis an owner rule gives a reviewer claim, else None. `hidden`: the draft shows no prices.
 
     Application-sourced claims (no reviewer) and evidence gaps (owner_evidence_required) keep
     their owner_needed decision: the rules cover what reviewers say about price and availability."""
     if claim.get("owner_evidence_required") or int(claim.get("reviewers") or 0) < 1:
         return None
     if claim.get("dimension") == "financial":
-        return PRICE_POLICY_BASIS
+        return HIDDEN_PRICE_POLICY_BASIS if hidden else PRICE_POLICY_BASIS
     text = " ".join(str(claim.get(k) or "") for k in ("quote", "explanation")) + " ".join(
         claim.get("fixes") or []
     )
@@ -562,6 +568,9 @@ def writer_context(
     if facts is None and hides_prices(raw):
         # The draft's own choice, not today's settings: a rate of 0 is how the writer context is told to hide prices.
         pricing, request, rate = None, _without_budget(request, billing_rate_override=0), {"billing_rate": 0.0}
+    elif facts is None and request.billing_rate_override == 0:
+        # The first write hid its prices and Pricing was regenerated with them since: the draft's own rate applies.
+        request = request.model_copy(update={"billing_rate_override": (raw.get("pricing_model") or {}).get("billing_rate") or None})
     text = pws._proposal_context(
         proposal,
         client,
@@ -2192,6 +2201,7 @@ def normalise_decisions(prepared: RevisionInput, revision: MasterRevision, dropp
                 else f"Edit to {edit['section']} was not applied: {edit['reason']}",
             )
     decisions = []
+    hidden = prepared.engine_raw is None and hides_prices(prepared.raw)
     for claim in prepared.findings:
         key = claim["cluster_key"]
         chosen = writer.get(key)
@@ -2229,7 +2239,7 @@ def normalise_decisions(prepared: RevisionInput, revision: MasterRevision, dropp
             rationale = (
                 "Marked apply, but no applied edit addresses this claim. Writer: " + rationale
             )
-        policy = owner_policy_basis(claim) if decision == "owner_needed" else None
+        policy = owner_policy_basis(claim, hidden=hidden) if decision == "owner_needed" else None
         if policy:
             decision, basis, source = "decline_outside_offer", policy, "owner_policy"
             rationale = "Flagged for the report, not held (owner rule). Writer: " + rationale

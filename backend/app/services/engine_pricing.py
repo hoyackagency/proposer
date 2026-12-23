@@ -101,7 +101,7 @@ def standard_template(session, proposal, draft) -> bool:
         return False
     # Stored planning drafts load as plain ProposalDraft; the latest writer run says whether it is planning.
     latest = writer._latest_writer_run(session, proposal.id) if proposal.id else None
-    return not (latest is not None and writer._is_planning_request(writer._writer_request_from_run(latest)))
+    return not writer.is_planning_run(latest)
 
 
 def offer_applies(session, proposal, draft) -> bool:

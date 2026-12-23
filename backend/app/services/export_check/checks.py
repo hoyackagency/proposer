@@ -474,14 +474,20 @@ def check_hidden_price_wording(text: ExportText, facts: ExportFacts) -> list[Hit
 
 
 STILL_PRICED = "This draft still shows prices. Regenerate Pricing to hide them."
+PLANNING_PRICED = ("This draft shows the fee of a planning engagement, which cannot be hidden. "
+                   "Enter a rate on the proposal, or export it with its fee.")
+
+
+def _still_priced(facts: ExportFacts) -> list[Hit]:
+    return [Hit("Pricing", PLANNING_PRICED if facts.planning_fee else STILL_PRICED)]
 
 
 def check_price_choice_proposal(text: ExportText, facts: ExportFacts) -> list[Hit]:
-    return [Hit("Pricing", STILL_PRICED)] if facts.price_choice == "proposal" else []
+    return _still_priced(facts) if facts.price_choice == "proposal" else []
 
 
 def check_price_choice_default(text: ExportText, facts: ExportFacts) -> list[Hit]:
-    return [Hit("Pricing", STILL_PRICED)] if facts.price_choice in ("client", "workspace") else []
+    return _still_priced(facts) if facts.price_choice in ("client", "workspace") else []
 
 
 def check_contract_without_price(text: ExportText, facts: ExportFacts) -> list[Hit]:

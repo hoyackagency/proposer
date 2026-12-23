@@ -298,16 +298,11 @@ class BidNeedsPrice(ValueError):
         super().__init__("This bid needs a price schedule. Enter a rate on the proposal, or give each price item an amount.")
 
 
-def _hides_its_prices(pricing) -> bool:
-    """A saved estimate made at a rate of 0: hours with no price, so it cannot fill a bid's price schedule."""
-    return json.loads(pricing.value_outputs_json or "{}").get("prices_hidden") is True
-
-
 def _price(session, proposal, client, qa, campaigns, pricing, request, evidence):
     """Resolve existing calculators before composing a Gov narrative."""
     from app.services import proposal_writer_service as pws
     from app.services.variants.registry import refuse_retired_variant, variant_for_campaigns
-    from app.services.commercial import billing_rate_for
+    from app.services.commercial import billing_rate_for, estimate_hides_prices
     from app.services.pricing_service import save_planning_pricing
     from app.services.settings_store import get_org_settings
     from app.services.pricing.planning import price_planning_scope, refuse_hidden_rate
@@ -351,7 +346,7 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
     elif context.price_items and all(supplied):
         rows, content, snapshot, source = _explicit_amount_price(
             session, proposal, client, request, context, request.pricing_method or proposal.pricing_method)
-    elif pricing and not _hides_its_prices(pricing) and not request.billing_rate_override and not request.target_budget and request.pricing_method in (None, "auto", proposal.pricing_method):
+    elif pricing and not estimate_hides_prices(pricing) and not request.billing_rate_override and not request.target_budget and request.pricing_method in (None, "auto", proposal.pricing_method):
         # Explicit existing pricing is authoritative, including value/subscription/license quotes.
         snapshot = {"record": pricing.model_dump(mode="json")}
         total = pricing.total_project_budget
