@@ -105,7 +105,7 @@ def test_a_row_that_cannot_be_used_says_why_in_plain_sentences_and_shows_what_wa
     service, other = sections["services.offerings"].fields
     assert service.status == "invalid" and not service.missing_fields and service.invalid_reason == (
         "Default pricing method must be Auto-select pricing, Time & materials, Fixed price, Value pricing, "
-        'Subscription or License. Default billing rate must be more than 0. We do not read a detail called "price" '
+        'Subscription or License. Default billing rate must be at least 0. We do not read a detail called "price" '
         "here. Remove it.")
     # Known details only, long text cut short: the card is never blank and never huge.
     assert service.proposed == {**{key: offer[key] for key in offer if key != "price"}, "description": "d" * 300}
@@ -143,14 +143,14 @@ def test_a_missing_detail_is_named_beside_the_other_problems_and_an_unclear_matc
     saved = [Campaign(name="Other", kind="offering", offering_key="managed_it"),
              Campaign(name="Managed IT", kind="offering", offering_key="legacy")]
     offers = review(doc(services={"offerings": [{"name": "Managed IT", "description": "Monitoring"},
-                                                {"description": "Help desk", "default_billing_rate": 0}]}),
+                                                {"description": "Help desk", "default_billing_rate": -1}]}),
                     offerings=saved)["services.offerings"]
     twice, unnamed = offers.fields
     assert twice.status == "invalid" and not twice.missing_fields and twice.proposed["description"] == "Monitoring"
     assert twice.invalid_reason == "This service matches more than one saved item. Check the name."
     # Not usable as read, so nothing is asked for in place: the reason lists the missing name with the rest.
-    assert unnamed.invalid_reason == "Name is missing. Default billing rate must be more than 0."
-    assert not unnamed.missing_fields and unnamed.proposed == {"description": "Help desk", "default_billing_rate": 0}
+    assert unnamed.invalid_reason == "Name is missing. Default billing rate must be at least 0."
+    assert not unnamed.missing_fields and unnamed.proposed == {"description": "Help desk", "default_billing_rate": -1}
     assert offers.state == "invalid"
 
 
@@ -487,7 +487,7 @@ def test_an_edit_that_empties_a_required_detail_is_refused_before_the_claim(memb
             ([service], {service: {"name": "   "}}, "Add a name to Service: Support before applying."),
             ([unnamed], {}, "Add a name to Service 2 before applying."),
             ([service], {service: {"name": "Support", "default_billing_rate": -1}},
-             "Service: Support cannot be saved yet. Default billing rate must be more than 0.")):
+             "Service: Support cannot be saved yet. Default billing rate must be at least 0.")):
         refused = member.post(apply_url, json={"accept": accept, "edits": edits})
         assert refused.status_code == 422 and refused.json()["detail"] == message
         assert member.get(url).json()["applied_at"] is None
@@ -649,7 +649,7 @@ def test_a_full_set_of_facts_says_so(member):
     ("account.person", {"full_name": "Rowan Pine", "scheduling_url": "pinemill.example/meet"},
      "Scheduling url must be a web address that starts with http:// or https://."),
     ("account.person", {"full_name": ""}, "Full name is empty."),
-    ("services.commercial", {"default_billing_rate": 0}, "Default billing rate must be more than 0."),
+    ("services.commercial", {"default_billing_rate": -1}, "Default billing rate must be at least 0."),
     ("services.commercial", {"default_billing_rate": 20000}, "Default billing rate must be at most 10000."),
     ("services.commercial", {"validity_days": "soon"}, "Validity days must be a whole number."),
     ("services.commercial", {"weekly_pace_hours": 70, "max_pace_hours": 50},

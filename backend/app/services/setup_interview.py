@@ -85,7 +85,7 @@ def status(session, organization_id):
         "account": {"Signer name": signer and signer.name.strip(), "Signer email": signer and signer.email},
         "business": {"Business name": identity.prepared_by.strip() and identity.prepared_by != neutral.identity.prepared_by,
                      "Legal name": identity.legal_name.strip() and identity.legal_name != neutral.identity.legal_name},
-        "services": {"Hourly rate": current.commercial.default_billing_rate, "An offering": services},
+        "services": {"Hourly rate": current.commercial.default_billing_rate is not None, "An offering": services},
         "experience": {"A past project": current.writer.past_performance},
         "facts": {"A writing rule or fact": current.writer.policies or current.writer.facts},
         "contracts": {"A contract or its details": contract_ready},

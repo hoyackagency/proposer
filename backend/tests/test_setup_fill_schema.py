@@ -84,7 +84,7 @@ def test_missing_details_are_told_apart_from_problems():
     issues = targets.validate_against(raw, NEUTRAL_SETTINGS)
     assert issues == {
         "experience.past_performance": targets.Issues(missing={1: ["client_type", "summary"]}),
-        "services.offerings": targets.Issues(["Default billing rate must be more than 0."], {0: ["name"], 1: ["name"]}),
+        "services.offerings": targets.Issues(["Default billing rate must be at least 0."], {0: ["name"], 1: ["name"]}),
     }
     assert all(issues.values()) and not targets.Issues()
 

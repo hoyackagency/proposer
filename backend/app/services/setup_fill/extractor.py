@@ -347,6 +347,7 @@ def propose(findings, group, settings, offerings, warnings):
             field.note = " ".join(filter(None, (field.note, item.note))) or None
             if (item.confidence == "low" or section.id in {"facts.rules", "services.commercial"}
                     or field.path.endswith(".pricing_method") or isinstance(item.value, dict)
-                    and any(item.value.get(key) for key in ("default_billing_rate", "pricing_table", "may_name_client"))):
+                    and (item.value.get("default_billing_rate") is not None
+                         or any(item.value.get(key) for key in ("pricing_table", "may_name_client")))):
                 field.default_accept = False
     return sections

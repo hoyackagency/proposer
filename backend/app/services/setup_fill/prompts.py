@@ -55,7 +55,7 @@ _GUIDE = {
     "address_lines": "Mailing address, one line per entry",
     "footer": "Text printed at the bottom of each page",
     "colors": "Brand colors in #RRGGBB format with good contrast on white",
-    "default_billing_rate": "Usual hourly price charged to a client",
+    "default_billing_rate": "Usual hourly price charged to a client. Never 0: leave it out when no price is stated",
     "default_support_annual_percent": "Annual support charge as a percentage of project price",
     "weekly_pace_hours": "Typical delivery hours per week",
     "max_pace_hours": "Highest weekly workload you can deliver",

@@ -624,3 +624,30 @@ def test_odd_edits_are_refused_with_a_sentence(batch):
     batch.accept(promise, edits={promise: "Help\u200b desk"})
     assert "Help desk" in batch.services()["Managed IT"].default_deliverables_json
     assert projects(batch)["Shop network"].summary == "A new network."
+
+
+# ---- a rate of 0: proposals do not show prices (17-10, D) ----
+
+def test_typing_0_answers_the_rate_and_saves_what_waits_at_0(batch):
+    batch.add({S % 0: {"name": "Managed IT"}}).save()
+    assert batch.state(RATE) == "rate_needed"
+    batch.accept(RATE, edits={RATE: 0})
+    assert batch.settings().commercial.default_billing_rate == 0 and batch.state(RATE) == "saved"
+    assert batch.services()["Managed IT"].default_billing_rate == 0 and batch.state(S % 0) == "saved"
+    status = batch.client.get("/api/v1/setup/status").json()
+    assert "Hourly rate" not in next(step for step in status["steps"] if step["id"] == "services")["missing"]
+    assert batch.accept(RATE, edits={RATE: -1})["groups"][0]["status"] == "refused"
+    batch.add({S % 0: {"name": "Audits"}}).save()
+    assert batch.field(RATE) is None and batch.services()["Audits"].default_billing_rate == 0
+
+
+def test_a_0_found_in_a_source_is_never_saved_without_a_yes(batch):
+    batch.add({RATE: 0}).save()
+    assert batch.state(RATE) == "price" and batch.settings().commercial.default_billing_rate is None
+    rated(batch).add({S % 0: {"name": "Managed IT", "default_billing_rate": 0}}).save()
+    detail = S % 0 + ".default_billing_rate"
+    assert batch.state(detail) == "price" and batch.services()["Managed IT"].default_billing_rate == 90
+    batch.accept(detail)
+    assert batch.services()["Managed IT"].default_billing_rate == 0
+    batch.post("undo", paths=[detail])
+    assert batch.services()["Managed IT"].default_billing_rate == 90

@@ -58,7 +58,7 @@ class CommercialSettings(BaseModel):
 
     model_config = _STRICT
 
-    default_billing_rate: float | None = Field(gt=0, le=10000)
+    default_billing_rate: float | None = Field(ge=0, le=10000)  # 0: proposals do not show prices
     default_support_annual_percent: float | None = Field(ge=0, le=100)
     payment_terms: MethodPaymentTerms
     weekly_pace_hours: float = Field(gt=0, le=80)
