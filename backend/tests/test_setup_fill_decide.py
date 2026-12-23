@@ -300,6 +300,44 @@ def test_no_to_a_source_leaves_out_what_only_it_says(batch):
     assert batch.state(F % 0) == "saved"
 
 
+def test_no_to_a_source_ends_its_dispute(batch):
+    def sides(*values):
+        return {"options": [{"value": value, "source_ids": [at]} for at, value in enumerate(values, 1)], "source_ids": [1, 2],
+                "hold": "conflict"}
+
+    ours = {"id": 1, "kind": "paste", "name": "Pasted text 1", "state": "read", "ours": True}
+    batch.add({LEGAL: ("Acme LLC", sides("Acme LLC", "Birch LLC")), "proposal.visual_style": ("Dark", sides("Plain", "Dark"))},
+              sources=[ours, {**FILE[0], "id": 2}]).save()
+    assert batch.state(LEGAL) == batch.state("proposal.visual_style") == "conflict"
+    batch.post("skip", paths=["source:2"])
+    assert batch.state(LEGAL) == "saved" and batch.settings().identity.legal_name == "Acme LLC"
+    field = batch.field("proposal.visual_style")
+    assert (field["proposed"], field["hold"], field["options"]) == ("Plain", "unsure", [])
+    batch.accept("source:2")  # changed their mind
+    assert batch.state("proposal.visual_style") == "conflict" and len(batch.field("proposal.visual_style")["options"]) == 2
+
+
+def test_what_was_removed_can_be_put_back(batch):
+    batch.add({S % 0: {"name": "Audits"}, S % 1: {"name": "Backups"}}).save()
+    batch.post("skip", paths=[S % 1])
+    assert [batch.state(S % at) for at in (0, 1)] == ["rate_needed", "skipped"]
+    batch.accept(S % 1)  # one that waits for the rate
+    assert batch.state(S % 1) == "rate_needed" and batch.services() == {}
+    batch.accept(RATE, edits={RATE: 90})
+    assert set(batch.services()) == {"Audits", "Backups"}
+    batch.post("undo", paths=[S % 0])
+    assert batch.state(S % 0) == "undone" and not batch.services()["Audits"].is_active
+    batch.accept(S % 0)  # one that was saved
+    assert batch.state(S % 0) == "saved" and all(row.is_active for row in batch.services().values()) and len(batch.services()) == 2
+
+
+def test_a_skipped_rate_stays_skipped(batch):
+    batch.add({S % 0: {"name": "Audits"}}).save()
+    assert batch.state(RATE) == "rate_needed"
+    batch.post("skip", paths=[RATE])
+    assert batch.state(RATE) == "skipped" and batch.save().state(RATE) == "skipped" and batch.state(S % 0) == "rate_needed"
+
+
 # ---- skip, undo, change, twice ----
 
 def test_a_decision_stays_until_a_yes(batch):

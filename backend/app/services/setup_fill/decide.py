@@ -32,6 +32,7 @@ from app.schemas.setup_fill import (
     ApplyResult,
     ExperienceDraft,
     NotUndone,
+    Option,
     SetupFieldRead,
     SetupSectionRead,
     SourceRead,
@@ -122,6 +123,8 @@ class _Work:
         self.sections = [SetupSectionRead.model_validate(item) for item in stored.get("sections", [])]
         self.sources = {item["id"]: SourceRead.model_validate(item) for item in stored.get("sources", [])}
         self.about, self.near = stored.get("about", {}), stored.get("near", {})
+        self.aside = stored.get("aside", {})  # path: a disputed value as it was before a source was answered with no
+        self.clients = stored.get("clients", ())  # named by a source, but in no project that was kept
         self.decisions = stored.get("decisions", {})
         self.approved = set(stored.get("approved", ()))  # a yes that waits for the hourly rate
         self.problems = stored.get("problems", {})  # path: [hold, reason], what the last automatic save left out
@@ -153,7 +156,7 @@ class _Work:
         result = {**self.fill.result_json, "sections": [item.model_dump(mode="json") for item in self.sections],
                   "sources": [item.model_dump(mode="json") for item in self.sources.values()],
                   "decisions": self.decisions, "approved": sorted(self.approved), "problems": self.problems,
-                  "held": self.held, "names": self.names, "confirmed_contract_defaults": self.confirmed}
+                  "held": self.held, "names": self.names, "aside": self.aside, "confirmed_contract_defaults": self.confirmed}
         if result != self.fill.result_json:
             self.fill.result_json = result
             self.fill.updated_at = datetime.now(UTC)
@@ -231,7 +234,7 @@ class _Work:
                          if path.startswith("source:") and self.state(path) == "skipped"))
 
     def _names(self, settings, services, whose):
-        clients, granted = [], []
+        clients, granted = list(self.clients), []
         for entry in settings.writer.past_performance:
             (granted if entry.may_name_client else clients).append(entry.client_name)
         for section, field in self.fields():
@@ -828,6 +831,7 @@ class _Work:
         names = self.about.get(str(source.id), {}).get("business", [])
         self.decide(path, "saved", names=names)
         source.ours = True
+        self._settle()
         for _, field in self.fields():
             made = self.decisions.get(field.path, {})
             if source.id in field.source_ids and made.get("state") == "skipped" and made.get("because") == "whose":
@@ -922,6 +926,7 @@ class _Work:
                 for _, field in self.fields():
                     if source in field.source_ids and self.state(field.path) is None and gone.issuperset(field.source_ids):
                         self._skip(field, "whose")
+                self._settle()
                 continue
             found = self.find(path)
             if not found:
@@ -930,6 +935,26 @@ class _Work:
             for _, field in self.fields():  # the details of an item go with it
                 if field.path.startswith(path + "."):
                     self._skip(field, field.hold)
+
+    def _settle(self):
+        """What a source answered with no says is no side of a dispute any more. One side left is no dispute."""
+        gone = {int(key[7:]) for key in self.decisions if key.startswith("source:") and self.state(key) == "skipped"}
+        for _, field in self.fields():
+            if self.state(field.path) is not None:
+                continue
+            if before := self.aside.pop(field.path, None):  # work it out again: an answer can be changed
+                field.proposed, field.evidence, field.confidence = before["proposed"], before["evidence"], before["confidence"]
+                field.source_ids, field.options = before["source_ids"], [Option.model_validate(one) for one in before["options"]]
+            left = [one for one in field.options if not gone.issuperset(one.source_ids)]
+            if not left or len(left) == len(field.options):
+                continue
+            self.aside[field.path] = field.model_dump(mode="json", include={"proposed", "evidence", "confidence", "source_ids",
+                                                                            "options"})
+            field.source_ids = sorted({key for one in left for key in one.source_ids})
+            if not any(one.value == field.proposed for one in left):
+                # How sure the reader was of this side is not known, so it is still asked about.
+                field.proposed, field.evidence, field.confidence = left[0].value, left[0].evidence, "low"
+            field.options = left if len(left) > 1 else []
 
     def _skip(self, field, because):
         if self.state(field.path) is not None:
@@ -1169,7 +1194,8 @@ def skip(session, fill, paths, everything, principal) -> SetupFill:
     def action(work):
         work.refresh()
         work.skip(work.open_questions() if everything else paths)
-        work.refresh()
+        # A no to a source can end a dispute, and what is left of it may be safe to save.
+        work.automatic() if any(map(_SOURCE.fullmatch, paths)) else work.refresh()
 
     return _run(session, fill, principal, action)[0]
 
