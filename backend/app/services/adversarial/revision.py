@@ -31,7 +31,7 @@ from app.schemas.adversarial import CommitmentAudit, MasterRevision, OwnerAnswer
 from app.schemas.org_settings import CommercialSettings
 from app.schemas.proposal_writer import ProposalDraft, ProposalWriterRequest
 from app.services.adversarial import clusters as clusters_module
-from app.services.adversarial.packet import canonical
+from app.services.adversarial.packet import campaign_without_prices, canonical, hides_prices, hours_only
 from app.services.commercial import BillingRateMissing
 from app.services.settings_store import get_org_settings
 from app.services.identity import vendor_text
@@ -215,6 +215,8 @@ class RevisionInput:
     # WS3c: when an engine offer prices a standard draft, the only amounts a narrative edit may quote
     # (the offer's rendered pricing and rebuilt pricing model); None without an offer.
     engine_raw: dict | None = None
+    # When the draft hides its prices, the amounts of the quote items that keep their own; empty otherwise.
+    quote_money: frozenset = frozenset()
     # Unified Settings step 5: the organization's commercial group, resolved in prepare() while the worker's session is
     # open, for the planning guard's deposit split. None (a hand-built input) reads DEFAULT_SETTINGS.
     commercial: CommercialSettings | None = None
@@ -403,6 +405,10 @@ def _excerpt_strings(value, limit):
 def _draft_view(raw: dict, context=None) -> dict:
     ctx = _as_context("" if context is None else context)
     view = copy.deepcopy(raw)
+    if hides_prices(raw):
+        # The stored zeros would read as free work. The client's own budget stays: an edit may name it.
+        model = view["pricing_model"]
+        view["pricing_model"] = {**hours_only(model), **{k: model[k] for k in CLIENT_BUDGET_KEYS if k in model}}
     for attachment in view.get("contract_attachments", []):
         attachment["text"] = "[attached contract text omitted; it is not editable here]"
     if view.get("msa_text"):
@@ -552,6 +558,10 @@ def writer_context(
         view = engine_pricing.engine_offer_view(session, proposal)
         if view:
             facts = engine_pricing_render.facts_block(view, engine_pricing.payment_terms_text(session, proposal))
+    rate = {}
+    if facts is None and hides_prices(raw):
+        # The draft's own choice, not today's settings: a rate of 0 is how the writer context is told to hide prices.
+        pricing, request, rate = None, _without_budget(request, billing_rate_override=0), {"billing_rate": 0.0}
     text = pws._proposal_context(
         proposal,
         client,
@@ -562,6 +572,7 @@ def writer_context(
         excerpt_chars=excerpt_chars,
         session=session,
         **({"engine_facts": facts} if facts else {}),
+        **rate,
     )
     free_text = [proposal.notes, client.known_context if client else None]
     free_text += [record.answer for record in qa]
@@ -569,6 +580,26 @@ def writer_context(
         isinstance(value, str) and len(value) > excerpt_chars for value in free_text
     )
     return WriterContext(text=text, excerpt_chars=excerpt_chars, truncated=truncated)
+
+
+def _without_budget(request: ProposalWriterRequest, **update) -> ProposalWriterRequest:
+    return request.model_copy(update={"target_budget": None, "target_monthly_budget": None, **update})
+
+
+def quote_item_money(proposal, raw: dict) -> frozenset:
+    """The amounts of the quote items with their own price, and their totals, as authoritative_money writes them. An
+    item priced at 0 adds nothing: 0 is no amount to state."""
+    from app.services import quote
+
+    if proposal is None or not quote.has_quote(proposal):
+        return frozenset()
+    draft = parse_draft(raw)
+    lines = quote.stored_lines(proposal, quote.effective_terms(proposal, draft))
+    totals = quote.totals(proposal, draft)  # the hidden work adds 0 to every total
+    amounts = [x for line in lines for x in (line.unit_price, line.amount, line.contract_value)]
+    amounts += [totals.one_time_total, totals.monthly_recurring, totals.annual_recurring, totals.first_year_total,
+                totals.contract_value, totals.due_at_signing]
+    return frozenset(_number_value(str(amount)) for amount in amounts if amount)
 
 
 def resolve_llm_configs(session, request) -> dict:
@@ -639,8 +670,10 @@ def prepare(session, panel, round, report) -> RevisionInput:
     context = fit_context(build, raw, compact, allowed, structure=structure)
     prompt, sent, not_sent = compose_prompt(context, raw, compact, allowed, structure=structure)
     engine_raw = _engine_raw(session, world.proposal, world.request, raw)
+    hidden = engine_raw is None and hides_prices(raw)
     return RevisionInput(
         engine_raw=engine_raw,
+        quote_money=quote_item_money(world.proposal, raw) if hidden else frozenset(),
         panel_id=str(panel.id),
         base_run_id=str(panel.base_run_id),
         origin_run_id=str(world.origin.id),
@@ -659,7 +692,7 @@ def prepare(session, panel, round, report) -> RevisionInput:
         context_truncated=context.truncated,
         evidence=packet_evidence(round),
         offer_context=audit_offer(world.proposal, world.client, world.pricing, world.request,
-                                  get_org_settings(session, world.proposal).commercial),
+                                  get_org_settings(session, world.proposal).commercial, hidden=hidden),
         commercial=get_org_settings(session, world.proposal).commercial,
         client_asks=packet_client_asks(round),
     )
@@ -712,8 +745,11 @@ def prepare_answers(session, answer_pass, cap=None) -> RevisionInput:
         size += item_size
     compact = sent
     prompt = text + canonical(compact)
+    engine_raw = _engine_raw(session, world.proposal, world.request, raw)
+    hidden = engine_raw is None and hides_prices(raw)
     return RevisionInput(
-        engine_raw=_engine_raw(session, world.proposal, world.request, raw),
+        engine_raw=engine_raw,
+        quote_money=quote_item_money(world.proposal, raw) if hidden else frozenset(),
         panel_id=str(panel.id),
         base_run_id=str(answer_pass.base_run_id),
         origin_run_id=str(world.origin.id),
@@ -731,7 +767,7 @@ def prepare_answers(session, answer_pass, cap=None) -> RevisionInput:
         context_truncated=context.truncated,
         evidence=packet_evidence(round),
         offer_context=audit_offer(world.proposal, world.client, world.pricing, world.request,
-                                  get_org_settings(session, world.proposal).commercial),
+                                  get_org_settings(session, world.proposal).commercial, hidden=hidden),
         commercial=get_org_settings(session, world.proposal).commercial,
         client_asks=packet_client_asks(round),
         owner_answers={item["cluster_key"]: item["owner_answer"] for item in compact},
@@ -858,6 +894,8 @@ UNLICENSED_KEYS = frozenset(
     {"adversarial_estimate_notes", "research_plan", "review_items", "bid_context", "msa_text", "msa_placeholders", "contract_attachments",
      "outline", "short_bid", "short_upwork_summary", "faster_option", "start_date_assumed", "payment_terms", "engagement_term", "client_dates"}
 )
+# The client's own budgets on a draft's pricing model: theirs, not a price of ours.
+CLIENT_BUDGET_KEYS = ("client_budget", "client_monthly_budget")
 CHARACTERS_REASON = "Unsupported characters in revised text"
 COMMERCIAL_REASON = "Would author a commercial commitment"
 FIGURE_REASON = "New figure not in the original draft or evidence"
@@ -1343,7 +1381,7 @@ def original_text(raw: dict, evidence=()) -> OriginalText:
     # sentence. License only the named monetary fields, never arbitrary numeric metadata.
     cost_model = raw.get("pricing_model")
     if isinstance(cost_model, dict):
-        for key in ("client_budget", "client_monthly_budget", "monthly_fee"):
+        for key in CLIENT_BUDGET_KEYS if hides_prices(raw) else (*CLIENT_BUDGET_KEYS, "monthly_fee"):
             value = cost_model.get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
                 original.money.add(("money", _number_value(repr(value))))
@@ -1690,13 +1728,17 @@ def money_in(text: str) -> set:
     return {value for kind, value, _ in figures(str(text)) if kind == "money"}
 
 
-def authoritative_money(raw: dict, engine_raw: dict | None = None) -> set:
+def authoritative_money(raw: dict, engine_raw: dict | None = None, quote_money=frozenset()) -> set:
     """Money a non-Gov narrative edit may quote: the pricing section and the stored pricing
     and subscription figures (the planning and Gov guards cover their own templates).
-    With an engine offer (engine_raw) only the offer-bound pricing and pricing model count."""
+    With an engine offer (engine_raw) only the offer-bound pricing and pricing model count. With hidden prices only the
+    pricing section, the quote items (quote_money) and the client's budget count: the model's numbers are hours."""
     if engine_raw is not None:
         raw = engine_raw
     money = money_in(raw.get("pricing") or "")
+    if engine_raw is None and hides_prices(raw):
+        budgets = (raw["pricing_model"].get(key) for key in CLIENT_BUDGET_KEYS)
+        return money | quote_money | {_number_value(repr(value)) for value in budgets if value}
 
     def walk(value, key=""):
         if isinstance(value, bool):
@@ -1967,7 +2009,7 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision, license=None)
     base_gov = _gov_open_items(raw, prepared.upwork_safe) if gov else None
     # Non-Gov, non-planning narrative may quote only the authoritative pricing amounts
     # (planning and Gov drafts run their own price guards below).
-    pricing_money = authoritative_money(raw, prepared.engine_raw) if not gov and base_planning is None else None
+    pricing_money = authoritative_money(raw, prepared.engine_raw, prepared.quote_money) if not gov and base_planning is None else None
     candidate = copy.deepcopy(raw)
     seen, applied, dropped = set(), [], []
     for edit in revision.edits:
@@ -2500,32 +2542,42 @@ def _commercial_terms(raw: dict) -> str:
     return _clip("\n".join(parts), AUDIT_TERMS_LIMIT)
 
 
-def audit_offer(proposal, client, pricing, request, commercial) -> str:
+def audit_offer(proposal, client, pricing, request, commercial, *, hidden: bool = False) -> str:
     """Round 7 (A3): the offer half of the writer context: campaign deliverables, exclusions,
     tools and workflow, the owner's constraints, the target budget and the pricing method and
-    rate (never the client's notes, Q&A or transcripts)."""
+    rate (never the client's notes, Q&A or transcripts). `hidden` is the reviewed draft's own choice
+    not to show prices: no rate, budget or saved price is stated then."""
     from app.services import proposal_writer_service as pws
     from app.services import quote as quote_service
 
     campaigns = pws._proposal_campaigns(proposal) if proposal is not None else []
     method = pws._selected_pricing_method(request, proposal)
-    try:
-        rate = pws._effective_billing_rate(commercial, client, request, proposal)
-    except BillingRateMissing:
-        rate = None  # the packet describes the offer; the master revision never re-prices it
-    budget = request.target_budget if request.target_budget is not None else "not provided"
+    if hidden:
+        campaigns = [SimpleNamespace(**campaign_without_prices(c), pricing_schema_json="{}") for c in campaigns]
+        request = _without_budget(request)
+        budget_line = []
+        price_lines = ["Price for this work: not shown, by the owner's choice. This does not mean the work is free."]
+    else:
+        try:
+            rate = pws._effective_billing_rate(commercial, client, request, proposal)
+        except BillingRateMissing:
+            rate = None  # the packet describes the offer; the master revision never re-prices it
+        budget_line = [f"Target client budget: {request.target_budget if request.target_budget is not None else 'not provided'}"]
+        price_lines = [
+            f"Client blended billing rate: {pws.billing_rate_text(rate)}",
+            "Internal pricing object: " + (pricing.model_dump_json() if pricing else "{}"),
+        ]
     return "\n".join(
         [
             "Campaigns (deliverables, exclusions, tools and workflow):",
-            pws._campaign_context_block(campaigns),
+            pws._campaign_context_block(campaigns, rate_approved=hidden),
             "Owner constraints:",
             request.adversarial_constraints or "none provided",
-            f"Target client budget: {budget}",
+            *budget_line,
             *pws._request_fact_lines(request),
             *(quote_service.writer_fact_lines(proposal) if proposal is not None and not pws._is_planning_request(request) else []),
             f"Pricing method: {method or 'not set'}",
-            f"Client blended billing rate: {pws.billing_rate_text(rate)}",
-            "Internal pricing object: " + (pricing.model_dump_json() if pricing else "{}"),
+            *price_lines,
         ]
     )
 
@@ -2778,6 +2830,8 @@ def _match_flags(request: AuditRequest, audit) -> tuple[list, list]:
 
 
 def _restore_budget_statement(raw: dict, candidate: dict) -> None:
+    if hides_prices(raw):
+        return  # no price to compare with the client's budget
     if raw.get("template_key") != "gov" and candidate.get("pricing_model"):
         from app.services import proposal_writer_service as pws
         from app.schemas.proposal_writer import ProposalDraft

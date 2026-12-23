@@ -16,8 +16,52 @@ from app.models import (
     Proposal,
     Transcript,
 )
+from app.services.commercial import draft_hides_prices
 from app.services.document_profiles import parse_draft
 from app.services.settings_store import get_org_settings
+
+
+# What the reviewers are told, beside the evidence, when the reviewed draft hides its prices (a rate of 0).
+PRICES_HIDDEN_NOTE = (
+    "The owner has chosen not to show prices for this work. A missing price, rate or total is intended and is not a "
+    "finding. Report any price stated for it."
+)
+# What a hidden cost model still says: scope, hours and dates. Its zeros are not prices, its stored terms may hold a real
+# fee, so only the named fields are passed on and a money field added later stays out.
+_HOURS_FIELDS = (
+    "pricing_method", "prices_hidden", "milestones", "total_hours", "recommended_weekly_hours", "timeline_weeks",
+    "term_months", "deferred_items", "start_date", "start_date_assumed", "blackouts", "faster_option", "engagement_term",
+    "client_dates",
+)
+_MILESTONE_HOURS_FIELDS = ("milestone", "scope", "tasks", "hours", "notes", "start_week", "end_week", "blackout_safe")
+_CAMPAIGN_PRICE_FIELDS = frozenset({"default_billing_rate", "pricing_schema_json", "thunderstaff_defaults_json"})
+
+
+def hides_prices(raw: dict) -> bool:
+    """draft_hides_prices for a stored draft's JSON: the marker only, never a total of 0."""
+    model = raw.get("pricing_model")
+    return isinstance(model, dict) and model.get("prices_hidden") is True
+
+
+def hours_only(model: dict) -> dict:
+    """A hidden draft's cost model without its money fields."""
+    kept = {key: model[key] for key in _HOURS_FIELDS if key in model}
+    kept["milestones"] = [{key: m[key] for key in _MILESTONE_HOURS_FIELDS if key in m} for m in model.get("milestones") or []]
+    return kept
+
+
+def campaign_without_prices(campaign: Campaign) -> dict:
+    """The campaign's fields without its rate, its price settings or the amounts of its default pricing table."""
+    data = campaign.model_dump(mode="json", exclude=set(_CAMPAIGN_PRICE_FIELDS))
+    try:
+        rows = json.loads(data["default_pricing_table_json"] or "[]")
+    except ValueError:
+        rows = []
+    data["default_pricing_table_json"] = canonical([
+        {key: row[key] for key in _MILESTONE_HOURS_FIELDS if key in row}
+        for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)
+    ])
+    return data
 
 
 def canonical(value):
@@ -178,6 +222,10 @@ def _build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: 
     # proposal version stays the digest of the stored raw draft.
     draft = parse_draft(raw)
     view = engine_offer_view(session, proposal) if offer_applies(session, proposal, draft) else None
+    # An adopted engine offer keeps its price, whatever the stored draft says.
+    hidden = view is None and draft_hides_prices(draft)
+    if hidden:
+        prices = []  # saved estimates still hold the prices the owner chose not to show
     if raw.get("template_key") == "gov":
         draft = bind_gov(session, proposal, draft)
     else:
@@ -223,9 +271,12 @@ def _build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: 
         "planning_scope",
         "subscription_pricing",
     ):
+        if hidden and key in ("pricing_snapshot", "subscription_pricing"):
+            continue
         if raw.get(key) and not (view is not None and key in ("pricing_model", "pricing_snapshot")):
+            value = hours_only(raw[key]) if hidden and key == "pricing_model" else raw[key]
             documents.append(
-                document(key.replace("_", "-"), "calculator", canonical(raw[key]))
+                document(key.replace("_", "-"), "calculator", canonical(value))
             )
     if raw.get("template_key") != "gov":
         from app.services import quote
@@ -243,12 +294,14 @@ def _build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: 
         if c and c.organization_id == proposal.organization_id:
             documents.append(
                 document(
-                    f"campaign-{c.id}", "campaign", canonical(c.model_dump(mode="json"))
+                    f"campaign-{c.id}", "campaign",
+                    canonical(campaign_without_prices(c) if hidden else c.model_dump(mode="json")),
                 )
             )
     if client:
+        internal = CLIENT_INTERNAL_FIELDS | {"billing_rate"} if hidden else CLIENT_INTERNAL_FIELDS
         documents.append(
-            document("client", "buyer", canonical(client.model_dump(mode="json", exclude=CLIENT_INTERNAL_FIELDS)))
+            document("client", "buyer", canonical(client.model_dump(mode="json", exclude=internal)))
         )
     # Changes to rendering settings and evidence invalidate approval even if prose stays identical.
     binding = proposal_binding(proposal)
@@ -300,6 +353,8 @@ def _build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: 
         },
         "deterministic_issues": issues,
     }
+    if hidden:
+        packet["source_policy"]["owner_decisions"] = [PRICES_HIDDEN_NOTE]
     packet["packet_sha256"] = digest(packet)
     return packet
 
