@@ -12,6 +12,7 @@ from app.schemas import setup_fill as schema
 from app.services import hermes_client, llm_ledger
 from app.services.setup_fill import diff, grounding, prompts, targets
 from app.services.setup_fill.sections import REQUIRED, SECTIONS, for_scope
+from app.services.setup_fill.suggest import Way
 
 MAX_SOURCE = 160_000
 WINDOW = 40_000
@@ -74,6 +75,28 @@ _LIST_RULES = {
 _PHONE_LEFT_OUT = "Left out a phone number. Add it to the signer's phone numbers on About you."
 
 
+# For a batch only: a service sold in several ways becomes one service for each (combine.py).
+class Charge(schema.Draft):
+    value: Way
+    evidence: str = Field(max_length=200, description="The verbatim quote that says so.")
+
+
+_SOLD = (list[Charge] | None, Field(default=None, max_length=5, description="Every way it is charged, when there are several."))
+BatchOffering = create_model("BatchOffering", __base__=schema.OfferingDraft, sold_as=_SOLD)
+_BATCH_RULES = {
+    "services.offerings": (
+        "Keep every service the source names separate, even if two look alike. When the source says that one service is "
+        "charged in several ways, such as by the hour or on a monthly plan, list each way in sold_as with its own quote "
+        "and leave default_pricing_method out. "),
+    "proposal.defaults": (
+        "When the source says that the whole business charges in several ways, list each way in sold_as with its own "
+        "quote and leave pricing_method out. "),
+}
+_PARTS = ("The source has one or more parts, each under a heading such as Source 2. The headings are ours: never quote "
+          "one, and take each quote from one part only. ")
+_NO_QUOTE = "A result without a matching quote was left out."
+
+
 def groups(scope):
     allowed = {item.id for name in diff.normalize_scope(scope) for item in for_scope(name)}
     result = {}
@@ -84,7 +107,7 @@ def groups(scope):
 
 
 @lru_cache(maxsize=32)
-def extraction_model(group):
+def extraction_model(group, batch=False):
     fields = {}
     for section_id in group:
         section = SECTIONS[section_id]
@@ -94,12 +117,15 @@ def extraction_model(group):
                 # Draft fields are optional. Omission expresses an unknown answer.
                 value_type = get_args(field.annotation)[0]
                 quoted[name] = (Quote[value_type] | None, None)
+            if batch and section_id == "proposal.defaults":
+                quoted["sold_as"] = _SOLD
             model = create_model(section.key.title() + "Answers", __base__=schema.Draft, **quoted)
             if len(group) == 1:
                 return model
             fields[section.key] = (model | None, None)
         elif section_id in _LISTS:
-            fields[section.key] = (list[Quote[_LISTS[section_id]]], Field(default_factory=list, max_length=100))
+            kind = BatchOffering if batch and section_id == "services.offerings" else _LISTS[section_id]
+            fields[section.key] = (list[Quote[kind]], Field(default_factory=list, max_length=100))
         elif section_id == "proposal.visual_style":
             fields[section.key] = (Quote[str] | None, None)
         else:
@@ -108,10 +134,12 @@ def extraction_model(group):
 
 
 @lru_cache(maxsize=32)
-def system_prompt(group):
+def system_prompt(group, batch=False):
     guide = "\n".join(prompts.field_guide(f"section:{key}", reading=True) for key in group)
-    shape = json.dumps(extraction_model(group).model_json_schema(), ensure_ascii=False, separators=(",", ":"))
-    rules = "".join(_LIST_RULES.get(key, "") for key in group)
+    shape = json.dumps(extraction_model(group, batch).model_json_schema(), ensure_ascii=False, separators=(",", ":"))
+    rules = "".join(_LIST_RULES.get(key, "") + (_BATCH_RULES.get(key, "") if batch else "") for key in group)
+    if batch:
+        rules += _PARTS
     # A past project's title is a name for the work that the rule above asks for. Its client's name is never made up.
     names = "client names" if "experience.past_performance" in group else "names"
     return (
@@ -202,6 +230,55 @@ def extract_section(group, text, profile):
     return findings
 
 
+def read_window(group, parts, profile, timeout) -> list[schema.Finding]:
+    """Every answer of one call over one window of a batch: {source id: its text in the window}. Nothing is joined or
+    dropped for being said twice. A quote decides which source an answer comes from, never the model. One that is in no
+    part whole is not used, unless the window has one source: then it is that one's, unproven."""
+    hermes_client.require_attested(profile, "setup")
+    system = system_prompt(group, True)
+    user = "\n\n".join(f"Source {key}\n{text}" for key, text in parts.items())
+    hermes_client.check_message_sizes([{"role": "system", "content": system}, {"role": "user", "content": user}])
+    with llm_ledger.attribution("setup.extract"):
+        result = hermes_client.chat_json(profile, system, user, extraction_model(group, True), retries=1, timeout=timeout)
+    texts = {key: grounding.Text(text) for key, text in parts.items()}
+    found = []
+
+    def add(path, value, answer, note=None):
+        ids = grounding.locate(answer.evidence, texts) or (list(texts) if len(texts) == 1 else [])
+        if ids and value not in ({}, [], None) and (not isinstance(value, str) or value.strip()):
+            found.append(schema.Finding(path=path, value=value, source_ids=ids, confidence=answer.confidence,
+                                        evidence=answer.evidence or None, note=note))
+
+    for key in group:
+        section = SECTIONS[key]
+        part = result if len(group) == 1 and key in _OBJECTS else getattr(result, section.key)
+        if part is None:
+            continue
+        if key in _OBJECTS:
+            for name in type(part).model_fields:
+                answer = getattr(part, name)
+                if name == "sold_as":
+                    for way in answer or ():
+                        add(f"{key}.sold_as", [way.model_dump()], Quote[str](value="-", confidence="high", evidence=way.evidence))
+                elif answer is not None:
+                    add(f"{key}.{name}", answer.model_dump(mode="json", exclude_none=True)["value"], answer)
+        elif key in _LISTS:
+            for answer in part:
+                value, note = answer.model_dump(mode="json", exclude_none=True)["value"], None
+                if isinstance(answer.value, Experience):
+                    if answer.value.outcomes:
+                        # A result is printed as proof, so each needs its own quote.
+                        proven = [item.value for item in answer.value.outcomes if grounding.locate(item.evidence, texts)]
+                        note = _NO_QUOTE if len(proven) < len(answer.value.outcomes) else None
+                        value["outcomes"] = proven
+                    if _names_client(value):
+                        del value["client_type"]
+                add(key, value, answer, note)
+        else:
+            add(key, part.value, part)
+    return found
+
+
 _PHONE_LABEL = re.compile(r"(?:telephone|tel|phone|ph|mobile|mob|cell|fax|[tpmf])\s*[.:]?\s*(?=[+(0-9])", re.IGNORECASE)
 _EXTENSION = re.compile(r"\s*(?:x|ext\.?|extension)\s*[0-9]{1,6}$", re.IGNORECASE)
 _DATE = re.compile(r"[0-9]{4}[-/.][0-9]{1,2}[-/.][0-9]{1,2}|[0-9]{1,2}[-/.][0-9]{1,2}[-/.][0-9]{4}")
@@ -223,19 +300,28 @@ def _phone_only(line):
             or len(re.findall("[0-9]+", number)) >= 3 and _DATE.fullmatch(number) is None)
 
 
+def address_only(finding, warnings):
+    """An address finding without the lines that are only a phone number, or None when nothing of it is left."""
+    lines = [line for line in finding.value if not _phone_only(line)]
+    if not lines:
+        # Nothing of the address is left to propose. Say why in the fill itself.
+        if _PHONE_LEFT_OUT not in warnings:
+            warnings.append(_PHONE_LEFT_OUT)
+        return None
+    if len(lines) == len(finding.value):
+        return finding
+    changed = {"value": lines, "note": " ".join(filter(None, (finding.note, _PHONE_LEFT_OUT)))}
+    return finding.model_copy(update=changed) if isinstance(finding, schema.Finding) else replace(finding, **changed)
+
+
 def propose(findings, group, settings, offerings, warnings):
     document = {"format": schema.SETUP_FORMAT, "version": schema.SETUP_VERSION}
     evidence = {}
     for path, finding in findings.items():
         if path == "business.identity.address_lines" and isinstance(finding.value, list):
-            lines = [line for line in finding.value if not _phone_only(line)]
-            if not lines:
-                # Nothing of the address is left to propose. Say why in the fill itself.
-                if _PHONE_LEFT_OUT not in warnings:
-                    warnings.append(_PHONE_LEFT_OUT)
+            finding = address_only(finding, warnings)
+            if finding is None:
                 continue
-            if len(lines) < len(finding.value):
-                finding = replace(finding, value=lines, note=" ".join(filter(None, (finding.note, _PHONE_LEFT_OUT))))
         if isinstance(path, tuple):
             step, key = path[0].split(".")
             values = document.setdefault(step, {}).setdefault(key, [])

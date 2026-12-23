@@ -11,7 +11,7 @@ from app.core import auth, plan_features
 from app.core.config import get_settings
 from app.core.tenancy import organization_of
 from app.models import Campaign, ContractTemplate, SetupFill
-from app.schemas.setup_fill import SetupFillRead
+from app.schemas.setup_fill import SetupDecision, SetupFillRead
 from app.services import runtime_resolver
 from app.services.settings_store import get_org_settings
 from app.services.setup_fill import diff, parse, retention, sources
@@ -21,8 +21,9 @@ SETUP_FILL_MODEL_JOBS_PER_DAY = 40
 NO_READER = "We can't read documents in this workspace yet. Paste a reply from your own AI, or fill in the fields by hand."
 
 
-def require_model_allowed(session, principal):
-    """The quota spans members. Read only an organization-scoped count outside member visibility."""
+def reads_left(session, principal) -> int:
+    """How many model reads the workspace still has today. The quota spans members: it reads only an
+    organization-scoped sum, outside member visibility. The lock makes a second request wait for this one's row."""
     org = principal.organization_id
     if not auth.is_internal(org):
         plan = auth.organization_entitlement(org)
@@ -34,11 +35,17 @@ def require_model_allowed(session, principal):
         connection.execute(sql_text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
                            {"key": f"setup-fill-limit-{org}"})
     table = SetupFill.__table__
-    count = connection.scalar(select(func.count()).select_from(table).where(
-        table.c.organization_id == org, table.c.path.in_(("model", "website")),
+    # A batch counts its work. Every other row, and one from before batches, is one read.
+    used = connection.scalar(select(func.coalesce(func.sum(
+        func.coalesce(table.c.result_json["reads"].as_integer(), 1)), 0)).select_from(table).where(
+        table.c.organization_id == org, table.c.path.in_(("model", "website", "batch")),
         func.coalesce(table.c.result_json["inline_only"].as_boolean(), False).is_(False),
         table.c.created_at >= datetime.now(UTC) - timedelta(days=1)))
-    if count >= SETUP_FILL_MODEL_JOBS_PER_DAY:
+    return max(0, SETUP_FILL_MODEL_JOBS_PER_DAY - used)
+
+
+def require_model_allowed(session, principal):
+    if not reads_left(session, principal):
         raise HTTPException(429, {"code": "setup_fill_limit",
             "message": "You have used today's file reads. Try again tomorrow, or paste a reply from your own AI."})
 
@@ -57,12 +64,14 @@ def _finish(session, row, status):
     row.status = status
     row.finished_at = row.updated_at = datetime.now(UTC)
     row.source_text = None
+    if "work" in row.result_json:  # what a batch keeps only while it is read
+        row.result_json = {key: value for key, value in row.result_json.items() if key != "work"}
     session.flush()
     return row
 
 
 def complete(session, row, sections, warnings):
-    row.result_json = {"sections": [section.model_dump(mode="json") for section in sections]}
+    row.result_json = {**row.result_json, "sections": [section.model_dump(mode="json") for section in sections]}
     row.warnings = warnings
     row.error = None
     return _finish(session, row, "completed")
@@ -87,7 +96,14 @@ def get(session, fill_id) -> SetupFill:
 
 def read(row: SetupFill) -> SetupFillRead:
     public = row.model_dump(include=set(SetupFillRead.model_fields))
-    review = SetupFillRead.model_validate({**public, "sections": row.result_json.get("sections", [])})
+    review = SetupFillRead.model_validate({**public, "sections": row.result_json.get("sections", []),
+                                           "sources": row.result_json.get("sources", [])})
+    # Only these three. What is kept to undo a value stays here.
+    decisions = {path: SetupDecision.model_validate({key: made[key] for key in ("state", "automatic", "at") if key in made})
+                 for path, made in row.result_json.get("decisions", {}).items()}
+    for section in review.sections if decisions else ():
+        for field in section.fields:
+            field.decision = decisions.get(field.path)
     if retention.expired(row):
         for section in review.sections:
             for field in section.fields:
@@ -97,6 +113,20 @@ def read(row: SetupFill) -> SetupFillRead:
                     field.default_accept = False
                     field.invalid_reason = retention.EXPIRED
     return review
+
+
+def saved(session, org, document):
+    """The services and contracts already saved, as far as a document has any to compare with them."""
+    # The library's list_contracts adopts files on first use. A review must make no library writes.
+    offerings = contracts = ()
+    if "services" in document:
+        offerings = session.exec(select(Campaign.id, Campaign.offering_key, Campaign.name, Campaign.updated_at).where(
+            Campaign.organization_id == org, Campaign.kind == "offering")).all()
+    if "contracts" in document:
+        contracts = session.exec(select(ContractTemplate.id, ContractTemplate.title, ContractTemplate.version,
+                                        ContractTemplate.updated_at).where(
+            ContractTemplate.organization_id == org, ContractTemplate.archived_at.is_(None))).all()
+    return offerings, contracts
 
 
 def start(session, principal, membership_id, *, text=None, file=None, scope=None) -> SetupFill:
@@ -135,16 +165,7 @@ def start(session, principal, membership_id, *, text=None, file=None, scope=None
                       source_name=name, sha256=digest, chars=chars, scope=scope, status="queued",
                       source_text=text[:extractor.MAX_SOURCE])
     settings = get_org_settings(session, principal.organization_id)
-    # The library's list_contracts adopts files on first use. A review must make no library writes.
-    org = principal.organization_id
-    offerings = contracts = ()
-    if "services" in document:
-        offerings = session.exec(select(Campaign.id, Campaign.offering_key, Campaign.name, Campaign.updated_at).where(
-            Campaign.organization_id == org, Campaign.kind == "offering")).all()
-    if "contracts" in document:
-        contracts = session.exec(select(ContractTemplate.id, ContractTemplate.title, ContractTemplate.version,
-                                        ContractTemplate.updated_at).where(
-            ContractTemplate.organization_id == org, ContractTemplate.archived_at.is_(None))).all()
+    offerings, contracts = saved(session, principal.organization_id, document)
     warnings = []
     sections = diff.propose(document, scope, settings, offerings, contracts, warnings=warnings, csv=csv)
     if not sections:

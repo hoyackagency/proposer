@@ -41,6 +41,8 @@ import threading
 import time
 import zipfile
 from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from io import BytesIO
 from pathlib import Path
 
@@ -89,6 +91,7 @@ PARSE_MAX_CONCURRENT = 4
 PARSE_SLOT_WAIT_SECONDS = 1.0
 PARSE_RETRY_AFTER_SECONDS = 10
 _PARSE_SLOTS = threading.BoundedSemaphore(PARSE_MAX_CONCURRENT)
+_READ_BY: ContextVar[float | None] = ContextVar("parse_read_by", default=None)
 
 _OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"  # legacy .doc, and Office files saved with a password
 _P = qn("w:p")
@@ -123,6 +126,18 @@ PDF_NOT_NOW = "The PDF could not be read right now. Try again, or upload the Wor
 
 PARSER_BUSY = "Too many documents are being read right now. Try again in a few seconds."
 TEXT_NOT_UTF8 = "The file is not UTF-8 text. Save it as UTF-8 text (.txt) and upload it again."
+
+
+@contextmanager
+def read_by(deadline: float):
+    """One time limit (time.monotonic()) for every document this thread reads inside the block, for a request that
+    brings several. A child still running then is stopped and its file refused as too complex; a request that finds
+    every child busy waits for a free one until then, instead of PARSE_SLOT_WAIT_SECONDS."""
+    token = _READ_BY.set(deadline)
+    try:
+        yield
+    finally:
+        _READ_BY.reset(token)
 
 
 class UploadRejected(ValueError):
@@ -379,6 +394,8 @@ def _run_child(data: bytes, request: dict, *, max_output: int) -> dict:
         if request["mode"] in ("setup_html", "setup_css", "setup_logo"):
             # Count the DNS and HTTP time already spent against the whole website read.
             deadline = min(deadline, request["deadline"])
+        if (limit := _READ_BY.get()) is not None:
+            deadline = min(deadline, limit)
         output = _read_capped(child.stdout, max_output, deadline)
         child.wait(timeout=max(deadline - time.monotonic(), 0.1))
     except (_WorkerFailed, subprocess.TimeoutExpired, RuntimeError) as exc:
@@ -414,7 +431,9 @@ def run_parse_worker(data: bytes, request: dict, *, too_complex: str, not_now: s
     max_output = min(24 * 1024 * 1024, PARSE_OUTPUT_BYTES_PER_CHAR * max_chars + PARSE_OUTPUT_OVERHEAD_BYTES)
     if request["mode"] in ("logo", "scan", "setup", "setup_logo"):
         max_output = 4 * 1024 * 1024
-    if not _PARSE_SLOTS.acquire(timeout=PARSE_SLOT_WAIT_SECONDS):
+    limit = _READ_BY.get()
+    wait = PARSE_SLOT_WAIT_SECONDS if limit is None else max(limit - time.monotonic(), 0)
+    if not _PARSE_SLOTS.acquire(timeout=wait):
         raise ParserBusy()
     try:
         return _run_child(data, request, max_output=max_output)
