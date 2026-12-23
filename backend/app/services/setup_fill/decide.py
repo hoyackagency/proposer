@@ -458,8 +458,8 @@ class _Work:
         if settings.identity.signature is not None or found and self.state(_NAME) is None and found[1].hold is None:
             return
         for section, field in self.fields():
-            if section.id == _PERSON and self.state(field.path) is None and field.hold is None:
-                field.hold, field.invalid_reason = "detail", targets.SIGNER_NEEDED
+            if section.id == _PERSON and self.state(field.path) is None and (field.hold is None or field.hold == "whose" and not found):
+                field.hold, field.invalid_reason = field.hold or "detail", targets.SIGNER_NEEDED
 
     def _ask_for_rate(self, settings):
         """Services that wait for the hourly rate need a card that asks for it, also when no source gave one."""
@@ -888,14 +888,15 @@ class _Work:
 
     def _chosen(self, path, edits):
         found = self.find(path)
-        if not found and path == RATE and path in edits:
-            section = SECTIONS["services.commercial"]
+        if not found and path in (RATE, _NAME) and path in edits:  # no source gave it, and a card asks for it
+            settings = self.settings()
+            section = SECTIONS["services.commercial" if path == RATE else _PERSON]
             group = next((item for item in self.sections if item.id == section.id), None)
             if group is None:
                 group = SetupSectionRead(id=section.id, step=section.step, title=section.title, state="ready")
                 self.sections.append(group)
-            field = SetupFieldRead(path=RATE, label="Default billing rate", status="empty", confidence="low",
-                                   current=self.settings().commercial.default_billing_rate)
+            field = SetupFieldRead(path=path, label="Default billing rate" if path == RATE else "Name", status="empty", confidence="low",
+                                   current=_live(section, path, settings))
             group.fields.append(field)
             found = section, field
         if not found or found[1].status == "invalid" and not found[1].missing_fields:

@@ -588,7 +588,22 @@ def test_a_signer_without_a_name_is_asked_for_it(reader, db_session):
     found = save(reader.client, body)
     assert found["account.person.title"]["status"] == "empty" and found["account.person.title"]["proposed"] == "Director"
     assert "account.person.full_name" not in found and state(found, "account.person.title") == "whose"
+    assert found["account.person.title"]["invalid_reason"] == "Add the name of the person who signs proposals to save these."  # the card asks for the name as well
     assert "name" in str(accept(reader.client, body, "account.person.title", code=422)["detail"])
+    accept(reader.client, body, "account.person.full_name", "account.person.title", edits={"account.person.full_name": "Owner Person"})
+    saved = signature(db_session)
+    assert (saved.name, saved.title) == ("Owner Person", "Director")
+
+
+def test_the_name_for_details_that_are_the_owners_own_can_be_given_on_the_card(reader, db_session):
+    reader.answers = {"account": {"email": quote("owner@acme.test", "owner@acme.test")}}
+    body = finish(reader.client, db_session, send(reader.client, texts=["Write to owner@acme.test"]))
+    found = save(reader.client, body)
+    assert state(found, "account.person.email") == "detail" and "account.person.full_name" not in found
+    accept(reader.client, body, "account.person.full_name", "account.person.email", edits={"account.person.full_name": "Owner Person"})
+    saved = signature(db_session)
+    assert (saved.name, saved.email) == ("Owner Person", "owner@acme.test")
+    assert state(save(reader.client, body), "account.person.email") == "saved"
 
 
 def test_details_of_another_business_beside_ours_wait(reader, db_session):
