@@ -182,8 +182,8 @@ def _shown(section, value):
     return _cut(value) or None
 
 
-def _record_fields(section, items, settings, offerings, contracts, warnings, csv):
-    limit = _LIMITS.get(section.id, len(items))
+def _record_fields(section, items, settings, offerings, contracts, warnings, csv, limits):
+    limit = limits.get(section.id, len(items))
     kind, naming = ITEMS[section.id]
     if len(items) > limit:
         omitted = []
@@ -275,18 +275,21 @@ def _fields(section, value, settings):
                      current.get(name), seed.get(name))
 
 
-def propose(document, scope, settings, offerings=(), contracts=(), *, warnings=None, csv=False) -> list[SetupSectionRead]:
+def propose(document, scope, settings, offerings=(), contracts=(), *, warnings=None, csv=False,
+            limits=None) -> list[SetupSectionRead]:
+    """`limits` replaces the number of items one fill may hold, per section: {"services.offerings": 60}."""
     allowed = {item.id for name in normalize_scope(scope) for item in for_scope(name)}
     sections = []
     if warnings is None:
         warnings = []
+    limits = {**_LIMITS, **(limits or {})}
     for section in SECTIONS.values():
         group = document.get(section.step)
         if section.id not in allowed or not isinstance(group, dict) or group.get(section.key) is None:
             continue
         value = group[section.key]
-        if isinstance(value, list) and section.id in {*_LIMITS, "contracts.library"}:
-            fields = list(_record_fields(section, value, settings, offerings, contracts, warnings, csv))
+        if isinstance(value, list) and section.id in {*limits, "contracts.library"}:
+            fields = list(_record_fields(section, value, settings, offerings, contracts, warnings, csv, limits))
             # A row that only lacks a detail can still be completed and saved, so it keeps the section ready.
             state = ("ready" if any(f.status != "invalid" or f.missing_fields for f in fields)
                      else "invalid" if fields else "empty")
