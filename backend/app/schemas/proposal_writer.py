@@ -222,7 +222,7 @@ class ProposalWriterRequest(BaseModel):
     llm_model: str | None = Field(default=None, description='Deprecated alias for hermes_profile; accepted only together with llm_provider "hermes".')
     research_mode: str | None = Field(default=None, description="Internal research depth mode such as off, plan, or deep.")
     pricing_method: str | None = Field(default=None, description="Pricing method such as auto, t_and_m, fixed_price, value_pricing, subscription, or license.")
-    billing_rate_override: float | None = Field(default=None, description="Optional blended billing rate override for this proposal generation.")
+    billing_rate_override: float | None = Field(default=None, ge=0, description="Optional blended billing rate override for this proposal generation; 0 writes it without showing prices.")
     engagement_kind: Literal["greenfield", "brownfield", "audit", "implementation"] | None = Field(
         default=None,
         description="greenfield, brownfield, or audit prices a fixed-price planning engagement from the planning catalog; implementation or None keeps the existing writer paths.",

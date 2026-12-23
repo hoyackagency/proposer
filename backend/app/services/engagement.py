@@ -126,8 +126,9 @@ def validate_monthly_payment_terms(model: PricingCostModel, terms: PaymentTerms 
 
     Older models without fee/term fields still have an authoritative total. Half-cent rounding ties may use either
     adjacent cent for the quoted fee; invoice allocation preserves the exact total and differs by at most one cent.
+    A model that hides its prices has no money to agree with; the proposal keeps its terms for when prices show again.
     """
-    if terms is None or terms.type != "monthly_fee":
+    if terms is None or terms.type != "monthly_fee" or model.prices_hidden:
         return
     amount, months, total = terms.monthly_amount, terms.term_months, model.total_budget
     problems = []

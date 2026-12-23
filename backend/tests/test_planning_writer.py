@@ -492,7 +492,7 @@ def test_planning_run_without_any_rate_fails_instead_of_guessing(session, fake_l
 
     seed_hoyack_settings(session)
     with_commercial(session, default_billing_rate=None)  # no organization default either (step 5: it is a setting)
-    client = Client(company_name="No Rate Co", contact_name="Pat", billing_rate=0)
+    client = Client(company_name="No Rate Co", contact_name="Pat", billing_rate=None)
     session.add(client)
     session.commit()
     proposal = Proposal(client_id=client.id, title="Planning")

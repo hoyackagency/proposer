@@ -22,7 +22,7 @@ class ClientCreate(BaseModel):
     location: str | None = None
     known_context: str | None = None
     logo_path: str | None = None
-    billing_rate: float | None = Field(default=None, gt=0)
+    billing_rate: float | None = Field(default=None, ge=0)  # 0: prices are not shown to this client
 
 
 class ClientUpdate(BaseModel):
@@ -41,7 +41,7 @@ class ClientUpdate(BaseModel):
     location: str | None = None
     known_context: str | None = None
     logo_path: str | None = None
-    billing_rate: float | None = Field(default=None, gt=0)
+    billing_rate: float | None = Field(default=None, ge=0)  # 0: prices are not shown to this client
 
 
 class ClientRead(ClientCreate):

@@ -22,8 +22,11 @@ def test_existing_rate_is_kept_and_can_be_cleared(owner_client):
     assert kept["billing_rate"] is None
 
 
-def test_a_rate_of_zero_is_refused(owner_client):
-    assert owner_client.post("/api/v1/clients", json={"company_name": "Acme", "billing_rate": 0}).status_code == 422
+def test_a_rate_of_zero_is_saved_and_a_negative_one_is_refused(owner_client):
+    created = owner_client.post("/api/v1/clients", json={"company_name": "Acme", "billing_rate": 0})
+    assert created.status_code == 200 and created.json()["billing_rate"] == 0
+    assert owner_client.post("/api/v1/clients", json={"company_name": "Acme", "billing_rate": -1}).status_code == 422
+    assert owner_client.patch(f"/api/v1/clients/{created.json()['id']}", json={"billing_rate": -1}).status_code == 422
 
 
 def test_t_and_m_without_a_rate_uses_the_resolved_rate(db_session):

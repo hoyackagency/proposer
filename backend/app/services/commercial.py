@@ -1,7 +1,8 @@
 """The commercial defaults as the writers resolve them (Unified Settings step 5).
 
 The billing rate a price uses is the request's override, then the proposal's override, then the client's rate, then
-the organization's default billing rate (Settings, Proposals, Commercial). When none of them applies the request is
+the organization's default billing rate (Settings, Proposals, Commercial). An empty one passes to the next; the first
+that is set decides, and a rate of 0 means the owner does not show prices. When none of them applies the request is
 refused with BILLING_RATE_MISSING: no writer ever picks a rate of its own.
 
 A proposal's validity date is stamped once, at its first persisted export, when the organization sets a validity
@@ -42,7 +43,7 @@ HIDDEN_PRICES_WRITER_RULE = (
 
 BILLING_RATE_MISSING = (
     "No billing rate applies to this proposal. Set the default billing rate in Settings, under Proposals, Commercial, "
-    "or set a rate on the client."
+    "or set a rate on the client. Enter 0 if you do not want to show prices."
 )
 
 
@@ -57,10 +58,10 @@ class BillingRateMissing(PlanningPricingError):
 def resolve_billing_rate(commercial: CommercialSettings, client: Client | None, proposal: Proposal | None,
                          override: float | None = None) -> float:
     """The request override, then the proposal's override, then the client's rate, then the organization default.
-    A zero or missing value at any step is skipped, as before."""
+    An empty value at any step passes to the next; 0 is an answer, and means prices are not shown."""
     for rate in (override, proposal.billing_rate_override if proposal is not None else None,
                  client.billing_rate if client is not None else None, commercial.default_billing_rate):
-        if rate:
+        if rate is not None:
             return float(rate)
     raise BillingRateMissing()
 

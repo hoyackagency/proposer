@@ -28,10 +28,17 @@ def test_order_is_request_proposal_client_then_default():
     assert resolve_billing_rate(c, Client(billing_rate=None), Proposal()) == 125
 
 
-def test_a_zero_value_is_skipped_as_before():
-    c = HOYACK_SETTINGS.commercial
-    assert resolve_billing_rate(c, Client(billing_rate=0), Proposal(billing_rate_override=0), 0) == 125
-    assert resolve_billing_rate(c, None, None) == 125
+@pytest.mark.parametrize(("override", "own", "client", "workspace", "rate"), [
+    (None, None, None, 0, 0), (None, None, 0, 125, 0), (None, 0, 175, 125, 0), (0, 160, 175, 125, 0),  # 0 at each level
+    (None, None, 175, 0, 175), (None, 160, 0, 0, 160), (90, 0, 0, 0, 90),  # a rate above a level at 0
+])
+def test_zero_is_an_answer_and_only_an_empty_rate_passes_on(override, own, client, workspace, rate):
+    c = HOYACK_SETTINGS.commercial.model_copy(update={"default_billing_rate": workspace})
+    assert resolve_billing_rate(c, Client(billing_rate=client), Proposal(billing_rate_override=own), override) == rate
+
+
+def test_no_client_and_no_proposal_use_the_default():
+    assert resolve_billing_rate(HOYACK_SETTINGS.commercial, None, None) == 125
 
 
 def test_nothing_resolves_is_refused_naming_the_setting():

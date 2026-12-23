@@ -779,8 +779,7 @@ def test_gov_write_without_a_rate_is_a_4xx_and_calls_no_model(session, monkeypat
     # No authoritative existing quote: this scenario must obtain a new hourly price.
     for existing in session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).all():
         session.delete(existing)
-    # The database requires a non-null rate; zero represents no approved rate.
-    client.billing_rate = 0
+    client.billing_rate = None
     session.add(client); session.commit()
     monkeypatch.setattr(gov, "_call_json", lambda *a, **k: pytest.fail("a gov model call ran"))
     app.dependency_overrides[get_session] = lambda: session

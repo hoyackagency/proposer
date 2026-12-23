@@ -7,6 +7,7 @@ rather than regenerating the snapshot.
 """
 
 from app.schemas.proposal_writer import ProposalDraft
+from app.services.commercial import HIDDEN_PRICES_WRITER_RULE
 from app.services.identity import current_identity, vendor_text
 from app.services.variants.base import ProposalVariant
 
@@ -16,7 +17,52 @@ _SIGNATURE_SLOT = "\x00signature-rule\x00"
 _TERMS_SLOT = "\x00payment-terms\x00"
 
 
-def render_writing_rules(payment_terms: str, signature_block: str, *, short: bool = False) -> str:
+# With hidden prices each rule that starts as the key does is replaced by the text, or left out when it is None. The keys
+# name the template's own text, so a template edit that loses one fails in _without_prices instead of keeping a price rule.
+_HIDDEN_PRICE_RULES: dict[str, str | None] = {
+    "- If a campaign is selected, use its default pricing table": (
+        "- If a campaign is selected, use its workflow hour assumptions as the starting point for the milestones, then adapt "
+        "to the actual scope and constraints. Do not copy campaign rows that the scope does not support."),
+    "- Be honest about budget/scope tension": f"- {HIDDEN_PRICES_WRITER_RULE}",
+    "- When the client directly asks for an estimate": (
+        "- When the client directly asks for hours, dates, a score, a recommendation, a choice or a split, answer it with a "
+        "provisional figure or choice and the one-line assumption it rests on. Never defer a direct ask to a validation step; "
+        "validation may refine the answer but never replaces it. When the client asks what Hoyack's own work costs, leave it "
+        "to the Pricing section. Third-party costs the client asks for (hardware, subscriptions, licences, API or running "
+        "costs) and the client's own staff time are given as provisional ranges, each with its assumption, and labelled as "
+        "estimates outside Hoyack's price. Client facts (budgets, deadlines, names) are never invented."),
+    "- The Pricing Model Expert may estimate": (
+        "- The Pricing Model Expert may estimate delivery hours from the supported scope and must record constraint rationale."),
+    "- If constraints include a lower hourly rate": (
+        "- If constraints include an initial mapping phase, reflect that in phase design."),
+    "- Use the client's blended billing rate": None,
+    "- If a proposal-level billing_rate_override": None,
+    "- If budget constraints are lower than": None,
+    "- If the protected scope still cannot fit the budget": (
+        "- Keep the protected items in scope whatever budget the client states, and do not compare the work with it."),
+    "- If a constraint overrides a prior internal estimate": (
+        "- If a constraint overrides a prior internal estimate or pricing object, do not tell the client about the override. "
+        "The client's own dates are always named."),
+    "  - Use a Markdown table with columns": "  - Use a Markdown table with columns: Milestone, Scope, Hours, Notes.",
+    "  - After the table, include this exact payment-terms statement": "  - State no payment terms.",
+}
+
+
+def _without_prices(rules: str) -> str:
+    waiting = dict(_HIDDEN_PRICE_RULES)
+    lines = []
+    for line in rules.split("\n"):
+        start = next((key for key in waiting if line.startswith(key)), None)
+        text = line if start is None else waiting.pop(start)
+        if text is not None:
+            lines.append(text)
+    if waiting:
+        raise RuntimeError(f"The writing rules no longer hold: {', '.join(waiting)}")
+    return "\n".join(lines)
+
+
+def render_writing_rules(payment_terms: str, signature_block: str, *, short: bool = False, hidden: bool = False) -> str:
+    """`hidden`: the owner does not show prices, so no rule asks for a price, a budget comparison or payment terms."""
     # The signer is the bound identity's (the seed when unbound); with no signature block the writer writes for the
     # applicant and leaves the letter unsigned.
     signature = current_identity().settings.signature
@@ -82,6 +128,8 @@ Page-fill targets for 12 point proposal formatting:
 - Pricing should be one of the easiest pages to digest. Aim for a concise milestone table plus 0-2 short sentences, generally 900-1,700 characters.
 - Executive Summary should be a light page. Aim for 1,800-2,600 characters, roughly 60%-80% of a page.
 - If you cannot support a longer section from the provided facts, expand by explaining implications, tradeoffs, assumptions, and review controls rather than inventing facts."""
+    if hidden:
+        rules = _without_prices(rules)
     rules = vendor_text(rules).replace(_SIGNATURE_SLOT, signature_rule).replace(_TERMS_SLOT, payment_terms)
 
     if short:
@@ -92,12 +140,12 @@ Page-fill targets for 12 point proposal formatting:
             + "- Executive Summary requirements:\n  - Follow the short-bid executive_summary instruction supplied with the writer task; the normal gratitude, partner, approval and signature requirements do not apply.\n"
             + rules[pricing_start:]
         )
-        rules = rules.split("Page-fill targets", 1)[0] + """Short-bid targets (the client asked for a short proposal):
+        rules = rules.split("Page-fill targets", 1)[0] + f"""Short-bid targets (the client asked for a short proposal):
 - Overview & Objectives: at most 700 characters.
 - Issues You Face: at most 700 characters.
 - Solutions That Define Success: at most 1,200 characters.
 - Executive Summary: at most 900 characters.
-- Pricing: the table and the payment terms only."""
+- Pricing: the table{'' if hidden else ' and the payment terms'} only."""
     return rules
 
 
