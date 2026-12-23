@@ -22,7 +22,8 @@ from tests.test_engine_pricing_standard import offered  # noqa: F401
 from tests.test_msa_2026 import api, bound  # noqa: F401
 from tests.visual_fixtures import visual_db  # noqa: F401
 
-SAVED_PRICES = ("36000", "777", "888", "999", "55000", "4321")
+# Fractions, so that no random id or timestamp in the packet can hold one of them.
+SAVED_PRICES = ("36000.5", "777.25", "888.25", "999.25", "55000.5", "4321.5")
 
 
 def _raw(*, hidden: bool = True, **fields) -> dict:
@@ -30,7 +31,7 @@ def _raw(*, hidden: bool = True, **fields) -> dict:
     model = MODEL.model_copy(update={
         "billing_rate": 0, "weekly_burn": 0, "total_budget": 0, "total_hours": 120, "client_budget": 55000,
         "milestones": [m.model_copy(update={"estimate": 0, "hours": 40}) for m in MODEL.milestones],
-        "payment_terms": PaymentTerms(type="deposit_monthly", advance_percent=20, monthly_ceiling=4321),
+        "payment_terms": PaymentTerms(type="deposit_monthly", advance_percent=20, monthly_ceiling=4321.5),
         "prices_hidden": hidden, **fields})
     return STANDARD.model_copy(update={"pricing": PRICES_NOT_SHOWN, "pricing_model": model}).model_dump(mode="json")
 
@@ -40,11 +41,11 @@ def priced_records(standard_bound):  # noqa: F811
     """The proposal with every record that still holds a price: a saved estimate, the client's rate, a service's."""
     s, proposal, _ = standard_bound
     proposal.payment_terms_json = None
-    s.add(PricingModel(proposal_id=proposal.id, model_type="t_and_m", hourly_rate=777, total_project_budget=36000))
+    s.add(PricingModel(proposal_id=proposal.id, model_type="t_and_m", hourly_rate=777.25, total_project_budget=36000.5))
     client = s.get(Client, proposal.client_id)
-    client.billing_rate = 888
-    campaign = Campaign(name="Automation", default_billing_rate=999, pricing_schema_json=json.dumps({"hourly_rate": 999}),
-                        default_pricing_table_json=json.dumps([{"milestone": "Pilot", "scope": "One site", "hours": 40, "estimate": 36000}]))
+    client.billing_rate = 888.25
+    campaign = Campaign(name="Automation", default_billing_rate=999.25, pricing_schema_json=json.dumps({"hourly_rate": 999.25}),
+                        default_pricing_table_json=json.dumps([{"milestone": "Pilot", "scope": "One site", "hours": 40, "estimate": 36000.5}]))
     s.add(client); s.add(campaign); s.commit()
     proposal.campaign_ids_json = json.dumps([str(campaign.id)])
     s.add(proposal); s.commit(); s.refresh(proposal)
@@ -81,7 +82,7 @@ def test_any_other_draft_is_reviewed_as_before(priced_records, raw):
     assert "owner_decisions" not in packet["source_policy"]
     assert json.loads(documents["pricing-model"]["text"]) == raw["pricing_model"]
     records = " ".join(d["text"] for d in documents.values())
-    assert all(price in records for price in ("36000", "777", "888", "999"))
+    assert all(price in records for price in SAVED_PRICES[:4])
 
 
 def test_an_adopted_engine_offer_keeps_its_price(offered):  # noqa: F811
@@ -93,7 +94,7 @@ def test_an_adopted_engine_offer_keeps_its_price(offered):  # noqa: F811
 def test_the_auditor_reads_no_rate_budget_or_saved_price(priced_records):
     s, proposal = priced_records
     client, saved = s.get(Client, proposal.client_id), s.exec(select(PricingModel)).first()
-    request = ProposalWriterRequest(target_budget=55000, target_monthly_budget=4321, weekly_hours=20)
+    request = ProposalWriterRequest(target_budget=55000.5, target_monthly_budget=4321.5, weekly_hours=20)
     args = (proposal, client, saved, request, HOYACK_SETTINGS.commercial)
     hidden = revision.audit_offer(*args, hidden=True)
     assert "$" not in hidden and not [price for price in SAVED_PRICES if price in hidden]
@@ -147,7 +148,7 @@ def test_prepare_uses_the_drafts_choice_and_the_quote_items(priced_records):
     hidden = prepare(_raw())
     assert {"500", "6000"} <= hidden.quote_money and "0" not in hidden.quote_money
     assert "not shown, by the owner's choice" in hidden.offer_context
-    assert "36000.0" not in hidden.prompt and "4321" not in hidden.prompt and '"estimate"' not in hidden.prompt
+    assert "777.25" not in hidden.prompt and "4321.5" not in hidden.prompt and '"estimate"' not in hidden.prompt
     priced = prepare(STANDARD.model_dump(mode="json"))
     assert priced.quote_money == frozenset() and "Internal pricing object: {" in priced.offer_context
-    assert "36000.0" in priced.prompt
+    assert "777.25" in priced.prompt
