@@ -167,7 +167,7 @@ class Option(Draft):
     evidence: str | None = None
 
 
-class Decision(Draft):
+class SetupDecision(Draft):
     state: Literal["saved", "skipped", "undone"]
     automatic: bool = False
     at: datetime
@@ -213,7 +213,7 @@ class SetupFieldRead(Draft):
     options: list[Option] = Field(default_factory=list)  # filled when sources disagree
     similar: list[str] = Field(default_factory=list)  # paths of look-alike items, which are never merged
     hold: Hold | None = None
-    decision: Decision | None = None
+    decision: SetupDecision | None = None
 
 
 class SetupSectionRead(Draft):
