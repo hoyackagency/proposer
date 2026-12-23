@@ -55,7 +55,7 @@ def test_no_rate_refuses_only_that_row_and_edits_are_revalidated(workspace):
         result = save(workspace, OFFER, {"name": "Support", "default_billing_rate": 150, **change})
         assert result["status"] == "refused"
         refusals.append(result["message"])
-    assert refusals == ["Default billing rate must be more than 0.", 'We do not read a detail called "profile" here. Remove it.',
+    assert refusals == ["Default billing rate must be at least 0.", 'We do not read a detail called "profile" here. Remove it.',
                         "Give this offering a name.", 'We do not read a detail called "updraft_lanes" here. Remove it.']
     assert save(workspace, OFFER, {"name": "Support", "default_billing_rate": 150})["status"] == "created"
     assert len(workspace.exec(select(Campaign)).all()) == 1
