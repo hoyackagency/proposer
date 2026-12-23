@@ -232,3 +232,21 @@ def test_the_limit_of_services_is_passed_in():
         warnings = []
         section, = diff.propose(document, ["services"], NEUTRAL_SETTINGS, warnings=warnings, limits=limits)
         assert len(section.fields) == count and f"limit of {count} items" in warnings[0]
+
+
+@pytest.mark.parametrize("ours, extra", [({1}, {}), ({1}, {"confidence": "low"}), ({1, 2}, {"confidence": "low"}), (None, {"confidence": "low"})])
+def test_a_clients_name_restricts_whoever_gives_it(ours, extra):
+    """17-08, 13.3: the name comes from a source, or a version, that gives no details."""
+    path = "experience.past_performance"
+    dropped = set()
+    result, = combine([found(path, {"title": "Birch Market network", "summary": "We built a network"}),
+                       found(path, {"title": "Birch Market network", "summary": "We built a network", "client_name": "Birch Market"},
+                             2, **extra)], ours, dropped)
+    assert result.value["client_name"] == "Birch Market" and result.value["may_name_client"] is False
+    assert dropped == {"Birch Market"}
+
+
+def test_a_yes_to_one_unclear_source_is_no_yes_to_another():
+    result, = combine([service("Backups", 1, description="Nightly"), service("Backups", 2, description="Nightly", deliverables=["Report"])],
+                      set())
+    assert len(result.source_ids) == 1

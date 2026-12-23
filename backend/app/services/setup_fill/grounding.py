@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.schemas import setup_fill as schema
-from app.services.setup_fill import targets
+from app.services.setup_fill import diff, targets
 
 _PUNCTUATION = str.maketrans("‘’“”‐‑–—", "''\"\"----")
 
@@ -252,8 +252,24 @@ def _offer(value, source, key, worded):
     return value if worded and numbers_supported(value, source.full) else None
 
 
-def _item(finding, source, quoted):
-    """One service or project: what is stated, then what is only a guess."""
+def restrict(item, name):
+    """A project whose text still holds the name of a client that was taken out of it. The name goes back in and
+    proposals may not use it: without it the text would pass as naming nobody."""
+    return {**item, "client_name": name, "may_name_client": False} if diff.printed_with(name, item) else item
+
+
+def _item(finding, source, quoted, dropped):
+    """One service or project: what is stated, then what is only a guess. A client's name the source does not support
+    is taken out like any other detail, and added to `dropped`: it still says what no text may hold."""
+    result = _parts(finding, source, quoted)
+    client = finding.value.get("client_name")
+    if client and not any(one.value.get("client_name") for one in result):
+        dropped.add(client)
+        result = [one.model_copy(update={"value": restrict(one.value, client)}) for one in result]
+    return result
+
+
+def _parts(finding, source, quoted):
     naming, worded = _NAMED[finding.path], _WORDED[finding.path]
     value = {key: item for key, item in finding.value.items() if key != "sold_as"}
     ways = _charged(finding.value, source.sure)
@@ -291,6 +307,9 @@ def _item(finding, source, quoted):
 
 def _single(finding, source, quoted):
     detail = finding.path.rsplit(".", 1)[-1]
+    if detail == "sold_as":  # how the whole business charges: each way has a quote of its own
+        ways = _charged({"sold_as": finding.value}, source.sure)
+        return [finding.model_copy(update={"value": ways})] if ways else []
     if quoted and (part := _keep(finding.value, source.sure, detail)) is not None:
         return [finding.model_copy(update={"value": part})]
     part = _offer(finding.value, source, detail, finding.path in _WORDED_ALONE)
@@ -307,17 +326,20 @@ def locate(evidence: str | None, texts: dict[int, Any]) -> list[int]:
             if quote and quote in (text.plain if isinstance(text, Text) else normalize(text))]
 
 
-def verify(findings: list[schema.Finding], texts: dict[int, str]) -> list[schema.Finding]:
+def verify(findings: list[schema.Finding], texts: dict[int, str], dropped: set[str] | None = None) -> list[schema.Finding]:
     """What each source supports of the answers a model gave. Call it before combining, with the raw texts.
 
     A finding is judged once for each of its sources. A detail its source does not support is taken out, and offered
     as a guess where a guess is allowed. A number that is not in the source is never kept. What follows "guess:" on a
     line of the source is a guess. Findings of confidence "provided" had no quote to check and pass unchanged.
 
+    `dropped` is given the client names that were taken out. They still have to be looked for in every other text.
+
     A service may carry `sold_as`: [{"value": way of charging, "evidence": its quote}]. combine turns it into the
     service's way of charging, or into one service for each way."""
     sources = {}
     result = []
+    dropped = set() if dropped is None else dropped
     for finding in findings:
         if finding.confidence == "provided":
             result.append(finding)
@@ -332,6 +354,6 @@ def verify(findings: list[schema.Finding], texts: dict[int, str]) -> list[schema
                 quoted = True
             else:
                 quoted = quote in source.sure.plain
-            result.extend((_item if finding.path in _NAMED and isinstance(finding.value, dict) else _single)(
-                one, source, quoted))
+            result.extend(_item(one, source, quoted, dropped) if finding.path in _NAMED and isinstance(finding.value, dict)
+                          else _single(one, source, quoted))
     return result

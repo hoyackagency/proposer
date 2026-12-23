@@ -143,14 +143,19 @@ def names_client(name, text, whole=False) -> bool:
     return False
 
 
+def printed_with(name, item) -> list[str]:
+    """The details of a past project that are printed in a proposal and hold this name."""
+    return [key for key in _PRINTED if isinstance(item, dict)
+            and any(names_client(name, text) for text in (item[key] if isinstance(item.get(key), list) else [item.get(key)]))]
+
+
 def _naming(section, item):
     """A sentence for a past project whose own text names a client that proposals may not name. The project is
     printed through that text, so the owner decides: take the name out, or allow it."""
     name = item.get("client_name")
     if section.id != "experience.past_performance" or not name or item.get("may_name_client") is True:
         return None
-    found = [f"the {targets.label(section, key).lower()}" for key in _PRINTED
-             if any(names_client(name, text) for text in (item[key] if isinstance(item.get(key), list) else [item.get(key)]))]
+    found = [f"the {targets.label(section, key).lower()}" for key in printed_with(name, item)]
     return (f"The client's name appears in {targets.listed(found)}. Remove it, or allow proposals to name this client."
             if found else None)
 

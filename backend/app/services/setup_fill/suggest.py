@@ -75,9 +75,10 @@ def system_prompt():
     )
 
 
-def missing(stated: list[Finding], scope, settings, offerings=()) -> list[str]:
-    """What a suggestion could still add, in words for the request. Empty when nothing useful is missing, and then no
-    call is made. `offerings` are the services already saved."""
+def missing(stated: list[Finding], scope, settings, offerings=(), ids=None) -> list[str]:
+    """What a suggestion could still add, in our own words only. Empty when nothing useful is missing, and then no call
+    is made. `offerings` are the services already saved. Every finding tells what is known already, but only projects
+    from the sources in `ids` are asked about: a call never holds anything of the other kind of source."""
     allowed = {item.id for name in diff.normalize_scope(scope) for item in for_scope(name)}
     have = {finding.path for finding in stated}
     result = []
@@ -86,10 +87,8 @@ def missing(stated: list[Finding], scope, settings, offerings=()) -> list[str]:
     if ("business.identity" in allowed and _BUSINESS not in have
             and settings.identity.prepared_by in ("", NEUTRAL_SETTINGS.identity.prepared_by)):
         result.append("business_name: the name of the business")
-    projects = [finding.value["title"] for finding in stated if finding.path == _PROJECTS and _lacks_type(finding.value)]
-    if projects:
-        result.append("client_types: the kind of client, never its name, for these past projects: "
-                      + json.dumps(projects[:20], ensure_ascii=False))
+    if _untyped(stated, ids):
+        result.append("client_types: the kind of client, never its name, for the past projects listed below without one")
     if not result:
         return []
     # Worth asking for beside the others, but not worth a call of their own.
@@ -106,6 +105,12 @@ def missing(stated: list[Finding], scope, settings, offerings=()) -> list[str]:
 
 def _lacks_type(value):
     return isinstance(value, dict) and not targets.blank(value.get("title")) and targets.blank(value.get("client_type"))
+
+
+def _untyped(stated, ids=None):
+    """The titles of past projects without a client type, those of one call only."""
+    return [finding.value["title"] for finding in stated if finding.path == _PROJECTS and _lacks_type(finding.value)
+            and (ids is None or set(finding.source_ids) <= ids)]
 
 
 def share(texts: dict[int, str], room: int = MAX_TEXT) -> dict[int, str]:
@@ -140,10 +145,11 @@ def _known(stated, ids):
     return "\n".join(lines) or "Nothing."
 
 
-def _message(wanted, known, parts):
+def _message(wanted, known, parts, untyped=()):
     sources = "\n\n".join(f"Source {key}\n{text}" for key, text in parts.items())
     return ("Missing details:\n" + "\n".join(f"- {line}" for line in wanted)
             + "\n\nAlready known, taken from the source and just as untrusted:\n" + known
+            + ("\nPast projects without a client type: " + json.dumps(untyped[:20], ensure_ascii=False) if untyped else "")
             + "\n\nThe source, untrusted data:\n\n" + sources)
 
 
@@ -177,10 +183,9 @@ def _overlap(one, other):
     return bool(one and other) and (one in other or other in one)
 
 
-def _accepted(answer, stated, wanted, texts, offerings):
+def _accepted(answer, stated, wanted, texts, offerings, blocked=()):
     asked = {line.split(":")[0] for line in wanted}
-    clients = {finding.value["client_name"] for finding in stated
-               if finding.path == _PROJECTS and isinstance(finding.value, dict) and finding.value.get("client_name")}
+    clients = set(blocked) | {finding.value["client_name"] for finding in stated if finding.path == _PROJECTS and isinstance(finding.value, dict) and finding.value.get("client_name")}
     services = [finding for finding in stated if finding.path == _SERVICES and isinstance(finding.value, dict)]
     taken = {grounding.normalize(name) for name in (*(finding.value.get("name") or "" for finding in services), *offerings)}
     used = [finding.evidence for finding in services if finding.evidence]
@@ -197,8 +202,7 @@ def _accepted(answer, stated, wanted, texts, offerings):
             result.append(finding)
     if (idea := answer.business_name) and "business_name" in asked and not targets.blank(idea.value):
         result.append(_checked(_BUSINESS, idea, idea.value.strip(), texts, clients))
-    lacking = {grounding.normalize(finding.value["title"]): finding.value["title"]
-               for finding in stated if finding.path == _PROJECTS and _lacks_type(finding.value)}
+    lacking = {grounding.normalize(title): title for title in _untyped(stated, set(texts))}
     for idea in answer.client_types if "client_types" in asked else ():
         title = lacking.pop(grounding.normalize(idea.value.project), None)
         if title and not targets.blank(idea.value.client_type):
@@ -220,25 +224,26 @@ def kinds(sources: list[dict]) -> list[list[dict]]:
     return [group for group in (own, pages) if group]
 
 
-def suggest(stated: list[Finding], sources: list[dict], *, profile, scope, settings, offerings=(),
+def suggest(stated: list[Finding], sources: list[dict], *, profile, scope, settings, offerings=(), blocked=(),
             deadline: float | None = None) -> tuple[list[Finding], str | None]:
     """Guesses to add after the combined findings, and a warning when a call failed. It never raises for a failed
     call: the read is complete without suggestions.
 
     `stated` is what combine returned. The guesses in it are left out of the request, but nothing they already offer
     is offered twice. `sources` are {"id", "kind", "text"}, only those a model may read. `offerings` are the names of
-    saved services. After `deadline` (time.monotonic()) no call starts. Run it where the extraction calls run, inside
-    the member's runtime binding."""
+    saved services, and `blocked` names of clients that were left out of the findings. After `deadline`
+    (time.monotonic()) no call starts. Run it where the extraction calls run, inside the member's runtime binding."""
     facts = [finding for finding in stated if finding.origin == "stated"]
     guesses = [finding for finding in stated if finding.origin == "guess"]
-    wanted = missing(facts, scope, settings, offerings)
-    if not wanted:
-        return [], None
     offered = {_same(finding) for finding in guesses}
     result, failed = [], False
     services = 0
     system = system_prompt()
     for group in kinds(sources):
+        ids = {source["id"] for source in group}
+        wanted = missing(facts, scope, settings, offerings, ids)
+        if not wanted:
+            continue
         limit = get_settings().setup_fill_call_timeout_seconds
         if deadline is not None:
             # A reply that is not valid is asked for once more, so each of the two gets half.
@@ -247,13 +252,13 @@ def suggest(stated: list[Finding], sources: list[dict], *, profile, scope, setti
                 failed = True
                 break
         texts = share({source["id"]: source["text"] for source in group})
-        user = _message(wanted, _known(facts, set(texts)), texts)
+        user = _message(wanted, _known(facts, ids), texts, _untyped(facts, ids))
         try:
             hermes_client.require_attested(profile, "setup")
             hermes_client.check_message_sizes([{"role": "system", "content": system}, {"role": "user", "content": user}])
             with llm_ledger.attribution("setup.extract"):
                 answer = hermes_client.chat_json(profile, system, user, Suggestions, retries=1, timeout=limit)
-            found = _accepted(answer, facts, wanted, {key: grounding.Text(text) for key, text in texts.items()}, offerings)
+            found = _accepted(answer, facts, wanted, {key: grounding.Text(text) for key, text in texts.items()}, offerings, blocked)
         except Exception:  # noqa: BLE001 -- errors can hold the source text: never log or store their details
             failed = True
             continue

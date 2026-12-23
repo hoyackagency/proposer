@@ -274,3 +274,15 @@ def test_limits_time_and_doubles(gateway):
 def test_long_sources_share_the_room():
     parts = suggest.share({1: "a" * 50_000, 2: "b" * 1_000, 3: "c" * 50_000})
     assert {key: len(text) for key, text in parts.items()} == {1: 19_500, 2: 1_000, 3: 19_500}
+
+
+def test_a_clients_name_that_is_dropped_still_restricts_the_text_that_holds_it():
+    """17-08, 13.2: the name as the assistant gave it is not in the source, but the title holds it without its ending."""
+    work = {"title": "Network for Birch Market", "client_name": "Birch Market Holdings LLC", "summary": "We built a network"}
+    text = "We built a network for Birch Market and it runs."
+    dropped = set()
+    held = {**work, "client_name": "Birch Market LLC"}
+    result, = grounding.verify([answer(PROJECTS, held, "We built a network")], {1: text}, dropped)
+    assert result.value["client_name"] == "Birch Market LLC" and result.value["may_name_client"] is False
+    result, = grounding.verify([answer(PROJECTS, {**work, "title": "New network"}, "We built a network")], {1: text}, dropped)
+    assert "client_name" not in result.value and dropped == {"Birch Market LLC", "Birch Market Holdings LLC"}

@@ -12,7 +12,7 @@ import re
 
 from app.schemas.setup_fill import Finding, Option
 from app.services.setup_fill import diff, targets
-from app.services.setup_fill.grounding import normalize, web_address
+from app.services.setup_fill.grounding import normalize, restrict, web_address
 from app.services.setup_fill.sections import ITEMS
 
 SHARE = 0.6  # of the words of the longer of two texts
@@ -165,14 +165,17 @@ def _ways(finding):
     return ways
 
 
-def _merge(path, items, ours):
-    """One item from several that agree: the fullest, with only its empty details filled from the others."""
+def _merge(path, items, ours, dropped):
+    """One item from several that agree: the fullest, with only its empty details filled from the others.
+    When it is not known of any source whose it is, nothing goes from one to another: a yes to one is no yes to both."""
     known = [item for item in items if ours is None or ours & set(item.source_ids)]
     trusted = known or items
     # A version whose quote was not found gives nothing to one that has its proof.
     trusted = [item for item in trusted if item.confidence != "low"] or trusted
     base = max(trusted, key=lambda item: (sum(not _empty(part) for part in item.value.values()),
                                           len(str(item.value.get(_TEXT[path]) or "")), _RANK[item.confidence]))
+    if not known:
+        trusted = [item for item in trusted if set(item.source_ids) == set(base.source_ids)]
     value = dict(base.value)
     confidence, note = base.confidence, base.note
     for item in items:
@@ -180,7 +183,7 @@ def _merge(path, items, ours):
         if not extra:
             continue
         if not any(item is other for other in trusted):
-            if any(item is other for other in known or items):
+            if any(item is other for other in known) or not known and set(item.source_ids) == set(base.source_ids):
                 continue
             note = " ".join(filter(None, (note, LEFT_OUT))) if LEFT_OUT not in (note or "") else note
             continue
@@ -188,6 +191,11 @@ def _merge(path, items, ours):
         confidence = min(confidence, item.confidence, key=_RANK.get)
     if any(item.value.get("may_name_client") is False for item in items):
         value["may_name_client"] = False  # one source that says no is enough
+    for name in sorted({item.value.get("client_name") for item in items} - {None, "", value.get("client_name")}):
+        # Left out with its source, but still the name of a client: it says what the text may not hold.
+        dropped.add(name)
+        if not value.get("client_name"):
+            value = restrict(value, name)
     options = []
     if path == _SERVICES:
         by_item = [_ways(item) for item in trusted]
@@ -216,7 +224,8 @@ def _merge(path, items, ours):
                 value.pop(detail, None)
                 options.extend(Option(value={detail: part}, source_ids=_sources(who), evidence=who[0].evidence)
                                for part, who in sides.values())
-    return base.model_copy(update={"value": value, "source_ids": _sources(items), "confidence": confidence, "note": note,
+    sources = _sources(items if known else trusted)
+    return base.model_copy(update={"value": value, "source_ids": sources, "confidence": confidence, "note": note,
                                    "options": options, "hold": "conflict" if options else None})
 
 
@@ -284,7 +293,7 @@ def _named(path, item):
     return None if targets.blank(name) or not isinstance(name, str) else normalize(name)
 
 
-def _records(path, stated, guesses, ours):
+def _records(path, stated, guesses, ours, dropped):
     """Services, projects or contracts: [(item, its name before anything was added to it)]."""
     groups = {}
     for item in stated:
@@ -295,9 +304,10 @@ def _records(path, stated, guesses, ours):
     result = []
     for key, items in groups.items():
         if key[0] == "\0":
-            result.append((_merge(path, items, ours), None))
+            item = _merge(path, items, ours, dropped)
+            result.extend((one, None) for one in (_split(item, names) if path == _SERVICES else [item]))
             continue
-        merged = [_merge(path, cluster, ours) for cluster in _clusters(path, items)]
+        merged = [_merge(path, cluster, ours, dropped) for cluster in _clusters(path, items)]
         if len(merged) > 1:
             merged = _apart(path, merged, names)
         for item in merged:
@@ -375,11 +385,13 @@ def _business_ways(found):
                     "path": "facts.facts", "value": quote, "evidence": quote}))
 
 
-def combine(found: list[Finding], ours: set[int] | None = None) -> list[Finding]:
+def combine(found: list[Finding], ours: set[int] | None = None, dropped: set[str] | None = None) -> list[Finding]:
     """One finding per value or item, from the findings of every source.
 
     `ours` are the ids of the sources known to be about this business. A service that such a source names gets no
-    details from another one: they would be saved as if they were ours. Without it every source counts alike."""
+    details from another one: they would be saved as if they were ours. Without it every source counts alike.
+    `dropped` is given the client names that were left out, for they still have to be looked for in every other text."""
+    dropped = set() if dropped is None else dropped
     by_path = {}
     for finding in sorted(found, key=lambda item: min(item.source_ids, default=0)):
         by_path.setdefault(finding.path, []).append(finding)
@@ -396,7 +408,7 @@ def combine(found: list[Finding], ours: set[int] | None = None) -> list[Finding]
                 result.append(one if sure else one.model_copy(update={"hold": "guess"}))
             continue
         if path in _TEXT:
-            items = _records(path, sure, guesses, ours)
+            items = _records(path, sure, guesses, ours, dropped)
         else:
             items = [(item.model_copy(update={"hold": "guess"}) if item.origin == "guess" else item, None)
                      for item, _ in _lines(sure, guesses)]
