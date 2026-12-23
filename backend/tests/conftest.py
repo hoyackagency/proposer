@@ -63,6 +63,7 @@ def _organization_kinds(monkeypatch):
     from tests.settings_fixtures import KINDS
 
     monkeypatch.setattr(auth, "organization_kind", lambda organization_id: KINDS.get(organization_id))
+    monkeypatch.setattr(auth, "organization_name", lambda organization_id: None)
 
 
 @pytest.fixture(autouse=True)

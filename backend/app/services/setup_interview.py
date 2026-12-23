@@ -78,7 +78,7 @@ def status(session, organization_id):
         # Only the workspace-wide confirmation is public. Reviews themselves stay member-private.
         table = SetupFill.__table__
         contract_ready = session.connection().scalar(select(table.c.id).where(
-            table.c.organization_id == organization_id, table.c.applied_at.is_not(None),
+            table.c.organization_id == organization_id,  # only an apply writes the flag, and a batch has no applied_at
             table.c.result_json["confirmed_contract_defaults"].as_boolean().is_(True),
         ).limit(1)) is not None
     required = {

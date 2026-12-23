@@ -133,7 +133,9 @@ def _change(old, chosen, report, signer):
     return patch
 
 
-def _save(session, org, selected, actor, logo=None, publication=None, initial_version=None):
+def _save(session, org, selected, actor, logo=None, publication=None, initial_version=None, *, batch=False):
+    """With `batch`, a signer is not copied into the contract, whose terms need a yes of their own, and a service that
+    was switched off comes back on when it is saved again."""
     expected = initial_version
     result = ApplyResult()
     signer = None
@@ -180,14 +182,14 @@ def _save(session, org, selected, actor, logo=None, publication=None, initial_ve
             if group == "identity":
                 accepted = {f.path for f in report.fields if f.status == "written"}
                 signer = next((v for _, f, v in chosen if f.path == "account.person.full_name"
-                               and f.path in accepted), None)
+                               and f.path in accepted and not batch), None)
         if report.fields:
             result.groups.append(report)
     for target in ("contracts", "offerings"):
         for section, field, value in selected.get(target, []):
             from app.services.setup_fill.apply_rows import apply_row
 
-            row = apply_row(session, org, section.id, field, value, actor)
+            row = apply_row(session, org, section.id, field, value, actor, reactivate=batch)
             getattr(result, target).append(AppliedRow.model_validate(row))
     for section, _, value in selected.get("brief", []):
         try:

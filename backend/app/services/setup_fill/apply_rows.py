@@ -70,7 +70,7 @@ def _reviewed_offering(session, field):
     return None
 
 
-def _offer(session, field, value, index):
+def _offer(session, field, value, index, reactivate=False):
     draft = OfferingDraft.model_validate(value).model_dump(exclude_none=True)
     if _contains_nul(draft):
         return _result(field, "refused", "Remove null characters from the offering.")
@@ -95,6 +95,8 @@ def _offer(session, field, value, index):
             profile = offerings.offering_profile(row).model_dump()
             profile["match_criteria"].update(criteria)
             data["profile"] = profile
+        if reactivate:
+            data["is_active"] = True
         offerings.update_offering(session, row.offering_key, OfferingUpdate.model_validate(data))
         return _result(field, "updated", "Updated the offering.", key=row.offering_key)
     data["profile"]["key"] = _free_key(session, data["profile"]["key"])
@@ -102,8 +104,10 @@ def _offer(session, field, value, index):
     return _result(field, "created", "Created the offering.", key=created.offering_key)
 
 
-def apply_row(session: Session, organization_id: UUID, section: str, field: SetupFieldRead, value, actor) -> dict:
-    """The caller authorizes and records the apply. The existing library services commit each successful edit."""
+def apply_row(session: Session, organization_id: UUID, section: str, field: SetupFieldRead, value, actor,
+              *, reactivate: bool = False) -> dict:
+    """The caller authorizes and records the apply. The existing library services commit each successful edit.
+    With `reactivate`, saving a service again that was switched off switches it back on."""
     match = re.fullmatch(re.escape(section) + r"\[([0-9]{1,4})\]", field.path)
     if not organization_id or organization_of(session) != organization_id or not match:
         return _result(field, "refused", "Review this row in the correct workspace.")
@@ -114,7 +118,7 @@ def apply_row(session: Session, organization_id: UUID, section: str, field: Setu
         if section == "contracts.library":
             return _contract(session, field, value)
         if section == "services.offerings":
-            return _offer(session, field, value, int(match[1]) + 1)
+            return _offer(session, field, value, int(match[1]) + 1, reactivate)
         return _result(field, "refused", "Choose an offering or a contract.")
     except MissingCampaignRate:
         return _result(field, "needs_rate", "Set your hourly rate in Services and pricing first.")

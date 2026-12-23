@@ -122,6 +122,18 @@ def organization_kind(organization_id: UUID) -> str | None:
     return kind
 
 
+_ORGANIZATION_NAME = text("select name from core.organizations where id = :organization_id")
+
+
+def organization_name(organization_id: UUID) -> str | None:
+    """The workspace's name, or None: sign-in is off, or no such organization. Asked on every call: a name can change."""
+    if not enabled():
+        return None
+    with _connect() as connection, connection.begin():
+        scope_to_organization(connection, organization_id)
+        return connection.execute(_ORGANIZATION_NAME, {"organization_id": organization_id}).scalar_one_or_none()
+
+
 def is_internal(organization_id: UUID | None) -> bool:
     """Whether the organization is the internal one, or sign-in is off (no organization: the unit suite, a host dev
     server, the office host), so Hoyack's own material (planning calculator, wording) is in reach."""

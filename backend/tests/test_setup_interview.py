@@ -122,3 +122,19 @@ def test_ambiguous_or_incomplete_contract_text_is_not_inferred(member):
         res = member.post(BASE + "/interview/answer", json={"section": "contracts", "text": text})
         assert res.status_code == 422 and "approved" in res.json()["detail"].lower()
     assert not _contracts_done(member)
+
+
+def test_a_batch_that_confirmed_the_contract_defaults_counts_without_an_applied_time(member, db_session):
+    from tests.test_setup_fill_batch_routes import row
+
+    def done():
+        steps = member.get("/api/v1/setup/status").json()["steps"]
+        return next(step["complete"] for step in steps if step["id"] == "contracts")
+
+    fill = row()
+    db_session.add(fill)
+    db_session.commit()
+    assert not done()
+    fill.result_json = {"sections": [], "confirmed_contract_defaults": True}
+    db_session.commit()
+    assert fill.applied_at is None and done()
