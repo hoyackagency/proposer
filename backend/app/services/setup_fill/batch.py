@@ -1,4 +1,19 @@
-"""Several sources read as one job (path "batch"). The signatures and limits the routes use. Package P1 fills them in."""
+"""Several sources read as one job (path "batch").
+
+What `result_json` of a batch row holds. Every write merges into it and assigns a new dictionary.
+- sources: a SourceRead each. `ours` is True from the start for pasted text and for a CSV with our headers.
+- sections: the combined findings as SetupSectionRead, filled when the read ends. `hold` is what is known then.
+- reads: how many model reads the row counts as.
+- decisions: {path: {"state", "automatic", "at", and whatever decide.py keeps to undo}}. "source:2" is a path too.
+  Only decide.py writes it. jobs.read puts the three named keys on the field with that path.
+- about: what decide.py needs once the texts are gone, per source id as a string:
+  {"2": {"domain": host of a web address or None, "structured": a block found in an uploaded file,
+         "business": [business and legal names the source gives], "mentions": [known names found in its text]}}.
+  Known names are the workspace, the saved company and signer, the owner, and every business name in the read.
+- near: {path: [{"source_id", "value", "names": [names of a business, or of a person, within 500 characters of the
+  quote in that source]}]} for the fields of business.identity and account.person, one entry per source and value.
+- found, done, known, started: only while the read runs.
+"""
 from fastapi import HTTPException
 
 from app.models import SetupFill
