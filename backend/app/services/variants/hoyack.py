@@ -18,7 +18,7 @@ _TERMS_SLOT = "\x00payment-terms\x00"
 
 
 # With hidden prices each rule that starts as the key does is replaced by the text, or left out when it is None. The keys
-# name the template's own text, so a template edit that loses one fails in _without_prices instead of keeping a price rule.
+# name the template's own text, so a template edit that loses one fails in _with_rules instead of keeping a price rule.
 _HIDDEN_PRICE_RULES: dict[str, str | None] = {
     "- If a campaign is selected, use its default pricing table": (
         "- If a campaign is selected, use its workflow hour assumptions as the starting point for the milestones, then adapt "
@@ -48,8 +48,24 @@ _HIDDEN_PRICE_RULES: dict[str, str | None] = {
 }
 
 
-def _without_prices(rules: str) -> str:
-    waiting = dict(_HIDDEN_PRICE_RULES)
+# The template speaks of Hoyack's own automation work. In a client workspace each rule that starts as the key does is
+# replaced by the text, or left out when it is None: such a firm may sell anything.
+_CLIENT_WORKSPACE_RULES: dict[str, str | None] = {
+    "- Hoyack can internally deliver in 100-hour/two-week sprint windows": None,
+    "- If budget constraints are lower than": (
+        "- If budget constraints are lower than the full estimated work, shrink optional work, depth or polish, or move it to "
+        "a later stage rather than removing protected scope."),
+    "- Do not imply full downstream systems": "- Do not imply that work outside the stated scope is included.",
+    "  - Reassure the client, in the first person": (
+        "  - Reassure the client, in the first person, that I am the right partner for this scope because the work is "
+        "practical, controlled and based on what they told me."),
+    "  - Hype the business upside": "  - Show the value of the approved scope, using only benefits the facts support.",
+    "  - For AI Automation campaigns": None,
+}
+
+
+def _with_rules(rules: str, replacements: dict[str, str | None]) -> str:
+    waiting = dict(replacements)
     lines = []
     for line in rules.split("\n"):
         start = next((key for key in waiting if line.startswith(key)), None)
@@ -61,8 +77,10 @@ def _without_prices(rules: str) -> str:
     return "\n".join(lines)
 
 
-def render_writing_rules(payment_terms: str, signature_block: str, *, short: bool = False, hidden: bool = False) -> str:
-    """`hidden`: the owner does not show prices, so no rule asks for a price, a budget comparison or payment terms."""
+def render_writing_rules(payment_terms: str, signature_block: str, *, short: bool = False, hidden: bool = False,
+                         internal: bool = True) -> str:
+    """`hidden`: the owner does not show prices, so no rule asks for a price, a budget comparison or payment terms.
+    `internal`: the internal workspace's own rules; a client workspace gets neutral ones."""
     # The signer is the bound identity's (the seed when unbound); with no signature block the writer writes for the
     # applicant and leaves the letter unsigned.
     signature = current_identity().settings.signature
@@ -128,8 +146,10 @@ Page-fill targets for 12 point proposal formatting:
 - Pricing should be one of the easiest pages to digest. Aim for a concise milestone table plus 0-2 short sentences, generally 900-1,700 characters.
 - Executive Summary should be a light page. Aim for 1,800-2,600 characters, roughly 60%-80% of a page.
 - If you cannot support a longer section from the provided facts, expand by explaining implications, tradeoffs, assumptions, and review controls rather than inventing facts."""
+    if not internal:
+        rules = _with_rules(rules, _CLIENT_WORKSPACE_RULES)
     if hidden:
-        rules = _without_prices(rules)
+        rules = _with_rules(rules, _HIDDEN_PRICE_RULES)
     rules = vendor_text(rules).replace(_SIGNATURE_SLOT, signature_rule).replace(_TERMS_SLOT, payment_terms)
 
     if short:

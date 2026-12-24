@@ -21,7 +21,7 @@ from sqlmodel import Session, select
 
 from app.core.tenancy import organization_of
 from app.core.tenancy import campaign_for_proposal
-from app.core import config as app_config
+from app.core import auth, config as app_config
 from app.core.config import get_settings
 from app.core.db import session_of
 from app.models.client import CLIENT_INTERNAL_FIELDS
@@ -1051,7 +1051,8 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         commercial = get_org_settings(session, proposal).commercial
         if billing_rate is None:
             billing_rate = _effective_billing_rate(commercial, client, request, proposal)
-        fallback = _fallback_draft(qa_records, pricing, request, client, billing_rate=billing_rate, commercial=commercial)
+        fallback = _fallback_draft(qa_records, pricing, request, client, billing_rate=billing_rate, commercial=commercial,
+                                   internal=auth.is_internal(proposal.organization_id))
         if view and billing_rate == 0:
             # The adopted engine offer prices this draft, so its price is never hidden: keep no hidden cost model.
             fallback = fallback.model_copy(update={"pricing_model": None})
@@ -1636,7 +1637,8 @@ def _regenerate_pricing_section(
         target_budget = writer_request.target_budget or (pricing.total_project_budget if pricing else 0)
         if billing_rate == 0:
             target_budget = 0  # prices are not shown: a budget or an older estimate says nothing about the hours
-        cost_model = _fallback_cost_model(target_budget, billing_rate, commercial.weekly_pace_hours)
+        cost_model = _fallback_cost_model(target_budget, billing_rate, commercial.weekly_pace_hours,
+                                          internal=auth.is_internal(proposal.organization_id))
     method = effective_pricing_method(writer_request, proposal, _proposal_campaigns(proposal))
     normalized = _normalize_writer_pricing(cost_model, billing_rate, writer_request, method, session,
                                            commercial=commercial)
@@ -1890,7 +1892,11 @@ HIDDEN_SIZING_BACKSTORY = (
 )
 
 
-def _hidden_sizing_instructions(request: ProposalWriterRequest, *, fixed_price: bool) -> str:
+def _unsupported_work(internal: bool) -> str:
+    return "unsupported features or downstream automation" if internal else "unsupported features or work"
+
+
+def _hidden_sizing_instructions(request: ProposalWriterRequest, *, fixed_price: bool, internal: bool) -> str:
     """The pricing step when the owner does not show prices: it sizes the work in hours and weeks. Every money figure is
     set to 0 in code (_hidden_figures), so none is asked for."""
     return (
@@ -1909,7 +1915,7 @@ def _hidden_sizing_instructions(request: ProposalWriterRequest, *, fixed_price: 
         "Do not defer explicit In Scope, required, critical, must include, or most important items unless the user explicitly removes them. "
         "Record deferred work in deferred_items. "
         "Do not expose internal conflicts, discarded estimates, or old assumptions. "
-        "Do not invent unsupported features or downstream automation that the constraints do not support.\n\n"
+        f"Do not invent {_unsupported_work(internal)} that the constraints do not support.\n\n"
         "When the context includes a selected campaign, create granular milestones that follow the campaign's workflow hour assumptions and default milestones "
         "rather than a single lump milestone. Apply the campaign's hour-per-unit assumptions where applicable.\n\n"
     )
@@ -1994,6 +2000,7 @@ def _run_writer_tasks(
     )
 
     private = proposal.membership_id is not None
+    internal = auth.is_internal(proposal.organization_id)
     adversarial_estimator = llm_tasks.Persona(
         role="Adversarial Proposal Estimator",
         goal=("Challenge scope and assumptions so the proposal sizes the real work honestly in hours." if hidden else
@@ -2001,7 +2008,8 @@ def _run_writer_tasks(
         backstory=(
             f"You are a pragmatic senior delivery lead. You protect {'the applicant' if private else vendor_text('both Hoyack')} "
             "and the client by shrinking scope, "
-            "calling out integration risk, and refusing to imply that a small budget can buy a large automation platform."
+            "calling out integration risk, and refusing to imply that a small budget can buy "
+            f"{'a large automation platform' if internal else 'a much larger project'}."
         ),
     )
     proposal_writer = llm_tasks.Persona(
@@ -2046,7 +2054,7 @@ def _run_writer_tasks(
     pricing_task = llm_tasks.TaskSpec(
         name="pricing",
         persona=pricing_model_expert,
-        description=(_hidden_sizing_instructions(request, fixed_price=fixed_price) + context) if hidden else (
+        description=(_hidden_sizing_instructions(request, fixed_price=fixed_price, internal=internal) + context) if hidden else (
             "Using the adversarial memo and proposal context, create a structured pricing cost model as JSON only. "
             "No markdown fences. The JSON must have exactly these keys: billing_rate, recommended_weekly_hours, "
             "weekly_burn, timeline_weeks, total_hours, total_budget, milestones, deferred_items, constraint_rationale, budget_gap_reason, monthly_fee, term_months, client_dates. "
@@ -2068,11 +2076,13 @@ def _run_writer_tasks(
             "Do not defer explicit In Scope, required, critical, must include, or most important items. Reduce optional/stretch work, implementation depth, integrations, polish, or post-MVP scope before cutting protected scope. "
             "Record deferred work in deferred_items and keep the client-facing milestone scope aligned to the constrained budget. "
             "Use constraints fairly as controlling facts. Do not mention discarded, overridden, prior, or conflicting estimates. "
-            "Do not invent unsupported features or downstream automation that the constraints do not support.\n\n"
+            f"Do not invent {_unsupported_work(internal)} that the constraints do not support.\n\n"
             "When the proposal context includes a selected campaign, avoid one giant milestone. Use the campaign's workflow hour assumptions "
-            "and default pricing table to break the work into granular milestones that mirror its delivery units (for example: base setup/harness install, "
-            "system connections at the campaign hours-per-system assumption, workflow/process design per unit, build per unit, and iteration turns when requested or implied). "
-            "A single unit may remain one milestone, but setup and integrations should not be hidden inside it.\n\n"
+            "and default pricing table to break the work into granular milestones that mirror its delivery units "
+            + ("(for example: base setup/harness install, "
+               "system connections at the campaign hours-per-system assumption, workflow/process design per unit, build per unit, and iteration turns when requested or implied). "
+               "A single unit may remain one milestone, but setup and integrations should not be hidden inside it.\n\n" if internal else
+               "(for example: preparation, each unit of work, review and handover).\n\n") +
             f"{context}"
         ),
         expected_output="Valid JSON matching the structured pricing cost model schema.",
@@ -2238,7 +2248,7 @@ Scope limitations: {json.dumps(current.scope_limitations)}
     pricing_task = llm_tasks.TaskSpec(
         name="pricing",
         persona=pricing_model_expert,
-        description=(_hidden_sizing_instructions(request, fixed_price=fixed_price) + f"{context}\n\n{current_context}") if hidden else (
+        description=(_hidden_sizing_instructions(request, fixed_price=fixed_price, internal=auth.is_internal(proposal.organization_id)) + f"{context}\n\n{current_context}") if hidden else (
             "Create a structured pricing cost model as JSON only. No markdown fences. "
             "The JSON must have exactly these keys: billing_rate, recommended_weekly_hours, weekly_burn, "
             "timeline_weeks, total_hours, total_budget, milestones, deferred_items, constraint_rationale, budget_gap_reason, monthly_fee, term_months, client_dates. "
@@ -2709,6 +2719,7 @@ def _proposal_context(
         resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "", commercial,
                               discovery=discovery_text(proposal, qa_records)).text if standard_path else _payment_terms_for_request(request, commercial),
         executive_signature(),
+        internal=auth.is_internal(proposal.organization_id),
         short=bool(request.short_bid),
         **({"hidden": True} if hidden else {}),
     )
@@ -2764,8 +2775,10 @@ def _fallback_draft(
     *,
     billing_rate: float,
     commercial: CommercialSettings,
+    internal: bool = True,
 ) -> ProposalDraft:
-    """`billing_rate` is the run's resolved rate. It wins over a saved pricing record's, which an earlier AI reply may have
+    """`internal`: the internal workspace's own text; a client workspace's draft names neutral stages of work.
+    `billing_rate` is the run's resolved rate. It wins over a saved pricing record's, which an earlier AI reply may have
     set. At 0 the draft shows no price: neither the saved record nor the budget is read, and the hours are one week's."""
     hidden = billing_rate == 0
     if hidden:
@@ -2773,7 +2786,10 @@ def _fallback_draft(
     budget = 0 if hidden else request.target_budget or (pricing.total_project_budget if pricing else 0)
     budget_text = f"${budget:,.0f}" if budget else "the approved first-phase budget"
     constraints_note = request.adversarial_constraints.strip() if request.adversarial_constraints else ""
-    cost_model = _fallback_cost_model(budget, billing_rate, commercial.weekly_pace_hours)
+    cost_model = _fallback_cost_model(budget, billing_rate, commercial.weekly_pace_hours, internal=internal)
+    if not internal:
+        return _neutral_fallback_draft(qa_records, cost_model, f"${budget:,.0f}" if budget else "the approved budget",
+                                       _payment_terms_for_request(request, commercial), constraints_note)
     return ProposalDraft(
         overview_objectives=_answer(qa_records, "what_need_to_accomplish")
         or "The first phase should define a practical path around the client's current workflow.",
@@ -2811,7 +2827,47 @@ def _fallback_draft(
     )
 
 
-def _fallback_cost_model(budget: float, billing_rate: float, weekly_hours: float) -> PricingCostModel:
+NEUTRAL_STAGE = "Confirm what is needed, agree the plan, do the work, review it with you and hand it over."
+NEUTRAL_TASKS = (("Confirm needs", .10), ("Agree the plan", .15), ("Do the work", .50), ("Review", .15), ("Hand over", .10))
+
+
+def _neutral_fallback_draft(qa_records: list[QARecord], cost_model: PricingCostModel, budget_text: str, payment_terms: str,
+                            constraints_note: str) -> ProposalDraft:
+    """The draft a client workspace gets when the AI gave none. It promises nothing and names no kind of work."""
+    hidden = cost_model.prices_hidden
+    return ProposalDraft(
+        overview_objectives=_answer(qa_records, "what_need_to_accomplish")
+        or "The first stage confirms what is needed and how the finished work will be checked.",
+        issues_you_face=_answer(qa_records, "what_is_your_pain")
+        or "The need behind this work is confirmed with you before anything else starts.",
+        solutions_that_define_success=_answer(qa_records, "how_will_this_solve")
+        or "The work is done in stages, and each stage is checked with you before the next one starts.",
+        scope_limitations=[
+            "Keep the first stage to the work agreed in this proposal." if hidden else f"Keep the first stage to work that fits within {budget_text}.",
+            "Work outside the stated scope needs written approval before it starts.",
+        ],
+        pricing=("" if hidden else  # the finished draft's Pricing is rendered from the cost model
+            "| Milestone | Scope | Hours | Estimate | Notes |\n"
+            "| --- | --- | ---: | ---: | --- |\n"
+            f"| First stage | {NEUTRAL_STAGE} | {cost_model.milestones[0].hours:g} | {budget_text} | |\n\n"
+            f"{payment_terms}\n\n"
+        ) + "Additional work should be approved in writing before it starts.",
+        executive_summary=("Thank you for the opportunity to provide this proposal. The first step is to confirm what you need and "
+                           "agree the plan. The work then follows in stages, and I review each one with you before I hand it over."),
+        adversarial_estimate_notes=[
+            "Check the scope against the time and the budget that are available.",
+            constraints_note or "No constraints were given.",
+        ],
+        research_plan=[
+            "Confirm the source materials, the access that is needed and who reviews the work.",
+            "Review examples of what the first stage must produce.",
+            "Find out what could delay acceptance before agreeing dates.",
+        ],
+        pricing_model=cost_model,
+    )
+
+
+def _fallback_cost_model(budget: float, billing_rate: float, weekly_hours: float, *, internal: bool = True) -> PricingCostModel:
     """The deterministic cost model of a fallback draft: `budget` at the resolved `billing_rate`, at the organization's
     weekly pace (`weekly_hours`); with no budget, one week's hours. At a rate of 0 prices are not shown; `budget` is then 0."""
     rate = billing_rate
@@ -2819,7 +2875,14 @@ def _fallback_cost_model(budget: float, billing_rate: float, weekly_hours: float
     total_budget = round(budget or (total_hours * rate), 2)
     weekly_burn = round(weekly_hours * rate, 2)
     timeline_weeks = max(1, math.ceil(total_hours / weekly_hours))
-    return PricingCostModel(
+    neutral = {} if internal else {
+        "milestones": [{
+            "milestone": "First stage", "scope": NEUTRAL_STAGE, "hours": total_hours, "estimate": total_budget, "notes": "",
+            "tasks": [{"task": task, "hours": round(total_hours * share, 2), "notes": "Internal estimate."} for task, share in NEUTRAL_TASKS],
+        }],
+        "deferred_items": ["Work outside the stated scope is agreed separately."],
+    }
+    return PricingCostModel(**{**dict(
         billing_rate=rate,
         recommended_weekly_hours=weekly_hours,
         weekly_burn=weekly_burn,
@@ -2844,7 +2907,7 @@ def _fallback_cost_model(budget: float, billing_rate: float, weekly_hours: float
         constraint_rationale=("Fallback cost model uses one week at the usual pace; prices are not shown." if rate == 0 else
                               "Fallback cost model uses the approved first-phase budget and blended billing rate."),
         prices_hidden=rate == 0,
-    )
+    ), **neutral})
 
 
 INTERNAL_ONLY_PATTERNS = [
@@ -2885,6 +2948,7 @@ def _strengthen_executive_summary(
             summary if proposal is not None and proposal.upwork_safe else _ensure_executive_signature(summary)
         )
         return ProposalDraft.model_validate(data)
+    internal = auth.is_internal(proposal.organization_id if proposal else None)
     contact = _contact_first_name(client)
     company = client.company_name if client and client.company_name else "your team"
     # A named recipient is greeted on a line of their own (owner 2026-11-17): the checks below read the letter under that
@@ -2897,7 +2961,8 @@ def _strengthen_executive_summary(
         thanks = "Thank you" if named else f"{contact}, thank you"
         summary = (
             f"{thanks} for the opportunity to put this proposal together for {company}. "
-            "I appreciate the chance to help turn the workflow you described into a practical first automation win.\n\n"
+            "I appreciate the chance to help "
+            f"{'turn the workflow you described into a practical first automation win' if internal else 'with the work you described'}.\n\n"
             f"{summary}"
         )
 
@@ -2905,6 +2970,8 @@ def _strengthen_executive_summary(
     vendor_is = "|".join(dict.fromkeys(re.escape(name) for name in ("Hoyack", vendor_name())))
     if not re.search(rf"(?i)\b(right|best|strong)\s+(choice|fit|partner)\b|\b(?:{vendor_is}) is\b", summary):
         summary += (
+            "\n\nI'm the right partner for this project because I start from how you work today, agree the scope before I begin, "
+            "and check each stage with you before moving on." if not internal else
             "\n\nI'm the right partner for this project because my approach is grounded in the way the work actually happens: "
             "I start with the real workflow, protect the human review points, build the smallest useful automation first, and expand only when the results justify it."
         )
@@ -2912,7 +2979,8 @@ def _strengthen_executive_summary(
     if not re.search(r"(?i)\b(next step|move forward|approve|authorize|kickoff|working session)\b", summary[-700:]):
         summary += (
             "\n\nThe next step is straightforward: approve this proposal, confirm the first working session, and send the source materials I should review first. "
-            "Once that is done, I can begin the mapping work and move the project from concept into execution."
+            + ("Once that is done, I can begin the mapping work and move the project from concept into execution." if internal else
+               "Once that is done, I can start the first stage of the work.")
         )
 
     summary = _ensure_executive_signature(summary)
