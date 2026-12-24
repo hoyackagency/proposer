@@ -175,3 +175,16 @@ def test_a_look_names_nobody(visual_api) -> None:
     for look in (f"In the house colors of {name}", "Like www.example.com", "x" * 1501):
         refused = visual_api.http.put(url, json={"look": look, "actor": "owner"})
         assert refused.status_code == 400 and "look" in refused.json()["detail"], refused.text
+
+
+def test_a_look_is_not_saved_on_a_proposal_that_was_sent_or_removed_meanwhile(visual_api, monkeypatch) -> None:
+    from app.services import defaults_snapshot
+
+    url, before = f"{base(visual_api)}/cover", visual_api.proposal.defaults_snapshot
+    sent = Proposal(**{**visual_api.proposal.model_dump(), "status": "sent"})  # the row as another request left it
+    for stored, code in ((sent, 409), (None, 404)):
+        monkeypatch.setattr(defaults_snapshot, "_locked", lambda session, proposal_id, stored=stored: stored)
+        refused = visual_api.http.put(url, json={"look": "Soft watercolor in muted greens.", "actor": "owner"})
+        assert refused.status_code == code, refused.text
+    visual_api.session.refresh(visual_api.proposal)
+    assert visual_api.proposal.defaults_snapshot == before

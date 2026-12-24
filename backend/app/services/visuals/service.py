@@ -329,6 +329,9 @@ def _save_look(session, proposal, look: str | None) -> None:
     from app.services import defaults_snapshot, settings_store
 
     locked = defaults_snapshot._locked(session, proposal.id)
+    if locked is None:
+        raise LookupError("Proposal not found")
+    _require_draft(locked)  # it may have been sent since the caller read it
     snapshot = locked.defaults_snapshot or defaults_snapshot.current_defaults(
         session, settings_store.organization_for(session, locked)).model_dump(mode="json")
     shows = snapshot.get("shows") or {"v": 1, "drawings": "old", "graphs": None}
