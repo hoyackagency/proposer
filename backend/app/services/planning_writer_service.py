@@ -32,6 +32,7 @@ from app.services import hermes_client, llm_ledger, llm_tasks
 from app.services.identity import vendor_text
 from app.services.pricing.money import money, round_half_up
 from app.services.pricing.planning import (
+    PlanningPricesHidden,
     CATALOG,
     GROUP_LABELS,
     GROUPS,
@@ -39,6 +40,7 @@ from app.services.pricing.planning import (
     item_caption,
     planning_table_to_cost_model,
     price_planning_scope,
+    refuse_hidden_rate,
     review_row_hours,
     review_row_scope,
 )
@@ -341,6 +343,8 @@ def run_planning_writer(
     try:
         llm_config = pws._resolve_llm_config(request, session=session)
         model_used = pws._llm_model_used(llm_config)
+        billing_rate = billing_rate_for(session, client, proposal, request.billing_rate_override)
+        refuse_hidden_rate(billing_rate)
         scope = request.planning_scope_override
         if scope is None:
             sizing_context = pws._proposal_context(
@@ -351,7 +355,6 @@ def run_planning_writer(
         if request.planning_tier:
             updates["tier"] = request.planning_tier
         scope = scope.model_copy(update=updates)
-        billing_rate = billing_rate_for(session, client, proposal, request.billing_rate_override)
         table = price_planning_scope(scope, billing_rate, billing=request.planning_billing or "catalog_tier")
         commercial = get_org_settings(session, proposal).commercial
         payment_terms = planning_payment_terms(table, pws._payment_terms_for_request(request, commercial), commercial)
@@ -409,7 +412,7 @@ def run_planning_writer(
             traceback=hermes_client.redact(traceback.format_exc(limit=8)),
         )
         status = "failed"
-        error_message = hermes_client.redact(f"{type(exc).__name__}: {exc}")
+        error_message = str(exc) if isinstance(exc, PlanningPricesHidden) else hermes_client.redact(f"{type(exc).__name__}: {exc}")
         model_used = "planning-failed"
         run.output_json = "{}"
 

@@ -38,6 +38,7 @@ from app.services.settings_store import (
     store_logo,
     write_group,
 )
+from app.services.setup_fill import batch, decide
 from app.services.visuals.prompts import SAMPLE_SCENE
 from fastapi import (
     APIRouter,
@@ -197,6 +198,8 @@ def update_settings_group(group: str, request: Request, response: Response, sess
     except ValidationError as error:
         raise _invalid_body(error) from None
     previous_default = None
+    first_rate = (group == "commercial" and value.default_billing_rate is not None
+                  and get_org_settings(session, _organization(principal)).commercial.default_billing_rate is None)
     if group == "contract":
         missing = _missing_template(session, _organization(principal), value)
         if missing is not None:
@@ -211,6 +214,8 @@ def update_settings_group(group: str, request: Request, response: Response, sess
         return _conflict(conflict, principal, request)
     if group == "contract" and value.default_msa_template != previous_default:
         _include_default(session, _organization(principal), value.default_msa_template)
+    if first_rate:
+        decide.rate_given(session, batch.last_read(session), principal)
     _tagged(response, row)
     return _document(row, principal, request)
 

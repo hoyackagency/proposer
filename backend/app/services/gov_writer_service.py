@@ -18,6 +18,7 @@ from app.schemas.gov import (
 )
 from app.schemas.proposal_writer import PricingCostModel, ProposalWriterRequest
 from app.services import hermes_client, llm_ledger
+from app.services.pricing.planning import PlanningPricesHidden
 from app.services.document_profiles import (
     GOV_BY_ID, GOV_MODEL_SECTION_IDS, GOV_RULES, GOV_SECTIONS, TABLE_CELL_BUDGET_CHARS, parse_draft,
 )
@@ -244,11 +245,15 @@ def _explicit_duration(context: BidContext) -> str:
     return f"Proposed finish: {finish}." if finish else ""
 
 
+EXPLICIT_AMOUNTS_RATIONALE = "Explicit fixed-price amounts supplied with the bid context."
+
+
 def _explicit_amount_price(session, proposal, client, request, context, method):
     """Fixed-price rows taken verbatim from bid_context.price_items[].amount.
 
     Amounts are never recomputed from hours: hours are informational hour-equivalents and the
-    total is the exact cent sum of the row amounts."""
+    total is the exact cent sum of the row amounts. A rate of 0 hides only prices worked out from hours, so these
+    amounts stay; an item with no hours of its own then has 0 hour-equivalents."""
     from app.services import proposal_writer_service as pws
     from app.services.commercial import billing_rate_for
 
@@ -257,7 +262,7 @@ def _explicit_amount_price(session, proposal, client, request, context, method):
     rate = billing_rate_for(session, client, proposal, request.billing_rate_override)
     amounts = [_cents(item.amount) for item in context.price_items]
     total = sum(amounts, Decimal("0.00"))
-    hours = [round(item.hours if item.hours else float(a) / rate, 2) for item, a in zip(context.price_items, amounts)]
+    hours = [round(item.hours if item.hours else float(a) / rate if rate else 0.0, 2) for item, a in zip(context.price_items, amounts)]
     total_hours = round(sum(hours), 2)
     weeks = context.price_duration_weeks
     cost = PricingCostModel(
@@ -272,7 +277,7 @@ def _explicit_amount_price(session, proposal, client, request, context, method):
              "notes": "Explicit fixed price" + (f"; {item.hours:g} hour-equivalents (informational)" if item.hours else "")}
             for item, a, h in zip(context.price_items, amounts, hours)
         ],
-        constraint_rationale="Explicit fixed-price amounts supplied with the bid context.",
+        constraint_rationale=EXPLICIT_AMOUNTS_RATIONALE,
     )
     record = pws._save_ai_cost_model(session, proposal.id, cost)
     rows = [
@@ -289,14 +294,54 @@ def _explicit_amount_price(session, proposal, client, request, context, method):
     return rows, content, {"cost_model": cost.model_dump(), "pricing_basis": "explicit_amounts"}, str(record.id)
 
 
+class BidNeedsPrice(ValueError):
+    """The rate is 0, so the app works out no price, and a bid cannot go out without its price schedule."""
+
+    def __init__(self) -> None:
+        super().__init__("This bid needs a price schedule. Enter a rate on the proposal, or give each price item an amount.")
+
+
+def _at_firm_rate(cost: PricingCostModel, rate: float, default_pace: float) -> PricingCostModel | None:
+    """The estimate's hours priced at the firm's rate, without what its texts say of the price at the AI's own."""
+    from app.services import proposal_writer_service as pws
+
+    cost = PricingCostModel.model_validate(pws.without_reply_prices(cost.model_dump(exclude_unset=True), rate))
+    return pws._normalize_pricing_model(cost.model_copy(update={"billing_rate": rate}), rate, default_pace=default_pace)
+
+
+def _saved_estimate_at_firm_rate(session, proposal, client, request, cost: PricingCostModel) -> PricingCostModel | None:
+    """A saved AI estimate at the firm's rate, or None when it stays as saved: the owner's own amounts, an estimate already
+    at that rate, and no rate set. At 0, "do not show prices", the estimate gives a bid no prices."""
+    from app.services.commercial import BillingRateMissing, billing_rate_for
+    from app.services.settings_store import get_org_settings
+
+    if cost.constraint_rationale == EXPLICIT_AMOUNTS_RATIONALE:
+        return None
+    try:
+        rate = billing_rate_for(session, client, proposal, request.billing_rate_override)
+    except BillingRateMissing:
+        return None
+    if not rate:
+        raise BidNeedsPrice
+    if abs(rate - cost.billing_rate) < .005:
+        return None
+    return _at_firm_rate(cost, rate, get_org_settings(session, proposal).commercial.weekly_pace_hours)
+
+
+def _hourly_rows(cost: PricingCostModel) -> list[dict]:
+    return [dict(zip(GOV_BY_ID["price_cost"].columns, [
+        f"Item {i}", m.milestone + ": " + m.scope, f"{m.hours:g} hours", f"${cost.billing_rate:,.2f} / hour", f"${m.estimate:,.2f}",
+        "Base scope", m.notes or ""])) for i, m in enumerate(cost.milestones, 1)]
+
+
 def _price(session, proposal, client, qa, campaigns, pricing, request, evidence):
     """Resolve existing calculators before composing a Gov narrative."""
     from app.services import proposal_writer_service as pws
     from app.services.variants.registry import refuse_retired_variant, variant_for_campaigns
-    from app.services.commercial import billing_rate_for
+    from app.services.commercial import billing_rate_for, estimate_hides_prices
     from app.services.pricing_service import save_planning_pricing
     from app.services.settings_store import get_org_settings
-    from app.services.pricing.planning import price_planning_scope
+    from app.services.pricing.planning import price_planning_scope, refuse_hidden_rate
     from app.services import planning_writer_service as planning
 
     if not pws._is_planning_request(request):
@@ -321,11 +366,13 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
         section = engine_pricing.gov_price_section(view, {}, terms or engine_pricing.payment_terms_text(session, proposal))
         return section, {"engine_offer": {"run_id": str(view.run_id), "row_id": view.row["row_id"], "fee": view.row["fee"]}}, f"engine:{view.run_id}", variant
     if pws._is_planning_request(request):
+        rate = billing_rate_for(session, client, proposal, request.billing_rate_override)
+        refuse_hidden_rate(rate)
         scope = request.planning_scope_override or planning._size_scope_with_llm(
             json.dumps(evidence), request, request.engagement_kind, session=session
         )
         scope = scope.model_copy(update={"engagement_kind": request.engagement_kind, **({"tier": request.planning_tier} if request.planning_tier else {})})
-        table = price_planning_scope(scope, billing_rate_for(session, client, proposal, request.billing_rate_override))
+        table = price_planning_scope(scope, rate)
         record = save_planning_pricing(session, proposal.id, table)
         snapshot = {"planning_table": table.model_dump(), "planning_scope": scope.model_dump()}
         rows = [dict(zip(GOV_BY_ID["price_cost"].columns, ["Item 1", f"{table.engagement_kind} planning ({table.tier})", "1 engagement", f"${table.fixed_fee:,.2f}", f"${table.fixed_fee:,.2f}", f"{table.timeline_weeks} weeks", table.implementation_pricing_note]))]
@@ -335,14 +382,18 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
     elif context.price_items and all(supplied):
         rows, content, snapshot, source = _explicit_amount_price(
             session, proposal, client, request, context, request.pricing_method or proposal.pricing_method)
-    elif pricing and not request.billing_rate_override and not request.target_budget and request.pricing_method in (None, "auto", proposal.pricing_method):
-        # Explicit existing pricing is authoritative, including value/subscription/license quotes.
+    elif pricing and not estimate_hides_prices(pricing) and not request.billing_rate_override and not request.target_budget and request.pricing_method in (None, "auto", proposal.pricing_method):
+        # Explicit existing pricing is authoritative, including value/subscription/license quotes. Only the rate an AI
+        # estimate was saved at is not: the firm's rate prices its hours.
         snapshot = {"record": pricing.model_dump(mode="json")}
         total = pricing.total_project_budget
         stored = json.loads(pricing.value_outputs_json or "{}")
         if pricing.model_type == "ai_cost_model" and stored.get("milestones"):
             cost = PricingCostModel.model_validate(stored)
-            rows = [dict(zip(GOV_BY_ID["price_cost"].columns, [f"Item {i}", m.milestone + ": " + m.scope, f"{m.hours:g} hours", f"${cost.billing_rate:,.2f} / hour", f"${m.estimate:,.2f}", "Base scope", m.notes or ""])) for i, m in enumerate(cost.milestones, 1)]
+            if repriced := _saved_estimate_at_firm_rate(session, proposal, client, request, cost):
+                cost, pricing = repriced, pws._save_ai_cost_model(session, proposal.id, repriced)
+                snapshot, total = {"cost_model": cost.model_dump()}, cost.total_budget
+            rows = _hourly_rows(cost)
         else:
             hourly = pricing.estimated_hours and abs(pricing.estimated_hours * pricing.hourly_rate - total) < .005
             quantity = f"{pricing.estimated_hours:g} hours" if hourly else "1 quoted scope"
@@ -355,6 +406,8 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
         if method not in {"auto", "t_and_m", "fixed_price"}:
             raise ValueError("Calculate and save pricing for this pricing method before generating Gov")
         rate = billing_rate_for(session, client, proposal, request.billing_rate_override)
+        if rate == 0:
+            raise BidNeedsPrice()
         from app.core.config import get_settings
 
         with llm_ledger.scope(caller="gov.cost"):
@@ -365,14 +418,12 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
                 PricingCostModel, request, role="pricing", session=session,
                 reasoning_effort=get_settings().pricing_reasoning_effort or None,
             )
-        cost.billing_rate = rate
-        cost = pws._normalize_pricing_model(cost, rate,
-                                            default_pace=get_org_settings(session, proposal).commercial.weekly_pace_hours)
+        cost = _at_firm_rate(cost, rate, get_org_settings(session, proposal).commercial.weekly_pace_hours)
         if not cost or cost.total_hours <= 0 or any(m.hours < 0 for m in cost.milestones):
             raise ValueError("A positive, valid scope estimate is required")
         record = pws._save_ai_cost_model(session, proposal.id, cost)
         snapshot = {"cost_model": cost.model_dump()}
-        rows = [dict(zip(GOV_BY_ID["price_cost"].columns, [f"Item {i}", m.milestone + ": " + m.scope, f"{m.hours:g} hours", f"${cost.billing_rate:,.2f} / hour", f"${m.estimate:,.2f}", "Base scope", m.notes or ""])) for i, m in enumerate(cost.milestones, 1)]
+        rows = _hourly_rows(cost)
         duration = _explicit_duration(context) or f"Proposed duration: {cost.timeline_weeks} weeks at {cost.recommended_weekly_hours:g} hours/week."
         content = f"Pricing basis: {'time and materials estimate' if method in {'auto', 't_and_m'} else 'fixed price'}. Total: ${cost.total_budget:,.2f}. {duration}\n\n{terms}"
         source = str(record.id)
@@ -591,7 +642,9 @@ def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, r
         run.output_json = draft.model_dump_json()
         run.status = "needs_review" if any(not r.resolved for r in draft.review_items) else "completed"
     except Exception as exc:
-        run.status, run.error_message, run.output_json = "failed", hermes_client.redact(f"{type(exc).__name__}: {exc}"), "{}"
+        plain = isinstance(exc, (BidNeedsPrice, PlanningPricesHidden))  # the owner reads these as they are
+        run.status, run.output_json = "failed", "{}"
+        run.error_message = str(exc) if plain else hermes_client.redact(f"{type(exc).__name__}: {exc}")
         raise
     finally:
         run.input_json = json.dumps(payload)

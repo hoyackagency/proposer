@@ -230,8 +230,9 @@ def excluded_kinds(basis: Literal["engine", "model"], schedule, *, glance: bool)
     from app.services import charts as chart_service
 
     drawn = {k for k in chart_service.kinds_for(basis, schedule) if k in chart_data.SCHEDULE_KINDS} if schedule is not None else set()
+    hidden = {"pricing_bar", "investment"} if schedule is not None and schedule.prices_hidden else set()  # they draw amounts
     return (frozenset(chart_data.ENGINE_KINDS) | drawn | ({"hours"} if "phases" in drawn else frozenset())
-            | ({"investment"} if glance else set()))
+            | ({"investment"} if glance else set()) | hidden)
 
 
 KIT_ROWS_SENTENCE = "source_quotes is a field of the candidate, not of a row; rows use exactly the listed field names."

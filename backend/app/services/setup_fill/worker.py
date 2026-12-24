@@ -13,11 +13,12 @@ from app.models import Campaign, SetupFill
 from app.schemas.setup_fill import SetupSectionRead
 from app.services import llm_roles, runtime_resolver
 from app.services.settings_store import get_org_settings
-from app.services.setup_fill import extractor, jobs
+from app.services.setup_fill import batch, extractor, grounding, jobs, zero
 from app.services.setup_fill.sections import SECTIONS
 
 LOG = logging.getLogger(__name__)
 _RETRY = timedelta(seconds=15)
+_PATHS = ("model", "website", "batch")
 _FAILURE = "Your assistant could not read this file. Try again or paste a reply from your own AI."
 _TIMEOUT = "Your assistant did not start in time. Try again in a few minutes, or paste your text as a reply from your own AI."
 
@@ -28,24 +29,31 @@ def _now():
 
 def recover(engine):
     with Session(engine) as session:
-        for row in session.exec(select(SetupFill).where(SetupFill.path.in_(("model", "website")), SetupFill.status == "running")):
-            if row.attempts:
+        for row in session.exec(select(SetupFill).where(SetupFill.path.in_(_PATHS), SetupFill.status == "running")):
+            work = row.result_json.get("work") if row.path == "batch" else None
+            if work and len(work["done"]) > work.get("started", 0):
+                row.attempts = 0  # only restarts without progress count
+            if work and row.attempts and not work.get("last"):
+                # What was read is kept: the next start only puts it together.
+                row.result_json = {**row.result_json, "work": {**work, "last": True}}
+                row.status, row.updated_at = "queued", _now()
+            elif row.attempts:
                 jobs.fail(session, row, "Interrupted by a restart. Start the fill again.")
             else:
                 row.attempts = 1
                 row.status = "queued"
                 row.updated_at = _now()
-                # Keep inline website evidence and previously committed extraction results across a restart.
-                if row.path != "website":
+                # Keep inline website evidence and what was already read, across a restart.
+                if row.path == "model":
                     row.result_json = {}
         session.commit()
 
 
 def _claim(session):
     now = _now()
-    busy = select(SetupFill.membership_id).where(SetupFill.path.in_(("model", "website")),
+    busy = select(SetupFill.membership_id).where(SetupFill.path.in_(_PATHS),
                                                 SetupFill.status.in_(("running", "waiting")))
-    query = select(SetupFill).where(SetupFill.path.in_(("model", "website")), or_(
+    query = select(SetupFill).where(SetupFill.path.in_(_PATHS), or_(
         and_(SetupFill.status == "queued", SetupFill.membership_id.not_in(busy)),
         and_(SetupFill.status == "waiting", SetupFill.updated_at <= now - _RETRY)
     )).order_by(SetupFill.created_at, SetupFill.id).limit(1).with_for_update(skip_locked=True)
@@ -69,7 +77,7 @@ def _section(key, state):
 
 
 def _publish(session, row, states, warnings):
-    row.result_json = {"sections": [section.model_dump(mode="json") for section in states.values()]}
+    row.result_json = {**row.result_json, "sections": [section.model_dump(mode="json") for section in states.values()]}
     row.warnings = list(warnings)
     row.updated_at = _now()
     session.commit()
@@ -98,7 +106,11 @@ def _extract(session, row):
         for result in as_completed(pending):
             group = pending[result]
             try:
-                sections = extractor.propose(result.result(), group, settings, offerings, warnings)
+                findings = result.result()
+                if "services.commercial" in group and row.source_kind == "paste" and (said := zero.written(row.source_text)):
+                    other = findings.get(zero.RATE)
+                    findings[zero.RATE] = grounding.Finding(0, said, "high", other and f"The text also gives a rate of {other.value:g}.")
+                sections = extractor.propose(findings, group, settings, offerings, warnings)
             except Exception:  # noqa: BLE001 -- the worker must redact all failure details
                 # Gateway and validation errors can contain the source text. Never log or store their details.
                 for key in group:
@@ -128,7 +140,7 @@ def tick(engine):
         try:
             with runtime_resolver.bind_membership(row.organization_id, row.membership_id):
                 runtime_resolver.wait_until_running(row.organization_id, row.membership_id, wait=False)
-                _extract(session, row)
+                batch.read(session, row, _FAILURE) if row.path == "batch" else _extract(session, row)
         except (runtime_resolver.RuntimeNotRunning, runtime_resolver.RuntimeUnbound):
             now = _now()
             row.waiting_since = row.waiting_since or now

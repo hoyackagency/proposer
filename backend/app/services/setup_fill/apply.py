@@ -21,7 +21,7 @@ from app.schemas.setup_fill import (
 )
 from app.services import file_store, offerings, settings_store
 from app.services.image_guard import logo_png
-from app.services.setup_fill import diff, jobs, retention, targets
+from app.services.setup_fill import diff, jobs, kinds, retention, targets
 from app.services.setup_fill.sections import REQUIRED, SECTIONS
 
 LOGO = retention.LOGO
@@ -133,7 +133,9 @@ def _change(old, chosen, report, signer):
     return patch
 
 
-def _save(session, org, selected, actor, logo=None, publication=None, initial_version=None):
+def _save(session, org, selected, actor, logo=None, publication=None, initial_version=None, *, batch=False):
+    """With `batch`, a signer is not copied into the contract, whose terms need a yes of their own, and a service that
+    was switched off comes back on when it is saved again."""
     expected = initial_version
     result = ApplyResult()
     signer = None
@@ -180,14 +182,14 @@ def _save(session, org, selected, actor, logo=None, publication=None, initial_ve
             if group == "identity":
                 accepted = {f.path for f in report.fields if f.status == "written"}
                 signer = next((v for _, f, v in chosen if f.path == "account.person.full_name"
-                               and f.path in accepted), None)
+                               and f.path in accepted and not batch), None)
         if report.fields:
             result.groups.append(report)
     for target in ("contracts", "offerings"):
         for section, field, value in selected.get(target, []):
             from app.services.setup_fill.apply_rows import apply_row
 
-            row = apply_row(session, org, section.id, field, value, actor)
+            row = apply_row(session, org, section.id, field, value, actor, reactivate=batch)
             getattr(result, target).append(AppliedRow.model_validate(row))
     for section, _, value in selected.get("brief", []):
         try:
@@ -251,6 +253,13 @@ def _check_rate(settings, selected):
 def apply(session, fill, accept, edits, actor) -> ApplyResult:
     if fill.status != "completed" or fill.applied_at is not None:
         raise HTTPException(409, "fill_not_ready")
+    reviewed = {field.path: field for section in jobs.read(fill).sections for field in section.fields}
+    if kinds.METHOD in reviewed and kinds.KIND in reviewed:
+        try:
+            accept, edits = kinds.with_method(accept, edits, reviewed[kinds.KIND].proposed,
+                                              settings_store.get_org_settings(session, fill.organization_id))
+        except kinds.NotOffered as exc:
+            raise HTTPException(422, str(exc)) from None
     paths = set(accept)
     if LOGO in paths and retention.expired(fill):
         raise HTTPException(409, retention.EXPIRED)

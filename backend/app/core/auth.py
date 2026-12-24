@@ -122,6 +122,18 @@ def organization_kind(organization_id: UUID) -> str | None:
     return kind
 
 
+_ORGANIZATION_NAME = text("select name from core.organizations where id = :organization_id")
+
+
+def organization_name(organization_id: UUID) -> str | None:
+    """The workspace's name, or None: sign-in is off, or no such organization. Asked on every call: a name can change."""
+    if not enabled():
+        return None
+    with _connect() as connection, connection.begin():
+        scope_to_organization(connection, organization_id)
+        return connection.execute(_ORGANIZATION_NAME, {"organization_id": organization_id}).scalar_one_or_none()
+
+
 def is_internal(organization_id: UUID | None) -> bool:
     """Whether the organization is the internal one, or sign-in is off (no organization: the unit suite, a host dev
     server, the office host), so Hoyack's own material (planning calculator, wording) is in reach."""
@@ -377,16 +389,16 @@ def require_owner(principal: Principal | None = Caller, request: Request = None)
 Owner = Depends(require_owner)
 
 
-def is_member(principal: Principal | None, request: Request) -> bool:
-    """Whether the caller ranks at least member: sign-in off, or the lower of the principal's role and the resolved
-    membership's role (a person's, or a membership-bound key's) is a member's or an owner's."""
+def is_member(principal: Principal | None, request: Request, least: str = "member") -> bool:
+    """Whether the caller ranks at least member, or `least`: sign-in off, or the lower of the principal's role and the
+    resolved membership's role (a person's, or a membership-bound key's) is that role or a higher one."""
     if principal is None:
         return True
     roles = [principal.role]
     membership_role = getattr(request.state, "membership_role", None)
     if membership_role is not None:
         roles.append(membership_role)
-    return min(ROLE_RANK.get(role, 0) for role in roles) >= ROLE_RANK["member"]
+    return min(ROLE_RANK.get(role, 0) for role in roles) >= ROLE_RANK[least]
 
 
 def require_member(request: Request, principal: Principal | None = Caller) -> Principal | None:

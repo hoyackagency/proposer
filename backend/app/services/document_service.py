@@ -23,6 +23,7 @@ from docx.text.paragraph import Paragraph
 from pypdf import PdfReader
 from sqlmodel import Session, select
 
+from app.core import auth
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument, PricingModel, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalDraft
@@ -34,7 +35,8 @@ from app.services.design_tokens import HOYACK, PLAIN, Theme
 from app.services import engagement, greeting
 from app.services.engagement import GLANCE_HEADING, OUT_OF_SCOPE_POINTER, glance_markdown
 from app.services import exhibits as exhibits_service
-from app.services.commercial import stamp_valid_until, unstamped_on_failure, validity_sentence
+from app.services.commercial import (PRICES_NOT_SHOWN, SUPPORT_PRICE_NOT_SHOWN, draft_hides_prices, estimate_hides_prices,
+                                     stamp_valid_until, unstamped_on_failure, validity_sentence)
 from app.services.company_profile import get_profile, prepared_by
 from app.services.export_check import extract
 from app.services.engine_pricing import bind_standard, draft_run_mismatch, stale_reason
@@ -139,6 +141,7 @@ LONG_TABLE_ROWS = 12
 KEPT_BLOCK_HEADINGS: dict[str, tuple[int, bool]] = {"Signatures": (1, False), "Approval": (2, True)}
 GLANCE_TAIL_LABELS = ("Assumptions", "Out of scope")
 SCOPE_INTRO = "Phase 1 covers the smallest useful version of the work:"
+NEUTRAL_SCOPE_INTRO = "This proposal covers the work described here, within these limits:"
 CHART_FIGURE_CSS = design_tokens.CHART_FIGURE_CSS  # Gov imports it from here
 VISUAL_CSS = design_tokens.VISUAL_CSS
 
@@ -374,6 +377,8 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
         if draft:
             _add_multiline_text(doc, _upwork_safe_text(_pricing_text(proposal, draft), proposal, client), charts=charts,
                                 figures=figures("Pricing"))
+        elif hidden_estimate := _hidden_estimate(proposal, pricing):
+            _add_multiline_text(doc, _upwork_safe_text(hidden_estimate, proposal, client), figures=figures("Pricing"))
         elif pricing:
             table = doc.add_table(rows=1, cols=2)
             table.style = "Table Grid"
@@ -409,7 +414,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
         if draft:
             _add_multiline_text(doc, _upwork_safe_text(draft.executive_summary, proposal, client), figures=figures("Executive Summary"))
         else:
-            _add_deterministic_executive_summary(doc, client, qa)
+            _add_deterministic_executive_summary(doc, client, qa, proposal)
 
         for name, body in _contract_sections(proposal, client, draft):
             doc.add_page_break()
@@ -865,6 +870,8 @@ def _render_markdown(
     lines.extend(["", "# Pricing", ""])
     if draft:
         lines.append(_pricing_text(proposal, draft))
+    elif hidden_estimate := _hidden_estimate(proposal, pricing):
+        lines.append(hidden_estimate)
     elif pricing:
         lines.extend(
             [
@@ -890,7 +897,7 @@ def _render_markdown(
     if draft:
         lines.append(_upwork_safe_text(draft.executive_summary, proposal, client))
     else:
-        lines.append(_upwork_safe_text(_deterministic_executive_summary_markdown(client, qa), proposal, client))
+        lines.append(_upwork_safe_text(_deterministic_executive_summary_markdown(client, qa, proposal), proposal, client))
 
     for name, body in _contract_sections(proposal, client, draft):
         lines.extend(["", "---", "", f"# {name}", "", body])
@@ -928,6 +935,8 @@ def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing
                           visuals=None) -> list[tuple[str, str]]:
     if draft:
         pricing_text = _pricing_text(proposal, draft)
+    elif hidden_estimate := _hidden_estimate(proposal, pricing):
+        pricing_text = hidden_estimate
     elif pricing:
         pricing_text = "\n".join(
             [
@@ -2168,12 +2177,19 @@ def _render_html_to_pdf(html_path: Path, pdf_path: Path) -> None:
     )
 
 
+def _own_words(proposal: Proposal | None) -> bool:
+    """Whether the app's own text here is the internal workspace's; a client workspace's names no kind of work."""
+    return auth.is_internal(proposal.organization_id if proposal is not None else None)
+
+
 def _default_scope_intro(proposal: Proposal | None) -> str:
     """The scope lead-in: never the proposal title, which read as pasted into the sentence (rc.3 §3.13)."""
-    return SCOPE_INTRO
+    return SCOPE_INTRO if _own_words(proposal) else NEUTRAL_SCOPE_INTRO
 
 
 def _default_scope_items(proposal: Proposal | None) -> list[str]:
+    if not _own_words(proposal):
+        return ["Only the work described in this proposal is included.", "Work outside it needs written approval before it starts."]
     return [
         "Confirm the business objective, target users, inputs, outputs, and approval criteria for the proposed work.",
         "Document the current workflow, data sources, handoffs, and constraints before implementation begins.",
@@ -2195,25 +2211,33 @@ def _executor() -> str:
     return export_name(current_identity()) or "we"
 
 
-def _deterministic_executive_summary_markdown(client: Client | None, qa: list[QARecord]) -> str:
+def _summary_paragraphs(client: Client | None, qa: list[QARecord], proposal: Proposal | None) -> list[str]:
+    """The letter of a proposal that has no draft yet, for the Markdown and the Word document alike."""
     contact = client.contact_name.split()[0] if client and client.contact_name else "Client"
-    pain = _executive_pain_summary(_answer_text(qa, "what_is_your_pain"))
-    solution = _executive_solution_summary(_answer_text(qa, "how_will_this_solve"))
-    outcome = _executive_outcome_summary(_answer_text(qa, "why_should_you_do_this"))
-    return (
-        f"{contact},\n\n"
-        "Thank you for the opportunity to provide this proposal.\n\n"
-        f"Based on the information available in this workspace, the core issue appears to be {pain}. "
+    opening = [f"{contact},", "Thank you for the opportunity to provide this proposal."]
+    answers = [_answer_text(qa, key) for key in ("what_is_your_pain", "how_will_this_solve", "why_should_you_do_this")]
+    if not _own_words(proposal):
+        said = [f"{lead}: {answer.strip().rstrip('.')}." for lead, answer in
+                zip(("The need behind this work", "The proposed approach", "Why it matters"), answers) if answer and answer.strip()]
+        return [*opening, *(said or ["This document describes the proposed work and its limits."]),
+                "To get started, please confirm the start date, the people involved and any access the work needs."]
+    pain, solution, outcome = answers
+    return [
+        *opening,
+        f"Based on the information available in this workspace, the core issue appears to be {_executive_pain_summary(pain)}. "
         "The first step should be a controlled phase that confirms the workflow, defines the deliverables, and avoids "
-        "adding scope that has not been validated with your team.\n\n"
-        f"To solve this, I recommend {solution}. This gives us a practical first phase with clear boundaries, a reviewable "
-        "delivery path, and room to expand only after the initial work is approved.\n\n"
-        f"The reason to do this now is straightforward: {outcome}. Once the first phase is accepted, we can evaluate "
-        "additional automation, integration, reporting, or product work as separate approved scope.\n\n"
+        "adding scope that has not been validated with your team.",
+        f"To solve this, I recommend {_executive_solution_summary(solution)}. This gives us a practical first phase with clear boundaries, a reviewable "
+        "delivery path, and room to expand only after the initial work is approved.",
+        f"The reason to do this now is straightforward: {_executive_outcome_summary(outcome)}. Once the first phase is accepted, we can evaluate "
+        "additional automation, integration, reporting, or product work as separate approved scope.",
         "To get started, we should confirm the kickoff date, required access, source materials, and acceptance criteria. "
-        f"After that, {_executor()} can begin execution against the approved first-phase scope."
-        + (f"\n\n{signature}" if (signature := executive_signature()) else "")
-    )
+        f"After that, {_executor()} can begin execution against the approved first-phase scope.",
+    ]
+
+
+def _deterministic_executive_summary_markdown(client: Client | None, qa: list[QARecord], proposal: Proposal | None = None) -> str:
+    return "\n\n".join([*_summary_paragraphs(client, qa, proposal), *filter(None, [executive_signature()])])
 
 
 def _msa_markdown(msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None, proposal: Proposal | None = None, draft: ProposalDraft | None = None) -> str:
@@ -2230,22 +2254,35 @@ def _experience_markdown(draft) -> str:
 
 
 def _pricing_text(proposal: Proposal | None, draft: ProposalDraft) -> str:
-    """The draft's Pricing section plus the optional ongoing-support offer, computed from its total, and last the
-    validity sentence of a proposal stamped with a validity date."""
+    """The draft's Pricing section, the quote tables, the optional ongoing-support offer (computed from the draft's
+    total, or without a price when the draft hides its prices), and last the validity sentence of a proposal stamped
+    with a validity date."""
     from app.services.quote import quote_markdown
     from app.services.support_pricing import pricing_paragraph, support_terms
 
-    terms = support_terms(proposal, draft)
-    support = bool(terms) and "Ongoing support (optional):" not in draft.pricing
-    block = quote_markdown(proposal, draft)
-    validity = validity_sentence(proposal)
-    if block:
-        parts = [draft.pricing.rstrip(), block] + ([pricing_paragraph(terms)] if support else [])
-    elif support:
-        parts = [draft.pricing.rstrip(), pricing_paragraph(terms)]
-    else:
-        return draft.pricing if validity is None else f"{draft.pricing.rstrip()}\n\n{validity}"
-    return "\n\n".join(parts + ([validity] if validity else []))
+    support = None
+    if draft_hides_prices(draft):
+        if proposal is not None and proposal.support_annual_percent and SUPPORT_PRICE_NOT_SHOWN not in draft.pricing:
+            support = SUPPORT_PRICE_NOT_SHOWN
+    elif (terms := support_terms(proposal, draft)) and "Ongoing support (optional):" not in draft.pricing:
+        support = pricing_paragraph(terms)
+    added = [part for part in (quote_markdown(proposal, draft), support, validity_sentence(proposal)) if part]
+    return "\n\n".join([draft.pricing.rstrip(), *added]) if added else draft.pricing
+
+
+def _hidden_estimate(proposal: Proposal | None, pricing: PricingModel | None) -> str | None:
+    """The Pricing of a proposal with no draft while its settings hide prices: the sentence, the estimate's timeline and
+    the validity date, in place of every figure. None when prices show. No draft means no saved choice, so the live one
+    decides; but an estimate saved at a rate of 0 holds no price, and printing its $0 would read as free work."""
+    from app.services.quote_view import hide_source
+
+    if not estimate_hides_prices(pricing):
+        session = library_session(proposal)
+        if session is None or hide_source(session, proposal) is None:
+            return None
+    weeks = pricing.timeline_weeks if pricing is not None else 0
+    timeline = f"Timeline: {weeks} week{'' if weeks == 1 else 's'}." if weeks else None
+    return "\n\n".join(part for part in (PRICES_NOT_SHOWN, timeline, validity_sentence(proposal)) if part)
 
 
 def _fill_msa_template(text: str, proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None, *,
@@ -2881,31 +2918,9 @@ def _dense_item(paragraph: Paragraph, dense: bool) -> None:
         docx_theme.set_density(paragraph, "dense")
 
 
-def _add_deterministic_executive_summary(doc: Document, client: Client | None, qa: list[QARecord]) -> None:
-    contact = client.contact_name.split()[0] if client and client.contact_name else "Client"
-    pain = _executive_pain_summary(_answer_text(qa, "what_is_your_pain"))
-    solution = _executive_solution_summary(_answer_text(qa, "how_will_this_solve"))
-    outcome = _executive_outcome_summary(_answer_text(qa, "why_should_you_do_this"))
-    doc.add_paragraph(f"{contact},")
-    doc.add_paragraph("Thank you for the opportunity to provide this proposal.")
-    doc.add_paragraph(
-        f"Based on the information available in this workspace, the core issue appears to be {pain}. "
-        "The first step should be a controlled phase that confirms the workflow, defines the deliverables, and avoids "
-        "adding scope that has not been validated with your team."
-    )
-    doc.add_paragraph(
-        f"To solve this, I recommend {solution}. This gives us a practical first phase with clear boundaries, a reviewable "
-        "delivery path, and room to expand only after the initial work is approved."
-    )
-    doc.add_paragraph(
-        f"The reason to do this now is straightforward: {outcome}. "
-        "Once the first phase is accepted, we can evaluate additional automation, integration, reporting, or product work "
-        "as separate approved scope."
-    )
-    doc.add_paragraph(
-        "To get started, we should confirm the kickoff date, required access, source materials, and acceptance criteria. "
-        f"After that, {_executor()} can begin execution against the approved first-phase scope."
-    )
+def _add_deterministic_executive_summary(doc: Document, client: Client | None, qa: list[QARecord], proposal: Proposal | None = None) -> None:
+    for paragraph in _summary_paragraphs(client, qa, proposal):
+        doc.add_paragraph(paragraph)
     if executive_signature():
         signature = doc.add_paragraph()
         for line in executive_signature().splitlines():

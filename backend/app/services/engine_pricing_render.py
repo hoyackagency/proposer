@@ -4,10 +4,7 @@ import re
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
-EFFORT_NOTE = ("Effort is estimated with a calibrated sizing method and an uncertainty range; "
-               "the price is set at the 70th-percentile estimate.")
-ALTERNATIVES_NOTE = "Other team sizes. A larger team finishes sooner at a higher price because of the coordination it needs."
-ALTERNATIVES_NOTE_AT_APPROVED_RATE = "Other team sizes. A larger team finishes sooner at the same price."
+OTHER_TEAMS = "Other team sizes."
 
 
 def money(value) -> str:
@@ -121,10 +118,14 @@ def _acceptance_detail(criteria: list[dict]) -> str:
 
 
 def _jira_scope(view, milestone: dict) -> str | None:
+    """What a milestone with no written description says: its plan's tasks. A firm's client reads their titles only; the
+    points and hours of each task are the firm's own figures. The internal workspace prints them all."""
     package_ids = set(milestone["r_ids"])
     blocks = [block for block in view.delivery_blocks or [] if block["package_id"] in package_ids]
     if not blocks:
         return None
+    if view.firm:
+        return "; ".join(task["title"].strip().rstrip(".") for block in blocks for task in block["tasks"])
     detail = []
     for block in blocks:
         tasks = []
@@ -236,24 +237,37 @@ def target_fact(view) -> str | None:
             f"estimated completion {end}.")
 
 
+def _alternatives_note(view) -> str:
+    """A larger team finishes sooner only when the dates of every other team size say so: a chain of tasks that wait for
+    each other does not get shorter with more people."""
+    higher = view.approved_rate is None  # at an approved rate every row costs the same
+    others = [r for r in view.alternatives if r["resources"] != view.row["resources"]]
+    if others and all(r["end_date"] < view.row["end_date"] if r["resources"] > view.row["resources"] else r["end_date"] > view.row["end_date"]
+                      for r in others):
+        price = "a higher price because of the coordination it needs" if higher else "the same price"
+        return f"{OTHER_TEAMS} A larger team finishes sooner at {price}."
+    return f"{OTHER_TEAMS} A larger team costs more because of the coordination it needs." if higher else OTHER_TEAMS
+
+
 def alternatives(view) -> str:
     if not view.alternatives:
         return ""
     lines = ["| Team | Price | Estimated completion |", "| --- | ---: | --- |"]
     lines += [f"| {team(r['resources'], r['pace'])} | {money(r['fee'])} | {day(r['end_date'])} |" for r in view.alternatives]
-    note = ALTERNATIVES_NOTE if view.approved_rate is None else ALTERNATIVES_NOTE_AT_APPROVED_RATE
-    return note + "\n\n" + "\n".join(lines)
+    return _alternatives_note(view) + "\n\n" + "\n".join(lines)
 
 
 def effort_range(view) -> str:
-    h = view.hours
-    percentile = view.priced_percentile
-    if not view.phase3 and percentile == 70:
-        return (f"Estimated effort: {hours(h['P50'])} hours (50%), {hours(h['P70'])} hours (70%, priced), "
-                f"{hours(h['P80'])} hours (80%). {EFFORT_NOTE}")
-    return (f"Estimated effort: {hours(h['P50'])} hours (P50), {hours(h['P70'])} hours (P70), "
-            f"{hours(h['P80'])} hours (P80). The price uses modeled P{percentile} under the run's stated assumptions. "
-            "Calibration is not validated; measured coverage is not assessed.")
+    """The hours the work is expected to take and the hours the price covers: the one text for Pricing, the cone's caption
+    and its alternative text. It says how the hours were found only for a settled simulation."""
+    expected, priced = hours(view.hours["P50"]), hours(view.hours[f"P{view.priced_percentile}"])
+    sentences = [f"In our trials, half came in at or below {expected} hours." if view.simulated else
+                 f"We expect about {expected} hours of work."]
+    if priced != expected:
+        sentences.append(f"The price covers {priced} hours.")
+    if view.ai_work:
+        sentences.append(f"This counts on working with AI for {join_words(view.ai_work)}.")
+    return " ".join(sentences)
 
 
 SCHEDULE_HEADING = "### Schedule and key dates"

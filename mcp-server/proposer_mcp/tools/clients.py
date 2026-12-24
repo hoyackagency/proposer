@@ -54,6 +54,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """Create a client. Only company_name is required.
 
         billing_rate is the client's blended hourly rate. Leave it out and the organization default rate applies.
+        0 means "do not show prices". It is not the same as no rate: send 0 only when the person says so themselves.
         known_context is freeform background the proposal writer can use.
         source is where the deal came from (upwork, hubspot, campaign, referral, direct, other); source_id is the
         Upwork job number, HubSpot record id or campaign id.
@@ -98,6 +99,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
     ) -> dict:
         """Update fields on an existing client. Only provided fields change.
 
+        billing_rate 0 means "do not show prices". It is not the same as no rate: send 0 only when the person says so
+        themselves.
         Do not edit a client (including source/source_id) while one of its proposals is under review: the edit
         changes the review packet's digest and ends the panel with "changed during review".
         """

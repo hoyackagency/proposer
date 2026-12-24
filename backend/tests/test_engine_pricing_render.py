@@ -128,8 +128,19 @@ def approved_view(rate="150", *, premium=False, row_id="R2@30", **commercial):
     return view_from(data.model_copy(update={"commercial": stamped}), row_id)
 
 
+def larger_team_sooner(view):
+    """The view with each larger team ending before its own row. In the run itself three specialists end on the same day as two."""
+    return view.model_copy(update={"alternatives": [
+        {**r, "end_date": "2027-04-01"} if r["resources"] > view.row["resources"] else r for r in view.alternatives]})
+
+
+def test_a_larger_team_that_ends_on_the_same_day_is_not_called_faster() -> None:
+    assert "sooner" not in render.alternatives(approved_view())
+    assert "Other team sizes. A larger team costs more because of the coordination it needs.\n" in render.alternatives(approved_view(rate=None))
+
+
 def test_the_alternatives_note_promises_no_higher_price_at_an_approved_rate() -> None:
-    view = approved_view()
+    view = larger_team_sooner(approved_view())
     assert view.alternatives
     for text in (render.alternatives(view), render.standard_pricing(view, {}, "Terms."), render.gov_content(view, "Terms.")):
         assert "A larger team finishes sooner at the same price." in text
@@ -138,7 +149,7 @@ def test_the_alternatives_note_promises_no_higher_price_at_an_approved_rate() ->
 
 
 def test_the_alternatives_note_is_unchanged_without_an_approved_rate() -> None:
-    view = approved_view(rate=None)
+    view = larger_team_sooner(approved_view(rate=None))
     for text in (render.alternatives(view), render.standard_pricing(view, {}, "Terms."), render.gov_content(view, "Terms.")):
         assert "A larger team finishes sooner at a higher price because of the coordination it needs." in text
         assert "at the same price" not in text

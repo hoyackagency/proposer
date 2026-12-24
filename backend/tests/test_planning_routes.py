@@ -119,7 +119,7 @@ def test_proposal_without_any_rate_cannot_be_priced(client) -> None:
     db = next(app.dependency_overrides[get_session]())
     seed_hoyack_settings(db)
     with_commercial(db, default_billing_rate=None)  # no organization default either (step 5: it is a setting)
-    owner = Client(company_name="No Rate Co", billing_rate=0)
+    owner = Client(company_name="No Rate Co", billing_rate=None)
     db.add(owner)
     db.commit()
     proposal = Proposal(client_id=owner.id, title="Unrated")

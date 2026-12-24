@@ -1,6 +1,8 @@
 """Review a setup document without saving any settings."""
 import re
 import unicodedata
+from functools import lru_cache
+from itertools import accumulate
 
 from app.schemas.setup_fill import (
     SETUP_FORMAT,
@@ -10,8 +12,9 @@ from app.schemas.setup_fill import (
     SetupSectionRead,
 )
 from app.services.settings_store import NEUTRAL_SETTINGS
-from app.services.setup_fill import targets
+from app.services.setup_fill import kinds, targets
 from app.services.setup_fill.sections import ITEMS, SECTIONS, for_scope
+from app.services.setup_fill.visible import plain, visible
 
 
 def normalize_scope(scope: list[str] | None) -> list[str]:
@@ -31,9 +34,14 @@ def normalize_scope(scope: list[str] | None) -> list[str]:
     return result
 
 
-def _slug(title: str, used: set[str]) -> str:
+def _slug_base(title: str) -> str:
+    """Empty for a title without Latin letters or digits."""
     plain = "".join(c for c in unicodedata.normalize("NFKD", title) if not unicodedata.combining(c))
-    base = re.sub("[^a-z0-9]+", "-", plain.lower()).strip("-")[:80].rstrip("-") or "entry"
+    return re.sub("[^a-z0-9]+", "-", plain.lower()).strip("-")[:80].rstrip("-")
+
+
+def _slug(title: str, used: set[str]) -> str:
+    base = _slug_base(title) or "entry"
     slug = base
     number = 1
     while slug in used:
@@ -59,6 +67,33 @@ def _values(section, settings):
     return getattr(settings, section.target).model_dump(mode="json")
 
 
+def own_yes(section_id, path, value) -> bool:
+    """Whether a value needs a yes of its own, in every way of setup: a price, a term, an offer or a promise in words, a
+    permission to name a client, or how the business works. It is never ticked for the owner and never part of a yes to
+    everything. Its texts are asked what a batch asks (`screen.wording`), so that the two cannot drift apart."""
+    if (section_id == "services.commercial" or path in kinds.ASKED
+            or path.endswith((".default_billing_rate", ".pricing_table", ".may_name_client"))):
+        return True
+    from app.services.setup_fill import screen  # it needs this module
+
+    if screen.asks(section_id, path, value):
+        return True
+    return isinstance(value, dict) and (value.get("default_billing_rate") is not None or any(
+        value.get(key) for key in ("pricing_table", "may_name_client")))
+
+
+def ask_about_clients(sections, saved):
+    """A text that names the client of a past project, of this review or a `saved` one, needs a yes of its own too."""
+    from app.services.setup_fill import screen
+
+    fields = [(section, field) for section in sections for field in section.fields]
+    clients = {*saved, *(field.proposed.get("client_name") for section, field in fields
+                         if section.id == screen.PROJECTS and isinstance(field.proposed, dict))} - {None, ""}
+    for section, field in fields:
+        if clients and screen.names_any(section.id, field.path, field.proposed, clients):
+            field.own_yes, field.default_accept = True, False
+
+
 def _field(path, label, proposed, current, seed):
     status = "same" if current == proposed else "empty" if current in (None, "", [], {}) or current == seed else "differs"
     return SetupFieldRead(path=path, label=label, proposed=proposed, current=current, status=status,
@@ -69,23 +104,24 @@ _LIMITS = {"experience.past_performance": 100, "services.offerings": 20}
 
 
 def _normalized(value):
-    return " ".join(unicodedata.normalize("NFKC", value).casefold().split())
+    return " ".join(unicodedata.normalize("NFKC", visible(value)).casefold().split())
 
 
-def _matching(section, item, index, supplied_id, settings, offerings, contracts):
+def _matching(section, item, supplied_id, settings, offerings, contracts):
     """Return only review metadata. Ambiguous matches must never silently update an arbitrary row."""
     if section.id == "services.offerings":
-        key = targets._offering(item, index + 1)["profile"]["key"]
+        # A key made up for a name without Latin letters says nothing: the next such name gets the same one.
+        key = targets.key_of(item["name"])
         return [{"key": row.offering_key, "name": row.name, "id": str(row.id),
                  "updated_at": row.updated_at.isoformat()} for row in offerings
-                if row.offering_key == key or _normalized(row.name) == _normalized(item["name"])]
+                if key and row.offering_key == key or _normalized(row.name) == _normalized(item["name"])]
     title = _normalized(item["title"])
     if section.id == "contracts.library":
         return [{"id": str(row.id), "version": row.version, "title": row.title, "updated_at": row.updated_at.isoformat()}
                 for row in contracts if _normalized(row.title) == title]
-    derived = _slug(item["title"], set())
+    known = [key for key in (supplied_id, _slug_base(item["title"])) if key]
     return [{"id": entry.id, "title": entry.title} for entry in settings.writer.past_performance
-            if entry.id in (supplied_id, derived) or _normalized(entry.title) == title]
+            if entry.id in known or _normalized(entry.title) == title]
 
 
 # Legal forms written after a company's name. "Acme Inc." and "Acme" name the same client.
@@ -100,11 +136,16 @@ _PRINTED = ("title", "client_type", "summary", "outcomes", "tags")
 
 def _words(text, umlauts):
     """Words only, for comparing: no case, accents or punctuation. An umlaut is read both ways, as u and as ue."""
-    text = unicodedata.normalize("NFKC", text).casefold()
+    return list(_words_of(text, umlauts))
+
+
+@lru_cache(maxsize=4096)  # one text is looked at for the name of every client
+def _words_of(text, umlauts):
+    text = unicodedata.normalize("NFKC", visible(text)).casefold()
     if umlauts:
         text = text.translate(_UMLAUTS)
-    plain = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
-    return re.findall(r"[^\W_]+", plain)
+    bare = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return tuple(re.findall(r"[^\W_]+", bare))
 
 
 def _bare(words):
@@ -113,6 +154,19 @@ def _bare(words):
 
 def _no_name(words):
     return len("".join(words)) < 2 or " ".join(words) in _NO_NAME
+
+
+def _known_by(name, umlauts):
+    """The words that name a client, without the article and the legal form. Empty when it is no name."""
+    full = _words(name, umlauts)
+    if len(full) > 1 and full[0] == "the":
+        del full[0]
+    core = list(full)
+    while len(core) > 1 and core[-1] in _LEGAL:
+        core.pop()
+    if _no_name(core):
+        return [] if core == full or _no_name(full) else full
+    return core
 
 
 def names_client(name, text, whole=False) -> bool:
@@ -124,16 +178,9 @@ def names_client(name, text, whole=False) -> bool:
     if not isinstance(name, str) or not isinstance(text, str):
         return False
     for umlauts in (False, True):
-        full = _words(name, umlauts)
-        if len(full) > 1 and full[0] == "the":
-            del full[0]
-        core = list(full)
-        while len(core) > 1 and core[-1] in _LEGAL:
-            core.pop()
-        if _no_name(core):
-            if core == full or _no_name(full):
-                return False
-            core = full
+        core = _known_by(name, umlauts)
+        if not core:
+            return False
         words = _words(text, umlauts)
         if whole:
             if _bare(words) == _bare(core):
@@ -143,14 +190,49 @@ def names_client(name, text, whole=False) -> bool:
     return False
 
 
+_ONE_WORD, _IN_A_WORD = 5, 8  # letters. A shorter name is found in too many other words.
+
+
+def gives_away(name, text) -> bool:
+    """Whether a text names a client in any way a reader sees: also as one word or in pieces (BirchMarket, #birchmarket,
+    birchmarket.example, B i r c h Market), or with letters that only look like the name's. It can take ordinary words
+    for a name, so it only ever holds something back. What proves whose a text is asks `names_client`."""
+    if names_client(name, text):
+        return True
+    if not isinstance(name, str) or not isinstance(text, str):
+        return False
+    pairs = [(name, text, umlauts) for umlauts in (False, True)]
+    if not (name.isascii() and text.isascii()):
+        pairs.append((plain(name), plain(text), False))
+        if names_client(*pairs[-1][:2]):
+            return True
+    for one, other, umlauts in pairs:
+        core, words = "".join(_known_by(one, umlauts)), _words(other, umlauts)
+        if len(core) < _ONE_WORD:
+            continue
+        if len(core) >= _IN_A_WORD and any(core in word for word in words):
+            return True
+        ends = list(accumulate(map(len, words), initial=0))
+        joined, edges, at = "".join(words), set(ends), -1
+        while (at := joined.find(core, at + 1)) >= 0:
+            if at in edges and at + len(core) in edges:
+                return True
+    return False
+
+
+def printed_with(name, item) -> list[str]:
+    """The details of a past project that are printed in a proposal and hold this name."""
+    return [key for key in _PRINTED if isinstance(item, dict)
+            and any(gives_away(name, text) for text in (item[key] if isinstance(item.get(key), list) else [item.get(key)]))]
+
+
 def _naming(section, item):
     """A sentence for a past project whose own text names a client that proposals may not name. The project is
     printed through that text, so the owner decides: take the name out, or allow it."""
     name = item.get("client_name")
     if section.id != "experience.past_performance" or not name or item.get("may_name_client") is True:
         return None
-    found = [f"the {targets.label(section, key).lower()}" for key in _PRINTED
-             if any(names_client(name, text) for text in (item[key] if isinstance(item.get(key), list) else [item.get(key)]))]
+    found = [f"the {targets.label(section, key).lower()}" for key in printed_with(name, item)]
     return (f"The client's name appears in {targets.listed(found)}. Remove it, or allow proposals to name this client."
             if found else None)
 
@@ -176,14 +258,14 @@ def _cut(value):
 
 def _shown(section, value):
     """What was read, shown beside the reason it cannot be used: known details only, long text cut. Never applied."""
-    sample = section.example[0] if isinstance(section.example, list) else section.example
+    sample = section.shape
     if isinstance(sample, dict):
         value = {key: value[key] for key in sample if value.get(key) is not None} if isinstance(value, dict) else None
     return _cut(value) or None
 
 
-def _record_fields(section, items, settings, offerings, contracts, warnings, csv):
-    limit = _LIMITS.get(section.id, len(items))
+def _record_fields(section, items, settings, offerings, contracts, warnings, csv, limits):
+    limit = limits.get(section.id, len(items))
     kind, naming = ITEMS[section.id]
     if len(items) > limit:
         omitted = []
@@ -223,7 +305,7 @@ def _record_fields(section, items, settings, offerings, contracts, warnings, csv
         naming_client = _naming(section, item)
         # Saved items are known by their name or title. Without it a repeat of a saved item cannot be told yet, and
         # is caught when it is applied. With it, a repeat is said now, whatever else the row lacks.
-        matches = [] if naming in gaps else _matching(section, item, index, supplied_id, settings, offerings, contracts)
+        matches = [] if naming in gaps else _matching(section, item, supplied_id, settings, offerings, contracts)
         if gaps and not matches:
             # Read, but not complete: the owner sees it and adds the detail.
             field.proposed = item
@@ -275,26 +357,31 @@ def _fields(section, value, settings):
                      current.get(name), seed.get(name))
 
 
-def propose(document, scope, settings, offerings=(), contracts=(), *, warnings=None, csv=False) -> list[SetupSectionRead]:
+def propose(document, scope, settings, offerings=(), contracts=(), *, warnings=None, csv=False,
+            limits=None) -> list[SetupSectionRead]:
+    """`limits` replaces the number of items one fill may hold, per section: {"services.offerings": 60}."""
     allowed = {item.id for name in normalize_scope(scope) for item in for_scope(name)}
     sections = []
+    unknown = None
     if warnings is None:
         warnings = []
+    limits = {**_LIMITS, **(limits or {})}
     for section in SECTIONS.values():
         group = document.get(section.step)
         if section.id not in allowed or not isinstance(group, dict) or group.get(section.key) is None:
             continue
         value = group[section.key]
-        if isinstance(value, list) and section.id in {*_LIMITS, "contracts.library"}:
-            fields = list(_record_fields(section, value, settings, offerings, contracts, warnings, csv))
+        if isinstance(value, list) and section.id in {*limits, "contracts.library"}:
+            fields = list(_record_fields(section, value, settings, offerings, contracts, warnings, csv, limits))
             # A row that only lacks a detail can still be completed and saved, so it keeps the section ready.
             state = ("ready" if any(f.status != "invalid" or f.missing_fields for f in fields)
                      else "invalid" if fields else "empty")
             sections.append(SetupSectionRead(id=section.id, step=section.step, title=section.title,
                                              state=state, fields=fields))
             continue
-        part = {"format": document["format"], "version": document["version"],
-                section.step: {section.key: group[section.key]}}
+        if section.id == "proposal.defaults":
+            value, unknown = kinds.settle(value, settings)
+        part = {"format": document["format"], "version": document["version"], section.step: {section.key: value}}
         issues = targets.validate_against(part, settings).get(section.id)
         if issues:
             fields = [SetupFieldRead(path=section.id, label=section.title, status="invalid", confidence="provided",
@@ -302,6 +389,12 @@ def propose(document, scope, settings, offerings=(), contracts=(), *, warnings=N
         else:
             clean = SetupDocument.model_validate(part).model_dump(mode="json", exclude_none=True)
             fields = list(_fields(section, clean[section.step][section.key], settings))
+        if unknown and section.id == "proposal.defaults":
+            fields.insert(0, SetupFieldRead(path=kinds.KIND, label="Document profile", status="invalid", proposed=_cut(unknown),
+                                            confidence="provided", invalid_reason=kinds.NOT_YET))
         sections.append(SetupSectionRead(id=section.id, step=section.step, title=section.title,
                                          state="invalid" if issues else "ready" if fields else "empty", fields=fields))
+    for section in sections:
+        for field in section.fields:
+            field.default_accept = field.default_accept and not own_yes(section.id, field.path, field.proposed)
     return sections

@@ -3,13 +3,15 @@
 import json
 import logging
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.core import auth
 from app.models.engine_run import EngineRun
+from app.schemas.quote import HoursAllowance
 from app.services.engine_runs.calendar import end_date
 from app.services.engine_runs.service import current_commercial
 
@@ -30,6 +32,9 @@ class OfferView(BaseModel):
     approved_rate: str | None = Field(default=None, exclude_if=lambda value: value is None)  # set: every row is hours x this rate
     bidding_methodology: Literal["story_points"] | None = Field(default=None, exclude_if=lambda value: value is None)
     delivery_blocks: list[dict] | None = Field(default=None, exclude_if=lambda value: value is None)
+    simulated: bool = Field(default=False, exclude_if=lambda value: not value)  # the hours come from a settled simulation
+    ai_work: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)  # the work it counts on AI for
+    firm: bool = Field(default=False, exclude_if=lambda value: not value)  # a client workspace's offer
 
 
 class ConflictError(ValueError):
@@ -43,6 +48,41 @@ def refuse_pricing_edit(session, proposal, draft) -> None:
     """Pricing edits cannot take effect on an engine-priced draft: the offer renders the price (WS3c follow-up)."""
     if proposal is not None and offer_applies(session, proposal, draft) and engine_offer_view(session, proposal) is not None:
         raise ConflictError(PRICING_FROM_OFFER)
+
+
+def _priced(rate: str | None) -> str:
+    return f"at ${float(rate):,g} an hour" if rate is not None else "without your hourly rate"
+
+
+def _typed_rate_reason(typed: float | None, priced_at: str | None, *, bid: bool = False) -> str | None:
+    """Why a firm's offer is out of date because of the hourly rate, or None. A formal bid (`bid`) needs its price
+    schedule, so at 0 its way out is another one.
+
+    Only a rate typed on the proposal counts, a typed 0 included. The client's or the workspace's rate may change after an
+    offer is made, and an offer made before firms were priced at their own rate has none: both stay as they were priced."""
+    if typed is None or (priced_at is not None and Decimal(str(typed)) == Decimal(priced_at)):
+        return None
+    again = "run the estimate again and choose its new price"
+    if typed == 0:
+        way_out = (f"enter an hourly rate, {again}, or clear the offer and give each price item an amount" if bid else
+                   f"clear the offer and regenerate Pricing, or enter an hourly rate, {again}")
+        return (f"this price was worked out {_priced(priced_at)}, and the rate on this proposal is now 0, which means prices "
+                f"are not shown; {way_out}")
+    return f"this price was worked out {_priced(priced_at)}, and the rate on this proposal is now ${typed:,g} an hour; {again}"
+
+
+def refuse_ignored_rate(session, proposal, sent: float | None) -> None:
+    """A client workspace's write that sends an hourly rate to a proposal its offer prices at another one: the offer's price
+    would win and the rate would be dropped in silence, so the write is refused and says so. A 0 goes on, since the price of
+    a chosen offer is never hidden; without a usable offer the writer prices the draft at the rate sent."""
+    if not sent or auth.is_internal(proposal.organization_id) or (view := engine_offer_view(session, proposal)) is None:
+        return
+    if view.approved_rate is not None and Decimal(str(sent)) == Decimal(view.approved_rate):
+        return
+    raise ConflictError(
+        f"This proposal takes its price from its offer, which was worked out {_priced(view.approved_rate)}, so the ${sent:,g} an "
+        f"hour sent with this write would change nothing. Leave the rate out to keep the offer's price, or clear the offer to "
+        f"use ${sent:,g}.")
 
 
 def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
@@ -70,12 +110,19 @@ def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
         return None, f"offer row {offer.get('row_id')} is not a priced row of the run"
     if not client.get("milestones"):
         return None, "the engine run has no milestones"
-    stamped = run.inputs.get("commercial") or {}
+    stamped = dict(run.inputs.get("commercial") or {})
     current = json.loads(current_commercial(session, proposal).model_dump_json())
+    firm = not auth.is_internal(proposal.organization_id)
+    if firm:
+        current.pop("approved_rate", None)
+        reason = _typed_rate_reason(proposal.billing_rate_override, stamped.pop("approved_rate", None),
+                                    bid=proposal.proposal_template == "gov")
+        if reason is not None:
+            return None, reason
     changed = sorted(key for key in current.keys() | stamped.keys() if str(current.get(key)) != str(stamped.get(key)))
     if changed:
         return None, "the engine run was priced with outdated " + ", ".join(changed) + "; re-run the engines"
-    return _view(run, row, client), None
+    return _view(run, row, client, firm=firm), None
 
 
 def engine_offer_view(session, proposal) -> OfferView | None:
@@ -101,7 +148,7 @@ def standard_template(session, proposal, draft) -> bool:
         return False
     # Stored planning drafts load as plain ProposalDraft; the latest writer run says whether it is planning.
     latest = writer._latest_writer_run(session, proposal.id) if proposal.id else None
-    return not (latest is not None and writer._is_planning_request(writer._writer_request_from_run(latest)))
+    return not writer.is_planning_run(latest)
 
 
 def offer_applies(session, proposal, draft) -> bool:
@@ -163,7 +210,21 @@ def _milestone_dates(start: date, weeks: Decimal, milestones: list[dict], holida
     return [{"id": m["id"], "end_date": d.isoformat()} for m, d in zip(milestones, days)]
 
 
-def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
+def _simulated(outputs: dict) -> bool:
+    return (outputs.get("risk") or {}).get("converged") is True
+
+
+def _ai_work(outputs: dict) -> list[str] | None:
+    """The kinds of work whose hours the run lowered because of AI, in client words, or None."""
+    from app.services.engine_pricing_render import ACTIVITY_WORDS
+
+    keys = [detail["target"]["coverage_key"].rsplit(".", 1)[-1] for detail in (outputs.get("ai") or {}).get("adjustments", [])]
+    order = list(ACTIVITY_WORDS)
+    keys = sorted(dict.fromkeys(keys), key=lambda key: order.index(key) if key in order else len(order))
+    return [ACTIVITY_WORDS.get(key, key.replace("_", " ")) for key in keys] or None
+
+
+def _view(run: EngineRun, row: dict, client: dict, *, firm: bool = False) -> OfferView:
     inputs = run.inputs
     approved = inputs.get("commercial", {}).get("approved_rate")
     premium = {item["requirement"]["r_id"] for item in inputs.get("requirements", []) if item["requirement"].get("premium")}
@@ -183,7 +244,21 @@ def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
         target=client.get("target"),
         bidding_methodology=client.get("bidding_methodology"), delivery_blocks=client.get("delivery_blocks"),
         approved_rate=approved,
+        simulated=_simulated(run.outputs), ai_work=_ai_work(run.outputs), firm=firm,
     )
+
+
+def hours_allowance(view) -> HoursAllowance | None:
+    """What the price of this offer adds to its expected hours, or None when it adds nothing. For the firm's own pages: no
+    client-facing text reads it."""
+    expected, priced = Decimal(view.hours["P50"]), Decimal(view.hours[f"P{view.priced_percentile}"])
+    if expected <= 0 or priced <= expected:
+        return None
+    percent = (priced / expected - 1) * 100
+    whole = percent.quantize(Decimal(1), ROUND_HALF_UP)
+    return HoursAllowance(
+        expected_hours=float(expected), percent=float(percent.quantize(Decimal("0.1"), ROUND_HALF_UP)), priced_hours=float(priced),
+        text=f"{expected:,.1f} hours + {f'{whole}%' if whole else 'less than 1%'} allowance = {priced:,.1f} hours")
 
 
 def payment_terms_text(session, proposal) -> str:

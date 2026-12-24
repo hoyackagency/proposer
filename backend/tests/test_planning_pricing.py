@@ -195,6 +195,8 @@ def test_incoherent_inputs_raise(scope_kwargs, message) -> None:
 
 def test_non_positive_rate_or_factor_raises() -> None:
     with pytest.raises(PlanningPricingError, match="billing_rate"):
+        price_planning_scope(poc_plan(), -1, rules=RULES)
+    with pytest.raises(PlanningPricingError, match="Prices are hidden for this proposal. Enter a rate"):  # 0 is a choice
         price_planning_scope(poc_plan(), 0, rules=RULES)
     with pytest.raises(PlanningPricingError, match="efficiency"):
         price_planning_scope(poc_plan(), 150, efficiency_factor=0, rules=RULES)

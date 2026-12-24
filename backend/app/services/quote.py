@@ -17,6 +17,9 @@ from app.schemas.quote import DEPOSIT_MONTHS, MONTHS_PER_PERIOD, QuoteTerms
 ZERO = Decimal("0.00")
 _CENT = Decimal("0.01")
 QUOTE_MAX_TERM_MONTHS = 120  # the upper bound of QuoteTerms.term_months
+# Printed before the quote tables when the draft hides its prices: the items keep theirs.
+ITEMS_ONLY = ("The amounts below cover only the items listed. They do not include the work described above, whose price is "
+              "not stated here.")
 
 
 @dataclass(frozen=True)
@@ -108,9 +111,16 @@ def effective_terms(proposal, draft) -> QuoteTerms:
     return snapshot_quote_terms(proposal)
 
 
+def _hides_prices(draft) -> bool:
+    from app.services.commercial import draft_hides_prices  # deferred: a top-level import would be circular
+
+    return draft_hides_prices(draft)
+
+
 def labor_lines(draft) -> list[QuoteLineView]:
+    """One line per milestone; none when the draft hides its prices, so no labor line ever shows $0 for a hidden price."""
     model = draft.pricing_model if draft is not None else None
-    if model is None:
+    if model is None or _hides_prices(draft):
         return []
     basis = f"engine:{draft.engine_run_id}" if draft.engine_run_id else "pricing_model"
     rate = _cents(_dec(model.billing_rate))
@@ -323,7 +333,7 @@ def quote_markdown(proposal, draft) -> str:
     usage = [v for v in counted if v.billing == "usage"]
     options = [v for v in views if v.optional]
 
-    sections = []
+    sections = [ITEMS_ONLY] if _hides_prices(draft) else []
     if recurring:
         rows = [[_item_cell(v), _number(v.quantity), _money(v.unit_price), _BILLING_LABELS[v.billing],
                  f"{v.term_months} months", _money(v.amount)] for v in recurring]
@@ -354,6 +364,9 @@ def quote_markdown(proposal, draft) -> str:
                     [f"Contract value over {t.term_months} months", _money(t.contract_value)]]
     if t.due_at_signing > 0:
         summary.append(["Due at signing", _money(t.due_at_signing)])
+    if _hides_prices(draft):
+        # Beside a price that is not shown, a total of $0.00 reads as free work; a free item keeps its own row.
+        summary = [row for row in summary if row[1] != _money(ZERO)]
     if summary:
         sections.append(_table(["Quote Summary", "Amount"], ["---", "---:"], summary))
 
@@ -402,7 +415,8 @@ def frozen_content(proposal, draft, draft_run_id) -> tuple[str, str]:
     """The canonical text of a quote version and its sha256 hex: labor lines then stored lines, the terms and the totals.
 
     `draft` must be bound (rule R10) or None. Canonical JSON (sorted keys, no spaces); no row ids, so the same quote
-    hashes the same whatever its rows' ids; unit_cost is never read.
+    hashes the same whatever its rows' ids; unit_cost is never read. prices_hidden is written only when true, so every
+    other quote keeps its hash.
     """
     terms = effective_terms(proposal, draft)
     # By position, not insertion order; ties fall back to created_at then id, so the order is total. With distinct
@@ -416,5 +430,7 @@ def frozen_content(proposal, draft, draft_run_id) -> tuple[str, str]:
         "totals": _frozen_totals(totals(proposal, draft)),
         "draft_run_id": str(draft_run_id) if draft_run_id is not None else None,
     }
+    if _hides_prices(draft):
+        content["prices_hidden"] = True
     text = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return text, hashlib.sha256(text.encode("utf-8")).hexdigest()

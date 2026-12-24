@@ -67,6 +67,10 @@ class ExportFacts:
     visual_pending: list[str] = field(default_factory=list)
     visual_ready: dict[str, int] = field(default_factory=dict)
     quote_totals: QuoteTotals | None = None  # computed from the bound export draft; None when the proposal has no stored lines
+    prices_hidden: bool = False  # the owner chose not to show prices in this document; never inferred from a total of 0
+    # The draft still shows a price worked out from hours, and the rate is now 0 at this level.
+    price_choice: Literal["proposal", "client", "workspace"] | None = None
+    planning_fee: bool = False  # the price is a planning engagement's fee, which cannot be hidden
 
 
 class Finding(BaseModel):

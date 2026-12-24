@@ -2,6 +2,7 @@
 import json
 import logging
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from docx import Document
@@ -764,9 +765,10 @@ def test_gov_saved_discovery_ids_are_hidden_in_prose_and_table_cells(session, tm
     assert draft.model_dump_json() == before
 
 
-def test_gov_write_without_a_rate_is_a_4xx_and_calls_no_model(session, monkeypatch):
+@pytest.mark.parametrize("rate", [None, 0])
+def test_gov_write_without_a_rate_is_a_4xx_and_calls_no_model(session, monkeypatch, rate):
     """OI-RATE through the route: no client rate, no override and no organization default is a 422 naming the setting
-    (BillingRateMissing), and gov.cost never runs."""
+    (BillingRateMissing), and a rate of 0 (prices not shown) is a 422 asking for a price. gov.cost never runs."""
     from app.api.deps import get_session
     from app.main import app
     from app.services.commercial import BILLING_RATE_MISSING
@@ -779,8 +781,7 @@ def test_gov_write_without_a_rate_is_a_4xx_and_calls_no_model(session, monkeypat
     # No authoritative existing quote: this scenario must obtain a new hourly price.
     for existing in session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).all():
         session.delete(existing)
-    # The database requires a non-null rate; zero represents no approved rate.
-    client.billing_rate = 0
+    client.billing_rate = rate
     session.add(client); session.commit()
     monkeypatch.setattr(gov, "_call_json", lambda *a, **k: pytest.fail("a gov model call ran"))
     app.dependency_overrides[get_session] = lambda: session
@@ -788,7 +789,8 @@ def test_gov_write_without_a_rate_is_a_4xx_and_calls_no_model(session, monkeypat
         response = TestClient(app).post(f"/api/v1/proposals/{proposal.id}/agents/write-proposal", json={})
     finally:
         app.dependency_overrides.clear()
-    assert response.status_code == 422 and response.json()["detail"] == BILLING_RATE_MISSING
+    assert response.status_code == 422
+    assert response.json()["detail"] == (BILLING_RATE_MISSING if rate is None else str(gov.BidNeedsPrice()))
 
 
 def test_gov_cost_asks_for_effort_high(session, monkeypatch):
@@ -892,3 +894,79 @@ def test_gov_attach_without_selection_fails_clearly(session):
     session.commit()
     with pytest.raises(ValueError, match="Include at least one contract on this bid before attaching contracts"):
         generate(session, proposal)
+
+
+# The firm's rate prices a bid, never a rate the AI wrote
+
+def _ai_estimate(rate=150, **over):
+    """120 hours as the AI prices them at `rate`, with its own price in the notes."""
+    return PricingCostModel.model_validate({"billing_rate": rate, "recommended_weekly_hours": 15, "weekly_burn": 15 * rate, "timeline_weeks": 8, "total_hours": 120, "total_budget": 120 * rate, "milestones": [
+        {"milestone": "Build", "scope": "Read the attachments.", "hours": 80, "estimate": 80 * rate, "notes": f"One mailbox. 80 hours at ${rate} an hour."},
+        {"milestone": "Train", "scope": "One session.", "hours": 40, "estimate": 40 * rate, "notes": f"The ${40 * rate:,} covers the guide."}], **over})
+
+
+def _bid(session, rate, **request):
+    proposal = session.exec(select(Proposal)).one()
+    client = session.get(Client, proposal.client_id)
+    client.billing_rate = rate
+    session.commit()
+    newest = session.exec(select(PricingModel).order_by(PricingModel.created_at.desc())).first()
+    price, snapshot, source, _ = gov._price(session, proposal, client, [], [], newest, ProposalWriterRequest(**request), {})
+    return price, snapshot, session.get(PricingModel, UUID(source))
+
+
+def test_a_fresh_bid_estimate_keeps_no_price_the_ai_wrote(session, monkeypatch):
+    seed(session)
+    monkeypatch.setattr(gov, "_call_json", lambda *a, **k: _ai_estimate())
+    price, _, _ = _bid(session, 100, billing_rate_override=100)
+    assert [(r["Amount"], r["Assumptions"]) for r in price.table.rows] == [("$8,000.00", "One mailbox."), ("$4,000.00", "")]
+
+
+def _save(session, cost, model_type="ai_cost_model"):
+    return pws._save_ai_cost_model(session, session.exec(select(Proposal)).one().id, cost)
+
+
+def test_a_bid_prices_the_hours_of_a_saved_ai_estimate_at_the_firms_rate(session, monkeypatch):
+    """The saved row holds the $150 an earlier AI reply named. It asks no model again: the hours stay."""
+    seed(session)
+    monkeypatch.setattr(gov, "_call_json", _no_llm)
+    old = _save(session, _ai_estimate())
+    price, snapshot, record = _bid(session, 100)
+    assert [(r["Quantity / unit"], r["Rate / unit price"], r["Amount"]) for r in price.table.rows] == [
+        ("80 hours", "$100.00 / hour", "$8,000.00"), ("40 hours", "$100.00 / hour", "$4,000.00")]
+    assert "$12,000.00" in price.content and "$150" not in price.model_dump_json() and "$18,000" not in price.model_dump_json()
+    assert snapshot["cost_model"]["total_budget"] == 12000
+    assert record.id != old.id and (record.hourly_rate, record.total_project_budget) == (100, 12000)
+    # Generated again after the client's rate changed, it follows the rate.
+    price, _, record = _bid(session, 120)
+    assert "$14,400.00" in price.content and record.hourly_rate == 120
+
+
+def test_a_saved_price_nobody_worked_out_at_an_ai_rate_stays(session, monkeypatch):
+    """The owner's own amounts, and an estimate already at the firm's rate or in a workspace without one."""
+    from app.services.commercial import BillingRateMissing
+
+    seed(session)
+    monkeypatch.setattr(gov, "_call_json", _no_llm)
+    assert "$18,000.00" in _bid(session, 100)[0].content  # the T&M estimate a person saved at $150
+    saved = _save(session, _ai_estimate(100))
+    price, snapshot, record = _bid(session, 100)
+    assert record.id == saved.id and "record" in snapshot and "$100 an hour" in price.table.rows[0]["Assumptions"]
+    def no_rate(*_):
+        raise BillingRateMissing()
+    with monkeypatch.context() as patched:
+        patched.setattr("app.services.commercial.resolve_billing_rate", no_rate)
+        assert _bid(session, None)[2].id == saved.id
+    explicit = _save(session, _ai_estimate(150, constraint_rationale=gov.EXPLICIT_AMOUNTS_RATIONALE))
+    assert _bid(session, 100)[2].id == explicit.id
+
+
+def test_a_bid_at_zero_does_not_print_a_saved_ai_estimate(session, monkeypatch):
+    """0 means "do not show prices". A bid needs some, so it asks for them; the amounts a person typed still print."""
+    seed(session)
+    monkeypatch.setattr(gov, "_call_json", _no_llm)
+    _save(session, _ai_estimate(130))
+    with pytest.raises(gov.BidNeedsPrice, match="needs a price schedule"):
+        _bid(session, 0)
+    explicit = _save(session, _ai_estimate(150, constraint_rationale=gov.EXPLICIT_AMOUNTS_RATIONALE))
+    assert _bid(session, 0)[2].id == explicit.id

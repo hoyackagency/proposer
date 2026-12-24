@@ -205,6 +205,30 @@ def read_site(page, deadline, include_brand, warnings):
     return values, evidence, originals, logo, text, sources
 
 
+def open_site(address, deadline, include_brand, warnings):
+    """Read a site from an address `_typed` has completed: the host that answered, and what read_site says. It needs
+    no database, so several sites can be read at once."""
+    page_deadline = monotonic() + fetch.TIMEOUT_SECONDS
+    checked = fetch.check_url(address, page_deadline)
+    page = fetch.fetch_page(checked, page_deadline)
+    # A company's own address can send its visitors on to its social profile, which is not its website either.
+    host = urlsplit(page.url).hostname or ""
+    _own_site(host)
+    return host, read_site(page, deadline, include_brand, warnings)
+
+
+def logo_field(logo, settings, version):
+    """The logo as a field of the review, and whether the site itself says that it is the logo."""
+    existing = settings.identity.logo_light
+    confidence, ticked = GUESS if logo.get("light") else TRUST.get(logo.get("source"), GUESS)
+    return SetupFieldRead(
+        path="business.identity.logo", label="Company logo", proposed="Company logo",
+        current={"logo_light": existing, "version": version},
+        preview="data:image/png;base64," + logo["preview"], confidence=confidence,
+        evidence=LOGO_FOUND.get(logo.get("source"), "Website logo"),
+        status="differs" if existing else "empty", default_accept=not existing and ticked), ticked
+
+
 def _review(session, principal, scope, identity, evidence, originals, logo, sources):
     settings, version = review_snapshot(session, principal.organization_id)
     doc = {"format": SETUP_FORMAT, "version": SETUP_VERSION, "business": {"identity": identity}}
@@ -220,14 +244,7 @@ def _review(session, principal, scope, identity, evidence, originals, logo, sour
             field.confidence, ticked = TRUST.get(sources.get(key), GUESS)
             field.default_accept = field.default_accept and ticked
     if logo:
-        existing = settings.identity.logo_light
-        confidence, ticked = GUESS if logo.get("light") else TRUST.get(logo.get("source"), GUESS)
-        sections[0].fields.append(SetupFieldRead(
-            path="business.identity.logo", label="Company logo", proposed="Company logo",
-            current={"logo_light": existing, "version": version},
-            preview="data:image/png;base64," + logo["preview"], confidence=confidence,
-            evidence=LOGO_FOUND.get(logo.get("source"), "Website logo"),
-            status="differs" if existing else "empty", default_accept=not existing and ticked))
+        sections[0].fields.append(logo_field(logo, settings, version)[0])
     return sections
 
 
@@ -292,12 +309,7 @@ def start(session, principal, membership_id, url, scope):
         queue = wider and model_enabled()
         if not inline and not queue:
             raise ValueError("Choose company details to read your website.")
-        page_deadline = monotonic() + fetch.TIMEOUT_SECONDS
-        checked = fetch.check_url(address, page_deadline)
-        page = fetch.fetch_page(checked, page_deadline)
-        # A company's own address can send its visitors on to its social profile, which is not its website either.
-        _own_site(urlsplit(page.url).hostname or "")
-        identity, evidence, originals, logo, text, sources = read_site(page, deadline, inline, warnings)
+        _, (identity, evidence, originals, logo, text, sources) = open_site(address, deadline, inline, warnings)
         if not identity.keys() - {"website"} and not logo and not (queue and text):
             raise ValueError(SHORT)
         if selected != {IDENTITY} and (not queue or not text):

@@ -9,9 +9,10 @@ from pydantic import ValidationError
 from app.schemas.company_profile import ExperienceEntry
 from app.schemas.contract import ContractCreate
 from app.schemas.offering import OfferingCreate
-from app.schemas.setup_fill import SetupDocument, SetupFieldRead, SetupFillRead
+from app.models import SetupFill
+from app.schemas.setup_fill import SetupDocument, SetupFieldRead, SetupFillRead, SkipRequest
 from app.services.settings_store import NEUTRAL_SETTINGS
-from app.services.setup_fill import sections, targets
+from app.services.setup_fill import jobs, sections, targets
 
 
 def test_registry_and_destinations():
@@ -83,7 +84,7 @@ def test_missing_details_are_told_apart_from_problems():
     issues = targets.validate_against(raw, NEUTRAL_SETTINGS)
     assert issues == {
         "experience.past_performance": targets.Issues(missing={1: ["client_type", "summary"]}),
-        "services.offerings": targets.Issues(["Default billing rate must be more than 0."], {0: ["name"], 1: ["name"]}),
+        "services.offerings": targets.Issues(["Default billing rate must be at least 0."], {0: ["name"], 1: ["name"]}),
     }
     assert all(issues.values()) and not targets.Issues()
 
@@ -119,3 +120,37 @@ def test_fill_read_round_trip():
                          confidence="high", missing_fields=[gap])
     assert SetupFieldRead.model_validate_json(row.model_dump_json()).missing_fields[0].model_dump() == gap
     assert set(SetupFieldRead.model_json_schema()["$defs"]["MissingField"]["required"]) == {"field", "label", "help"}
+
+
+def test_batch_fields_are_optional_and_old_rows_still_read():
+    now = datetime.now(UTC)
+    old_field = {"path": "business.identity.website", "label": "Website", "proposed": "https://example.com",
+                 "status": "empty", "confidence": "high", "default_accept": True}
+    row = SetupFill(id=uuid4(), organization_id=uuid4(), membership_id=uuid4(), status="completed", path="model",
+                    source_kind="file", source_sha256="0" * 64, source_chars=3, scope=["master"], created_at=now,
+                    updated_at=now, warnings=[], result_json={"sections": [
+                        {"id": "business.identity", "step": "business", "title": "Company", "state": "ready",
+                         "fields": [old_field]}]})
+    read = jobs.read(row)
+    field = read.sections[0].fields[0]
+    assert read.sources == [] and field.origin == "stated" and field.hold is field.decision is None
+    assert field.source_ids == field.basis == field.options == field.similar == []
+
+    batch = SetupFillRead.model_validate({**read.model_dump(), "path": "batch", "sources": [
+        {"id": 1, "kind": "file", "name": "brochure.pdf", "state": "read", "ours": True},
+        {"id": 2, "kind": "paste", "name": "Pasted text 1", "state": "failed", "message": "It has no text in it."}],
+        "sections": [{**read.sections[0].model_dump(), "fields": [{
+            **old_field, "hold": "conflict", "source_ids": [1, 2], "similar": ["services.offerings[1]"],
+            "options": [{"value": "https://example.com", "source_ids": [1], "evidence": "example.com"},
+                        {"value": "https://example.org", "source_ids": [2]}],
+            "decision": {"state": "saved", "automatic": True, "at": now}}]}]})
+    assert SetupFillRead.model_validate_json(batch.model_dump_json()) == batch
+    with pytest.raises(ValidationError):
+        SetupFieldRead(**old_field, hold="because")
+
+
+@pytest.mark.parametrize("body", [{}, {"paths": []}, {"paths": ["a"], "all": True}])
+def test_skip_needs_paths_or_all(body):
+    with pytest.raises(ValidationError):
+        SkipRequest(**body)
+    assert SkipRequest(all=True).paths == [] and not SkipRequest(paths=["a"]).all

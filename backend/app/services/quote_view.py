@@ -18,6 +18,7 @@ from app.models.proposal import Proposal
 from app.models.quote import QuoteLine, QuoteVersion
 from app.schemas.quote import (
     QUOTE_PRESETS,
+    HoursAllowance,
     QuoteLineCreate,
     QuoteLineOut,
     QuoteLineUpdate,
@@ -27,6 +28,7 @@ from app.schemas.quote import (
     check_kind_billing,
 )
 from app.services import catalog, quote
+from app.services.commercial import PriceChoiceLevel, draft_hides_prices, hides_prices_now
 from app.services.quote import ZERO, QuoteLineView, QuoteTotals
 
 STANDARD_ONLY = "quote lines are available on standard proposals"
@@ -53,6 +55,33 @@ def bound_latest_draft(session: Session, proposal: Proposal):
     if not isinstance(draft, ProposalDraft):
         return None
     return engagement_binding.bind(session, proposal, bind_standard(session, proposal, draft), charts=False)
+
+
+def hide_source(session: Session, proposal: Proposal, draft=None) -> PriceChoiceLevel | None:
+    """Where the rate of 0 that hides this proposal's prices is set now, or None when they show. A usable engine offer
+    and a planning engagement's fee keep their price whatever the rate is. A hidden draft's own write counts as the
+    proposal: its 0 holds until the proposal's rate is changed. A rate above 0 sent with the write shows its prices
+    until one of the rates that hid them is changed."""
+    from app.services import proposal_writer_service as writer
+    from app.services.engine_pricing import engine_offer_view
+
+    source = hides_prices_now(session, proposal)
+    latest = writer._latest_writer_run(session, proposal.id)
+    if source is None and draft_hides_prices(draft) and writer.write_hides_prices(proposal, latest):
+        source = "proposal"
+    if (source is None or writer.is_planning_run(latest) or writer.write_shows_prices(session, proposal, latest)
+            or engine_offer_view(session, proposal) is not None):
+        return None
+    return source
+
+
+def _hours_allowance(session: Session, proposal: Proposal, draft) -> HoursAllowance | None:
+    from app.services.engine_pricing import engine_offer_view, hours_allowance, offer_applies
+
+    if draft is None or not offer_applies(session, proposal, draft):
+        return None
+    view = engine_offer_view(session, proposal)
+    return hours_allowance(view) if view is not None else None
 
 
 def _f(value: Decimal | None) -> float | None:
@@ -92,20 +121,24 @@ def read_quote(session: Session, proposal: Proposal) -> QuoteRead:
     lines = [_line_out(v, None) for v in quote.labor_lines(draft)]
     lines += [_line_out(v, costs[v.id]) for v in quote.stored_lines(proposal, terms)]
     return QuoteRead(lines=lines, terms=terms, totals=_totals_out(quote.totals(proposal, draft)),
-                     presets=list(QUOTE_PRESETS))
+                     presets=list(QUOTE_PRESETS), prices_hidden=draft_hides_prices(draft),
+                     hide_source=hide_source(session, proposal, draft),
+                     hours_allowance=_hours_allowance(session, proposal, draft))
 
 
 def review_document(proposal: Proposal, draft) -> dict:
     """The quote as the review packet's calculator document: lines (labor then stored), terms and totals, no unit_cost.
 
-    `draft` must be bound (bound_latest_draft, or the bound draft build_packet already holds).
+    `draft` must be bound (bound_latest_draft, or the bound draft build_packet already holds). When the draft does not
+    show its prices, the totals leave the labor amounts out: a reviewer would read their 0 as free work.
     """
     terms = quote.effective_terms(proposal, draft)
     views = quote.labor_lines(draft) + quote.stored_lines(proposal, terms)
+    unshown = {"labor_total", "labor_deposit"} if draft_hides_prices(draft) else None
     return {
         "lines": [_line_out(v, None).model_dump(mode="json", exclude={"unit_cost"}) for v in views],
         "terms": terms.model_dump(mode="json"),
-        "totals": _totals_out(quote.totals(proposal, draft)).model_dump(mode="json"),
+        "totals": _totals_out(quote.totals(proposal, draft)).model_dump(mode="json", exclude=unshown),
     }
 
 

@@ -21,8 +21,9 @@ from app.services.exhibits import ExhibitValidationError
 from app.services.hermes_client import redact
 from app.services import generation_usage, preview_cache, write_jobs
 from app.services.commercial import BillingRateMissing
+from app.services.gov_writer_service import BidNeedsPrice
 from app.services.variants.registry import RetiredVariantError
-from app.services.engine_pricing import ConflictError
+from app.services.engine_pricing import ConflictError, refuse_ignored_rate
 from app.services.proposal_writer_service import (
     WriterOutputError,
     regenerate_proposal_section,
@@ -136,6 +137,14 @@ def _refuse_planning_for_client(proposal: Proposal, payload: ProposalWriterReque
         raise HTTPException(status_code=403, detail=auth.PLANNING_CALCULATOR_REFUSAL)
 
 
+def _refuse_ignored_rate(session: SessionDep, proposal: Proposal, payload: ProposalWriterRequest | None) -> None:
+    """409 when the rate sent with a write would change nothing, because the proposal's offer sets the price."""
+    try:
+        refuse_ignored_rate(session, proposal, payload.billing_rate_override if payload is not None else None)
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 _LIMIT_REACHED = {402: {"model": GenerationLimitResponse,
                          "description": "The generation would go past a limit of the organization's plan."}}
 
@@ -151,6 +160,7 @@ def write_proposal(
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     _refuse_planning_for_client(proposal, payload)
+    _refuse_ignored_rate(session, proposal, payload)
     if background:
         return _queue_write(session, proposal_id, "write_proposal", payload)
     reservation = _refuse_sync_write(session, proposal_id, "write_proposal")
@@ -163,7 +173,7 @@ def write_proposal(
     except WriterOutputError as exc:
         # Also a ValueError: the model answered without JSON.
         raise HTTPException(status_code=502, detail=f"Proposal writer failed: {redact(str(exc))}") from exc
-    except (BillingRateMissing, RetiredVariantError) as exc:
+    except (BillingRateMissing, BidNeedsPrice, RetiredVariantError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -185,6 +195,7 @@ def write_proposal_from_input(
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     _refuse_planning_for_client(proposal, payload)
+    _refuse_ignored_rate(session, proposal, payload)
     LOGGER.info(
         "write_from_input.received proposal_id=%s input_chars=%s definition_snapshot_id=%s constraint_chars=%s profile=%s pricing_method=%s research_mode=%s force_llm=%s engagement_kind=%s background=%s",
         proposal_id,
@@ -226,7 +237,7 @@ def _write_from_input_now(session: SessionDep, proposal_id: UUID, payload: Propo
     except WriterOutputError as exc:
         LOGGER.warning("write_from_input.writer_output_error proposal_id=%s error=%s", proposal_id, redact(str(exc)))
         raise HTTPException(status_code=502, detail=f"Proposal writer failed: {redact(str(exc))}") from exc
-    except (BillingRateMissing, RetiredVariantError) as exc:
+    except (BillingRateMissing, BidNeedsPrice, RetiredVariantError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
         LOGGER.warning("write_from_input.value_error proposal_id=%s error=%s", proposal_id, redact(str(exc)))
@@ -309,7 +320,7 @@ def regenerate_draft_section(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except WriterOutputError as exc:
         raise HTTPException(status_code=502, detail=f"Proposal writer failed: {redact(str(exc))}") from exc
-    except (BillingRateMissing, RetiredVariantError) as exc:
+    except (BillingRateMissing, BidNeedsPrice, RetiredVariantError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

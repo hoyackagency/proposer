@@ -4,12 +4,12 @@ from io import StringIO
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile
 from northstar_auth import Principal
 from pydantic import BaseModel
 
 from app.api.deps import SessionDep
-from app.core.auth import Owner
+from app.core.auth import Owner, is_member
 from app.core.config import get_settings
 from app.core.tenancy import organization_of
 from app.schemas.setup_fill import (
@@ -19,10 +19,13 @@ from app.schemas.setup_fill import (
     ApplyResult,
     SetupDocument,
     SetupFillRead,
+    SkipRequest,
+    UndoRequest,
+    UndoResult,
 )
-from app.services import setup_interview
-from app.services.settings_store import actor_of
-from app.services.setup_fill import jobs, prompts, website
+from app.services import runtime_resolver, setup_interview
+from app.services.settings_store import actor_of, get_org_settings
+from app.services.setup_fill import batch, decide, jobs, prompts, website
 from app.services.setup_fill.sections import CSV_TEMPLATES, SCOPES, SECTIONS
 
 router = APIRouter(prefix="/setup", tags=["setup"])
@@ -42,6 +45,12 @@ class SchemaRead(BaseModel):
     website_enabled: bool
     website_model_enabled: bool
     sections: list[SectionInfo]
+    batch_enabled: bool = False  # several sources in one read
+    reader_enabled: bool = False  # free text can be read here, not only a reply in our format
+    batch_max_items: int = batch.MAX_ITEMS  # files and pasted texts together
+    batch_max_urls: int = batch.MAX_URLS
+    batch_max_bytes: int = batch.MAX_BYTES  # everything in one request
+    batch_max_chars: int = batch.MAX_CHARS  # what the reader takes from all sources together
 
 
 class PromptRead(BaseModel):
@@ -49,12 +58,15 @@ class PromptRead(BaseModel):
     title: str
     filename: str
     markdown: str
+    plain: str | None = None  # the short prompt for a person's own AI, answered in plain text
 
 
 @router.get("/schema")
 def read_schema() -> SchemaRead:
     return SchemaRead(website_enabled=get_settings().setup_fill_website_enabled,
                       website_model_enabled=website.model_enabled(),
+                      batch_enabled=batch.ENABLED,
+                      reader_enabled=get_settings().setup_fill_worker_enabled and runtime_resolver.gateway_enabled(),
                       format=SETUP_FORMAT, version=SETUP_VERSION, json_schema=SetupDocument.model_json_schema(),
                       sections=[SectionInfo(id=item.id, step=item.step, title=item.title, description=item.description)
                                 for item in SECTIONS.values()])
@@ -66,7 +78,7 @@ def read_prompt(scope: str = "master") -> PromptRead:
         raise HTTPException(422, "Choose one of " + ", ".join(SCOPES))
     slug = scope.split(":")[-1].replace(".", "-")
     return PromptRead(scope=scope, title=prompts.title(scope), filename=f"setup-prompt-{slug}.md",
-                      markdown=prompts.render(scope))
+                      markdown=prompts.render(scope), plain=prompts.plain(scope))
 
 
 @router.get("/templates/{name}", response_class=Response, responses={200: {"content": {"text/csv": {}}}})
@@ -101,6 +113,31 @@ def start_fill(request: Request, response: Response, session: SessionDep,
     return jobs.read(row)
 
 
+@router.post("/autofill/batch", response_model=SetupFillRead, responses={202: {"model": SetupFillRead}})
+def start_batch(request: Request, response: Response, session: SessionDep,
+                files: Annotated[list[UploadFile] | None, File()] = None,
+                texts: Annotated[list[str] | None, Form()] = None,
+                urls: Annotated[list[str] | None, Form()] = None,
+                scope: Annotated[list[str] | None, Form()] = None,
+                principal: Principal | None = Owner) -> SetupFillRead:
+    row = batch.start(session, principal, getattr(request.state, "membership_id", None),
+                      files=files or [], texts=texts or [], urls=urls or [], scope=scope)
+    session.commit()
+    session.refresh(row)
+    if row.status in ("queued", "waiting", "running"):
+        response.status_code = 202
+    return jobs.read(row)
+
+
+# Before /autofill/{fill_id}, which would take "latest" for an id.
+@router.get("/autofill/latest", response_model=SetupFillRead, dependencies=[Owner])
+def latest_batch(session: SessionDep) -> SetupFillRead:
+    row = batch.latest(session)
+    if row is None:
+        raise HTTPException(404, "Setup fill not found.")
+    return jobs.read(row)
+
+
 @router.get("/autofill/{fill_id}", response_model=SetupFillRead)
 def get_fill(fill_id: UUID, session: SessionDep) -> SetupFillRead:
     return jobs.read(jobs.get(session, fill_id))
@@ -112,17 +149,55 @@ def apply_fill(fill_id: UUID, data: ApplyRequest, session: SessionDep,
     from app.services.setup_fill.apply import apply
 
     fill = jobs.get(session, fill_id)
-    return apply(session, fill, data.accept, data.edits, actor_of(principal))
+    if fill.path == "batch":
+        return decide.accept(session, fill, data.accept, data.edits, principal)
+
+    def rate():
+        return get_org_settings(session, organization_of(session)).commercial.default_billing_rate
+
+    before = rate()
+    result = apply(session, fill, data.accept, data.edits, actor_of(principal))
+    if before is None and rate() is not None:
+        decide.rate_given(session, batch.last_read(session), principal)
+    return result
+
+
+def _batch(session, fill_id):
+    fill = jobs.get(session, fill_id)
+    if fill.path != "batch":
+        raise HTTPException(409, "This review is applied as a whole.")
+    return fill
+
+
+@router.post("/autofill/{fill_id}/save-stated")
+def save_stated(fill_id: UUID, session: SessionDep, principal: Principal | None = Owner) -> SetupFillRead:
+    return jobs.read(decide.save_stated(session, _batch(session, fill_id), principal))
+
+
+@router.post("/autofill/{fill_id}/skip")
+def skip_fields(fill_id: UUID, data: SkipRequest, session: SessionDep,
+                principal: Principal | None = Owner) -> SetupFillRead:
+    return jobs.read(decide.skip(session, _batch(session, fill_id), data.paths, data.all, principal))
+
+
+@router.post("/autofill/{fill_id}/undo")
+def undo_fields(fill_id: UUID, data: UndoRequest, session: SessionDep,
+                principal: Principal | None = Owner) -> UndoResult:
+    fill, refused = decide.undo(session, _batch(session, fill_id), data.paths, principal)
+    return UndoResult(fill=jobs.read(fill), refused=refused)
 
 
 @router.get("/status")
-def setup_status(session: SessionDep) -> setup_interview.SetupStatus:
-    return setup_interview.status(session, organization_of(session))
+def setup_status(request: Request, session: SessionDep) -> setup_interview.SetupStatus:
+    owner = is_member(getattr(request.state, "principal", None), request, "owner")
+    return setup_interview.status(session, organization_of(session), owner)
 
 
 @router.get("/interview/next")
-def next_question(session: SessionDep) -> setup_interview.Question:
-    return setup_interview.next_question(setup_status(session))
+def next_question(request: Request, session: SessionDep,
+                  passed_over: Annotated[list[str] | None, Query()] = None) -> setup_interview.Question:
+    """`passed_over`: the steps that the person wants to leave for later. The caller remembers them, nothing is stored."""
+    return setup_interview.next_question(setup_status(request, session), passed_over or ())
 
 
 @router.post("/interview/answer", responses={202: {"model": SetupFillRead}})

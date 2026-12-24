@@ -12,10 +12,11 @@ LOGO = "business.identity.logo"
 EXPIRED = "This logo preview has expired. Read the website again or leave the logo out."
 LIFETIME = timedelta(days=7)
 _BATCH = 8
+_PATHS = ("website", "batch")  # the reads that can bring a logo
 
 
 def expired(row):
-    if row.path != "website" or row.status != "completed" or row.applied_at or not row.finished_at:
+    if row.path not in _PATHS or row.status != "completed" or row.applied_at or not row.finished_at:
         return False
     finished = row.finished_at
     if finished.tzinfo is None:  # SQLite drops timezone metadata.
@@ -25,7 +26,7 @@ def expired(row):
 
 def discard(row, reason=None):
     row.attachment = row.attachment_type = None
-    if row.path != "website":
+    if row.path not in _PATHS:
         return
     result = deepcopy(row.result_json)
     for section in result.get("sections", []):
@@ -43,7 +44,7 @@ def sweep(session):
     rows = session.exec(select(SetupFill).options(
         load_only(SetupFill.id, SetupFill.path, SetupFill.status, SetupFill.result_json)
     ).where(
-        SetupFill.path == "website", SetupFill.attachment.is_not(None), SetupFill.applied_at.is_(None),
+        SetupFill.path.in_(_PATHS), SetupFill.attachment.is_not(None), SetupFill.applied_at.is_(None),
         (SetupFill.status == "failed") | ((SetupFill.status == "completed") &
                                          (SetupFill.finished_at <= datetime.now(UTC) - LIFETIME)),
     ).order_by(SetupFill.id).limit(_BATCH).with_for_update(skip_locked=True)).all()

@@ -1,9 +1,9 @@
 """Portable setup document and the common result of a proposed fill. No workspace secrets."""
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, create_model
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, create_model, model_validator
 
 from app.schemas import org_settings as org
 from app.schemas.company_profile import ExperienceEntry
@@ -39,7 +39,11 @@ DetailsDraft = _partial("DetailsDraft", org.MsaFieldSettings,
                         "transition_assistance_days strategic_extension_months material_transition_percent project_manager")
 DefaultsDraft = _partial("DefaultsDraft", org.DocumentDefaults,
                          "proposal_template document_profile bidding_methodology pricing_method include_charts "
-                         "include_glance include_visuals")
+                         "include_glance include_visuals",
+                         # Free words, because a source names a kind of work in its own. kinds.py knows which one it is.
+                         document_profile=Annotated[str, Field(max_length=80, description=(
+                             "The main kind of work: msp (managed IT services), mssp (managed security services), agency or "
+                             "software_development. For any other kind, its name in a few words."))])
 TermsDraft = _partial("TermsDraft", org.MethodPaymentTerms, "hourly fixed_price subscription",
                       hourly=_partial("HourlyDraft", org.HourlyTerms, "advance_percent net_days"),
                       fixed_price=_partial("FixedPriceDraft", org.FixedPriceTerms, "deposit_percent net_days"),
@@ -142,6 +146,54 @@ class MissingField(Draft):
     max_length: int | None = None
 
 
+Confidence = Literal["provided", "high", "medium", "low"]
+Origin = Literal["stated", "guess"]
+# Why a value of a batch is not saved without a yes. The server decides it. The page only words it.
+Hold = Literal["price", "commitment", "permission", "contract", "replaces", "conflict", "guess", "detail", "rate_needed",
+               "rule", "unsure", "whose", "client_named", "same_name", "not_saved"]
+
+
+class SourceRead(Draft):
+    """One source of a batch. Ids count from 1 in the order added: files, then texts, then web addresses."""
+    id: int
+    kind: Literal["paste", "file", "url"]
+    name: str  # the file name, "Pasted text 1", or the host of the address
+    state: Literal["waiting", "read", "partly", "failed"]
+    message: str | None = None  # why it failed or was cut, in plain words
+    ours: bool = False  # known to be about this business
+    from_ai: bool = False  # a pasted reply in our format
+
+
+class Option(Draft):
+    """One side of a conflict between sources."""
+    value: JsonValue
+    source_ids: list[int]
+    evidence: str | None = None
+
+
+class SetupDecision(Draft):
+    state: Literal["saved", "skipped", "undone"]
+    automatic: bool = False
+    at: datetime
+
+
+class Finding(Draft):
+    """What the steps of a batch pass to each other. Never sent to the page. Reading makes one per answer and source,
+    combining joins them and fills options, similar and hold, and suggesting adds those with origin "guess"."""
+    path: str  # "business.identity.legal_name" for a single value, "services.offerings" for one item of a list
+    value: JsonValue
+    source_ids: list[int]
+    confidence: Confidence
+    origin: Origin = "stated"
+    evidence: str | None = None
+    note: str | None = None
+    basis: list[str] = Field(default_factory=list)
+    options: list[Option] = Field(default_factory=list)
+    # Positions, in the combined list, of the items that look alike. The review turns them into paths.
+    similar: list[int] = Field(default_factory=list)
+    hold: Hold | None = None
+
+
 class SetupFieldRead(Draft):
     path: str
     label: str
@@ -150,7 +202,7 @@ class SetupFieldRead(Draft):
     original: JsonValue = None
     preview: JsonValue = None
     status: Literal["empty", "same", "differs", "new_item", "duplicate", "invalid"]
-    confidence: Literal["provided", "high", "medium", "low"]
+    confidence: Confidence
     evidence: str | None = None
     note: str | None = None
     default_accept: bool = False
@@ -158,6 +210,18 @@ class SetupFieldRead(Draft):
     # An invalid row that lists details here was read and can be saved once an edit supplies them.
     # Not `missing`: /setup/status already uses that name for display labels.
     missing_fields: list[MissingField] = Field(default_factory=list)
+    # The rest is filled for a batch only.
+    origin: Origin = "stated"
+    source_ids: list[int] = Field(default_factory=list)
+    basis: list[str] = Field(default_factory=list)  # the quotes a guess rests on
+    options: list[Option] = Field(default_factory=list)  # filled when sources disagree
+    similar: list[str] = Field(default_factory=list)  # paths of look-alike items, which are never merged
+    hold: Hold | None = None
+    decision: SetupDecision | None = None
+    # A price, an offer, a promise, a client's name, a permission or the way the business works: never part of a yes to
+    # everything. Worked out when a review is sent. Only what names a client is stored, for the review itself does not say
+    # it. In a batch it is every value that is not saved and does not just wait for the rate.
+    own_yes: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class SetupSectionRead(Draft):
@@ -168,10 +232,25 @@ class SetupSectionRead(Draft):
     fields: list[SetupFieldRead] = Field(default_factory=list)
 
 
+class PriceList(Draft):
+    """The prices of one source that wait for a yes. A yes is an apply with these paths and edits."""
+    source_id: int
+    prices: int  # how many it lists
+    replaces: int = 0  # how many of its paths hold a saved price that is different
+    paths: list[str]
+    edits: dict[str, JsonValue] = Field(default_factory=dict)  # its own values, where another list says something else
+
+
+class PriceQuestion(Draft):
+    """One question. With several lists, they give different prices for the same service, and the person chooses one."""
+    lists: list[PriceList]
+    paths: list[str]  # of all its lists. A no is a skip of these.
+
+
 class SetupFillRead(Draft):
     id: UUID
     status: Literal["queued", "waiting", "running", "completed", "failed"]
-    path: Literal["structured", "csv", "model", "website"]
+    path: Literal["structured", "csv", "model", "website", "batch"]
     source_kind: Literal["paste", "file", "url"]
     source_name: str | None = None
     scope: list[str]
@@ -180,12 +259,41 @@ class SetupFillRead(Draft):
     warnings: list[str] = Field(default_factory=list)
     error: str | None = None
     sections: list[SetupSectionRead] = Field(default_factory=list)
-    applied_at: datetime | None = None
+    applied_at: datetime | None = None  # stays empty for a batch
+    sources: list[SourceRead] = Field(default_factory=list)
+    price_questions: list[PriceQuestion] = Field(default_factory=list)  # worked out when a batch is sent, never stored
 
 
 class ApplyRequest(Draft):
     accept: list[str] = Field(max_length=1000)
     edits: dict[str, JsonValue] = Field(default_factory=dict, max_length=1000)
+
+
+class SkipRequest(Draft):
+    """Either the named paths, or every open question and guess. Services that wait for a rate are never in "all"."""
+    paths: list[str] = Field(default_factory=list, max_length=1000)
+    all: bool = False
+
+    @model_validator(mode="after")
+    def one_choice(self):
+        if self.all == bool(self.paths):
+            raise ValueError("Choose what to skip, or skip all.")
+        return self
+
+
+class UndoRequest(Draft):
+    paths: list[str] = Field(min_length=1, max_length=1000)
+
+
+class NotUndone(Draft):
+    path: str
+    message: str
+
+
+class UndoResult(Draft):
+    """The batch after the undo. A path in `refused` was changed since it was saved, and stays saved."""
+    fill: SetupFillRead
+    refused: list[NotUndone] = Field(default_factory=list)
 
 
 class AppliedField(Draft):

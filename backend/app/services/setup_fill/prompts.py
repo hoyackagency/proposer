@@ -2,6 +2,7 @@
 import json
 
 from app.schemas.setup_fill import SetupDocument
+from app.services.setup_fill import kinds
 from app.services.setup_fill.sections import STEPS, example, for_scope
 
 
@@ -55,7 +56,7 @@ _GUIDE = {
     "address_lines": "Mailing address, one line per entry",
     "footer": "Text printed at the bottom of each page",
     "colors": "Brand colors in #RRGGBB format with good contrast on white",
-    "default_billing_rate": "Usual hourly price charged to a client",
+    "default_billing_rate": "Usual hourly price charged to a client. Never 0: leave it out when no price is stated",
     "default_support_annual_percent": "Annual support charge as a percentage of project price",
     "weekly_pace_hours": "Typical delivery hours per week",
     "max_pace_hours": "Highest weekly workload you can deliver",
@@ -73,7 +74,10 @@ _GUIDE = {
     "body_markdown": "Exact text of the supplied contract",
     "include_by_default": "Whether to include this contract on new proposals",
     "proposal_template": "Use gov for formal bids and default for standard proposals",
-    "document_profile": "Planning template key",
+    "document_profile": ("The main kind of work the business does: msp (managed IT services), mssp (managed security "
+                         "services), agency or software_development. For any other kind, its name in a few words. "
+                         "Leave it out unless it is stated"),
+    "pricing_method": "The usual way of charging, for the whole business. Leave it out unless it is stated",
     "include_glance": "Include an engagement summary",
     "include_visuals": "Include graphical covers",
     # Keyed by section where one field name means different things, or where an item cannot be saved without it.
@@ -104,9 +108,11 @@ def field_guide(scope: str, reading: bool = False) -> str:
     lines = []
     for section in for_scope(scope):
         lines.extend([f"### {section.title}", f"`{section.id}` — {section.description}"])
-        sample = section.example[0] if isinstance(section.example, list) else section.example
+        sample = section.shape
         if isinstance(sample, dict):
             for field in sample:
+                if f"{section.id}.{field}" == kinds.METHOD:
+                    continue  # comes with the kind of work, so nobody is asked for it
                 label = (_GUIDE.get(f"{section.id}.{field}")
                          or _GUIDE.get(field, field.replace("_", " ").capitalize()))
                 if reading and f"{section.id}.{field}" in _READING:
@@ -141,4 +147,52 @@ block, with no comments or other text. Keep the format and version shown in the 
 ```northstar-setup
 {sample}
 ```
+"""
+
+
+# The short prompt asks in ordinary words, one line per step. A section has its own line only where the step's line asks
+# for something else. No line is broken here: the page wraps to its own width.
+# Prices are never asked for by amount, only the way of charging.
+_PLAIN = {
+    "account": "My name, job title and work contact details",
+    "business": "The business: its name, legal name, address and website",
+    "services": ("Each service I sell, listed separately: who it is for, what is included, and how I charge for it "
+                 "(for example by the hour, a fixed price, or monthly)"),
+    "experience": "Work I have finished: the kind of client, what I did, and the result",
+    "facts": "Facts about the business that belong in a proposal, and any writing rules I follow",
+    "contracts": ("The contract terms I already use, such as the usual length and notice period, and the exact text of "
+                  "any contract I have given you, copied word for word"),
+    "proposal": ("The proposal I want to write first: who it is for, what they need, and how I like my proposals "
+                 "to look"),
+    "services.commercial": "How I usually charge and get paid, and how many hours a week I can deliver",
+    "facts.rules": "Any writing rules I follow in a proposal",
+    "facts.facts": "Facts about the business that belong in a proposal",
+    "contracts.details": "The contract terms I already use, such as the usual length and notice period",
+    "contracts.library": "The exact text of any contract I have given you, copied word for word",
+    "proposal.defaults": "How I usually set out a proposal: its format, how prices are shown, and any pictures",
+    "proposal.visual_style": "How I like the cover of a proposal to look",
+    "proposal.brief": "The proposal I want to write first: who it is for and what they need",
+}
+# Left out of the prompt for the whole setup, to keep it short: both have safe defaults and a page of their own.
+_PAGE_ONLY = {"contracts", "proposal"}
+
+
+def plain(scope: str) -> str:
+    """The short prompt a person reads before giving it to their own AI. The reply can be plain text."""
+    selected = for_scope(scope)
+    if scope == "master":
+        lines = [_PLAIN[step] for step in STEPS if step not in _PAGE_ONLY]
+    elif scope.startswith("section:"):
+        lines = [_PLAIN.get(selected[0].id, _PLAIN[selected[0].step])]
+    else:
+        lines = [_PLAIN[selected[0].step]]
+    wanted = "\n".join(f"- {line}" for line in lines)
+    return f"""Please write a summary of my business that I can use to set up a tool for writing proposals.
+
+Use what you already know about me and any files I have shared with you. Include what you know of:
+{wanted}
+
+Keep services separate, even if they look alike. Leave out anything you do not know. If you are not \
+sure about something, put "guess:" in front of it. Leave out passwords, internal costs and private \
+details about clients. Plain text is fine.
 """
