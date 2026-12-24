@@ -1,14 +1,15 @@
 """An engine offer and the writer in a client workspace: the way out of an out-of-date offer works, and a rate sent with a
 write that the offer would ignore is answered in plain words. No live model calls."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
 from sqlmodel import Session, select
 
 import app.services.proposal_writer_service as pws
-from app.models import Proposal, QARecord, WriteJob
-from app.schemas.proposal_writer import ProposalDraft, ProposalSectionRegenerateRequest
+from app.models import AgentRun, PricingModel, Proposal, QARecord, WriteJob
+from app.schemas.proposal_writer import ProposalDraft, ProposalDraftUpdate, ProposalSectionRegenerateRequest
 from app.services import engine_pricing, write_jobs
 from app.services.commercial import PRICES_NOT_SHOWN
 from app.services.engine_runs import service
@@ -82,6 +83,61 @@ def test_an_out_of_date_offer_that_is_still_set_keeps_stopping_the_export(engine
     with pytest.raises(ExportBlocked) as caught:
         export(engine, proposal.id)
     assert "is now 0" in stale_ids(caught)[0]
+
+
+def in_the_meantime(monkeypatch, happens):
+    """`happens` in a second request while the model works out the new Pricing."""
+    real = pws._run_pricing_modeler
+
+    def slow(*args, **kwargs):
+        happens()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pws, "_run_pricing_modeler", slow)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_an_edit_saved_while_pricing_is_written_stays(engine, firm, drafted, ai, monkeypatch, fails):  # noqa: F811
+    """17-18: Pricing takes about a minute, and the page stays open for edits. The edit was lost without a word."""
+    proposal = firm(client=100)
+    chain(engine, proposal)
+    drafted(proposal)
+    clear(engine, proposal_id := proposal.id)
+    ai["fails"], saved = fails, []
+
+    def edit():
+        with Session(engine) as other:
+            saved.append(pws.update_latest_proposal_draft(other, proposal_id, ProposalDraftUpdate(
+                executive_summary="Dear Acme, this was typed meanwhile.")).id)
+
+    in_the_meantime(monkeypatch, edit)
+    draft = regenerate(engine, proposal_id)
+    assert draft.executive_summary.startswith("Dear Acme, this was typed meanwhile.")
+    with Session(engine) as session:
+        latest = pws._latest_writer_run(session, proposal_id)
+        assert ProposalDraft.model_validate_json(latest.output_json) == draft and latest.status == "section-regenerated"
+        assert json.loads(latest.input_json)["regenerated_from_run_id"] == str(saved[0])
+        assert draft.pricing_model is not None and draft.pricing
+
+
+def test_a_new_pricing_is_not_saved_over_a_proposal_that_is_being_written_again(engine, firm, drafted, ai, monkeypatch):  # noqa: F811
+    proposal = firm(client=100)
+    chain(engine, proposal)
+    drafted(proposal)
+    clear(engine, proposal_id := proposal.id)
+
+    def write():
+        with Session(engine) as other:
+            other.add(AgentRun(proposal_id=proposal_id, agent_name="proposal_writer", input_json="{}", output_json="{}",
+                               model_used="pending", status="running"))
+            other.commit()
+
+    in_the_meantime(monkeypatch, write)
+    with pytest.raises(engine_pricing.ConflictError, match="is being written again"):
+        regenerate(engine, proposal_id)
+    with Session(engine) as session:
+        assert pws._latest_writer_run(session, proposal_id).status == "running"
+        assert not [row for row in session.exec(select(PricingModel)) if row.model_type == "ai_cost_model"]
 
 
 @pytest.mark.parametrize("bid, way_out", [

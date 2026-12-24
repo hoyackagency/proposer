@@ -1628,6 +1628,20 @@ def _latest_writer_run(session: Session, proposal_id: UUID) -> AgentRun | None:
     ).first()
 
 
+def newest_draft_run(session: Session, proposal_id: UUID, read: AgentRun) -> AgentRun:
+    """The run a new section goes into, once the model has answered: the draft that was `read` before, or the one with the
+    edits a person saved since. Takes the draft lock, so the caller saves without a commit in between."""
+    from app.services.adversarial.answers import refuse_edit_while_pass_runs
+    from app.services.engine_pricing import ConflictError
+
+    lock_proposal_drafts(session, proposal_id)
+    refuse_edit_while_pass_runs(session, proposal_id)
+    newest = _latest_writer_run(session, proposal_id) or read
+    if newest.id != read.id and newest.status in {"running", "failed"}:
+        raise ConflictError("The proposal is being written again, so the new text of this section was not saved.")
+    return newest
+
+
 def _save_draft_run(
     session: Session,
     proposal_id: UUID,
@@ -1704,6 +1718,12 @@ def _regenerate_pricing_section(
         normalized = normalized.model_copy(update={"engagement_term": getattr(current.pricing_model, "engagement_term", None)})
         normalized = _apply_calendar(normalized, writer_request, today=today, max_pace=commercial.max_pace_hours)
     normalized, resolved, method = _terms_for_draft(normalized, writer_request, proposal, session, qa_records=qa_records)
+    # The model took its time, and only Pricing is new: the rest is the draft as it is now.
+    from app.services.engine_pricing import refuse_pricing_edit
+
+    newest = newest_draft_run(session, proposal_id, latest_run)
+    current = ProposalDraft.model_validate_json(newest.output_json)
+    refuse_pricing_edit(session, proposal, current)
     # The new Pricing is not an engine offer's: an offer that is still set, and out of date, stops the export itself.
     data = {**current.model_dump(), "engine_run_id": None}
     if normalized:
@@ -1711,13 +1731,13 @@ def _regenerate_pricing_section(
         data["pricing_model"] = normalized.model_dump()
         data["pricing"] = _render_pricing_model_markdown(normalized, resolved.text, method=method)
     merged = exhibits_service.refresh_computed_exhibit(ensure_budget_statement(ProposalDraft.model_validate(data), previous=current.pricing_model))
-    cost_model_record = _save_ai_cost_model(session, proposal_id, normalized)
+    cost_model_record = _save_ai_cost_model(session, proposal_id, normalized, commit=False)
     return _save_draft_run(
         session,
         proposal_id,
         merged,
         input_json={
-            "regenerated_from_run_id": str(latest_run.id),
+            "regenerated_from_run_id": str(newest.id),
             "section_key": "pricing",
             "instruction": instruction,
             **_sent_rate_fields(writer_request, latest_run),
@@ -1733,7 +1753,8 @@ def _regenerate_pricing_section(
     )
 
 
-def _save_ai_cost_model(session: Session, proposal_id: UUID, cost_model: PricingCostModel | None) -> PricingModel | None:
+def _save_ai_cost_model(session: Session, proposal_id: UUID, cost_model: PricingCostModel | None, *,
+                        commit: bool = True) -> PricingModel | None:
     if cost_model is None:
         return None
     from app.services.engagement import validate_monthly_payment_terms
@@ -1760,8 +1781,9 @@ def _save_ai_cost_model(session: Session, proposal_id: UUID, cost_model: Pricing
         pricing_rationale=cost_model.constraint_rationale,
     )
     session.add(record)
-    session.commit()
-    session.refresh(record)
+    if commit:
+        session.commit()
+        session.refresh(record)
     return record
 
 
