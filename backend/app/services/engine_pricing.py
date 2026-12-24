@@ -261,17 +261,21 @@ def hours_allowance(view) -> HoursAllowance | None:
         text=f"{expected:,.1f} hours + {f'{whole}%' if whole else 'less than 1%'} allowance = {priced:,.1f} hours")
 
 
-def payment_terms_text(session, proposal) -> str:
+def payment_terms_text(session, proposal, *, today: bool = False) -> str:
     """The proposal's resolved terms as the writer prints them. With none (no stored terms, and a defaults snapshot or
     profile that records none), the hourly sentence of the terms that none stands for: the hourly terms at the seed,
-    which the snapshot recorded, not today's live value (owner ruling Q1)."""
+    which the snapshot recorded, not today's live value (owner ruling Q1). `today` reads the workspace's terms as a new
+    draft would take them, in place of the snapshot."""
     from app.schemas.org_settings import recorded_payment_terms
     from app.services.company_profile import get_profile
     from app.services.export_check.facts import resolve_terms
     from app.services.identity import in_export_voice
     from app.services.proposal_writer_service import _structured_payment_terms
 
-    terms = recorded_payment_terms(resolve_terms(proposal, get_profile(session, proposal.organization_id)))
+    profile = get_profile(session, proposal.organization_id)
+    terms = profile.default_payment_terms if today and not proposal.payment_terms and not proposal.upwork_safe \
+        else resolve_terms(proposal, profile)
+    terms = recorded_payment_terms(terms)
     # The engine schedules an advance at EACH milestone start. Only a
     # non-engine fixed-price schedule credits a single deposit at kickoff.
     if (terms.type == "net" and terms.advance_percent and proposal.proposal_template == "default"

@@ -152,6 +152,26 @@ def test_the_guard_refuses_the_workspaces_name_where_it_stands_in_for_a_typed_on
         "Leave Northwind Security out of the scene: a cover names no client and no company"]
 
 
+def test_a_scene_names_each_person_and_company_once():
+    from app.services.visuals import guard
+
+    client = SimpleNamespace(company_name="Harbor Freight Lines", legal_name="HARBOR FREIGHT LINES", contact_name="Rosa Quill",
+                             website="https://harbor.example")
+    workspace = SimpleNamespace(legal_name="Northwind Consulting, LLC", prepared_by="Rosa Quill")
+    base = "A quiet commercial corridor at dusk where a proposal team walks along a gently curving road"
+
+    def named(scene) -> list[str]:
+        problems = guard.check_scene(scene, client, workspace=workspace)
+        assert all(problem.endswith(" out of the scene: a cover names no client and no company") for problem in problems)
+        return [problem.removeprefix("Leave ").split(" out of")[0] for problem in problems]
+
+    assert named(f"{base} with Rosa Quill.") == ["Rosa Quill"]
+    assert named(f"{base} with Quill.") == ["Quill"]
+    assert named(f"{base} with Rosa Quill of Harbor Freight Lines.") == ["Rosa Quill", "Harbor Freight Lines"]
+    assert named(f"{base} past the harbor.") == ["harbor"]
+    assert named(f"{base}.") == []
+
+
 def test_direction_stays_in_quoted_user_context_through_retries():
     import json
 

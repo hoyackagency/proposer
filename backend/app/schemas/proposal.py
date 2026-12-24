@@ -181,6 +181,33 @@ class ProposalDetail(ProposalRead):
     campaigns: list[dict] = []
 
 
+class DraftUse(BaseModel):
+    """One thing the written draft holds, in the words the page shows."""
+
+    value: str | None = Field(default=None, description=(
+        "What the next file made from the draft says. None when it cannot be read from the draft: say 'As written in "
+        "the draft'."))
+    new_drafts_use: str | None = Field(default=None, description=(
+        "What a new draft would use today, only where that differs from the draft; else None."))
+
+
+class DraftUses(BaseModel):
+    """The signer, prices and payment terms the proposal's draft was written with. No cost, and no price it hides."""
+
+    signed_by: DraftUse = Field(default_factory=DraftUse)
+    prices: DraftUse = Field(default_factory=DraftUse)
+    payment: DraftUse = Field(default_factory=DraftUse)
+
+
+class ProposalPageRead(BaseModel):
+    """What the page of one proposal reads: the whole record, of which only the fields below have a fixed form."""
+
+    model_config = ConfigDict(extra="allow")
+
+    draft_uses: DraftUses | None = Field(default=None, description=(
+        "What the proposal's draft holds. None without a draft: the page then says what a draft would use."))
+
+
 class ProposalContractsWrite(BaseModel):
     """The contracts a proposal includes, in order (phase 13, FB-33). Ids come from the contract library (GET
     /contracts); an empty list includes none. `refresh` names contracts already on the list whose frozen text is dropped,
