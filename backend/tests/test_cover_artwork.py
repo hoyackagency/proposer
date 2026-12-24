@@ -5,8 +5,10 @@ cover hold, and a proposal that was sent keeps what it shows."""
 import logging
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
+from pydantic import BaseModel, ValidationError
 from sqlmodel import Session, select
 
 from app.api.routes import documents
@@ -15,9 +17,11 @@ from app.core.config import get_settings
 from app.models import Proposal
 from app.models.visual import (ProposalVisualCandidate as Candidate, ProposalVisualJudgement as Judgement,
                                ProposalVisualRequest, ProposalVisualSlot as Slot)
+from app.services.hermes_client import HermesInvalidReply
 from app.services.offers import SENT_LOCK
 from app.services.settings_store import get_org_settings
 from app.services.visuals import automatic, judge, prompts, samples, service, worker
+from app.services.visuals.art_direction import ArtDirectionError
 from app.services.visuals.comfy import ComfyError, ComfySubmitFailed
 from tests.settings_fixtures import ACME, CLIENT_ORG, http, person, signed_in  # noqa: F401
 from tests.test_visuals_judge_worker import SCENE, World, w  # noqa: F401
@@ -113,9 +117,9 @@ def test_a_checker_failure_is_plain(visual_db) -> None:
     assert slot["judgement"]["error"] == "We couldn't pick a cover. Choose one yourself."
 
 
-@pytest.mark.parametrize("error", [ComfyError("Comfy is unreachable (ConnectError)"),
-                                   ComfySubmitFailed("Comfy did not answer before the timeout")])
-def test_the_cause_of_a_failed_picture_goes_to_the_log(visual_db, monkeypatch, caplog, error) -> None:
+@pytest.mark.parametrize("error,kind", [(ComfyError("Comfy is unreachable (ConnectError)"), "ComfyError"),
+                                        (ComfySubmitFailed("Comfy did not answer before the timeout"), "ComfySubmitFailed")])
+def test_the_kind_of_a_failed_picture_goes_to_the_log(visual_db, monkeypatch, caplog, error, kind) -> None:
     db, clock = visual_db, [datetime.now(timezone.utc)]
     service.regenerate(db.session, db.proposal, "cover", SCENE)
     comfy = FakeComfy()
@@ -133,9 +137,87 @@ def test_the_cause_of_a_failed_picture_goes_to_the_log(visual_db, monkeypatch, c
     failed = service.candidates_by_slot(db.session, db.proposal.id)["cover"]
     assert [c.status for c in failed] == ["failed", "failed"]
     for candidate in failed:
-        assert any(str(candidate.id) in r.getMessage() and str(error) in r.getMessage() for r in caplog.records)
+        assert any(str(candidate.id) in r.getMessage() and kind in r.getMessage() for r in caplog.records)
+        assert candidate.error == f"Submission failed: {error}"  # the cause stays in the row
+    assert str(error) not in caplog.text
     [slot] = service.state(db.session, db.proposal)["slots"]
     assert {c["error"] for c in slot["candidates"]} == {PLAIN}
+
+
+# Words of a client, a scene or the picture service's answer: they stay in the row and never reach the log.
+SECRET = "Birch; Sons LLC"
+
+
+class Refused(BaseModel):
+    scene: int
+
+
+def _validation_error() -> Exception:
+    try:
+        Refused(scene=SECRET)
+    except ValidationError as exc:
+        return exc
+    raise AssertionError
+
+
+@pytest.mark.parametrize("error", [ArtDirectionError(f"the scene names '{SECRET}'; cover: too short"),
+                                   HermesInvalidReply(f"Hermes profile x returned invalid JSON: {SECRET}"),
+                                   _validation_error()])
+def test_a_refused_scene_leaves_no_words_in_the_log(visual_db, caplog, error) -> None:
+    db = visual_db
+
+    def refuse(*args, **kwargs):
+        raise error
+
+    request = service.start_generation(db.session, db.proposal)
+    deps = worker.Deps(comfy=FakeComfy, write_scenes=refuse)
+    for _ in range(worker.MAX_REQUEST_ATTEMPTS):
+        worker.tick(db.engine, deps)
+    assert str(request.id) in caplog.text and type(error).__name__ in caplog.text
+    assert "Birch" not in caplog.text and "Sons" not in caplog.text
+
+
+@pytest.mark.parametrize("where", ["submit", "status", "fetch"])
+@pytest.mark.parametrize("error", [ComfySubmitFailed(f"Comfy returned HTTP 400: {SECRET}"), ValueError(SECRET), _validation_error()])
+def test_a_refused_picture_leaves_no_words_in_the_log(visual_db, monkeypatch, caplog, where, error) -> None:
+    db, clock, comfy = visual_db, [datetime.now(timezone.utc)], FakeComfy()
+
+    def refuse(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(comfy, {"submit": "submit", "status": "status", "fetch": "fetch_image"}[where], refuse)
+    service.regenerate(db.session, db.proposal, "cover", SCENE)
+    for _ in range(3):
+        worker.tick(db.engine, worker.Deps(comfy=lambda: comfy, now=lambda: clock[0]))
+        clock[0] += timedelta(hours=2)
+    db.session.expire_all()
+    failed = service.candidates_by_slot(db.session, db.proposal.id)["cover"]
+    assert failed and all(c.status == "failed" and str(c.id) in caplog.text for c in failed)
+    assert "Birch" not in caplog.text and "Sons" not in caplog.text
+
+
+@pytest.mark.parametrize("error", [judge.JudgeError(f"the scene names '{SECRET}'"), _validation_error()])
+def test_a_failed_check_leaves_no_words_in_the_log(w, caplog, error) -> None:
+    w.batch("ready", "ready")
+    w.fake.error = error
+    w.tick()
+    [judgement] = w.judgements()
+    assert str(judgement.id) in caplog.text and type(error).__name__ in caplog.text
+    assert "Birch" not in caplog.text and "Sons" not in caplog.text
+
+
+@pytest.mark.parametrize("error", [ComfySubmitFailed(f"Comfy returned HTTP 400: {SECRET}"), ComfyError(SECRET)])
+def test_a_refused_sample_leaves_no_words_in_the_log(visual_db, monkeypatch, caplog, error) -> None:
+    sample = SimpleNamespace(id=uuid4(), job_id=None, prompt="p", model="m")
+    monkeypatch.setattr(samples, "claim", lambda engine, at: (sample, at))
+    monkeypatch.setattr(worker, "_comfy", lambda: SimpleNamespace(close=lambda: None))
+
+    def refuse(*args):
+        raise error
+
+    monkeypatch.setattr(samples, "_advance", refuse)
+    assert samples.tick(visual_db.engine)
+    assert str(sample.id) in caplog.text and type(error).__name__ in caplog.text and "Birch" not in caplog.text
 
 
 # --- the checker is told the style that was used -----------------------------------------------------------------

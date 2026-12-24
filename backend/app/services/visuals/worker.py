@@ -18,8 +18,8 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import socket
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -71,9 +71,19 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _cause(error) -> str:
-    """A stored error for the log. The scene check quotes the client's name, which stays in the row and out of the log."""
-    return re.sub(r"the scene names .*?(?=; |$)", "the scene names a person or company", str(error))
+def kind_of(error: BaseException) -> str:
+    """What the log says of an error: its class, and an HTTP status or the class of what caused it. Never its words: they
+    can quote a client's name, a scene or a service's answer. Those stay in the row."""
+    detail = getattr(error, "status", None) or getattr(error, "outcome", None)
+    if detail is None and error.__cause__ is not None:
+        detail = type(error.__cause__).__name__
+    return type(error).__name__ + (f" {detail}" if isinstance(detail, (int, str)) else "")
+
+
+def _unexpected(message: str, *args) -> None:
+    """LOG.exception without the error's own words (see kind_of): the traceback says where, the message says what kind."""
+    kind, error, trace = sys.exc_info()
+    LOG.error(message + " (%s)", *args, kind_of(error), exc_info=(kind, None, trace), stacklevel=2)
 
 
 def _comfy() -> ComfyClient | None:
@@ -129,7 +139,7 @@ def _log_settled_batches(engine) -> None:
             ms = int((max(ends) - min(starts)).total_seconds() * 1000) if starts and ends else 0
             LOG.info("visuals.images request=%s count=%d ms=%d", request_id, len(stored), ms)
         except Exception:
-            LOG.warning("visuals.images timing line unavailable for request %s", request_id, exc_info=True)
+            _unexpected("visuals.images timing line unavailable for request %s", request_id)
         with _BATCHES_LOCK:
             _BATCHES.pop(request_id, None)
 
@@ -161,20 +171,20 @@ def run_worker(engine, stop: threading.Event, deps: Deps | None = None) -> None:
     try:
         recover(engine)
     except Exception:
-        LOG.exception("visuals worker recovery failed")
+        _unexpected("visuals worker recovery failed")
     while not stop.is_set():
         try:
             tick(engine, deps)
         except Exception:
-            LOG.exception("visuals worker tick failed")
+            _unexpected("visuals worker tick failed")
         stop.wait(TICK_SECONDS)
 
 
 # --- art direction ---------------------------------------------------------------------------------------------
 
-def _finish_request(engine, request_id, error: str | None, now: datetime, *, retry: bool = False) -> None:
-    if error:  # the state payload shows a plain sentence, so the cause is said here
-        LOG.warning("visuals request %s failed: %s", request_id, _cause(error))
+def _finish_request(engine, request_id, error: str | None, now: datetime, *, kind: str = "", retry: bool = False) -> None:
+    if error:  # the state payload shows a plain sentence and the row keeps the cause; the log says its kind
+        LOG.warning("visuals request %s failed: %s", request_id, kind)
     with Session(engine) as session:
         request = session.get(Request, request_id)
         if request is None:
@@ -212,25 +222,25 @@ def _process_request(engine, deps: Deps) -> None:
     except Exception:
         # The request is claimed ("writing"). Left that way it blocks Generate, Regenerate and scene edits for its slots
         # with a 409, and only recover() at startup would release it. _apply_scenes is one transaction, so a failure
-        # in it leaves no partial candidates. The log names the request only (the traceback carries the cause).
-        LOG.exception("visuals request %s failed unexpectedly", request_id)
-        _finish_request(engine, request_id, UNEXPECTED, deps.now())
+        # in it leaves no partial candidates.
+        _unexpected("visuals request %s failed unexpectedly", request_id)
+        _finish_request(engine, request_id, UNEXPECTED, deps.now(), kind="unexpected")
 
 
 def _write_scenes(engine, deps: Deps, request_id, proposal_id, requested) -> None:
     with Session(engine) as session:
         proposal = session.get(Proposal, proposal_id)
         draft = service.standard_draft(session, proposal) if proposal is not None else None
-        error, cfg = None, None
+        error, kind, cfg = None, "", None
         if draft is None:
-            error = NO_DRAFT
+            error, kind = NO_DRAFT, "no draft"
         elif not is_draft(proposal):
-            error = SENT_LOCK
+            error, kind = SENT_LOCK, "the proposal was sent"
         else:
             try:
                 cfg = load_config(session, proposal.organization_id)
             except (ValueError, RuntimeError) as exc:  # RuntimeError: the art profile is not attested
-                error = str(exc)
+                error, kind = str(exc), "visuals settings refused"
         if error is None:
             scene_direction = get_org_settings(session, proposal).visuals.scene_direction
             client = session.get(Client, proposal.client_id)
@@ -239,7 +249,7 @@ def _write_scenes(engine, deps: Deps, request_id, proposal_id, requested) -> Non
             approved = {key: rows[key].scene for key, status in service.statuses(session, proposal_id).items()
                         if status == "approved" and rows[key].scene}
     if error is not None:
-        _finish_request(engine, request_id, error, deps.now())
+        _finish_request(engine, request_id, error, deps.now(), kind=kind)
         return
     scenes_started = time.perf_counter()
     try:
@@ -247,11 +257,11 @@ def _write_scenes(engine, deps: Deps, request_id, proposal_id, requested) -> Non
             scenes = deps.write_scenes(client_view, draft, requested, approved, cfg, scene_direction=scene_direction,
                                        timeout=get_settings().visuals_art_direction_timeout_seconds)
     except (HermesError, art_direction.ArtDirectionError) as exc:
-        _finish_request(engine, request_id, str(exc), deps.now(), retry=True)
+        _finish_request(engine, request_id, str(exc), deps.now(), kind=kind_of(exc), retry=True)
         return
     except Exception:
-        LOG.exception("art direction failed for visual request %s", request_id)
-        _finish_request(engine, request_id, "The art director call failed unexpectedly", deps.now())
+        _unexpected("art direction failed for visual request %s", request_id)
+        _finish_request(engine, request_id, "The art director call failed unexpectedly", deps.now(), kind="unexpected")
         return
     LOG.info("visuals.scenes request=%s ms=%d", request_id, int((time.perf_counter() - scenes_started) * 1000))
     _apply_scenes(engine, request_id, proposal_id, requested, scenes, cfg, deps.now())
@@ -287,8 +297,8 @@ def _apply_scenes(engine, request_id, proposal_id, requested, scenes, cfg, now: 
 
 # --- Comfy submission and polling ------------------------------------------------------------------------------
 
-def _fail(candidate: Candidate, message: str, now: datetime) -> None:
-    LOG.warning("visual candidate %s failed: %s", candidate.id, message)
+def _fail(candidate: Candidate, message: str, now: datetime, *, kind: str) -> None:
+    LOG.warning("visual candidate %s failed: %s", candidate.id, kind)
     candidate.status, candidate.error, candidate.completed_at = "failed", message, now
 
 
@@ -325,7 +335,7 @@ def _stop_for_credits(engine, deps: Deps) -> None:
         queued = session.exec(select(Candidate).where(Candidate.status == "queued", Candidate.comfy_prompt_id.is_(None))).all()
         proposals = {candidate.proposal_id for candidate in queued}
         for candidate in queued:
-            _fail(candidate, CREDITS_MESSAGE, now)
+            _fail(candidate, CREDITS_MESSAGE, now, kind="no credits")
             session.add(candidate)
         for proposal_id in proposals:
             request = service.latest_request(session, proposal_id)
@@ -349,7 +359,8 @@ def _record_failed_submit(engine, deps: Deps, candidate_id, exc: Exception | str
             candidate.status = "queued"
             candidate.next_poll_at = now + timedelta(seconds=POLL_SECONDS * candidate.attempts)
         else:
-            _fail(candidate, exc if isinstance(exc, str) else f"Submission failed: {exc}", now)
+            words, kind = (exc, "no credits") if isinstance(exc, str) else (f"Submission failed: {exc}", kind_of(exc))
+            _fail(candidate, words, now, kind=kind)
         session.add(candidate)
         session.commit()
 
@@ -365,7 +376,7 @@ def _submit_one(engine, deps: Deps, comfy, candidate_id) -> bool:
             return True
         candidate = session.get(Candidate, candidate_id)
         if comfy is None:
-            _fail(candidate, NO_KEY, now)
+            _fail(candidate, NO_KEY, now, kind="no key")
             session.commit()
             return True
         prompt = candidate.prompt
@@ -376,13 +387,13 @@ def _submit_one(engine, deps: Deps, comfy, candidate_id) -> bool:
         prompt_id = comfy.submit(prompt, **job)
     except ComfyCreditsExhausted as exc:
         # No job was queued, and every other submit would be refused the same way: stop, rather than retry or go on.
-        LOG.warning("Comfy Cloud refused visual candidate %s (%s); submissions stop", candidate_id, exc)
+        LOG.warning("Comfy Cloud refused visual candidate %s (%s); submissions stop", candidate_id, kind_of(exc))
         _record_failed_submit(engine, deps, candidate_id, CREDITS_MESSAGE, retry=False)
         _stop_for_credits(engine, deps)
         return False
     except ComfySubmitFailed as exc:
         # Comfy may have queued (and charged) the job, so a retry could charge a second one. Fail it now.
-        LOG.warning("submit for visual candidate %s failed and is not retried: %s", candidate_id, exc)
+        LOG.warning("submit for visual candidate %s failed and is not retried: %s", candidate_id, kind_of(exc))
         _record_failed_submit(engine, deps, candidate_id, exc, retry=False)
         return True
     except ComfyError as exc:  # the job surely never reached Comfy, so trying again is safe
@@ -392,7 +403,7 @@ def _submit_one(engine, deps: Deps, comfy, candidate_id) -> bool:
         # Unexpected, so it is not retried either: Comfy may already have accepted the job, and a second submission
         # would be charged twice. Failing this one candidate also keeps the error from escaping tick, which would
         # leave the candidate queued and due and stall submission and polling for every proposal.
-        LOG.exception("unexpected error submitting visual candidate %s", candidate_id)
+        _unexpected("unexpected error submitting visual candidate %s", candidate_id)
         _record_failed_submit(engine, deps, candidate_id, exc, retry=False)
         return True
     with Session(engine) as session:
@@ -407,8 +418,9 @@ def _submit_one(engine, deps: Deps, comfy, candidate_id) -> bool:
     return True
 
 
-def _update(engine, candidate_id, **changes) -> bool:
-    """Apply changes to a still-submitted candidate; False when it is gone or settled."""
+def _update(engine, candidate_id, *, kind: str = "timed out", **changes) -> bool:
+    """Apply changes to a still-submitted candidate; False when it is gone or settled. `kind` is what the log says of a
+    failure; the row keeps the words."""
     try:
         with Session(engine) as session:
             candidate = session.get(Candidate, candidate_id)
@@ -419,7 +431,7 @@ def _update(engine, candidate_id, **changes) -> bool:
             session.add(candidate)
             session.commit()
             if changes.get("status") == "failed":
-                LOG.warning("visual candidate %s failed: %s", candidate_id, changes.get("error"))
+                LOG.warning("visual candidate %s failed: %s", candidate_id, kind)
             return True
     except (StaleDataError, ObjectDeletedError):
         return False  # the proposal was deleted between the read and the write; the caller removes any files
@@ -443,7 +455,7 @@ def _poll_one(engine, deps: Deps, comfy, candidate_id, proposal_id, slot_key, pr
     later = now + timedelta(seconds=POLL_SECONDS)
     timed_out = {"status": "failed", "error": f"Timed out after {minutes} minutes", "completed_at": now}
     if comfy is None:
-        _update(engine, candidate_id, status="failed", error=NO_KEY, completed_at=now)
+        _update(engine, candidate_id, kind="no key", status="failed", error=NO_KEY, completed_at=now)
         return
     data = None
     try:
@@ -457,14 +469,15 @@ def _poll_one(engine, deps: Deps, comfy, candidate_id, proposal_id, slot_key, pr
         # A ValueError is a content problem (no usable image). Anything else is unexpected, but it must still settle
         # the candidate: one left submitted and due would be fetched again on every tick.
         if not isinstance(exc, ValueError):
-            LOG.exception("unexpected error collecting the image for visual candidate %s", candidate_id)
-        _update(engine, candidate_id, status="failed", error=f"Could not collect the image: {exc}", completed_at=now)
+            _unexpected("unexpected error collecting the image for visual candidate %s", candidate_id)
+        _update(engine, candidate_id, kind=kind_of(exc), status="failed", error=f"Could not collect the image: {exc}", completed_at=now)
         return
     if outcome == "running":
         _update(engine, candidate_id, **(timed_out if expired else {"next_poll_at": later}))
         return
     if outcome == "failed":
-        _update(engine, candidate_id, status="failed", error=f"Comfy reported {raw or 'a failure'}", completed_at=now)
+        _update(engine, candidate_id, kind="the picture service reported a failure", status="failed",
+                error=f"Comfy reported {raw or 'a failure'}", completed_at=now)
         return
     with Session(engine) as session:
         owner = session.get(Proposal, proposal_id)
@@ -478,8 +491,8 @@ def _poll_one(engine, deps: Deps, comfy, candidate_id, proposal_id, slot_key, pr
         # but it must settle the candidate too. The partly written files go after that, so a cleanup error cannot
         # leave the candidate submitted and due.
         if not isinstance(exc, (ValueError, OSError)):
-            LOG.exception("unexpected error processing the image for visual candidate %s", candidate_id)
-        _update(engine, candidate_id, status="failed", error=f"Could not process the image: {exc}", completed_at=now)
+            _unexpected("unexpected error processing the image for visual candidate %s", candidate_id)
+        _update(engine, candidate_id, kind=kind_of(exc), status="failed", error=f"Could not process the image: {exc}", completed_at=now)
         storage.delete_candidate_files(proposal_id, candidate_id, owner=owner)
         return
     if not _update(engine, candidate_id, status="ready", completed_at=now, width=processed.width, height=processed.height, **names):
@@ -511,14 +524,14 @@ def _judge_settled(engine, deps: Deps) -> None:
     try:
         due = _judge_candidates(engine, deps.now())
     except Exception:
-        LOG.exception("cover judge: looking for settled batches failed")
+        _unexpected("cover judge: looking for settled batches failed")
         return
     for proposal_id, batch_id in due:
         try:
             if _judge_batch(engine, deps, proposal_id, batch_id):
                 return
         except Exception:
-            LOG.exception("cover judge: batch %s of proposal %s failed unexpectedly", batch_id, proposal_id)
+            _unexpected("cover judge: batch %s of proposal %s failed unexpectedly", batch_id, proposal_id)
 
 
 def _judge_candidates(engine, now: datetime) -> list[tuple]:
@@ -587,8 +600,9 @@ def _settle(session, judgement: Judgement, now: datetime, **fields) -> None:
     session.add(judgement)
 
 
-def _finish_judgement(engine, judgement_id, owner: str, now: datetime, **fields) -> None:
-    """Settle a judgement this owner still holds; a proposal deleted meanwhile took the row with it."""
+def _finish_judgement(engine, judgement_id, owner: str, now: datetime, *, kind: str = "", **fields) -> None:
+    """Settle a judgement this owner still holds; a proposal deleted meanwhile took the row with it. `kind` is what the
+    log says of a failure."""
     try:
         with Session(engine) as session:
             judgement = session.get(Judgement, judgement_id)
@@ -597,7 +611,7 @@ def _finish_judgement(engine, judgement_id, owner: str, now: datetime, **fields)
             _settle(session, judgement, now, **fields)
             session.commit()
             if fields.get("error"):
-                LOG.warning("cover judgement %s failed: %s", judgement_id, _cause(fields["error"]))
+                LOG.warning("cover judgement %s failed: %s", judgement_id, kind)
     except (StaleDataError, ObjectDeletedError, IntegrityError):
         return  # the proposal was deleted between the read and the write
 
@@ -640,7 +654,7 @@ def _judge_batch(engine, deps: Deps, proposal_id, batch_id) -> bool:
             raise judge_module.JudgeError("A cover candidate has no preview image")
         previews = [judge_module.load_preview(path) for path in paths]
     except (OSError, judge_module.JudgeError) as exc:
-        _finish_judgement(engine, judgement_id, owner, deps.now(), status="failed", error=str(exc))
+        _finish_judgement(engine, judgement_id, owner, deps.now(), kind=kind_of(exc), status="failed", error=str(exc))
         return False
     started = time.perf_counter()
     try:
@@ -650,11 +664,11 @@ def _judge_batch(engine, deps: Deps, proposal_id, batch_id) -> bool:
                 runtime_resolver.bind_proposal(proposal_id):
             verdict = deps.judge(context, scene, previews, cfg, timeout=JUDGE_TIMEOUT_SECONDS)
     except (HermesError, judge_module.JudgeError) as exc:
-        _finish_judgement(engine, judgement_id, owner, deps.now(), status="failed", error=str(exc))
+        _finish_judgement(engine, judgement_id, owner, deps.now(), kind=kind_of(exc), status="failed", error=str(exc))
         return True
     except Exception:
-        LOG.exception("cover judge call failed for batch %s of proposal %s", batch_id, proposal_id)
-        _finish_judgement(engine, judgement_id, owner, deps.now(), status="failed", error=JUDGE_UNEXPECTED)
+        _unexpected("cover judge call failed for batch %s of proposal %s", batch_id, proposal_id)
+        _finish_judgement(engine, judgement_id, owner, deps.now(), kind="unexpected", status="failed", error=JUDGE_UNEXPECTED)
         return True
     LOG.info("visuals.judge batch=%s decision=%s ms=%d", batch_id, verdict.decision,
              int((time.perf_counter() - started) * 1000))

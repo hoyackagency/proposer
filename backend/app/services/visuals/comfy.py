@@ -38,6 +38,8 @@ class ComfyError(RuntimeError):
     A submit raises it (and not ComfySubmitFailed) only when the job surely never reached Comfy.
     """
 
+    status: int | None = None  # the HTTP status Comfy answered with, when it did
+
 
 class ComfySubmitFailed(ComfyError):
     """A submit that may have reached Comfy and queued a paid job, or that Comfy answered without a job id.
@@ -130,8 +132,8 @@ class ComfyClient:
 
     def _brief(self, value: object) -> str:
         """A short excerpt of Comfy's reply for an error message. Every message that quotes Comfy goes through here,
-        so this is the one place the key is removed (spec: the key is never logged, and these messages reach the
-        panel, the MCP summary and the log). It goes first, so a key at the cut is not left half visible."""
+        so this is the one place the key is removed (these messages are stored and reach the MCP summary; the log
+        names only their kind). It goes first, so a key at the cut is not left half visible."""
         text = str(value)
         for secret in self._secrets:
             text = text.replace(secret, "[redacted]")
@@ -235,9 +237,12 @@ class ComfyClient:
             server = "Comfy Cloud" if self._key else "Comfy"
             message = f"{server} returned HTTP {response.status_code}: {self._brief(response.text)}"
             if response.status_code == 402 and refused is not None:
-                raise refused(message)
-            error = ComfyError if response.status_code in REFUSED_STATUSES else uncertain
-            raise error(message)
+                error = refused
+            else:
+                error = ComfyError if response.status_code in REFUSED_STATUSES else uncertain
+            failure = error(message)
+            failure.status = response.status_code
+            raise failure
         try:
             data = response.json()
         except ValueError as exc:

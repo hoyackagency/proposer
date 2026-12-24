@@ -104,10 +104,10 @@ def tick(engine):
         service.mark_credits_exhausted()
         result = {"status": "failed", "error": service.CREDITS_MESSAGE}
     except ComfySubmitFailed as exc:
-        LOG.warning("Visual sample %s: %s", sample.id, exc)
+        LOG.warning("Visual sample %s: %s", sample.id, worker.kind_of(exc))
         result = {"status": "failed", "error": UNCERTAIN}
     except ComfyError as exc:
-        LOG.warning("Visual sample %s: %s", sample.id, exc)
+        LOG.warning("Visual sample %s: %s", sample.id, worker.kind_of(exc))
         # Read failures can be transient. A submit timeout might already have spent credits.
         result = {} if sample.job_id else {"status": "failed", "error": FAILED}
     except Exception as exc:  # noqa: BLE001 - isolate worker failures without logging prompts
