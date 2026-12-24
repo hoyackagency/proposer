@@ -1766,6 +1766,8 @@ def _save_ai_cost_model(session: Session, proposal_id: UUID, cost_model: Pricing
     else:  # no resolved terms: the organization's hourly advance
         commercial = get_org_settings(session, session.get(Proposal, proposal_id)).commercial
         deposit_percentage = commercial.payment_terms.hourly.advance_percent / 100
+    from app.services.engagement import plan_burn
+
     record = PricingModel(
         proposal_id=proposal_id,
         model_type="ai_cost_model",
@@ -1774,7 +1776,7 @@ def _save_ai_cost_model(session: Session, proposal_id: UUID, cost_model: Pricing
         sprint_blocks=max(1, round(cost_model.total_hours / 100)) if cost_model.total_hours else None,
         deposit_amount=round(cost_model.total_budget * deposit_percentage, 2),
         deposit_percentage=deposit_percentage,
-        weekly_burn=round(cost_model.weekly_burn, 2),
+        weekly_burn=round(plan_burn(cost_model), 2),
         timeline_weeks=cost_model.timeline_weeks,
         total_project_budget=round(cost_model.total_budget, 2),
         value_inputs_json=json.dumps({"pricing_source": "crew_ai_pricing_model_expert"}),
@@ -2009,8 +2011,25 @@ HIDDEN_MODEL_MONEY = frozenset({"billing_rate", "weekly_burn", "total_budget", "
                                 "client_monthly_budget", "budget_gap_reason", "payment_terms"})
 
 
+def _stated_data(cost_model: PricingCostModel) -> dict:
+    """The cost model as the writer reads it: the pace it may repeat to the client is the plan's, not the opening pace the
+    rest of its context names. Where the two differ a note says which one to write."""
+    from app.services.engagement import as_stated
+
+    stated = as_stated(cost_model)
+    data = stated.model_dump(mode="json")
+    if stated.recommended_weekly_hours != cost_model.recommended_weekly_hours:
+        data["pace_note"] = (f"This plan holds {stated.recommended_weekly_hours:g} hours a week. The opening delivery pace of "
+                             f"{cost_model.recommended_weekly_hours:g} only sets how many weeks are needed; never state it as this plan's pace.")
+    return data
+
+
+def _stated_json(cost_model: PricingCostModel) -> str:
+    return json.dumps(_stated_data(cost_model), ensure_ascii=False)
+
+
 def _hours_only_json(cost_model: PricingCostModel) -> str:
-    data = {key: value for key, value in cost_model.model_dump(mode="json").items() if key not in HIDDEN_MODEL_MONEY}
+    data = {key: value for key, value in _stated_data(cost_model).items() if key not in HIDDEN_MODEL_MONEY}
     data["milestones"] = [{key: value for key, value in m.items() if key != "estimate"} for m in data["milestones"]]
     return json.dumps(data, ensure_ascii=False)
 
@@ -2255,7 +2274,7 @@ def _run_writer_tasks(
             cost_model, _resolved, method = _terms_for_draft(cost_model, request, proposal, session, qa_records=qa_records)
             cost_model = cost_model.model_copy(update={"pricing_method": method, "client_budget": request.target_budget or None,
                                                        "client_monthly_budget": request.target_monthly_budget or None})
-            outputs["pricing"] = _hours_only_json(cost_model) if hidden else cost_model.model_dump_json()
+            outputs["pricing"] = _hours_only_json(cost_model) if hidden else _stated_json(cost_model)
             outputs |= llm_tasks.run_sequence(profile, [writer_task], timeout=timeout, prior=outputs)
     _log_generation_event(
         "writer.kickoff.completed",
@@ -2307,7 +2326,7 @@ def _run_pricing_modeler(
     current_model = current.pricing_model
     current_pricing = (f"Existing structured plan: {_hours_only_json(current_model) if current_model else '{}'}" if hidden else
                        f"Existing pricing text: {current.pricing}\n"
-                       f"Existing structured pricing model: {current_model.model_dump_json() if current_model else '{}'}")
+                       f"Existing structured pricing model: {_stated_json(current_model) if current_model else '{}'}")
     current_context = f"""
 Current proposal draft:
 Overview: {current.overview_objectives}
@@ -2678,7 +2697,7 @@ def _unpriced_figures(data: dict, checks: PricingChecks | None = None) -> list[s
     if checks and (priced := _priced_reply(data, checks, pace=checks.pace)) is not None:
         # The client's budget is compared with the price the draft will show: the hours at the firm's rate.
         total = priced.total_budget
-        monthly = {"subscription": priced.monthly_fee, "t_and_m": math.ceil(priced.weekly_burn * 52 / 12)}.get(checks.method)
+        monthly = monthly_figure(priced, checks.method)
         over = ((checks.target_budget and total > checks.target_budget)
                 or (checks.target_monthly_budget and monthly is not None and monthly > checks.target_monthly_budget))
         if over and not str(data.get("budget_gap_reason") or "").strip():
@@ -3129,8 +3148,11 @@ def _strengthen_executive_summary(
 def monthly_figure(cost_model: PricingCostModel, method: str) -> float | None:
     if method == "subscription":
         return cost_model.monthly_fee
-    if method == "t_and_m":
-        return math.ceil(cost_model.weekly_burn * 52 / 12)
+    if method == "t_and_m":  # at the pace Pricing names, and never more than the whole plan costs
+        from app.services.engagement import plan_burn
+
+        month = math.ceil(plan_burn(cost_model) * 52 / 12)
+        return min(month, math.ceil(cost_model.total_budget)) if cost_model.total_budget > 0 else month
     return None
 
 
@@ -3169,6 +3191,22 @@ def budget_statement(cost_model: PricingCostModel, method: str, *, within: bool 
     text = " ".join(sentence for _, sentence, _ in parts)
     reason = cost_model.budget_gap_reason.strip()
     return text + (f" {reason}" if reason and any(over for _, _, over in parts) else "")
+
+
+def with_plan_budget(text: str, m: PricingCostModel) -> str:
+    """Stored text with the sentence an earlier version wrote about the monthly budget from the most hours of a week.
+    Only that exact sentence changes, and its reason goes when no budget is exceeded."""
+    method = m.pricing_method or ""
+    if not text or not m.client_monthly_budget or method != "t_and_m" or m.prices_hidden:
+        return text
+    old, budget = f"${math.ceil(m.weekly_burn * 52 / 12):,.0f}", f"${m.client_monthly_budget:,.0f}"
+    new, reason = _budget_sentences(m, method, within=True)[-1][1], m.budget_gap_reason.strip()
+    for template in (MONTHLY_OVER, MONTHLY_WITHIN):
+        said = template.format(noun="burn", amount=old, budget=budget)
+        if reason and said != new and not budget_over(m, method):
+            text = text.replace(f"{said} {reason}", new)
+        text = text.replace(said, new)
+    return text
 
 
 def ensure_budget_statement(draft: ProposalDraft, *, previous: PricingCostModel | None = None,
@@ -3381,9 +3419,12 @@ def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate:
 
 
 def _summary_rows(cost_model: PricingCostModel, method: str) -> list[str]:
+    from app.services.engagement import pace_rows, plan_burn, plan_pace
+
+    pace, pace_and_cost = pace_rows(plan_pace(cost_model), plan_burn(cost_model))
     if cost_model.prices_hidden:
         return [f"| Total estimated hours | {cost_model.total_hours:g} |",
-                f"| Pace | {cost_model.recommended_weekly_hours:g} hrs/week |",
+                pace,
                 f"| Estimated timeline | {cost_model.timeline_weeks} weeks |"]
     rows = [f"| Blended billing rate | {_money(cost_model.billing_rate)}/hr |",
             f"| Total estimated hours | {cost_model.total_hours:g} |"]
@@ -3391,11 +3432,11 @@ def _summary_rows(cost_model: PricingCostModel, method: str) -> list[str]:
     if method == "subscription" and cost_model.monthly_fee and cost_model.term_months:
         months = f"{cost_model.term_months} month{'s' if cost_model.term_months != 1 else ''}"
         rows.append(f"| Monthly fee | ${cost_model.monthly_fee:,.0f}/month for {months} |")
-        rows.append(f"| Pace | {cost_model.recommended_weekly_hours:g} hrs/week |")
+        rows.append(pace)
     elif method == "fixed_price":
-        rows.append(f"| Pace | {cost_model.recommended_weekly_hours:g} hrs/week |")
+        rows.append(pace)
     else:
-        rows.append(f"| Recommended weekly burn | {cost_model.recommended_weekly_hours:g} hrs/week (${cost_model.weekly_burn:,.0f}/week) |")
+        rows.append(pace_and_cost)
     rows.append(f"| Estimated timeline | {cost_model.timeline_weeks} weeks |")
     return rows
 

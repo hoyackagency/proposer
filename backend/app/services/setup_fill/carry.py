@@ -38,6 +38,12 @@ def read_again(new, old) -> set[str]:
     return {key for key, about in old.get("about", {}).items() if about.get("digest") in digests}
 
 
+def refused(stored) -> set[str]:
+    """The digests of the sources that the person said are not about the business."""
+    return {about["digest"] for key, about in stored.get("about", {}).items() if about.get("digest")
+            and stored.get("decisions", {}).get(f"source:{key}", {}).get("state") == "skipped"}
+
+
 def _digests(stored):
     return {about["digest"]: int(key) for key, about in stored.get("about", {}).items() if about.get("digest")}
 
@@ -59,10 +65,7 @@ def _says(section, field, names):
 class _Carried:
     def __init__(self, new, old, logo):
         self.new, self.old, self.logo = new, old, logo
-        again = read_again(new, old)
-        # Reading a source once more asks again whether it is about the business, after a no.
-        self.decided = {path: made for path, made in old.get("decisions", {}).items()
-                        if not (made["state"] == "skipped" and path.startswith("source:") and path[7:] in again)}
+        self.decided = old.get("decisions", {})  # a no to a source holds, also when it is read again (batch._refused)
         self.held, self.names = first_look(new["sections"])
         self.old_held, self.old_names = ((old["held"], old["names"]) if old.get("held") is not None
                                          else first_look(old["sections"]))

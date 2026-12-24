@@ -18,6 +18,7 @@ from app.schemas.gov import (
 )
 from app.schemas.proposal_writer import PricingCostModel, ProposalWriterRequest
 from app.services import hermes_client, llm_ledger
+from app.services.engagement import plan_pace
 from app.services.pricing.planning import PlanningPricesHidden
 from app.services.document_profiles import (
     GOV_BY_ID, GOV_MODEL_SECTION_IDS, GOV_RULES, GOV_SECTIONS, TABLE_CELL_BUDGET_CHARS, parse_draft,
@@ -424,7 +425,7 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
         record = pws._save_ai_cost_model(session, proposal.id, cost)
         snapshot = {"cost_model": cost.model_dump()}
         rows = _hourly_rows(cost)
-        duration = _explicit_duration(context) or f"Proposed duration: {cost.timeline_weeks} weeks at {cost.recommended_weekly_hours:g} hours/week."
+        duration = _explicit_duration(context) or f"Proposed duration: {cost.timeline_weeks} weeks at {plan_pace(cost):g} hours/week."
         content = f"Pricing basis: {'time and materials estimate' if method in {'auto', 't_and_m'} else 'fixed price'}. Total: ${cost.total_budget:,.2f}. {duration}\n\n{terms}"
         source = str(record.id)
     labels = context.price_items

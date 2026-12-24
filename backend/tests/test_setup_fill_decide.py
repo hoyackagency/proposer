@@ -1033,7 +1033,7 @@ def test_undoing_a_detail_leaves_no_copy_of_it_in_the_facts(batch):
     """Reads from before 17-18 hold such copies. One that a person said yes to, or that was there before, stays."""
     batch.write("writer", facts=["Acme LLC."])
     rated(batch).add({LEGAL: "Acme LLC", NAME: "Owner Person", MAIL: "owner@acme.test", S % 0: {"name": "Audits"}, S % 1: {"name": "Backups"},
-                      F % 0: "The legal name is Acme LLC", F % 1: "Owner Person, owner@acme.test", F % 2: "We offer audits and backups",
+                      F % 0: "The legal name is Acme LLC", F % 1: "Owner Person", F % 2: "We offer audits and backups",
                       F % 3: "We offer backups", F % 4: "Audits since 2014", F % 5: "Acme LLC.", F % 6: ("Audits by Acme", {"confidence": "low"})}).save()
     batch.accept(F % 6)
     assert len(batch.settings().writer.facts) == 7

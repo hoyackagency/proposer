@@ -71,8 +71,8 @@ def test_monthly_band_row_and_sentences_by_method() -> None:
     assert "| Your stated monthly budget | up to $25,000/month |" in sub and "above your stated" not in sub
     over = render(band.model_copy(update={"monthly_fee": 27000}), method="subscription")
     assert f"This monthly fee ($27,000) is above your stated monthly budget of $25,000. {REASON}" in over
-    burn = model(client_monthly_budget=10000, budget_gap_reason=REASON)            # weekly_burn 2625 -> ceil(2625 * 52 / 12) = 11375
-    assert f"This monthly burn ($11,375) is above your stated monthly budget of $10,000. {REASON}" in \
+    burn = model(client_monthly_budget=10000, budget_gap_reason=REASON)            # 66,500 over 26 weeks: ceil(2557.69 * 52 / 12) = 11084
+    assert f"This monthly burn ($11,084) is above your stated monthly budget of $10,000. {REASON}" in \
         render(burn, method="t_and_m")
     fixed = render(burn, method="fixed_price")           # Review Focus 4: no monthly comparison
     assert "| Your stated monthly budget | up to $10,000/month |" in fixed and "monthly burn" not in fixed
@@ -81,7 +81,7 @@ def test_monthly_band_row_and_sentences_by_method() -> None:
 def test_both_overages_carry_one_reason_after_the_last() -> None:
     both = model(client_budget=55000, client_monthly_budget=10000, budget_gap_reason=REASON)
     assert pws.budget_statement(both, "t_and_m") == ("This price is $11,500 (21%) above your stated budget of $55,000. "
-                                                     f"This monthly burn ($11,375) is above your stated monthly budget of $10,000. {REASON}")
+                                                     f"This monthly burn ($11,084) is above your stated monthly budget of $10,000. {REASON}")
 
 
 def test_budget_equal_is_not_over() -> None:   # Review Focus 4
@@ -205,9 +205,9 @@ def test_context_and_audit_print_the_set_fields() -> None:
 
 @pytest.mark.parametrize("total, monthly, expected_total, expected_monthly", [
     (55000, 25000, "This price is $11,500 (21%) above your stated budget of $55,000.",
-     "This monthly burn ($11,375) is within your stated monthly budget of $25,000."),
+     "This monthly burn ($11,084) is within your stated monthly budget of $25,000."),
     (70000, 10000, "This price is within your stated budget of $70,000.",
-     "This monthly burn ($11,375) is above your stated monthly budget of $10,000."),
+     "This monthly burn ($11,084) is above your stated monthly budget of $10,000."),
 ])
 def test_mixed_budgets_restore_each_figure_and_gap_reason(total, monthly, expected_total, expected_monthly):
     from app.schemas.adversarial import MasterRevision

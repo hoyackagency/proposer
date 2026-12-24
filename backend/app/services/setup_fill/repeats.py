@@ -19,7 +19,7 @@ _IDENTITY = frozenset((
     "headquartered", "headquarter", "find", "email", "mail", "e", "website", "phone", "telephone", "tel",
     "contact", "reach", "signer", "signatory", "sign", "signed", "proposal"))
 _OFFERED = frozenset(("offer", "offered", "provide", "provided", "sell", "sold", "service"))
-_PRICED = frozenset(("price", "priced", "cost", "charge", "charged", "rate", "fee", "usd", "dollar"))
+_PRICED = frozenset(("bill", "billed", "price", "priced", "cost", "charge", "charged", "rate", "fee", "usd", "dollar"))
 _SAME = {"limited": "ltd", "incorporated": "inc", "corporation": "corp", "street": "st", "avenue": "ave", "road": "rd", "suite": "ste"}
 
 
@@ -101,16 +101,23 @@ class _Service:
         return (named is not None or len(left) > 1) and _at(left, self.words) is not None
 
 
+_HEAD = re.compile(r"^(?:our )?(?:services?|offerings?|past (?:work|projects?|performance)|projects?|experience) ?: ?")
+_WORKS = "experience.past_performance"
+
+
 class Details:
     """`found` is (path, value) of the details. Paths of anything else are left aside."""
 
     def __init__(self, found):
         self.exact, self.services, self.names, known, title = [], [], [], [], []
-        self.companies, self.person = [], set()
+        self.companies, self.person, self.works = [], set(), []
         for path, value in found:
             leaf = path.rpartition(".")[2]
             if path.startswith(SERVICE) and isinstance(value, dict) and isinstance(value.get("name"), str):
                 self._add_service(value)
+            elif path.startswith(_WORKS) and isinstance(value, dict):
+                self.works.append({word for part in _texts({key: value.get(key) for key in ("title", "client_type", "client_name", "summary",
+                                                                                            "outcomes")}) for word in _words(part)})
             elif path == RATE and value:
                 self.services.append(_Service((), None, [value], ()))
             elif path.startswith((COMPANY, PERSON)) and leaf in ("email", "website", "scheduling_url", "phones"):
@@ -143,11 +150,13 @@ class Details:
         """Whether a fact only repeats these details."""
         if not isinstance(fact, str):
             return False
-        text, exact = grounding.normalize(fact), False
+        text, exact = _HEAD.sub("", grounding.normalize(fact)), False
         for pattern in self.exact:
             text, count = pattern.subn(" ", text)
             exact = exact or count > 0
-        return self._who(_words(text), exact) or not exact and self._offered(text)
+        told = {word for word in _words(text) if word not in _SMALL}
+        return (self._who(_words(text), exact) or not exact and self._offered(text)
+                or not exact and len(told) > 2 and any(told <= work for work in self.works))
 
     def _who(self, words, exact):
         """Whether it says who the company and the signer are, and nothing more."""

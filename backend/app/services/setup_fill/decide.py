@@ -48,6 +48,7 @@ from app.services.setup_fill.visible import visible
 
 FACTS_PER_READ = 10  # saved without a yes
 NOT_READY = "fill_not_ready"
+REFUSED = "You said that this is not about your business, so it was left out."
 MOVED = {"code": "fill_moved", "message": "You have added more since, and everything is together now. Reload the page to see it."}
 LOG = logging.getLogger(__name__)
 CHOOSE = "Select valid fields from this review and edit only your selection."
@@ -451,6 +452,8 @@ class _Work:
                 return "unsure"
             if (section.id in screen.SCREENED or path in screen.SCREENED) and (why := screen.hit(field.proposed, names)):
                 return why
+            if section.id == "facts.facts" and screen.contact(field.proposed):
+                return "unsure"
             if section.id == _COMPANY and not field.default_accept and self._from_sites(field):
                 return "guess"  # the website reader left it unticked: a person must choose it
             if section.id in (SERVICES, PROJECTS) and (why := screen.whole_hit(section.id, field.proposed, names)):
@@ -1022,7 +1025,7 @@ class _Work:
         names = [name for name in self.about.get(str(source.id), {}).get("business", [])
                  if not any(isinstance(side, str) and (screen._is(name, side) or diff.same_but_for_the_form(name, side)) for side in disputed)]
         self.decide(path, "saved", names=names)
-        source.ours = True
+        source.ours, source.message = True, None if source.message == REFUSED else source.message
         self._settle()
         off = []
         for section, field in self.fields():
@@ -1189,6 +1192,7 @@ class _Work:
     def _settle(self):
         """What a source answered with no says is no side of a dispute any more. One side left is no dispute."""
         gone = {int(key[7:]) for key in self.decisions if key.startswith("source:") and self.state(key) == "skipped"}
+        known = business_names(self.writes, self.org)
         for _, field in self.fields():
             if self.state(field.path) is not None:
                 continue
@@ -1205,6 +1209,9 @@ class _Work:
                 # How sure the reader was of this side is not known, so it is still asked about.
                 field.proposed, field.evidence, field.confidence = left[0].value, left[0].evidence, "low"
             field.options = left if len(left) > 1 else []
+            if field.path in screen.NAMES_OF_BUSINESS and not any(
+                    screen._is(name, field.proposed) or diff.same_but_for_the_form(name, field.proposed) for name in known):
+                field.confidence = "low"  # the card of the source did not show this name, for it was disputed then
 
     def _skip(self, field, because, by):
         """`by` says how: the value itself, "all" of them, its "source", or the "item" it is a detail of."""

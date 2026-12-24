@@ -245,6 +245,15 @@ def test_alt_sentences() -> None:
     assert "$36,000" in data.investment_spec(s)["alt"]
 
 
+def test_part_of_a_week_is_a_week_in_the_chart_texts_as_in_pricing() -> None:
+    from dataclasses import replace
+
+    s = replace(_schedule(weeks=3), timeline_weeks=2.5)
+    assert "3 milestones over 3 weeks" in data.phases_spec(s)["alt"]
+    spec = data.milestone_spec(s)
+    assert spec["title"].endswith("in 3 weeks") and spec["alt"].endswith("over 3 weeks.") and spec["weeks"] == 2.5
+
+
 def test_kinds_and_max_charts() -> None:
     s = _schedule()
     assert data.KINDS == ("heatmap", "timeline", "cone", "phases", "hours", "investment")  # the two marker paths, unchanged
