@@ -178,6 +178,7 @@ class Option(Draft):
 class SetupDecision(Draft):
     state: Literal["saved", "skipped", "undone"]
     automatic: bool = False
+    later: bool = False  # skipped with everything else at once, which is no answer to its own question
     at: datetime
 
 

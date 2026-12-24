@@ -136,8 +136,9 @@ def read(row: SetupFill) -> SetupFillRead:
     public = row.model_dump(include=set(SetupFillRead.model_fields))
     review = SetupFillRead.model_validate({**public, "sections": row.result_json.get("sections", []),
                                            "sources": row.result_json.get("sources", [])})
-    # Only these three. What is kept to undo a value stays here.
-    decisions = {path: SetupDecision.model_validate({key: made[key] for key in ("state", "automatic", "at") if key in made})
+    # Only these. What is kept to undo a value stays here.
+    decisions = {path: SetupDecision.model_validate({**{key: made[key] for key in ("state", "automatic", "at") if key in made},
+                                                     "later": made.get("by") == "all"})
                  for path, made in row.result_json.get("decisions", {}).items()}
     for section in review.sections if decisions else ():
         for field in section.fields:

@@ -484,6 +484,26 @@ def test_a_question_that_was_put_off_stays_so_when_the_same_file_is_added_again(
     assert [one["asks"] for one in found["sources"]] == ["later"]
 
 
+def test_skip_all_does_not_say_no_to_who_signs(reader, db_session):
+    reader.answers["account"] = lambda text: {"full_name": [quote("Casey Walker", "Casey Walker")] if "Casey" in text else []}
+    letter = ("letter.txt", "Acme\n12 Dock Road, Salem\nWe answer every call in person.\nSincerely,\nCasey Walker")
+    body, _ = read(reader, db_session, letter)
+    accept(reader.client, body, "source:1")
+
+    def signs(found):
+        made = fields(found)[SIGNER]
+        return made["hold"], made["decision"] and (made["decision"]["state"], made["decision"]["later"])
+
+    assert signs(review(reader, body)) == ("whose", None)
+    assert signs(skip(reader, body, all=True)) == ("whose", ("skipped", True))
+    body, found = read(reader, db_session, texts=["Acme is open on Monday."])
+    assert signs(found) == ("whose", ("skipped", True))  # no card, and still in the list for later
+    assert signs(skip(reader, body, paths=[SIGNER])) == ("whose", ("skipped", False))  # now it is a no
+    assert signs(skip(reader, body, all=True)) == ("whose", ("skipped", False))
+    accept(reader.client, body, SIGNER)
+    assert fields(review(reader, body))[SIGNER]["decision"] | {"at": 0} == {"state": "saved", "automatic": False, "later": False, "at": 0}
+
+
 def test_skip_all_is_no_answer_and_no_card_later(reader, db_session):
     new_firm(reader, db_session)
     body, _ = read(reader, db_session, *FOUR)

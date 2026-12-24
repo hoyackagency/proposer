@@ -1305,8 +1305,8 @@ class _Work:
 
     def _skip(self, field, because, by):
         """`by` says how: the value itself, "all" of them, its "source", or the "item" it is a detail of."""
-        if self.state(field.path) is not None:
-            return False  # saved stays saved, and undone stays undone
+        if self.state(field.path) is not None and not (by == "value" and self.decisions[field.path].get("by") == "all"):
+            return False  # saved stays saved, and undone stays undone. What was only put off can still get its no
         self.decide(field.path, "skipped", because=because, by=by)
         self.approved.pop(field.path, None)
         if field.path == LOGO:
