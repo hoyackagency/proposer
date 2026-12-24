@@ -108,7 +108,8 @@ _PARTY = re.compile(r"(?m)\b(?i:from|sender|sent by|on behalf of|company|client|
 _SIGNED = re.compile(r"(?m)\b(?i:regards|best wishes|sincerely|yours truly|yours faithfully|thank you|thanks)[ \t]*[,.!]?[ \t]*"
                      r"\n\s*((?:[^\n]{2,60}(?:\n|\Z)){1,3})")
 _MAIL_DOMAIN = re.compile(r"@([\w-]+(?:\.[\w-]+)+)")
-_TO = frozenset(("to", "for", "dear", "attn", "attention", "hi", "hello", "ask", "asks", "asking"))
+_CALLED = frozenset(("dear", "attn", "attention", "hi", "hello", "ask", "asks", "asking"))
+_TO = _CALLED | {"to", "for"}
 
 
 class _Taken:
@@ -658,11 +659,12 @@ def _about(stored, found, known, plain):
 
 
 def _addressed(ours, text):
-    """Whether a text names the business only as the one it is written to: "Request to Acme", "Dear Acme"."""
+    """Whether a text is written to the business: it calls it once ("Dear Acme", "Finch asks Acme"), or names it only as
+    the one it goes to ("Request to Acme")."""
     words, before = diff._words(text, False), []
     for core in filter(None, (diff._known_by(name, False) for name in ours)):
         before += [words[at - 1] if at else None for at in range(len(words)) if words[at:at + len(core)] == core]
-    return bool(before) and all(word in _TO for word in before)
+    return bool(_CALLED & set(before)) or bool(before) and all(word in _TO for word in before)
 
 
 def _spots(path, value):

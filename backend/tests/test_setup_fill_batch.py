@@ -976,7 +976,8 @@ def test_our_short_address_does_not_vouch_for_a_strangers_long_one(reader, db_se
         assert [side["value"] for side in found[STREET]["options"]] == [street, long]
 
 
-@pytest.mark.parametrize("opening", ["Request to Acme from Finch Holdings", "Dear Acme, we are Finch Holdings", "Prepared for: ACME LLC"])
+@pytest.mark.parametrize("opening", ["Request to Acme from Finch Holdings", "Dear Acme, we are Finch Holdings", "Prepared for: ACME LLC",
+                                     "Finch Holdings asks Acme for a quote. Acme may answer until Friday. We hope Acme can help"])
 def test_a_file_that_is_only_addressed_to_us_is_not_ours(reader, db_session, opening):
     """The assistant may give our name alone, and the quote for it from our own text stands in the request as well."""
     ours, fact = "Acme, 410 Harbor Street.", "We repair tills for care homes"
