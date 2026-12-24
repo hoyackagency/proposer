@@ -195,6 +195,13 @@ def is_marketplace(proposal: Proposal) -> bool:
     return bool(getattr(proposal, "upwork_safe", False) or getattr(proposal, "membership_id", None))
 
 
+def own_validity(proposal: Proposal) -> str:
+    """What a formal bid says itself of how long it holds. A draft written with it prints it instead of our date."""
+    if proposal.proposal_template != "gov":
+        return ""
+    return str(proposal.bid_context.get("validity_period") or "").strip()
+
+
 def default_validity_days(commercial: CommercialSettings) -> int | None:
     """The days the workspace gives a proposal; None while it sets none or has switched expiration off."""
     return None if commercial.validity_off else commercial.validity_days
@@ -222,10 +229,10 @@ def is_expired(proposal: Proposal, *, open_day: date) -> bool:
     return last is not None and last < open_day and proposal.status != "accepted"
 
 
-def expired_default_date(proposal) -> date | None:
-    """The date the workspace's setting gave the proposal, once it has passed; None otherwise. A chosen date is not
-    here: its export is refused (offers.export_guard)."""
-    if not isinstance(proposal, Proposal) or proposal.validity_mode != "default" or proposal.valid_until is None:
+def passed_date(proposal) -> date | None:
+    """The proposal's expiration date, once it has passed; None otherwise. A saved export with a chosen date does not
+    get as far as its check (offers.export_guard), so for that one only a dry run says it."""
+    if not isinstance(proposal, Proposal) or printed_valid_until(proposal) is None:
         return None
     session = object_session(proposal)
     open_day = earliest_open_day(session, proposal) if session is not None else datetime.now(LAST_PLACE).date()

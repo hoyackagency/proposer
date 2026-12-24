@@ -466,3 +466,77 @@ def test_a_stored_zone_the_server_does_not_know_reads_as_none_and_stays(out) -> 
     assert get_org_settings(s, proposal).commercial.time_zone == "America/Denver"
     with pytest.raises(ValidationError, match="Choose a time zone from the list"):
         with_commercial(s, time_zone="Mars/Base")
+
+
+def test_a_dry_run_names_a_passed_chosen_date(out, monkeypatch) -> None:
+    http, s, proposal = out
+    choose(http, proposal, mode="date", until="2026-12-10")
+    frozen(monkeypatch, date(2026, 12, 11))
+    s.expire_all()
+    report = http.post(f"/api/v1/proposals/{proposal.id}/documents/check?format=markdown").json()
+    [finding] = [f for f in report["findings"] if f["id"] == "proposal_expired"]
+    assert finding["message"].startswith("This proposal expired on December 10, 2026. Choose a new date or remove it")
+
+
+def test_the_default_again_on_a_passed_default_date_starts_over(out, monkeypatch) -> None:
+    http, s, proposal = out
+    with_commercial(s, validity_days=30)
+    docs_module.generate_markdown(s, proposal.id, force=True)
+    same = choose(http, proposal, mode="default").json()  # still valid: the first export's date stays
+    assert same["valid_until"] == "2026-12-31"
+    frozen(monkeypatch, date(2027, 1, 5))
+    again = choose(http, proposal, mode="default").json()
+    assert (again["valid_until"], again["planned_valid_until"], again["expired"]) == (None, "2027-02-04", False)
+
+
+def test_a_mark_and_a_date_sent_together_are_judged_together(out) -> None:
+    http, s, proposal = out
+    url = f"/api/v1/proposals/{proposal.id}"
+    date_too = {"validity": {"mode": "date", "until": "2026-12-10"}}
+    assert http.patch(url, json={"upwork_safe": True, **date_too}).status_code == 422
+    assert http.patch(url, json={"upwork_safe": True}).status_code == 200
+    cleared = http.patch(url, json={"upwork_safe": False, **date_too})
+    assert cleared.status_code == 200 and cleared.json()["valid_until"] == "2026-12-10"
+
+
+def test_a_bid_with_its_own_offer_validity_has_no_date_of_ours(session, monkeypatch) -> None:
+    from app.services.offering_binding import read_with_offering
+
+    s = session
+    seed_hoyack_settings(s)
+    proposal = seed(s)
+    generate(s, proposal)
+    with_commercial(s, validity_days=30)
+    frozen(monkeypatch, date(2026, 12, 1))
+    context = json.loads(proposal.bid_context_json or "{}")
+    proposal.bid_context_json = json.dumps({**context, "validity_period": "90 days"})
+    s.add(proposal)
+    s.commit()
+    assert read_with_offering(s, proposal).planned_valid_until is None
+    generate(s, proposal)  # the bid now prints its 90 days
+    docs_module.generate_markdown(s, proposal.id, force=True)
+    s.refresh(proposal)
+    assert proposal.valid_until is None
+    proposal.valid_until = date(2026, 11, 1)  # stamped before the bid stated its own
+    s.add(proposal)
+    s.commit()
+    assert read_with_offering(s, proposal).expired is False
+
+
+def test_the_warning_follows_what_the_bids_file_prints(session, monkeypatch) -> None:
+    """"90 days" added without a new draft: the file still prints our date, so the check still warns that it passed."""
+    s = session
+    seed_hoyack_settings(s)
+    proposal = seed(s)
+    generate(s, proposal)
+    with_commercial(s, validity_days=30)
+    frozen(monkeypatch, date(2026, 12, 1))
+    docs_module.generate_markdown(s, proposal.id, force=True)
+    context = json.loads(proposal.bid_context_json or "{}")
+    proposal.bid_context_json = json.dumps({**context, "validity_period": "90 days"})
+    s.add(proposal)
+    s.commit()
+    frozen(monkeypatch, date(2027, 1, 5))
+    record = docs_module.generate_markdown(s, proposal.id, force=True)
+    assert "Valid until: December 31, 2026" in document_storage.resolve(record.storage_key).read_text()
+    assert "proposal_expired" in [f["id"] for f in json.loads(record.check_report_json)["findings"]]

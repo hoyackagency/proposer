@@ -48,7 +48,7 @@ class ExportFacts:
     format: str  # "md" | "docx" | "pdf"
     upwork_safe: bool = False
     is_gov: bool = False
-    expired_on: date | None = None  # the default expiration date the files state, when it has passed
+    expired_on: date | None = None  # the expiration date the files state, when it has passed
     client_budget: float | None = None
     client_monthly_budget: float | None = None
     budget_over: bool = False

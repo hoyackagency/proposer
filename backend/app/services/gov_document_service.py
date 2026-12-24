@@ -229,11 +229,10 @@ def _pdf_toc_pages(path, parts):
 def export(session, proposal, draft, format, *, force=False, output_dir=None, persist=True):
     from app.services.document_service import _render_html_to_pdf
     from app.services.document_storage import artifact_name, claim, discarded_on_failure, proposal_directory
-    if persist:
-        today = workspace_today(session, proposal)
-        if not draft.bid_context.validity_period:  # else the bid's own offer validity is printed, not the date
-            export_guard(proposal, open_day=earliest_open_day(session, proposal))
-        stamp_valid_until(session, proposal, today=today)
+    own_validity = bool(draft.bid_context.validity_period)  # printed instead of our date, which is then not set either
+    if persist and not own_validity:
+        export_guard(proposal, open_day=earliest_open_day(session, proposal))
+        stamp_valid_until(session, proposal, today=workspace_today(session, proposal))
     client = session.get(Client, proposal.client_id)
     directory = proposal_directory(Path(output_dir or get_settings().generated_documents_dir).resolve(), proposal)
     directory.mkdir(parents=True, exist_ok=True)
@@ -292,5 +291,6 @@ def export(session, proposal, draft, format, *, force=False, output_dir=None, pe
                                         chart_omissions=(_charts(draft) or {}).get("omitted", []),
                                         msa_placeholders=msa_placeholders,
                                         attachments=draft.contract_attachments if draft.attach_msa else (),
+                                        own_validity=own_validity,
                                         **priced_delivery_block_facts(session, proposal, draft)),
                       force=force, persist=persist, cleanup=cleanup)

@@ -14,7 +14,7 @@ from app.schemas.proposal import (ProposalContractsRead, ProposalContractsWrite,
                                   ProposalRead, ProposalUpdate, ValidityChoice)
 from app.schemas.qa import QARecordCreate, QARecordRead
 from app.services.adversarial.service import delivery_guard
-from app.services.commercial import apply_support_default, earliest_open_day, is_marketplace
+from app.services.commercial import apply_support_default, earliest_open_day, is_expired
 from app.services.creation_defaults import CREATION_DEFAULT_FIELDS, apply_creation_defaults, sent_fields
 from app.services.company_profile import get_profile
 from app.services.document_storage import files_to_remove, remove
@@ -181,17 +181,19 @@ def _refuse_sent_change(proposal: Proposal, data: dict) -> None:
         raise HTTPException(409, SENT_LOCK)
 
 
-def _validity_columns(session, proposal: Proposal, choice: ValidityChoice) -> dict:
+def _validity_columns(session, proposal: Proposal, choice: ValidityChoice, *, upwork_safe: bool) -> dict:
     """The columns a changed validity sets; {} when it is the one the proposal has. Going back to the default clears
-    the date: the next saved export sets a new one."""
-    if choice.mode == proposal.validity_mode and (choice.mode != "date" or choice.until == proposal.valid_until):
+    the date, and so does the default chosen again once its date has passed: the next saved export sets a new one.
+    `upwork_safe` is the mark as this request leaves it."""
+    over = choice.mode == "default" and is_expired(proposal, open_day=earliest_open_day(session, proposal))
+    if choice.mode == proposal.validity_mode and not over and (choice.mode != "date" or choice.until == proposal.valid_until):
         return {}
     try:
         delivery_guard(session, proposal.id)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     if choice.mode == "date":
-        if is_marketplace(proposal):
+        if upwork_safe or proposal.membership_id is not None:
             raise HTTPException(422, "A marketplace proposal does not state an expiration date.")
         if choice.until < earliest_open_day(session, proposal):
             raise HTTPException(422, "Choose today or a later date.")
@@ -214,7 +216,9 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
             raise HTTPException(422, "Private drafts use the marketplace proposal template")
     data.pop("validity", None)
     if payload.validity is not None:
-        data.update(_validity_columns(session, proposal, payload.validity))
+        mark = data.get("upwork_safe")
+        data.update(_validity_columns(session, proposal, payload.validity,
+                                      upwork_safe=proposal.upwork_safe if mark is None else mark))
     offering_key = data.pop("offering_key", None)
     if offering_key is not None:
         _resolve_offering_or_422(session, offering_key)

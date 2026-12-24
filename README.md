@@ -137,8 +137,8 @@ shortens the whole bid, and applies on its own at a budget at or below the organ
 `letter_structure` and `style_exemplars` on the write request shape that summary's structure and tone.
 
 Every draft is an `AgentRun` (`proposal_writer`). Edits and section regenerations save new runs, so
-history is kept. Normalized proposals can be imported: `POST /api/v1/imports/scan-proposal` writes
-nothing and reports what it found, then `POST /api/v1/proposals/import` commits the reviewed report.
+history is kept. `POST /api/v1/imports/scan-proposal` reads a normalized proposal and reports what it found; it
+writes nothing.
 
 Charts, the Engagement at a Glance page and cover art are on by default per proposal (`include_charts`,
 `include_glance`, `include_visuals`). Charts are drawn from the pricing model or the adopted engine offer and need

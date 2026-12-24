@@ -140,14 +140,15 @@ def read_with_offering(session: Session, proposal: Proposal,
     """ProposalRead with the offering key, effective review gate and expiration filled in. A caller with many proposals
     passes their organization's commercial settings, so they are not read again for each."""
     from app.schemas.proposal import ProposalRead
-    from app.services.commercial import is_expired, open_day_for, planned_valid_until, today_for
+    from app.services.commercial import is_expired, open_day_for, own_validity, planned_valid_until, today_for
 
     read = ProposalRead.model_validate(proposal)
     campaign = _offering(session, proposal, offerings_by_id)
     commercial = commercial or get_org_settings(session, proposal).commercial
+    dated = not own_validity(proposal)
     return read.model_copy(update={
-        "planned_valid_until": planned_valid_until(commercial, proposal, today=today_for(commercial)),
-        "expired": is_expired(proposal, open_day=open_day_for(commercial)),
+        "planned_valid_until": planned_valid_until(commercial, proposal, today=today_for(commercial)) if dated else None,
+        "expired": dated and is_expired(proposal, open_day=open_day_for(commercial)),
         "offering_key": campaign.offering_key if campaign else None,
         "effective_review_gate": effective_review_gate(session, proposal, offerings_by_id),
     })
