@@ -46,6 +46,7 @@ class ShowsRead(BaseModel):
     glance: bool
     glance_reason: str | None = None  # why the page is not there although it is on
     visuals: bool
+    chosen: list[Graph]  # the stored names, to change and send back whole
     graphs: list[GraphState]
     notes: list[NoteState]  # empty without an automatic price
     warning: str | None = None
@@ -96,7 +97,7 @@ def read(session: Session, proposal: Proposal) -> ShowsRead:
     hidden = bool(schedule is not None and schedule.prices_hidden)
     glance_on, chosen = bool(proposal.include_glance), choices.graphs_of(proposal)
     older = not choices.new_drawings(proposal)
-    names = [] if not proposal.include_charts else list(choices.PRINTS) if chosen is None else chosen
+    names = [] if not proposal.include_charts else [*choices.PRINTS, "advisory"] if chosen is None else chosen
     mask = docs._chart_mask(proposal, session.get(Client, proposal.client_id))
 
     def texts_pass(spec: dict) -> bool:
@@ -207,7 +208,7 @@ def read(session: Session, proposal: Proposal) -> ShowsRead:
         glance_reason = NO_HOURS
     return ShowsRead(
         editable=editable, locked_reason=None if editable else SENT_LOCK, older=older, glance=glance_on, glance_reason=glance_reason,
-        visuals=bool(proposal.include_visuals), graphs=out,
+        visuals=bool(proposal.include_visuals), chosen=names, graphs=out,
         notes=[NoteState(name=name, label=label, on=name not in taken) for name, label in NOTES.items()
                if view is not None and (name != "teams" or view.alternatives)],
         warning="Your client can work out your hours per point from this."
