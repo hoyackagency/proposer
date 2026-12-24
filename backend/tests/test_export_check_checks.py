@@ -196,6 +196,12 @@ def test_warranty_language_still_hits_offers(text) -> None:
     "You get an uptime of 100%.", "The move has zero impact on your patient schedule.", "We migrate with zero downtime.",
     "There will be no downtime.", "The switch happens without any disruption.", "Expect a zero-downtime migration.",
     "The work has no impact on your patients.", "Our plan: no lost mail, no downtime and one contact.",
+    "Your site will be up 99.9% of the time.", "Your clinic will never be offline.", "The move brings zero data loss.",
+    "Nothing will be lost in the move.", "We migrate without interrupting your patients.", "Plan a downtime-free migration.",
+    "There is no loss of service.", "You get 99,9% uptime.",
+    # What the client asked for does not excuse our own promise in the same sentence.
+    "You asked for 99.9% uptime, and we deliver it.", "Your goal is zero downtime, which our plan gives you.",
+    "Your current site moves with zero downtime.",
 ])
 def test_uptime_figures_and_zero_impact_are_promises(text) -> None:
     report = run(doc(("Solutions That Define Success", text)), ExportFacts(format="pdf"))
@@ -207,6 +213,9 @@ def test_uptime_figures_and_zero_impact_are_promises(text) -> None:
     "We do not promise zero downtime.", "This is no promise of zero downtime.", "There is no 99.9% uptime commitment here.", "I can't promise 99.9% uptime.", "No uptime figure is agreed.", "Plan for some downtime.",
     "About 95% of your orders are typed twice.", "The team is available 3 days a week and 95% of orders are in scope.",
     "This has no impact on the price.", "The impact on your schedule is small.", "Downtime costs you half a day.",
+    "Your goal is zero downtime.", "You asked for 99.9% uptime.", "You reported no outages last year.",
+    "Your current provider promised 99.9% uptime and missed it.", "The uptime was 99.9% last year.",
+    "Hosting uptime of 99.9% is excluded.", "We answer 95% of the time by email.", "Lost data is not in scope.",
 ])
 def test_other_words_about_impact_and_uptime_pass(text) -> None:
     assert ids(run(doc(("Solutions That Define Success", text)), ExportFacts(format="pdf"))) == []
