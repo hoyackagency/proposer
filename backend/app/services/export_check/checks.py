@@ -397,10 +397,11 @@ SERVICE_PROMISES = ((UPTIME_RE, f"This promises an uptime figure. {KEEP_PROMISE}
 
 def _sentence_span(text: str, start: int, end: int) -> tuple[int, int]:
     """The sentence around text[start:end]. Boundaries ignore decimal points and keep newline-separated table and prose
-    rows apart."""
-    before = list(re.finditer(r"[.!?](?:\s|$)|\n", text[:start]))
-    after = re.search(r"[.!?](?:\s|$)|\n", text[end:])
-    return before[-1].end() if before else 0, end + after.start() if after else len(text)
+    rows apart. A sentence is read for 1,000 characters each way, so a long text with many amounts stays fast."""
+    first, last = max(0, start - 1000), min(len(text), end + 1000)
+    before = list(re.finditer(r"[.!?](?:\s|$)|\n", text[first:start]))
+    after = re.search(r"[.!?](?:\s|$)|\n", text[end:last])
+    return first + before[-1].end() if before else first, end + after.start() if after else last
 
 
 def _service_promises(section: Section, guaranteed: set[tuple[int, int]]) -> list[Hit]:
@@ -441,7 +442,8 @@ def check_warranty_language(text: ExportText, facts: ExportFacts) -> list[Hit]:
 
 PRICING_HEADING_RE = re.compile(r"(?i)\bpricing\b")
 EXECUTIVE_HEADING_RE = re.compile(r"(?i)\bexecutive summary\b")
-BUDGET_SENTENCE_RE = re.compile(r"This (?:price|monthly (?:fee|burn))\b[^\n]*?your stated (?:monthly )?budget of \$[\d,]+(?:\.\d+)?\.")
+BUDGET_SENTENCE_RE = re.compile(r"This (?:price|monthly (?:fee|burn))\b[^\n.]{0,80}?your stated (?:monthly )?budget of \$[\d,]+(?:\.\d+)?\.")
+STATED_BUDGET_RE = re.compile(r"(?i)\byour stated (?:monthly )?budget\b")
 INTERNAL_WORDING_RES = (
     re.compile(r"(?i)\bbefore submission\b"),
     re.compile(r"(?i)\bbid team\b"),
@@ -495,11 +497,15 @@ def check_stray_dollars(text: ExportText, facts: ExportFacts) -> list[Hit]:
             if any(start <= match.start() < end for start, end in spans):
                 continue
             start, end = _sentence_span(section.text, match.start(), match.end())
-            if PROVISIONAL_RE.search(section.text[start:end]):
+            sentence = section.text[start:end]
+            if PROVISIONAL_RE.search(sentence):
                 continue
             amount = match.group(0).replace("$", "").replace(",", "").strip()
+            known = (facts.client_budget, facts.client_monthly_budget)
+            if STATED_BUDGET_RE.search(sentence):  # the app's budget sentence, which the review may have worded anew
+                known += (facts.pricing_total, facts.monthly_figure)
             try:
-                if any(v is not None and abs(float(amount) - v) < 0.5 for v in (facts.client_budget, facts.client_monthly_budget)):
+                if any(v is not None and abs(float(amount) - v) < 0.5 for v in known):
                     continue
             except ValueError:
                 pass

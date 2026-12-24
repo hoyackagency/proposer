@@ -9,22 +9,25 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
 - about: what decide.py needs once the texts are gone, per source id as a string:
   {"2": {"domain": host of a web address or None, "structured": a block found in an uploaded file,
          "business": [business and legal names the source gives],
-         "written_to": {each business name of the read: whether the text is written to it}, "mentions": [known names found in its text. They do not say whose it is],
-         "headed": {the same names: whether it is a paper headed with that name and written to nobody (heading.py)},
-         "requests": whether it asks for something, "unclear": {the same names: whether it stands in the first lines of a letter or
-         a quote that it does not sign}, "others": [names in its text of persons and firms that were not known to be ours
+         "written_to": {each business name of the read: whether the text is written to it},
+         "headed": {the same names: whether the text is a paper headed with it and written to nobody}, "others": [names in
+         its text of persons and firms that were not known to be ours
          (strangers.py)], "signed": whether it holds our mail domain, our saved address or our signer,
          "digest": tells the same source again in a later read, "warnings": those of `row.warnings` it caused}}.
   Known names are the workspace, the saved company and signer, the owner, and every business name in the read.
 - near: {path: [{"source_id", "value", "names": [names of businesses, or of people, within 500 characters]}]} for the
   fields of business.identity and account.person, one entry for each place where the value stands in a source. A labeled
   sender or a mail domain that is not known to be the business's counts as the name of another business.
-- clients: names of clients that were left out of the findings. No other text may hold them unasked.
+- clients: every name of a client that a source gave, whatever was answered to it. No other text may hold them unasked.
+- said: {path of a service or project: {"by": what each source says of it, "whole": all of it together, "made": the paths of
+  the details that were taken out of it}}. Not there when it is not known, or in a read from before (decide.py).
+- again: {path of a service or project one of whose files got a no: {"off": the undo of its service
+  that was switched off, "later": its details that are asked after a yes to it}}. Only a yes of a person saves it (decide.py).
 - moved: on an earlier read, the id of the one that carries it on (carry.py). It takes no more decisions.
 - work: only while the read runs, removed with the source text (jobs._finish).
   {"windows": [{"page": bool, "parts": [[source id, start, end]]}], "done": [[window, group]] read so far, "found": the
   Findings so far, "known": {"business", "people", "email", "address"}, "site": {source id: {"originals": the colors
-  as the site gives them}}, "logo": the first site's, "spent": seconds of reading so far, "started": how much was
+  as the site gives them}}, "logo": of one site, "spent": seconds of reading so far, "started": how much was
   done when the worker last began, "last": True when it may only finish with what is there}.
 """
 import base64
@@ -220,18 +223,21 @@ def start(session, principal, membership_id, *, files, texts, urls, scope) -> Se
                       chars=sum(len(one.text) for one in taken), scope=scope, status="queued" if windows else "running",
                       source_text=json.dumps([{"id": one.read.id, "kind": one.read.kind, "text": one.text}
                                               for one in taken if one.model]) if windows else None)
-    logo = next((one for one in taken if one.logo), None)
+    known = _known(session, principal)
+    about = {str(one.read.id): {"domain": one.domain, "structured": one.structured, "business": one.names,
+                                "digest": one.digest, "warnings": one.warnings} for one in taken}
+    # One logo is kept: that of a site known to be ours, or else the first.
+    whose = screen.Whose(business=tuple(known["business"]), email=known["email"], about=about)
+    logo = min((one for one in taken if one.logo), key=lambda one: not whose.ours(one.read), default=None)
     if logo:
         row.attachment = base64.b64decode(logo.logo["png"], validate=True)
         row.attachment_type = "image/png"
     row.warnings = list(dict.fromkeys(warning for one in taken for warning in one.warnings))
     row.result_json = {
         "sources": [one.read.model_dump(mode="json") for one in taken], "sections": [], "reads": reads,
-        "about": {str(one.read.id): {"domain": one.domain, "structured": one.structured, "business": one.names, "mentions": [],
-                                         "digest": one.digest, "warnings": one.warnings}
-                  for one in taken},
+        "about": about,
         "work": {"windows": windows, "done": [], "found": [item.model_dump(mode="json") for one in taken for item in one.found],
-                 "known": _known(session, principal), "site": {str(one.read.id): one.site for one in taken if one.site},
+                 "known": known, "site": {str(one.read.id): one.site for one in taken if one.site},
                  "logo": logo and {"from": logo.read.id, **{key: logo.logo.get(key) for key in ("preview", "light", "source")}},
                  "spent": 0}}
     if not windows:
@@ -557,7 +563,7 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
     found, products = _without_products(found, known, plain)
     about = _about(stored, found, known, plain, {key: [*persons.get(key, ()), *products.get(key, ())] for key in plain})
     whose = screen.Whose(business=tuple(known["business"]), people=tuple(known["people"]), email=known["email"], about=about)
-    combined, unused = _combine(found, {one.id for one in every if whose.ours(one)}, clients)
+    combined, unused = _combine(_legal_names(found, stored, plain), {one.id for one in every if whose.ours(one)}, clients)
     for one in every:
         if one.id in unused:
             one.state, one.message = "failed", NOT_USED
@@ -571,13 +577,16 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
             warnings.append(warning)
     if _refused(session, row, lock=True) != refused:  # answered in the meantime. From here on, an answer waits.
         return _finish(session, row, texts)
-    sections = _review(combined, malformed, row.scope, settings, services, contracts, warnings, work["site"])
+    said = {}
+    sections = _review(combined, malformed, row.scope, settings, services, contracts, warnings, work["site"], said)
     if work["logo"] and work["logo"]["from"] in refused:
         row.attachment = row.attachment_type = None  # it must not take the place of the picture of the earlier read
     elif work["logo"]:
         _add_logo(sections, work["logo"], settings, version)
     row.result_json = {**stored, "sources": [one.model_dump(mode="json") for one in every], "about": about,
-                       "near": _near(found, known, plain, about), "clients": sorted(clients)}
+                       "near": _near(found, known, plain, about), "said": said, "clients": sorted(clients.union(
+                           name for one in found if one.path == screen.PROJECTS and isinstance(one.value, dict)
+                           and isinstance(name := one.value.get("client_name"), str)))}
     jobs.complete(session, row, sections, list(dict.fromkeys(warnings)))
     _carry_on(session, row)
 
@@ -639,19 +648,6 @@ def _visible(finding):
     return finding.model_copy(update={"value": visible(finding.value), "evidence": visible(finding.evidence)})
 
 
-def _fits(value, example):
-    """Whether a value has the shape of the example. What the shape holds is checked later."""
-    if value is None:
-        return True
-    if isinstance(example, dict):
-        return isinstance(value, dict) and all(_fits(part, example[key]) for key, part in value.items() if key in example)
-    if isinstance(example, list):
-        return isinstance(value, list) and all(_fits(item, example[0]) for item in value)
-    if isinstance(example, (bool, int, float)):
-        return isinstance(value, (bool, int, float, str))
-    return isinstance(value, str)
-
-
 def _malformed(finding):
     """Whether a value of a ready answer has a shape that cannot be compared with others. The assistant's own answers
     were checked when they came in."""
@@ -662,7 +658,7 @@ def _malformed(finding):
     if isinstance(finding.value, dict) and "sold_as" in finding.value:
         return True  # only the assistant answers this
     shape = section.shape
-    return not _fits(finding.value, shape.get(key, finding.value) if key and isinstance(section.example, dict) else shape)
+    return not parse.fits(finding.value, shape.get(key, finding.value) if key and isinstance(section.example, dict) else shape)
 
 
 def _combine(found, ours, clients):
@@ -709,6 +705,28 @@ def _without_products(found, known, plain):
             or not isinstance(one.value, str) or one.value not in gone.get(one.source_ids[0], ())], gone
 
 
+def _legal_names(found, stored, plain):
+    """The findings with a legal name only where a text gives one (strangers.legal_name). The assistant gives the trading
+    name for it too: that one is kept as the name of the business when its source gives no other. A source that gives
+    another full name as the legal one does not give the trading name for it as well."""
+    result, named = [], {key for one in found if one.path == _COMPANY + "prepared_by" for key in one.source_ids}
+    given = {key for one in found if one.path == _COMPANY + "legal_name" and isinstance(one.value, str) for key in one.source_ids
+             if key in plain and strangers.legal_name(one.value, plain[key])}
+    for one in found:
+        if (one.path.removeprefix(_COMPANY) not in screen.BUSINESS_NAMES or not isinstance(one.value, str) or _by_site(one, stored)
+                or not plain.keys() >= set(one.source_ids)):
+            result.append(one)
+            continue
+        legal = next((name for key in one.source_ids if (name := strangers.legal_name(one.value, plain[key]))), None)
+        if one.path == _COMPANY + "prepared_by":
+            result.append(one)
+        elif not legal and not named.issuperset(one.source_ids):
+            result.append(one.model_copy(update={"path": _COMPANY + "prepared_by"}))
+        if legal and (one.path == _COMPANY + "legal_name" or not given.issuperset(one.source_ids)):
+            result.append(one.model_copy(update={"path": _COMPANY + "legal_name", "value": legal}))
+    return result
+
+
 def _services_of(found, source):
     return [one.value["name"] for one in found if one.path == screen.SERVICES and source in one.source_ids
             and isinstance(one.value, dict) and isinstance(one.value.get("name"), str)]
@@ -723,22 +741,19 @@ def _about(stored, found, known, plain, left_out):
             for source in one.source_ids:
                 names = about[str(source)]["business"]
                 about[str(source)]["business"] = list(dict.fromkeys([*names, one.value]))
-    names = dict.fromkeys([*known["business"], *(name for item in about.values() for name in item["business"]),
-                           *(name for name in known["people"] if "@" not in name)])
+    businesses = list(dict.fromkeys([*known["business"], *(name for item in about.values() for name in item["business"])]))
     for source, text in plain.items():
-        about[str(source)]["mentions"] = [name for name in names if diff.names_client(name, text)]
-        businesses = list(dict.fromkeys([*known["business"], *(name for item in about.values() for name in item["business"])]))
         about[str(source)]["written_to"] = _written_to(businesses, text)
         about[str(source)]["headed"] = heading.headed(businesses, text)
-        about[str(source)]["requests"] = heading.requests(text)
-        about[str(source)]["unclear"] = heading.unclear(businesses, text)
         ours, street = partial(_own_domain, known=known), known.get("address", [])
         people_known = [name for name in known["people"] if "@" not in name]
         written = [line for one in found if one.path == _COMPANY + "address_lines" and source in one.source_ids
                    and isinstance(one.value, list) for line in one.value if isinstance(line, str)]
         about[str(source)]["others"] = list(dict.fromkeys([*left_out.get(source, ()), *strangers.names(
             text, [*known["business"], *people_known, *street, *written], _services_of(found, source), ours)]))
-        about[str(source)]["signed"] = strangers.signed(text, known["people"], street, ours)
+        about[str(source)]["signed"] = strangers.signed(
+            text, [name for name in people_known if not any(screen._is(own, name) for own in known["business"])], street,
+            partial(_own_domain, known=known, whole=True))
     return about
 
 
@@ -811,16 +826,16 @@ def _beside(one, text):
     return [text[max(0, at - NEAR):at + len(quote) + NEAR]] if at >= 0 else []
 
 
-def _own_domain(domain, known):
+def _own_domain(domain, known, whole=False):
     """Whether a mail domain says nothing against the business: a public mail host, the owner's, or its name written
-    together."""
+    together, also only the beginning of it. With `whole` nothing is left out of the name: that says the domain is ours."""
     domain = domain.casefold().rstrip(".")
     owner = (known["email"] or "").rpartition("@")[2].casefold()
     if domain in screen.MAIL_HOSTS or owner and (domain == owner or domain.endswith("." + owner)):
         return True
     label = max((re.sub(r"[\W_]", "", part) for part in domain.split(".")[:-1]), key=len)
     names = ["".join(combine._core(combine._name_words(name))) for name in known["business"]]
-    return len(label) >= 3 and any(name.startswith(label) for name in names)
+    return len(label) >= 3 and any(name == label if whole else name.startswith(label) for name in names)
 
 
 def _near(found, known, plain, about):
@@ -873,9 +888,9 @@ def _unusable(section, key, value, settings):
     return issues and targets.together(issues.problems)
 
 
-def _review(combined, malformed, scope, settings, services, contracts, warnings, site):
+def _review(combined, malformed, scope, settings, services, contracts, warnings, site, said):
     """The combined findings as the sections of a review, through the same checks as a pasted answer. `malformed` ones
-    are only shown, with the reason why they cannot be used."""
+    are only shown, with the reason why they cannot be used. `said` is given what each source says of an item."""
     document, by_path, places, refused = {"format": SETUP_FORMAT, "version": SETUP_VERSION}, {}, {}, []
     for at, one in enumerate(combined):
         if not _in_scope(one, scope):
@@ -945,6 +960,10 @@ def _review(combined, malformed, scope, settings, services, contracts, warnings,
             field.similar = [places[other] for other in one.similar if other in places]
             field.note = " ".join(dict.fromkeys(filter(None, (field.note, one.note)))) or None
             field.default_accept = field.default_accept and one.origin == "stated"
+            if section.id in (screen.SERVICES, screen.PROJECTS) and one.origin == "stated" and (
+                    one.said or len(one.source_ids) == 1 and not one.options) and (field.status != "invalid" or field.missing_fields):
+                whole = {"value": field.proposed, "source_ids": one.source_ids, "evidence": one.evidence, "confidence": one.confidence}
+                said[field.path] = {"by": one.said or [whole], "whole": whole, "made": []}
             if field.path == _COMPANY + "colors":
                 field.original = next((site[str(key)]["originals"] for key in one.source_ids if str(key) in site), None)
     return sections

@@ -104,11 +104,15 @@ class _Carried:
                 self.paths[path] = f"{section['id']}[{at}]"
                 used.add(self.paths[path])
                 self.repeated.update(dict.fromkeys(again, path))
-                if section["id"] in (SERVICES, PROJECTS) and self.decided.get(path, {}).get("state") in (None, "saved"):
-                    # Another source has an item of this name. Both are shown, and neither is saved over the other.
+                made = self.decided.get(path, {})
+                if section["id"] in (SERVICES, PROJECTS) and (made.get("state") in (None, "saved") or made.get("by") == "value"):
                     name = _says(section["id"], field, self.old_names)
-                    self.namesakes.update({there: self.paths[path] for there, other in mine.items() if there not in self.repeated
-                                           and other["origin"] != "guess" and _says(section["id"], other, self.names) == name})
+                    twins = [there for there, other in mine.items() if there not in self.repeated
+                             and other["origin"] != "guess" and _says(section["id"], other, self.names) == name]
+                    if made.get("by") == "value":  # a person said no to it, whichever file names it
+                        self.repeated.update(dict.fromkeys(twins, path))
+                    else:  # Another source has an item of this name. Both are shown, and neither is saved over the other.
+                        self.namesakes.update(dict.fromkeys(twins, self.paths[path]))
             if section["id"] == FACTS:
                 self._reworded(section["fields"], mine)
 
@@ -122,7 +126,8 @@ class _Carried:
     def _stays(self, path, field, other):
         """Whether a single earlier value stays beside or instead of the new one."""
         if path == RATE and field.get("proposed") is None:
-            return False  # the card that asks for the rate comes back by itself while a service waits for it
+            # Its card comes back by itself while a service waits for it. One that was skipped is no card again.
+            return other is None and self.decided.get(path, {}).get("state") == "skipped"
         if path == LOGO and self.logo is None:
             return False  # its picture is gone
         if other is None:
@@ -169,6 +174,21 @@ class _Carried:
                 "source_ids": sorted({*self.sources(field["source_ids"]), *(key for other in repeats for key in other["source_ids"])}),
                 "similar": [path for other in field.get("similar", ()) if (path := self.path(other))]}
 
+    def said(self):
+        """What each source says of an item, also those that were found to repeat it."""
+        new = self.new.get("said") or {}
+        result = {path: entry for path, entry in new.items() if path not in self.repeated}
+        for path, entry in (self.old.get("said") or {}).items():
+            whole, *by = ({**one, "source_ids": self.sources(one["source_ids"])} for one in (entry["whole"], *entry["by"]))
+            for other in (other for other, mine in self.repeated.items() if mine == path and other in new):
+                known = set(whole["source_ids"])
+                whole["source_ids"] = sorted(known.union(new[other]["whole"]["source_ids"]))
+                more = [{**one, "source_ids": keys} for one in new[other]["by"] if (keys := [key for key in one["source_ids"] if key not in known])]
+                by = by and more and by + more or (by if known.issuperset(whole["source_ids"]) else [])
+            if there := self.path(path):
+                result[there] = {"by": by, "whole": whole, "made": [self.path(one) for one in entry["made"]]}
+        return result
+
     def decision(self, made):
         made = {key: value for key, value in made.items() if key != "counted"}  # the limit on facts is one for each read
         if "parent" in made.get("undo", {}):
@@ -210,9 +230,19 @@ def _disputed(field, other):
             "hold": "guess" if field["origin"] == "guess" else "conflict"}
 
 
+def _with_all_sides(old):
+    """The earlier read with the sides that were set aside back in the values without an answer. They meet the new ones
+    whole, and decide.py sets aside again what still waits or was refused."""
+    aside, decided = dict(old.get("aside") or {}), old.get("decisions", {})
+    sections = [{**section, "fields": [{**field, **aside.pop(field["path"])} if field["path"] in aside and field["path"] not in decided
+                                       else field for field in section["fields"]]} for section in old["sections"]]
+    return {**old, "sections": sections, "aside": aside}
+
+
 def merge(new: dict, old: dict, logo=None) -> dict:
     """What the row of the new read holds, with the earlier one in it. `logo` says whether the earlier logo can still be
     shown or undone: "kept", "same" when the new read found the same one, or None."""
+    old = _with_all_sides(old)
     it = _Carried(new, old, logo)
     sections = {section["id"]: {**section, "fields": [field for field in section["fields"] if field["path"] not in it.repeated]}
                 for section in new["sections"]}
@@ -239,6 +269,12 @@ def merge(new: dict, old: dict, logo=None) -> dict:
                 held = {**held, path: both["hold"]} if both["hold"] else held
         if there["state"] != "ready" and any(field["status"] != "invalid" or field.get("missing_fields") for field in there["fields"]):
             there["state"] = "ready"
+    decisions = it.by_path(it.decided, it.decision)
+    gone = {int(path[7:]) for path, made in decisions.items() if path.startswith("source:") and made["state"] == "skipped"}
+    for field in (field for section in sections.values() for field in section["fields"]):
+        # It only went with its source, and now one without that answer says it too.
+        if decisions.get(field["path"], {}).get("by") == "source" and not gone.issuperset(field["source_ids"]):
+            del decisions[field["path"]]
     order = list(SECTIONS)
 
     sources = {source["id"]: source for source in new["sources"]}
@@ -253,11 +289,11 @@ def merge(new: dict, old: dict, logo=None) -> dict:
         # A call that fails says so of every source that was in it. What was read fully before is still there.
         failed = twin["state"] != "read" and source["state"] == "read" or twin["state"] == "failed" and source["state"] != "failed"
         answered = f"source:{source['id']}" in it.decided
-        sources[number] = {**twin, "ours": source["ours"] if answered else twin["ours"] or source["ours"],
+        # A question that was asked stays asked, and one that was put off stays put off.
+        sources[number] = {**twin, "ours": source["ours"] if answered else twin["ours"] or source["ours"], "asks": source.get("asks"),
                            **({"state": source["state"], "message": source["message"]} if failed else {})}
         mine = about.get(str(number), {})
-        about[str(number)] = {**theirs, **mine, **{key: list(dict.fromkeys([*mine.get(key, ()), *theirs.get(key, ())]))
-                                                   for key in ("business", "mentions")}}
+        about[str(number)] = {**theirs, **mine, "business": list(dict.fromkeys([*mine.get("business", ()), *theirs.get("business", ())]))}
     for path, places in it.by_path(old.get("near"), lambda places: [
             {**place, "source_id": it.numbers[place["source_id"]]} for place in places]).items():
         near[path] = [*near.get(path, ()), *(place for place in places if place not in near.get(path, ()))]
@@ -265,7 +301,8 @@ def merge(new: dict, old: dict, logo=None) -> dict:
         **new, "sections": sorted(sections.values(), key=lambda section: order.index(section["id"])),
         "sources": [sources[number] for number in sorted(sources)], "about": about, "near": near,
         "clients": sorted({*new.get("clients", ()), *old.get("clients", ())}),
-        "decisions": it.by_path(it.decided, it.decision), "approved": it.by_path(old.get("approved")),
+        "decisions": decisions, "said": it.said(), "again": it.by_path(old.get("again"), lambda one: {
+            **one, "later": [it.field(field) for field in one["later"]]}), "approved": it.by_path(old.get("approved")),
         "problems": it.by_path(old.get("problems")), "held": {**held, **it.by_path(it.old_held)},
         "names": {**{path: name for path, name in it.names.items() if path not in it.repeated}, **it.by_path(it.old_names)},
         "aside": it.by_path(old.get("aside"), lambda one: {**one, "options": it.options(one["options"]),

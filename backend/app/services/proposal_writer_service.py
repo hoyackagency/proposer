@@ -10,8 +10,9 @@ import traceback
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
+from itertools import chain
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable, Iterator, Sequence
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -50,7 +51,8 @@ from app.services import exhibits as exhibits_service
 from app.services import greeting
 from app.services import quote as quote_service
 from app.services.document_profiles import PROMISE_RULE
-from app.services.price_text import name_without_price, without_prices, without_stale_prices
+from app.services.price_text import (name_without_monthly_fee, name_without_price, without_monthly_fee, without_prices,
+                                     without_stale_prices)
 from app.services.support_pricing import support_line
 from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks, private_runtime, runtime_resolver
 from app.services.commercial import (
@@ -705,6 +707,9 @@ RATE_AT_WRITE = "proposal_rate_at_write"
 # Beside a rate above 0 sent with a write while a rate of 0 hid prices: every level's rate at that time. The sent rate
 # holds against that 0 until one of them changes. Any other write has no such key.
 LEVEL_RATES_AT_WRITE = "level_rates_at_write"
+# Beside a way of charging sent with a write: the proposal's own one at that time. The sent one holds for Pricing
+# regenerations until the owner changes the proposal's. A run without the key counts as one whose proposal had none.
+METHOD_AT_WRITE = "pricing_method_at_write"
 
 
 def rates_at_write(session: Session, proposal: Proposal, sent: float | None) -> dict:
@@ -717,9 +722,19 @@ def rates_at_write(session: Session, proposal: Proposal, sent: float | None) -> 
     return {LEVEL_RATES_AT_WRITE: level_rates(session, proposal)} if hides_prices_now(session, proposal) else {}
 
 
-def kept_rates_at_write(stored: dict) -> dict:
-    """The part of a stored job payload or run input that rates_at_write wrote."""
-    return {key: stored[key] for key in (RATE_AT_WRITE, LEVEL_RATES_AT_WRITE) if key in stored}
+def _chosen_method(method: str | None) -> str | None:
+    return None if method == "auto" else method or None
+
+
+def choices_at_write(session: Session, proposal: Proposal, rate: float | None, method: str | None) -> dict:
+    """What to keep beside the rate and the way of charging sent with a write (see rates_at_write)."""
+    return {**rates_at_write(session, proposal, rate),
+            **({METHOD_AT_WRITE: _chosen_method(proposal.pricing_method)} if _chosen_method(method) else {})}
+
+
+def kept_at_write(stored: dict) -> dict:
+    """The part of a stored job payload or run input that choices_at_write wrote."""
+    return {key: stored[key] for key in (RATE_AT_WRITE, LEVEL_RATES_AT_WRITE, METHOD_AT_WRITE) if key in stored}
 
 
 def _sent_rate_fields(request: ProposalWriterRequest, source: AgentRun) -> dict:
@@ -822,7 +837,7 @@ def run_proposal_writer(
     write records the run id on its job there, so a restart can fail exactly that run. If the callback raises, the run
     is marked failed and the error propagates; the writer never runs a run nobody can recover.
 
-    ``at_write`` is rates_at_write as a queued write stored it when it was sent; None reads the rates now."""
+    ``at_write`` is choices_at_write as a queued write stored it when it was sent; None reads the choices now."""
     started = time.perf_counter()
     request = request or ProposalWriterRequest()
     proposal = session.get(Proposal, proposal_id)
@@ -861,7 +876,7 @@ def run_proposal_writer(
         billing_rate = _effective_billing_rate(get_org_settings(session, proposal).commercial, client, request, proposal)
     snapshot_id = definition.snapshot_id if definition is not None else None
     if at_write is None:
-        at_write = rates_at_write(session, proposal, request.billing_rate_override)
+        at_write = choices_at_write(session, proposal, request.billing_rate_override, request.pricing_method)
     run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request,
                                      definition_snapshot_id=snapshot_id, at_write=at_write)
     if on_run_created is not None:
@@ -927,13 +942,13 @@ def _link_definition_snapshot(session: Session, snapshot_id: UUID, run: AgentRun
 
 def with_definition_snapshot(run: AgentRun, payload: dict) -> dict:
     """The payload a writer records as run.input_json, keeping the definition_snapshot_id and the rates at the time of
-    the write (rates_at_write) the run was created with.
+    the write (choices_at_write) the run was created with.
 
     Gov and Planning rebuild their input at completion; the completion commit is where the review outbox
     reads it, so the snapshot id must already be there (_record_definition_snapshot_safely stays as a backstop)."""
     created = _loads_dict(run.input_json)
     snapshot_id = created.get("definition_snapshot_id")
-    return {**payload, **kept_rates_at_write(created), **({"definition_snapshot_id": snapshot_id} if snapshot_id else {})}
+    return {**payload, **kept_at_write(created), **({"definition_snapshot_id": snapshot_id} if snapshot_id else {})}
 
 
 def _record_definition_snapshot(session: Session, run: AgentRun, snapshot_id: UUID) -> None:
@@ -1137,7 +1152,7 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         session.add(proposal)
 
     run.input_json = json.dumps(_writer_run_input_payload(request, proposal, cost_model_record, llm_config, status,
-                                                          at_write=kept_rates_at_write(_loads_dict(run.input_json)),
+                                                          at_write=kept_at_write(_loads_dict(run.input_json)),
                                                           definition_snapshot_id=definition_snapshot_id,
                                                           offering_key=_proposal_offering_key(session, proposal)))
     run.output_json = draft.model_dump_json()
@@ -1680,6 +1695,142 @@ def _save_draft_run(
     return run
 
 
+def _runs_behind(session: Session, run: AgentRun, max_depth: int = 64) -> Iterator[AgentRun]:
+    """The runs this one was derived from, the nearest first; it stops at a parent that cannot be read."""
+    for _ in range(max_depth):
+        data = _loads_dict(run.input_json)
+        parent_id = next((data[key] for key in WRITER_LINEAGE_KEYS if data.get(key)), None)
+        try:
+            parent = session.get(AgentRun, UUID(str(parent_id))) if parent_id else None
+        except ValueError:
+            return
+        if parent is None or parent.proposal_id != run.proposal_id:
+            return
+        yield parent
+        run = parent
+
+
+def _with_what_was_asked(session: Session, proposal: Proposal, run: AgentRun, request: ProposalWriterRequest) -> tuple[ProposalWriterRequest, dict]:
+    """The request with the owner's words and way of charging of the write behind `run`, and those as the new run keeps
+    them: an edit's run does not have them. The way of charging gives way once the proposal's own one is another than at the
+    write. The terms are always the proposal's, where the ones sent with a write are stored too."""
+    request = request.model_copy(update={"payment_terms": None})
+    source = next((each for each in chain([run], _runs_behind(session, run)) if "adversarial_constraints" in _loads_dict(each.input_json)), None)
+    if source is not None:
+        asked, own = _writer_request_from_run(source), _loads_dict(source.input_json).get(METHOD_AT_WRITE)
+        words = request.adversarial_constraints or ""  # this instruction, after the words of the write when `run` is that write
+        if source is not run:
+            words = (asked.adversarial_constraints or "") + words
+        holds = _chosen_method(asked.pricing_method) and own == _chosen_method(proposal.pricing_method)
+        request = request.model_copy(update={"adversarial_constraints": words or None, "pricing_method": asked.pricing_method if holds else None})
+        if holds:
+            return request, {**request.model_dump(include={"adversarial_constraints", "pricing_method"}), METHOD_AT_WRITE: own}
+    return request, request.model_dump(include={"adversarial_constraints", "pricing_method"})
+
+
+def _stored_plan(run: AgentRun) -> PricingCostModel | None:
+    """The plan of hours of an older draft; None for the price of an engine offer, and for a draft that cannot be read."""
+    output = _loads_dict(run.output_json)
+    try:
+        model = PricingCostModel.model_validate(output.get("pricing_model"))
+    except ValidationError:
+        return None
+    return model if model.milestones and not output.get("engine_run_id") else None
+
+
+def _work(model: PricingCostModel) -> list:
+    """What a plan says and does, without its prices: two plans with the same work differ in price only."""
+    bare = _normalize_pricing_model(model, 0, default_pace=PricingCostModel().recommended_weekly_hours)
+    return [bare.recommended_weekly_hours, bare.deferred_items, [m.model_dump() for m in bare.milestones]]
+
+
+def _priced_plan_before(session: Session, run: AgentRun, hidden: PricingCostModel) -> PricingCostModel | None:
+    """The plan of the last draft behind `run` that showed its prices, when `hidden` is that plan without them: it still
+    has the words and the monthly fee that hiding the prices took out."""
+    for parent in _runs_behind(session, run):
+        model = _stored_plan(parent)
+        if model is None or not model.prices_hidden:
+            return model if model and _work(model) == _work(hidden) else None
+    return None
+
+
+def _months_before(session: Session, run: AgentRun, plan: PricingCostModel) -> int | None:
+    """The months of the last draft behind `run` that was charged by the month, when its hours and weeks are those of `plan`."""
+    def schedule(model: PricingCostModel) -> list:
+        return [(m.hours, m.start_week, m.end_week) for m in model.milestones]
+
+    for parent in _runs_behind(session, run):
+        model = _stored_plan(parent)
+        if model is None or model.term_months:
+            return model.term_months if model and schedule(model) == schedule(plan) else None
+    return None
+
+
+def _plan_still_due(session: Session, run: AgentRun) -> str | None:
+    """Why the last Regenerate Pricing behind this draft needed a new plan and could not get one, as the model was away."""
+    inputs = (_loads_dict(each.input_json) for each in chain([run], _runs_behind(session, run)))
+    return next((data.get("new_plan_due") for data in inputs if "new_plan_because" in data), None)
+
+
+def _plan_to_keep(session: Session, run: AgentRun, current: ProposalDraft, request: ProposalWriterRequest,
+                  instruction: str | None, due: str | None) -> tuple[PricingCostModel | None, str | None]:
+    """The draft's own plan for Regenerate Pricing (None: it cannot be kept), and why a new one is needed, when it is
+    (`new_plan_because`)."""
+    if (instruction or "").strip():
+        return None, "instruction"
+    plan = current.pricing_model
+    # An engine offer's price is the offer's, not hours at a rate.
+    if plan is None or current.engine_run_id or not any(m.hours > 0 for m in plan.milestones):
+        return None, "no_plan"
+    if plan.prices_hidden:
+        plan = _priced_plan_before(session, run, plan) or plan
+    if plan.pricing_method:  # an older draft did not keep what it was asked for
+        if (plan.client_budget, plan.client_monthly_budget) != (request.target_budget or None, request.target_monthly_budget or None):
+            return plan, "budget_changed"
+        if explicit_pace(request) not in (None, plan.recommended_weekly_hours):
+            return plan, "pace_changed"
+    return plan, due if due in ("budget_changed", "pace_changed") else None
+
+
+def _plan_at_rate(plan: PricingCostModel, rate: float, method: str, request: ProposalWriterRequest,
+                  commercial: CommercialSettings, months_before: Callable[[], int | None]) -> PricingCostModel:
+    """The kept plan priced at `rate` and charged by `method`: its hours, weeks and weekly pace stay."""
+    from app.services.engagement import weeks_named
+
+    data = plan.model_dump(mode="json")
+    if method != "subscription" and (plan.pricing_method == "subscription" or plan.monthly_fee):
+        fee = [plan.monthly_fee] if plan.monthly_fee else []
+        data = _with_plan_texts(data, lambda value: without_monthly_fee(value, fee), lambda name, other: name_without_monthly_fee(name, other, fee))
+    data = without_reply_prices(data, rate, plan.client_budget)
+    model = _normalize_pricing_model(_method_fields(PricingCostModel.model_validate(data), method), rate,
+                                     default_pace=commercial.weekly_pace_hours)
+    if method != "subscription" or model.prices_hidden or model.monthly_fee:
+        return model
+    # A plan that was not charged by the month names no months: those of the terms, else the ones it had when it was, else
+    # those of the agreed term, else its weeks.
+    months = (model.term_months or (request.payment_terms and request.payment_terms.term_months) or months_before()
+              or (request.engagement_term and request.engagement_term.initial_months) or math.ceil(weeks_named(model) * 12 / 52))
+    return model.model_copy(update={"term_months": months, "monthly_fee": round(model.total_budget / months, 2)})
+
+
+def _budgets_exceeded(model: PricingCostModel, request: ProposalWriterRequest, method: str) -> set[bool]:
+    """The stated budgets the plan is above at its price: False for the total one, True for the monthly one."""
+    asked = model.model_copy(update={"client_budget": request.target_budget or None,
+                                     "client_monthly_budget": request.target_monthly_budget or None})
+    return {"monthly" in sentence for _, sentence, above in _budget_sentences(asked, method, within=False) if above}
+
+
+def _work_in_freezes(model: PricingCostModel) -> set[tuple[int, date]]:
+    """The milestones that run while the client allows no work (their number and the start of that time)."""
+    from app.services.engagement import blackout_week_bounds, planned_weeks_valid
+
+    if model.start_date is None or not planned_weeks_valid(model):
+        return set()
+    bounds = [(window.start, *blackout_week_bounds(model.start_date, window)) for window in model.blackouts]
+    return {(number, start) for start, low, high in bounds for number, m in enumerate(model.milestones)
+            if not m.blackout_safe and m.start_week < high and m.end_week > low}
+
+
 def _regenerate_pricing_section(
     session: Session,
     proposal_id: UUID,
@@ -1692,6 +1843,7 @@ def _regenerate_pricing_section(
     if proposal is None:
         raise ValueError("Proposal not found")
     writer_request = _follow_live_choice(session, proposal, latest_run, writer_request)
+    writer_request, asked = _with_what_was_asked(session, proposal, latest_run, writer_request)
     client = session.get(Client, proposal.client_id)
     from app.services.proposal_definition import writer_qa_records
 
@@ -1701,37 +1853,63 @@ def _regenerate_pricing_section(
         writer_request = writer_request.model_copy(update={"payment_terms": _resolve_payment_terms(writer_request, proposal)})
     commercial = get_org_settings(session, proposal).commercial
     billing_rate = _effective_billing_rate(commercial, client, writer_request, proposal)  # refused before any model call
-    model_used = "deterministic-pricing-fallback"
     today = date.today()
-    try:
-        cost_model = _run_pricing_modeler(proposal, client, qa_records, pricing, current, writer_request, session=session, today=today)
-        llm_config = _resolve_llm_config(writer_request, role="pricing", session=session)
-        model_used = _llm_model_used(llm_config)
-    except Exception:
-        cost_model = _fallback_cost_model(_fallback_budget(writer_request, pricing, billing_rate), billing_rate, commercial.weekly_pace_hours,
-                                          internal=auth.is_internal(proposal.organization_id))
     method = effective_pricing_method(writer_request, proposal, _proposal_campaigns(proposal))
-    billing_rate = _followed_rate(_stated_rate(writer_request, proposal, billing_rate), cost_model.billing_rate, billing_rate)
-    normalized = _normalize_writer_pricing(cost_model, billing_rate, writer_request, method, session,
-                                           commercial=commercial)
-    if normalized:
-        normalized = normalized.model_copy(update={"engagement_term": getattr(current.pricing_model, "engagement_term", None)})
-        normalized = _apply_calendar(normalized, writer_request, today=today, max_pace=commercial.max_pace_hours)
+    stated = _stated_rate(writer_request, proposal, billing_rate)
+    term = getattr(current.pricing_model, "engagement_term", None)
+
+    def on_calendar(model: PricingCostModel) -> PricingCostModel:
+        return _apply_calendar(model.model_copy(update={"engagement_term": term}), writer_request, today=today, max_pace=commercial.max_pace_hours)
+
+    kept, model_used = None, "deterministic-plan-kept"
+    due = _plan_still_due(session, latest_run)
+    plan, new_plan_because = _plan_to_keep(session, latest_run, current, writer_request, instruction, due)
+    if plan is not None:  # only the price is new: no model writes another plan
+        rate = _followed_rate(stated, plan.billing_rate or stated, billing_rate)
+        kept = on_calendar(_plan_at_rate(plan, rate, method, writer_request, commercial, lambda: _months_before(session, latest_run, plan)))
+        # What the plan was above, or ran into, before this press is no reason, unless its new plan is still due.
+        above = set() if due == "over_budget" else _budgets_exceeded(plan, writer_request, plan.pricing_method or method)
+        frozen = set() if due == "freeze_period" else _work_in_freezes(plan)
+        if new_plan_because is None and _budgets_exceeded(kept, writer_request, method) - above:
+            new_plan_because = "over_budget"
+        if new_plan_because is None and _work_in_freezes(kept) - frozen:
+            new_plan_because = "freeze_period"
+    normalized, new_plan_due = kept, None
+    if new_plan_because:
+        cost_model = None
+        try:
+            cost_model = _run_pricing_modeler(proposal, client, qa_records, pricing, current, writer_request, session=session, today=today)
+            llm_config = _resolve_llm_config(writer_request, role="pricing", session=session)
+            model_used = _llm_model_used(llm_config)
+        except Exception:
+            if kept is not None:  # the draft's plan is better than one made without the AI
+                cost_model, new_plan_because, new_plan_due = None, None, new_plan_because
+            else:
+                model_used = "deterministic-pricing-fallback"
+                cost_model = _fallback_cost_model(_fallback_budget(writer_request, pricing, billing_rate), billing_rate, commercial.weekly_pace_hours,
+                                                  internal=auth.is_internal(proposal.organization_id))
+        if cost_model is not None:
+            billing_rate = _followed_rate(stated, cost_model.billing_rate, billing_rate)
+            normalized = _normalize_writer_pricing(cost_model, billing_rate, writer_request, method, session, commercial=commercial)
+            normalized = normalized and on_calendar(normalized)
     normalized, resolved, method = _terms_for_draft(normalized, writer_request, proposal, session, qa_records=qa_records)
     # The model took its time, and only Pricing is new: the rest is the draft as it is now.
-    from app.services.engine_pricing import refuse_pricing_edit
+    from app.services.engine_pricing import ConflictError, refuse_pricing_edit
 
-    newest = newest_draft_run(session, proposal_id, latest_run)
+    if normalized:
+        normalized = normalized.model_copy(update={"client_budget": writer_request.target_budget or None, "client_monthly_budget": writer_request.target_monthly_budget or None, "pricing_method": method})
+    newest, read = newest_draft_run(session, proposal_id, latest_run), current.pricing_model
     if newest.id != latest_run.id:
         current = ProposalDraft.model_validate_json(newest.output_json)
     refuse_pricing_edit(session, proposal, current)
+    if current.pricing_model not in (read, normalized):
+        raise ConflictError("The Pricing of this proposal was written again in the meantime, so this one was not saved. Look at the new one first.")
     # The new Pricing is not an engine offer's: an offer that is still set, and out of date, stops the export itself.
     data = {**current.model_dump(), "engine_run_id": None}
     if normalized:
-        normalized = normalized.model_copy(update={"client_budget": writer_request.target_budget or None, "client_monthly_budget": writer_request.target_monthly_budget or None, "pricing_method": method})
         data["pricing_model"] = normalized.model_dump()
         data["pricing"] = _render_pricing_model_markdown(normalized, resolved.text, method=method)
-    merged = exhibits_service.refresh_computed_exhibit(ensure_budget_statement(ProposalDraft.model_validate(data), previous=current.pricing_model))
+    merged = exhibits_service.refresh_computed_exhibit(keep_letter(ProposalDraft.model_validate(data), current.pricing_model))
     cost_model_record = _save_ai_cost_model(session, proposal_id, normalized, commit=False)
     return _save_draft_run(
         session,
@@ -1741,9 +1919,12 @@ def _regenerate_pricing_section(
             "regenerated_from_run_id": str(newest.id),
             "section_key": "pricing",
             "instruction": instruction,
+            "new_plan_because": new_plan_because,  # None: the plan of the draft was kept
+            **({"new_plan_due": new_plan_due} if new_plan_due else {}),  # the model was away: the next press tries again
             **_sent_rate_fields(writer_request, latest_run),
             **({"target_budget": writer_request.target_budget} if writer_request.target_budget is not None else {}),
             **_rc3_request_fields(writer_request),
+            **asked,
             "pricing_model_id": str(cost_model_record.id) if cost_model_record else None,
             "hermes_profile": writer_request.hermes_profile,
             "research_mode": writer_request.research_mode,
@@ -2582,27 +2763,29 @@ def without_reply_prices(data: dict, rate: float | None, budget: float | None = 
                *(_number(m.get("estimate")) or 0 for m in milestones if isinstance(m, dict))]
     figures = [figure for figure in figures if figure > 0]
 
+    return _with_plan_texts(data, lambda value: without_stale_prices(value, figures), name_without_price)
+
+
+def _with_plan_texts(data: dict, text: Callable[[str], str], name: Callable[[str, str], str]) -> dict:
+    """The stored or answered plan with `text` run over its sentences and `name` over its names (with what to call one that
+    is left empty). A deferred item that is left empty goes. A plan with another shape is left to the checks that follow."""
     def cleaned(item, **rules):
-        """The item with each named text cleaned; a reply with another shape is left to the checks that follow."""
         return {**item, **{key: rule(item[key]) for key, rule in rules.items() if isinstance(item.get(key), str)}} if isinstance(item, dict) else item
 
-    def text(value: str) -> str:
-        return without_stale_prices(value, figures)
-
     def milestone(item, number: int):
-        name = name_without_price(str(item.get("milestone") or ""), f"Milestone {number}") if isinstance(item, dict) else ""
-        fixed = cleaned(item, milestone=lambda _: name, scope=lambda value: text(value) or name, notes=text)
+        title = name(str(item.get("milestone") or ""), f"Milestone {number}") if isinstance(item, dict) else ""
+        fixed = cleaned(item, milestone=lambda _: title, scope=lambda value: text(value) or title, notes=text)
         if isinstance(fixed, dict) and isinstance(fixed.get("tasks"), list):
-            fixed["tasks"] = [cleaned(task, task=lambda value, at=at: name_without_price(value, f"Task {at}"), notes=text)
+            fixed["tasks"] = [cleaned(task, task=lambda value, at=at: name(value, f"Task {at}"), notes=text)
                               for at, task in enumerate(fixed["tasks"], 1)]
         return fixed
 
     fixed = cleaned(data, budget_gap_reason=text, constraint_rationale=text)
-    if milestones:
-        fixed["milestones"] = [milestone(item, number) for number, item in enumerate(milestones, 1)]
+    if isinstance(data.get("milestones"), list) and data["milestones"]:
+        fixed["milestones"] = [milestone(item, number) for number, item in enumerate(data["milestones"], 1)]
     if isinstance(data.get("deferred_items"), list):
         fixed["deferred_items"] = [left for item in data["deferred_items"]
-                                   if (left := name_without_price(item, "") if isinstance(item, str) else item)]
+                                   if (left := name(item, "") if isinstance(item, str) else item)]
     return fixed
 
 
@@ -2699,7 +2882,7 @@ def _unpriced_figures(data: dict, checks: PricingChecks | None = None) -> list[s
         total = priced.total_budget
         monthly = monthly_figure(priced, checks.method)
         over = ((checks.target_budget and total > checks.target_budget)
-                or (checks.target_monthly_budget and monthly is not None and monthly > checks.target_monthly_budget))
+                or (checks.target_monthly_budget and _above_monthly_budget(monthly, checks.target_monthly_budget, checks.method)))
         if over and not str(data.get("budget_gap_reason") or "").strip():
             problems.append(f"{BUDGET_GAP_PROBLEM} although the price exceeds the client's budget")
     return problems
@@ -3149,11 +3332,19 @@ def monthly_figure(cost_model: PricingCostModel, method: str) -> float | None:
     if method == "subscription":
         return cost_model.monthly_fee
     if method == "t_and_m":  # at the pace Pricing names, and never more than the whole plan costs
-        from app.services.engagement import plan_burn
+        from app.services.engagement import plan_burn, plan_weeks, weeks_named
 
-        month = math.ceil(plan_burn(cost_model) * 52 / 12)
-        return min(month, math.ceil(cost_model.total_budget)) if cost_model.total_budget > 0 else month
+        total, month = cost_model.total_budget, plan_burn(cost_model) * 52 / 12
+        if month and total > 0 and cost_model.total_hours > 0 and plan_weeks(cost_model) > 0:
+            month = total * 52 / 12 / weeks_named(cost_model)  # not from the week's cost, which is rounded already
+        month = math.ceil(round(month, 2))
+        return min(month, math.ceil(total)) if total > 0 else month
     return None
+
+
+def _above_monthly_budget(figure: float | None, budget: float, method: str) -> bool:
+    """`figure` is monthly_figure's: hourly work is rounded up to a whole dollar, and so is the budget it is held against."""
+    return figure is not None and round(figure, 2) > (math.ceil(budget) if method == "t_and_m" else round(budget, 2))
 
 
 def _budget_sentences(m: PricingCostModel, method: str, *, within: bool) -> list[tuple[str, str, bool]]:
@@ -3173,7 +3364,7 @@ def _budget_sentences(m: PricingCostModel, method: str, *, within: bool) -> list
     if m.client_monthly_budget:
         money = f"${m.client_monthly_budget:,.0f}"
         amount = monthly_figure(m, method)
-        over = amount is not None and round(amount, 2) > round(m.client_monthly_budget, 2)
+        over = _above_monthly_budget(amount, m.client_monthly_budget, method)
         noun = "fee" if method == "subscription" else "burn"
         if over or within:
             sentence = ((MONTHLY_OVER if over else MONTHLY_WITHIN).format(noun=noun, amount=f"${amount:,.0f}", budget=money)
@@ -3209,6 +3400,42 @@ def with_plan_budget(text: str, m: PricingCostModel) -> str:
     return text
 
 
+OWN_BUDGET_SENTENCE_RE = re.compile(
+    r"This price is (?:\$[\d,]+ \(\d+%\) above|within) your stated budget of \$[\d,]+\.|"
+    r"This monthly (?:fee|burn) \(\$[\d,]+\) is (?:above|within) your stated monthly budget of \$[\d,]+\.|"
+    r"Your stated monthly budget is up to \$[\d,]+/month\.")
+
+
+def keep_letter(draft: ProposalDraft, previous: PricingCostModel | None) -> ProposalDraft:
+    """The draft with a new Pricing and the letter it had. Only the budget sentences the app itself wrote follow the new
+    price, where they stand: one that somebody worded stays, and none is added beside it. So does the reason after them:
+    it comes when the price goes above the budget, and is replaced where the earlier one still stands word for word. A
+    letter that names no budget gets the sentence when the earlier Pricing gave no reason for one (it showed no prices,
+    or had another budget)."""
+    m, letter = draft.pricing_model, draft.executive_summary
+    if m is None:
+        return draft
+    now = _budget_sentences(m, m.pricing_method or "", within=True)
+    if not OWN_BUDGET_SENTENCE_RE.search(letter):
+        asked = previous is not None and not previous.prices_hidden and (
+            previous.client_budget, previous.client_monthly_budget) == (m.client_budget, m.client_monthly_budget)
+        named = re.search(r"(?i)\bbudget\b", letter) or any(money in letter for money, _, _ in now)
+        return draft if asked or named else ensure_budget_statement(draft)
+    reason = m.budget_gap_reason.strip() if any(over for _, _, over in now) else ""
+    old_reason = previous.budget_gap_reason.strip() if previous and budget_over(previous, previous.pricing_method or "") else ""
+    if old_reason:
+        letter = letter.replace(f" {old_reason}", f" {reason}" if reason else "")
+    was_above = any(" above your " in match[0] for match in OWN_BUDGET_SENTENCE_RE.finditer(letter))
+    by_month = {"monthly" in sentence: sentence for _, sentence, _ in now}
+    letter = OWN_BUDGET_SENTENCE_RE.sub(lambda match: by_month.get("monthly" in match[0], ""), letter)
+    last = next((sentence for _, sentence, _ in reversed(now) if sentence in letter), "")
+    if reason and last and not was_above and reason not in letter:
+        letter = letter.replace(last, f"{last} {reason}", 1)
+    if letter != draft.executive_summary and not now:
+        letter = re.sub(r"\n{3,}", "\n\n", letter).rstrip()
+    return draft.model_copy(update={"executive_summary": letter})
+
+
 def ensure_budget_statement(draft: ProposalDraft, *, previous: PricingCostModel | None = None,
                             include_signature: bool = True) -> ProposalDraft:
     m = draft.pricing_model
@@ -3222,11 +3449,8 @@ def ensure_budget_statement(draft: ProposalDraft, *, previous: PricingCostModel 
         old_reason = previous.budget_gap_reason.strip()
         if old_reason and budget_over(previous, previous.pricing_method or ""):
             summary = summary.replace(old_reason, "")
-    canonical = re.compile(r"This price is (?:\$[\d,]+ \(\d+%\) above|within) your stated budget of \$[\d,]+\.|"
-                           r"This monthly (?:fee|burn) \(\$[\d,]+\) is (?:above|within) your stated monthly budget of \$[\d,]+\.|"
-                           r"Your stated monthly budget is up to \$[\d,]+/month\.")
     current_sentences = {s for _, s, _ in _budget_sentences(m, m.pricing_method or "", within=True)}
-    summary = canonical.sub(lambda match: match[0] if match[0] in current_sentences else "", summary)
+    summary = OWN_BUDGET_SENTENCE_RE.sub(lambda match: match[0] if match[0] in current_sentences else "", summary)
     draft = draft.model_copy(update={"executive_summary": summary})
     collapsed = " ".join(summary.split())
     parts = _budget_sentences(m, m.pricing_method or "", within=True)
@@ -3406,7 +3630,7 @@ def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate:
         "monthly_fee": monthly_fee,
         "milestones": milestones,
         "prices_hidden": hidden,
-        **({"monthly_fee": None, "budget_gap_reason": "",
+        **({"monthly_fee": None, "budget_gap_reason": "", "constraint_rationale": without_prices(cost_model.constraint_rationale),
             "deferred_items": [item for item in map(without_prices, cost_model.deferred_items) if item]} if hidden else {}),
     })
 
@@ -3450,7 +3674,8 @@ def _calendar_rows(cost_model: PricingCostModel) -> list[str]:
         if option.weekly_hours is None:
             rows.append(f"| Faster option | Your {_short_date(option.meets)} date needs a reduced first phase |")
         else:
-            cost = "" if cost_model.prices_hidden else f" (${option.weekly_hours * cost_model.billing_rate:,.0f}/week)"
+            week = min(option.weekly_hours * cost_model.billing_rate, cost_model.total_budget)  # never more than the job
+            cost = "" if cost_model.prices_hidden else f" (${week:,.0f}/week)"
             rows.append(f"| Faster option | {option.weekly_hours} hrs/week{cost}, "
                         f"{option.weeks} weeks, meets {_short_date(option.meets)} |")
     return rows
@@ -3681,9 +3906,14 @@ def _method_terms(method, *, request, constraints, discovery, commercial: Commer
     if method in ("value_pricing", "license"):
         return hourly
     cap_asked = request.target_monthly_budget is not None or MONTHLY_CAP_RE.search(constraints) or MONTHLY_CAP_RE.search(discovery)
-    # With hidden prices there is no weekly cost to work a ceiling out from (a ceiling of 0 is not valid terms).
-    ceiling = (math.ceil(cost_model.weekly_burn * 52 / 12 / 100) * 100
-               if cost_model and cap_asked and not cost_model.prices_hidden else None)
+    ceiling = None
+    # With hidden prices there is no price to work a ceiling out from (a ceiling of 0 is not valid terms).
+    if cost_model and cap_asked and not cost_model.prices_hidden and cost_model.total_budget > 0:
+        from app.services.engagement import plan_weeks
+
+        # A month of the plan as its invoices bill it: the price over the weeks it runs, not the most hours of a week.
+        if (weeks := plan_weeks(cost_model)) > 0:
+            ceiling = math.ceil(round(cost_model.total_budget / weeks * 52 / 12, 2) / 100) * 100
     return hourly.model_copy(update={"monthly_ceiling": ceiling})
 
 
@@ -3705,10 +3935,12 @@ def resolve_payment_terms(request: ProposalWriterRequest, proposal: Proposal, ca
         terms = _method_terms(effective_pricing_method(request, proposal, campaigns), request=request, constraints=constraints,
                               discovery=discovery, commercial=commercial, cost_model=cost_model)
         source = "method"
+    from app.services.engagement import terms_from_pricing_text, terms_under_price
+
+    terms = terms_under_price(terms, cost_model)
     text = _structured_payment_terms(terms) if terms else (text or subscription_prompt_sentence(commercial))
     if proposal.upwork_safe:
         # Coerce the resolved text as well: free-text/no-deposit and pre-pricing subscription have no structured terms yet.
-        from app.services.engagement import terms_from_pricing_text
         method = effective_pricing_method(request, proposal, campaigns)
         upwork = upwork_terms(terms or terms_from_pricing_text(text), method,
                               cost_model.recommended_weekly_hours if cost_model else None)

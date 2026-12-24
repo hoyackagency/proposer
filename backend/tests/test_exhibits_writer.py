@@ -120,7 +120,7 @@ def test_regenerating_pricing_rebuilds_the_computed_exhibit_and_keeps_writer_tab
     monkeypatch.setattr(pws, "_run_pricing_modeler", lambda *a, **k: new_model)
     from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
 
-    pws.regenerate_proposal_section(session, proposal_id, ProposalSectionRegenerateRequest(section_key="pricing"))
+    pws.regenerate_proposal_section(session, proposal_id, ProposalSectionRegenerateRequest(section_key="pricing", instruction="Plan it again."))
     output = json.loads(pws._latest_writer_run(session, proposal_id).output_json)
     assert output["exhibits"][0]["rows"] == [["M1", "Redesign intake", "30", ""]]
     assert output["exhibits"][1]["title"] == "Capacity options"

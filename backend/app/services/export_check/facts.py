@@ -32,7 +32,9 @@ def resolve_terms(proposal, profile: CompanyProfile, draft=None) -> PaymentTerms
             terms = snapshot_payment_terms(proposal, profile.default_payment_terms)
     if terms is not None and proposal.upwork_safe:
         terms = upwork_terms(terms, _hourly_method(draft), getattr(model, "recommended_weekly_hours", None))
-    return terms
+    from app.services.engagement import terms_under_price
+
+    return terms_under_price(terms, model)
 
 
 def _hourly_method(draft) -> str | None:
@@ -168,6 +170,7 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
         client_budget=model.client_budget if model else None,
         client_monthly_budget=model.client_monthly_budget if model else None,
         budget_over=pws.budget_over(model, model.pricing_method or "") if model else False,
+        monthly_figure=pws.monthly_figure(model, model.pricing_method or "") if model else None,
         upwork_safe=bool(proposal.upwork_safe),
         pricing_total=pricing_total(pricing, draft),
         payment_terms=resolve_terms(proposal, profile, draft),

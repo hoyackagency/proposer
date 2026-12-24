@@ -65,7 +65,8 @@ def _about(session, body):
 def test_a_firm_named_after_its_owner_keeps_its_name(reader, db_session, text, name):
     reader.answers = {"business": {"legal_name": [quote(name, name)]}, "account": {"full_name": [quote("Dana Whitlock", "Dana Whitlock")]}}
     _, found = read(reader, db_session, texts=[text])
-    assert found[LEGAL]["proposed"] == name
+    # Only a legal form makes it the legal name. Without one it is the name of the business.
+    assert found[LEGAL if name.endswith("LLC") else BUSINESS]["proposed"] == name and (LEGAL in found) == name.endswith("LLC")
 
 
 FIRMS = [("Copper Finch", "Copper Finch wires offices. Contact Copper Finch for a quote."),
@@ -301,7 +302,7 @@ def test_every_price_of_a_plain_list_is_kept_with_one_question(reader, db_sessio
     body = reader.client.get(f"{ROOT}/{body['id']}").json()
     question, = body["price_questions"]
     assert [one["prices"] for one in question["lists"]] == [12 - missing]
-    assert body["sources"][0]["message"] == ("2 prices were left out: Wall mount for a screen, Desk phone. Add them in Offerings." if missing else None)
+    assert body["sources"][0]["message"] == ("2 prices were left out: Wall mount for a screen, Desk phone. Add them in Catalog, under Offerings." if missing else None)
     assert all(state(found, path) == "price" for path in question["paths"])
 
 
@@ -310,13 +311,13 @@ def test_a_price_that_finds_no_place_is_named_on_its_source(reader, db_session):
     reader.answers = _services(["Till repair"])
     body, found = read(reader, db_session, texts=[text])
     assert _prices(found) == [75]
-    assert body["sources"][0]["message"] == "2 prices were left out: Till repair, Paper rolls. Add them in Offerings."
+    assert body["sources"][0]["message"] == "2 prices were left out: Till repair, Paper rolls. Add them in Catalog, under Offerings."
 
 
 def test_a_price_the_check_took_out_is_named_too(reader, db_session):
     reader.answers = _services(["Till repair"], pricing_table=[{"milestone": "Yearly inspection", "estimate": 75}])
     body, _ = read(reader, db_session, texts=["Till repair costs 75 dollars when the shop is open"])
-    assert body["sources"][0]["message"] == "A price was left out: Till repair. Add it in Offerings."
+    assert body["sources"][0]["message"] == "A price was left out: Till repair. Add it in Catalog, under Offerings."
 
 
 @pytest.mark.parametrize("line", ["Birch Street Bakery: $4,000", "Rosa Finch: $95 per hour", "Budget: $5,000", "Paid by Finch Tills: $300"])
@@ -336,7 +337,7 @@ def test_a_price_is_read_whole_or_left_out_and_named(reader, db_session, line, a
     reader.answers = _services(["Till repair"])
     body, found = read(reader, db_session, texts=[f"We repair tills.\n{line}"])
     assert _prices(found) == ([amount] if amount else [])
-    assert body["sources"][0]["message"] == (None if amount else "A price was left out: Till repair. Add it in Offerings.")
+    assert body["sources"][0]["message"] == (None if amount else "A price was left out: Till repair. Add it in Catalog, under Offerings.")
     assert not any(path.endswith(".default_billing_rate") and field["proposed"] for path, field in found.items())
     if "EUR" in line and amount:
         table, = (field["proposed"] for path, field in found.items() if path.endswith(".pricing_table"))
@@ -372,11 +373,6 @@ def whose_is(reader, session, text, *names, services=()):
     return state(found, FACT), found
 
 
-@pytest.mark.parametrize("text", [text for text in OWN if "Night Watch" not in text and "Birch" not in text])
-def test_our_own_paper_is_read_without_the_question_when_the_reader_names_us(reader, db_session, text):
-    assert whose_is(reader, db_session, text.format(WE), "Acme")[0] == "saved"
-
-
 @pytest.mark.parametrize("sign", ["hello@acme.example", "3 Beacon Steps, Salem", "Olive Person, Owner", "olive@acme.test"])
 def test_our_name_on_top_needs_a_second_sign_that_is_ours(reader, db_session, sign):
     settings_store.merge_group(db_session, CLIENT_ORG, "identity", lambda _: {
@@ -386,9 +382,10 @@ def test_our_name_on_top_needs_a_second_sign_that_is_ours(reader, db_session, si
     assert whose_is(reader, db_session, f"Acme\n{WE}.\n{sign}")[0] == "saved"
 
 
+@pytest.mark.parametrize("given", [None, "Acme"])
 @pytest.mark.parametrize("text", [text for text in OWN if "@acme" not in text])
-def test_our_name_on_top_alone_is_asked_about(reader, db_session, text):
-    assert whose_is(reader, db_session, text.format(WE))[0] == "whose"
+def test_our_name_alone_is_asked_about(reader, db_session, text, given):
+    assert whose_is(reader, db_session, text.format(WE), *([given] if given else []))[0] == "whose"
 
 
 @pytest.mark.parametrize("text, product", [("Acme Night Watch\n{}. A guard looks after the screens at night.", "Night Watch"),

@@ -309,6 +309,10 @@ _RESULTS = ("summary", "outcomes")  # what happened, not an offer
 _ALWAYS = {SERVICES: {"default_billing_rate": "price", "pricing_table": "price"}, PROJECTS: {"may_name_client": "permission"}}
 
 
+def listed(section, detail) -> bool:
+    return detail in _LISTS[section]
+
+
 def get(item, detail):
     for key in detail.split("."):
         item = item.get(key) if isinstance(item, dict) else None
@@ -447,17 +451,13 @@ class Whose:
         if source.kind != "url" and (written is None or any(to and self.business_is(name) for name, to in written.items())):
             return False  # it is written to the business, and so by somebody else
         names = about.get("business", ())
-        if source.kind != "url":
-            if about.get("requests") or any(it and self.business_is(name) for name, it in about.get("unclear", {}).items()):
-                return False  # our name on top does not say who writes to whom
-            # A client's or a supplier's paper names the business too. So a file is ours only when it names nobody else.
-            if not all(map(self._longer_name, names)) or any(not self._longer_name(name) and not self.person_is(name)
-                                                             for name in about.get("others", ())):
-                return False
-            # Our name on top is not enough without something else that is ours.
-            if about.get("signed") and any(headed and self.business_is(name) for name, headed in about.get("headed", {}).items()):
-                return True
-        return any(map(self.business_is, names))
+        if source.kind == "url":
+            return any(map(self.business_is, names))
+        # A client's or a supplier's paper names the business too, and a form may name nobody else. So a file is ours only
+        # when it is headed with our name, something else in it is ours as well, and it names nobody else.
+        return (bool(about.get("signed")) and any(it and self.business_is(name) for name, it in about.get("headed", {}).items())
+                and all(map(self._longer_name, names))
+                and all(self._longer_name(name) or self.person_is(name) for name in about.get("others", ())))
 
     def _longer_name(self, name):
         """The business's name, or one that starts with it: Harbor Lane Technology LLC for Harbor Lane."""
@@ -495,7 +495,7 @@ class Whose:
         naming = item.path == PERSON + "full_name"
         if (naming or item.path == PERSON + "email") and isinstance(item.proposed, str) and self.person_is(item.proposed):
             return bool(sources)
-        if naming and not self._could_be_the_owner(item.proposed or ""):
+        if naming and not (isinstance(item.proposed or "", str) and self._could_be_the_owner(item.proposed or "")):
             return False
         for source in sources:
             names = [name for place in self._places(item.path, source) for name in place]

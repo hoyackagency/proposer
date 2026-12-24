@@ -88,7 +88,8 @@ def ask_about_clients(sections, saved):
 
     fields = [(section, field) for section in sections for field in section.fields]
     clients = {*saved, *(field.proposed.get("client_name") for section, field in fields
-                         if section.id == screen.PROJECTS and isinstance(field.proposed, dict))} - {None, ""}
+                         if section.id == screen.PROJECTS and isinstance(field.proposed, dict)
+                         and isinstance(field.proposed.get("client_name"), str))} - {None, ""}
     for section, field in fields:
         if clients and screen.names_any(section.id, field.path, field.proposed, clients):
             field.own_yes, field.default_accept = True, False

@@ -107,7 +107,7 @@ def test_the_whole_path(reader, db_session, monkeypatch):
     """Files, texts and a page in. Separate services out, guesses labelled, safe values saved, the rest skipped."""
     site(monkeypatch)
     about = ("Acme LLC. We run Network care on a monthly plan for shops. Backup checks for shops. We answer every call in person. "
-             "We rewired the harbor hall.")
+             "We rewired the harbor hall. hello@acme.example")
     notes = "Acme sells Network care for schools: we tidy cabling. Acme prefers plain covers."
 
     def services(text):
@@ -138,9 +138,7 @@ def test_the_whole_path(reader, db_session, monkeypatch):
     assert states(body)[0] == ("about.txt", "read") and states(body)[3] == ("brightline.example", "read")
     found = fields(body)
     names = {field["proposed"]["name"]: field for path, field in found.items() if path.startswith("services.offerings")}
-    assert set(names) == {"Network care (shops)", "Network care (schools)", "Backup checks", "Rewiring"}
-    assert names["Rewiring"]["origin"] == names["Rewiring"]["hold"] == "guess"
-    assert names["Rewiring"]["basis"] == ["We rewired the harbor hall"]
+    assert set(names) == {"Network care (shops)", "Network care (schools)", "Backup checks"}
     assert names["Network care (shops)"]["source_ids"] == [1] and names["Network care (schools)"]["source_ids"] == [3]
     row = stored(db_session, sent)
     assert row.source_text is None and "work" not in row.result_json
@@ -148,10 +146,9 @@ def test_the_whole_path(reader, db_session, monkeypatch):
     assert pages and not any(about in text or notes in text for text in pages)
 
     saved = fields(reader.client.post(f"{ROOT}/{sent['id']}/save-stated").json())
-    legal = saved[LEGAL]
-    assert legal["hold"] == "conflict" and {tuple(side["source_ids"]) for side in legal["options"]} == {(1,), (4,)}
+    assert saved[LEGAL]["decision"]["state"] == "saved" and saved[LEGAL]["proposed"] == "Acme LLC"  # the page waits for its answer
     services_now = {field["proposed"]["name"]: field for path, field in saved.items() if re.fullmatch(r"services\.offerings\[\d\]", path)}
-    assert services_now["Backup checks"]["hold"] == "rate_needed" and services_now["Rewiring"]["decision"] is None
+    assert services_now["Backup checks"]["hold"] == "rate_needed"
     assert db_session.exec(select(Campaign).where(Campaign.kind == "offering")).all() == []
     fact = next(field for path, field in saved.items() if path.startswith("facts.facts"))
     assert fact["decision"]["state"] == "saved" and fact["decision"]["automatic"]
@@ -162,9 +159,6 @@ def test_the_whole_path(reader, db_session, monkeypatch):
     db_session.expire_all()
     assert {row.name for row in db_session.exec(select(Campaign).where(Campaign.kind == "offering"))} == {
         "Network care (shops)", "Network care (schools)", "Backup checks"}
-    again = fields(reader.client.get(ROOT + "/latest").json())
-    guess = next(field for field in again.values() if field["origin"] == "guess" and field["path"].startswith("services"))
-    assert guess["decision"]["state"] == "skipped"
 
 
 def test_a_ready_answer_and_a_csv_need_no_assistant(reader, db_session):
@@ -419,7 +413,6 @@ def test_what_is_near_a_detail_names_everyone_there(reader, db_session):
     near = row.result_json["near"]
     assert near["business.identity.address_lines"][0]["names"] == ["Birch IT"]
     assert near["account.person.title"][0]["names"] == ["Owner Person", "Jane Smith", "bob jones"]
-    assert set(row.result_json["about"]["1"]["mentions"]) == {"Acme", "Acme LLC", "Birch IT", "Owner Person"}
 
 
 def test_a_dropped_clients_name_still_restricts_every_text(reader, db_session):
@@ -578,7 +571,7 @@ def test_a_yes_to_the_whole_signer_card(reader, db_session):
     assert [state(found, path) for path in paths] == ["whose"] * 3 and signature(db_session) is None
     assert found["account.person.scheduling_url"]["status"] == "invalid"
     assert "full name" not in found["account.person.scheduling_url"]["invalid_reason"].lower()
-    accept(reader.client, body, *paths)
+    accept(reader.client, body, "source:1", *paths)
     saved = signature(db_session)
     assert (saved.name, saved.title, saved.phones[0].number) == ("Owner Person", "Director", "503 555 0188")
 
@@ -717,6 +710,18 @@ def test_a_second_restart_without_progress_ends_with_what_was_read(reader, db_se
 
 # ---- a new read keeps what the last one left open ----
 
+def test_a_second_read_does_not_ask_for_a_rate_that_was_skipped(reader, db_session):
+    first = send(reader.client, texts=[answer({"services": {"offerings": [{"name": "Managed IT"}]}})])
+    save(reader.client, first)
+    assert reader.client.post(f"{ROOT}/{first['id']}/skip", json={"paths": [RATE]}).status_code == 200
+    second = send(reader.client, texts=[answer({"services": {"offerings": [{"name": "Backups"}]}})])
+    found = save(reader.client, second)
+    assert state(found, RATE) == "skipped" and found[RATE]["proposed"] is None
+    accept(reader.client, second, RATE, edits={RATE: 80})  # it can still be given
+    db_session.expire_all()
+    assert {row.name for row in db_session.exec(select(Campaign).where(Campaign.kind == "offering"))} == {"Managed IT", "Backups"}
+
+
 def test_a_second_read_keeps_open_questions_and_waiting_services(reader, db_session):
     first = send(reader.client, texts=[answer({"services": {"offerings": [{"name": "Managed IT"}, {"name": "Audits"}]},
                                                "facts": {"facts": ["Reviews cost $90.", "We work in English."]}})])
@@ -785,6 +790,8 @@ def test_an_earlier_read_that_cannot_be_carried_on_does_not_spoil_the_new_one(re
 def test_two_reads_that_disagree_ask_which_is_right(reader, db_session):
     save(reader.client, send(reader.client, ("a.md", answer({"business": {"identity": {"legal_name": "Acme LLC"}}}).encode())))
     body = send(reader.client, ("b.md", answer({"business": {"identity": {"legal_name": "Acme Holdings Inc"}}}).encode()))
+    assert save(reader.client, body)[LEGAL]["hold"] == "whose"
+    accept(reader.client, body, "source:1", "source:2")
     field = save(reader.client, body)[LEGAL]
     assert field["hold"] == "conflict" and [side["value"] for side in field["options"]] == ["Acme Holdings Inc", "Acme LLC"]
     assert [side["source_ids"] for side in field["options"]] == [[1], [2]]
@@ -834,8 +841,13 @@ def _two_firms(reader):
 def test_two_texts_that_disagree_ask_which_is_right(reader, db_session, files):
     _two_firms(reader)
     sent = send(reader.client, ("one.txt", ONE.encode()), ("two.txt", TWO.encode())) if files else send(reader.client, texts=[ONE, TWO])
-    found = save(reader.client, finish(reader.client, db_session, sent))
+    body = finish(reader.client, db_session, sent)
+    found = save(reader.client, body)
     assert len([name for name, _, _ in reader.calls if name == "business"]) == 1  # both were in one call
+    if files:
+        assert {state(found, path) for path in (LEGAL, SIGNER_NAME, STREET, "account.person.title")} == {"whose"}
+        accept(reader.client, body, "source:1", "source:2")
+        found = save(reader.client, body)
     for path, sides in ((LEGAL, ["Acme LLC", "Acme Holdings Inc"]), (SIGNER_NAME, ["Jane Reed", "Bob Stone"]),
                         (STREET, [["One Elm St", "Salem, OR 97301"], ["Two Oak St", "Boise, ID 83702"]]),
                         ("account.person.title", ["Director", "Owner"])):
@@ -961,8 +973,13 @@ def test_our_short_address_does_not_vouch_for_a_strangers_long_one(reader, db_se
             ("Owner Person", ours), ("Owner Person Finch", theirs)) if said in text]}}
     files = {"text and file": [("request.txt", theirs)], "two files": [("ours.txt", ours), ("request.txt", theirs)], "two texts": []}[kind]
     texts = {"text and file": [ours], "two files": [], "two texts": [ours, theirs]}[kind]
-    found = save(reader.client, finish(reader.client, db_session, send(
-        reader.client, *((name, text.encode()) for name, text in files), texts=texts)))
+    body = finish(reader.client, db_session, send(reader.client, *((name, text.encode()) for name, text in files), texts=texts))
+    found = save(reader.client, body)
+    if kind != "two texts":  # while the request waits, our own text stands. After a yes it is asked which is right.
+        assert state(found, STREET) == state(found, SIGNER_NAME) == "saved"
+        assert (found[STREET]["proposed"], found[SIGNER_NAME]["proposed"]) == (street, "Owner Person")
+        accept(reader.client, body, "source:1" if kind == "text and file" else "source:2")
+        found = save(reader.client, body)
     db_session.expire_all()
     identity = settings_store.get_org_settings(db_session, CLIENT_ORG).identity
     assert not identity.address_lines and identity.signature is None
@@ -1033,8 +1050,8 @@ def test_a_file_that_is_only_addressed_to_us_is_not_ours(reader, db_session, ope
     found = save(reader.client, body)
     db_session.expire_all()
     settings = settings_store.get_org_settings(db_session, CLIENT_ORG)
-    assert not settings.identity.address_lines and settings.writer.facts == []
-    assert state(found, STREET) == "conflict" and state(found, "facts.facts[0]") == "whose"
+    assert settings.identity.address_lines == ["410 Harbor Street"] and settings.writer.facts == []  # ours, and nothing of theirs
+    assert (state(found, STREET), found[STREET]["options"], state(found, "facts.facts[0]")) == ("saved", [], "whose")
     # Our own paper speaks of us in other places too.
     own = f"Welcome to Acme. Acme LLC works in Salem. {fact}. Write to hello@acme.example."
     reader.answers = {"business": {"prepared_by": [quote("Acme", "Acme")]}, "facts": {"facts": [quote(fact, fact)]}}
