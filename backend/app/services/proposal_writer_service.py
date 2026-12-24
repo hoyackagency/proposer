@@ -1378,9 +1378,9 @@ def update_latest_proposal_draft(
 
 def _keep_price_choice(session: Session, proposal: Proposal, current: ProposalDraft,
                        writer_request: ProposalWriterRequest) -> None:
-    """Regenerating a section other than Pricing keeps the draft's own choice to show prices or not: the new text must
-    match the Pricing that stays. A hidden draft is rewritten at 0; a priced one, once the live choice is 0, at the
-    draft's own rate. An engine-priced draft is left alone, since its price is never hidden."""
+    """Regenerating a section other than Pricing keeps the draft's own rate, and so its choice to show prices or not: the
+    new text must match the Pricing that stays, whatever the rate is now. A hidden draft is rewritten at 0. An
+    engine-priced draft is left alone, since the offer sets its price, and a planning one keeps its own table."""
     if current.engine_run_id:
         return
     if draft_hides_prices(current):
@@ -1388,8 +1388,24 @@ def _keep_price_choice(session: Session, proposal: Proposal, current: ProposalDr
         return
     rate = current.pricing_model.billing_rate if current.pricing_model is not None else 0
     sent = writer_request.billing_rate_override
-    if rate > 0 and (sent == 0 or (sent is None and hides_prices_now(session, proposal))):
+    if rate > 0 and (not _is_planning_request(writer_request) or sent == 0 or (sent is None and hides_prices_now(session, proposal))):
         writer_request.billing_rate_override = rate
+
+
+def _match_kept_pricing(session: Session, proposal: Proposal, merged: ProposalDraft, regenerated: ProposalDraft,
+                        section_key: str) -> ProposalDraft:
+    """A section other than Pricing was rewritten by a run that estimated the work again (`regenerated`). Where its
+    figures differ from the Pricing that stays, the letter's budget sentence follows the Pricing, and so does the newest
+    saved price, which later writes read. A price that comes from an engine offer is the offer's in both drafts."""
+    kept, rewritten = merged.pricing_model, regenerated.pricing_model
+    if merged.engine_run_id or regenerated.engine_run_id or kept is None or (rewritten is not None and all(
+            getattr(kept, key) == getattr(rewritten, key)
+            for key in ("billing_rate", "total_hours", "total_budget", "weekly_burn", "monthly_fee"))):
+        return merged
+    _save_ai_cost_model(session, proposal.id, kept)
+    if section_key != "executive_summary":
+        return merged
+    return ensure_budget_statement(merged, previous=rewritten, include_signature=proposal.membership_id is None)
 
 
 @with_export_identity
@@ -1464,6 +1480,8 @@ def regenerate_proposal_section(
             # The merged draft keeps its previous table, so it keeps the row that table was saved as.
             planning_fields = {"pricing_model_id": _loads_dict(latest_run.input_json).get("pricing_model_id")}
     merged = ProposalDraft.model_validate(data)
+    if not planning:
+        merged = _match_kept_pricing(session, session.get(Proposal, proposal_id), merged, regenerated, section_key)
     # The fresh run's guard judged the fresh draft, not this merge: a stray figure in the
     # merged section would otherwise be saved as a clean run, and a flag on a field that
     # was not merged would wrongly carry over. Check the draft that is actually saved.

@@ -5,6 +5,7 @@ The AI answers at $125 an hour in every test. With the firm's $100, 120 hours ar
 from types import SimpleNamespace
 
 import pytest
+from sqlmodel import select
 
 from app.models import Client, PricingModel
 from app.schemas.proposal_writer import ProposalSectionRegenerateRequest, ProposalWriterRequest
@@ -94,3 +95,42 @@ def test_a_draft_written_without_the_ai_uses_it_over_an_older_saved_price():
     saved = SimpleNamespace(hourly_rate=125, total_project_budget=12000)
     draft = pws._fallback_draft([], saved, ProposalWriterRequest(), billing_rate=100, commercial=HOYACK_SETTINGS.commercial)
     assert (draft.pricing_model.billing_rate, draft.pricing_model.total_hours, draft.pricing_model.total_budget) == (100, 120, 12000)
+
+
+# Another section rewritten after the rate changed
+
+def newest_price(session, proposal) -> tuple:
+    row = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id).order_by(PricingModel.created_at.desc())).first()
+    return row.hourly_rate, row.estimated_hours, row.total_project_budget
+
+
+@pytest.mark.parametrize("hours", [120, 60])
+@pytest.mark.parametrize("method", METHODS)
+def test_a_rewritten_letter_agrees_with_the_pricing_that_stays(writer, workspace, method, hours):  # noqa: F811
+    """The draft's $15,000 is over the budget of $14,000. At the new rate, or with the fewer hours of a new estimate, it
+    would not be, but the Pricing the client reads is still the old one."""
+    session, proposal, _, replies = writer
+    replies.append(reply_at_125(budget_gap_reason="It covers three clinics."))
+    workspace(125)
+    write(session, proposal, pricing_method=method, target_budget=14000)
+    workspace(100)
+    if hours == 60:
+        replies.append(reply_json(milestones(40, 20), billing_rate=125, recommended_weekly_hours=15, weekly_burn=1875, timeline_weeks=4,
+                                  total_hours=60, total_budget=7500, monthly_fee=625, term_months=12))
+    run = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="executive_summary"))
+    draft = pws.ProposalDraft.model_validate_json(run.output_json)
+    assert priced(draft.pricing_model)[:3] == (125, 120, 15000) and "$15,000" in draft.pricing
+    assert draft.executive_summary.count("This price is $1,000 (7%) above your stated budget of $14,000.") == 1
+    assert draft.executive_summary.count("It covers three clinics.") == 1
+    assert "within your stated budget" not in draft.executive_summary
+    assert newest_price(session, proposal) == (125, 120, 15000)
+
+
+def test_any_other_rewritten_section_keeps_the_saved_price_too(writer, workspace):  # noqa: F811
+    session, proposal, _, replies = writer
+    replies.append(reply_at_125())
+    workspace(125)
+    write(session, proposal)
+    workspace(100)
+    pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="overview_objectives"))
+    assert newest_price(session, proposal) == (125, 120, 15000)
