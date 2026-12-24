@@ -5,6 +5,7 @@ edited method or a changed rate never moves a price by itself. Every later write
 from that row (pricing_model); the writer's own figures are dropped."""
 
 from decimal import Decimal
+from math import ceil
 
 from sqlmodel import Session
 
@@ -157,7 +158,7 @@ def pricing_model(session: Session, proposal: Proposal, pricing_method: str):
                    "estimate": float(total(priced, name, members) * rate)} for name, members in groups.items()]
     return PricingCostModel(
         billing_rate=float(rate), recommended_weekly_hours=float(method.hours_per_week),
-        weekly_burn=float(method.hours_per_week * rate), timeline_weeks=max(1, int(-(-hours.hours // method.hours_per_week))),
+        weekly_burn=float(method.hours_per_week * rate), timeline_weeks=max(1, ceil(hours.hours / method.hours_per_week)),
         total_hours=float(hours.hours), total_budget=float(priced.price or 0), milestones=milestones, prices_hidden=not rate)
 
 

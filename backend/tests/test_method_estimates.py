@@ -78,6 +78,15 @@ def test_hidden_prices_keep_the_hours_and_a_new_rate_waits_for_pricing(hourly): 
     assert (model.total_hours, model.total_budget, model.prices_hidden) == (120, 0, True)
 
 
+@pytest.mark.parametrize("points, ai, hours, weeks", [
+    ((4, 6, 4), None, 56, 2), ((5, 15, 10), {"times": 3, "kinds": ["Design", "Build"]}, 66.7, 3), ((5, 15, 10), None, 120, 4)])
+def test_a_started_week_counts_as_a_week(hourly, points, ai, hours, weeks):  # noqa: F811
+    session, proposal = hourly
+    methods.use(session, proposal, body(points=points, ai=ai))
+    model = draft_of(session, proposal).pricing_model
+    assert (model.total_hours, model.timeline_weeks) == (hours, weeks)  # at 30 hours a week
+
+
 def test_typed_prices_and_stopping_leave_the_estimate(hourly):  # noqa: F811
     session, proposal = hourly
     methods.use(session, proposal, body())
