@@ -193,7 +193,7 @@ def test_stated_and_saved_services_are_not_guessed_again(gateway):
         idea({"name": "Shop computers"}, "small shops with their computers"),
         idea({"name": "Phone help"}, "and phones")]}
     found, _ = run(stated)
-    assert [item.value["name"] for item in found] == ["Phone help"]
+    assert found == []  # what is sold is known: no guesses beside it
     # A saved service means services are not missing. The business name still is, so the call is made for that.
     found, _ = run(offerings=["Phone help"])
     assert found == [] and "- services:" not in gateway[-1][1]

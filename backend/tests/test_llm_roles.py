@@ -110,7 +110,7 @@ def test_every_caller_routes_to_its_role_profile(gateway, no_agent_config, db_se
         assert _rows(before) == [("writer.section", p) for p in DRAFT]
 
         before = {r.id for r in ledger()}
-        pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing"))
+        pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing", instruction="Plan it again."))
         assert _rows(before) == [("writer.pricing", ROLES["pricing"])]
 
     gateway["respond"] = lambda system, user: SCOPE_JSON if "Planning Scope Sizer" in system else NARRATIVE_JSON

@@ -261,7 +261,7 @@ def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writ
     """Run the writer on a prepared request. ``writer`` is the route's own name for it, so a patch there applies.
     ``on_run_created`` (background writes only) gets the writer's running run as soon as it is saved. ``reservation``
     (synchronous writes only, ``reserve``) is released when the generation is recorded; the caller releases it
-    otherwise. ``at_write`` is what ``enqueue`` kept of the rates when the write was sent.
+    otherwise. ``at_write`` is what ``enqueue`` kept of the choices when the write was sent.
 
     A proposal redraft (any request but planning documents) first refreshes the proposal's defaults snapshot to today's
     defaults; the previous snapshot goes back when the writer raises or its run is not a draft (spec 7.5)."""
@@ -286,7 +286,7 @@ def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writ
         kwargs["on_run_created"] = on_run_created
     if requeue_on_interrupt and redraft:  # a background job's first attempt (execute); never a synchronous write
         kwargs["requeue_on_interrupt"] = True
-    if at_write is not None and redraft:  # {} means "nothing to keep", not "read the rates now"
+    if at_write is not None and redraft:  # {} means "nothing to keep", not "read the choices now"
         kwargs["at_write"] = at_write
     previous = defaults_snapshot.refresh_for_redraft(session, proposal_id) if redraft else None
     try:
@@ -353,8 +353,8 @@ def run_write(session: Session, proposal_id: UUID, kind: str, payload: WritePayl
     return call_writer(session, proposal_id, prepare(session, proposal_id, kind, payload, background=background),
                        writer=writer, on_run_created=on_run_created, reservation=reservation,
                        requeue_on_interrupt=requeue_on_interrupt,
-                       at_write=proposal_writer_service.kept_rates_at_write(payload)
-                       if background and isinstance(payload, dict) else None)  # only a queued job kept its rates
+                       at_write=proposal_writer_service.kept_at_write(payload)
+                       if background and isinstance(payload, dict) else None)  # only a queued job kept its choices
 
 
 def upsert_input_record(session: Session, proposal_id: UUID, input_text: str) -> QARecord:
@@ -485,15 +485,16 @@ def enqueue(
     The job is stamped with the plan's queue terms (generation_usage.queue_terms): its priority and how many generations
     of its workspace may run at once. Both come from the workspace's plan, so nothing in ``payload`` can set them.
 
-    A write sent with a billing rate also keeps the rates as they are now (proposal_writer_service.rates_at_write): the
-    owner may change them before the job runs."""
+    A write sent with a billing rate or a way of charging also keeps the choices as they are now
+    (proposal_writer_service.choices_at_write): the owner may change them before the job runs."""
     if kind not in WRITE_KINDS:
         raise ValueError(f"unknown write kind {kind!r}")
     generation_usage.check(session, proposal_id, kind)
     if job_active(session, proposal_id) or writer_running(session, proposal_id):
         raise WriteBusy()
-    if payload.get("billing_rate_override") is not None and (proposal := session.get(Proposal, proposal_id)) is not None:
-        payload = {**payload, **proposal_writer_service.rates_at_write(session, proposal, payload["billing_rate_override"])}
+    rate, method = payload.get("billing_rate_override"), payload.get("pricing_method")
+    if (rate is not None or method) and (proposal := session.get(Proposal, proposal_id)) is not None:
+        payload = {**payload, **proposal_writer_service.choices_at_write(session, proposal, rate, method)}
     priority, org_concurrency = generation_usage.queue_terms(session, proposal_id)  # from the plan, never the request
     job = WriteJob(proposal_id=proposal_id, kind=kind, payload_json=json.dumps(payload), status="queued",
                    membership_id=session.info.get("membership_id"), priority=priority, org_concurrency=org_concurrency)

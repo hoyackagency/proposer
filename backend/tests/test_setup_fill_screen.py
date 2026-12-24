@@ -63,16 +63,18 @@ def source(key=1, kind="file", **values):
 
 def test_whose_a_source_is():
     def ours(kind="file", about=None, email="jane@acme.test", yes=(), no=(), **values):
-        return screen.Whose(business=("Acme",), email=email, about={"1": {"written_to": {}, **(about or {})}}, yes=frozenset(yes),
+        about = {"written_to": {}, "signed": True, "headed": {"Acme LLC": True}, **(about or {})}
+        return screen.Whose(business=("Acme",), email=email, about={"1": about}, yes=frozenset(yes),
                             no=frozenset(no)).ours(source(kind=kind, **values))
 
     assert ours("paste") and ours(ours=True)
     # A client's or a supplier's paper names us too. A file is ours when it is about nobody else.
-    assert ours(about={"business": ["Acme LLC"]}) and not ours(about={"mentions": ["Acme LLC"]}) and not ours()
+    assert ours() and ours(about={"business": ["Acme LLC"]}) and not ours(about={"headed": {"Acme LLC": False, "Birch IT": True}})
+    assert not ours(about={"business": ["Acme LLC"], "signed": False})  # our name alone: a form of anybody can have it
     assert not ours(about={"business": ["Birch IT", "Acme"]}) and ours(about={"business": ["Acme", "Acme Technology LLC"]})
     assert ours("url", {"domain": "acme.test"}) and ours("url", {"domain": "shop.acme.test"})
     assert not ours("url", {"domain": "notacme.test"}) and not ours("url", {"domain": "gmail.com"}, "a@gmail.com")
-    assert ours("url", {"business": ["Acme"]}) and not ours("url", {"mentions": ["Acme"]})  # a site that only names us
+    assert ours("url", {"business": ["Acme"]}) and not ours("url")  # a site that only names us
     assert ours(yes=[1]) and not ours("paste", no=[1])
     # Written to us, or read before that was looked at: a person says whose it is.
     assert not ours(about={"business": ["Acme"], "written_to": {"Acme LLC": True}}) and not ours(about={"business": ["Acme"], "written_to": None})

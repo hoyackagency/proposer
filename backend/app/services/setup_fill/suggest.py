@@ -92,8 +92,6 @@ def missing(stated: list[Finding], scope, settings, offerings=(), ids=None) -> l
     if not result:
         return []
     # Worth asking for beside the others, but not worth a call of their own.
-    if _SERVICES in allowed and _SERVICES in have:
-        result.append("services: other services the source points to, each from a quote about none of the known services")
     if ("proposal.defaults" in allowed and _USUAL not in have
             and settings.document_defaults.pricing_method == NEUTRAL_SETTINGS.document_defaults.pricing_method):
         result.append("usual_way_of_charging: how the business usually charges")
@@ -178,25 +176,16 @@ def _checked(path, idea, value, texts, clients):
                    basis=list(dict.fromkeys(idea.quotes)), hold="guess")
 
 
-def _overlap(one, other):
-    one, other = grounding.normalize(one), grounding.normalize(other)
-    return bool(one and other) and (one in other or other in one)
-
-
 def _accepted(answer, stated, wanted, texts, offerings, blocked=()):
     asked = {line.split(":")[0] for line in wanted}
     clients = set(blocked) | {finding.value["client_name"] for finding in stated if finding.path == _PROJECTS and isinstance(finding.value, dict) and finding.value.get("client_name")}
-    services = [finding for finding in stated if finding.path == _SERVICES and isinstance(finding.value, dict)]
-    taken = {grounding.normalize(name) for name in (*(finding.value.get("name") or "" for finding in services), *offerings)}
-    used = [finding.evidence for finding in services if finding.evidence]
+    taken = {grounding.normalize(name) for name in offerings}  # asked for only when no source gives a service
     result = []
     for idea in answer.services if "services" in asked else ():
         value = idea.value.model_dump(exclude_none=True)
         name = grounding.normalize(value["name"])
         if targets.blank(value["name"]) or name in taken:
             continue
-        if services and all(any(_overlap(quote, other) for other in used) for quote in idea.quotes):
-            continue  # it rests only on what a stated service already says
         if finding := _checked(_SERVICES, idea, value, texts, clients):
             taken.add(name)
             result.append(finding)

@@ -9,6 +9,7 @@ from app.services.setup_fill import diff, heading, people, price_lines, screen
 
 _MOST = 20  # names kept. One is enough to ask.
 _ACRONYM = 4  # letters
+_BESIDE = 60  # characters looked at before and after a name
 _OURS = "\0"  # stands where a known name stood
 _SMALL = frozenset((  # words that open a sentence or join words, and are never a part of a name
     "a an the this that these those we i you he she it they our my your his her its their us who what when where why how which and or but "
@@ -24,6 +25,8 @@ _LEADS = frozenset(("from", "by", "at", "with", "for", "to", "between"))  # one 
 _SHORTENED = frozenset(("dr", "mr", "mrs", "ms", "st"))
 _EDGE = "\"'()[]{}<>*_,;:.!?#=~+-"
 _STREET = re.compile(r"\d{1,6}[A-Za-z]?(?: [A-Z][\w'.-]*){1,4}(?:,|$)")
+_CLEAR = frozenset(("inc", "llc", "llp", "ltd", "gmbh", "corp", "corporation", "pty"))  # The other forms are words too: a limited edition.
+_CALLED_LEGAL = re.compile(r"\b(?:legal(?:ly)?\b[^\n:;,.]{0,20}\bname|registered (?:name|as)|incorporated as)\s*(?:\bis\b|[:=\u2013\u2014-])?\s*[\"'\u201c\u2018]?$", re.IGNORECASE)
 _MAIL = re.compile(r"@([\w-]+(?:\.[\w-]+)+)")
 
 
@@ -63,9 +66,14 @@ def _runs(line):
         before = _OURS if token == _OURS else word.casefold()
 
 
+def _short(word):
+    """KPMG, but also USB: a name only where one stands."""
+    return word.isupper() and len(word) <= _ACRONYM
+
+
 def _is_name(run, before, lower, alone):
     """Two capital words side by side, a firm's legal form, or one word where a name stands."""
-    legal = any(word.replace(".", "").casefold() in _LEGAL for word in run)
+    legal, stands = any(word.replace(".", "").casefold() in _LEGAL for word in run), before in _LEADS or alone
     words = [word for word in run if word.replace(".", "").casefold() not in diff._LEGAL]
     while words and words[0].casefold() in _SMALL:
         del words[0]
@@ -74,14 +82,14 @@ def _is_name(run, before, lower, alone):
 
     def own(word):  # a word that is no ordinary one
         plain = word.casefold()
-        return (not (word.isupper() and len(word) <= _ACRONYM) and len(word) > 1 and plain not in _ORDINARY
+        return ((stands or not _short(word)) and len(word) > 1 and plain not in _ORDINARY
                 and (len(words) > 1 and before in _LEADS or not {plain, plain.rstrip("s"), plain + "s"} & lower))
 
     if not any(map(own, words)):
         return False
     if len(words) > 1 or legal and before != _OURS:
         return True
-    return before in _LEADS or alone
+    return stands
 
 
 def names(text, known, services=(), own_domain=lambda domain: False) -> list[str]:
@@ -91,7 +99,7 @@ def names(text, known, services=(), own_domain=lambda domain: False) -> list[str
     ours, offered = _pattern(known), _pattern(services)
     lower = {word for line in lines for word in re.findall(r"[^\W\d_]+", line) if word.islower()}
     filled = [at for at, line in enumerate(lines) if line]
-    edge, last = {*filled[:heading.TOP], *filled[-3:]}, {*filled[-3:]}
+    first, last = {*filled[:heading.TOP]}, {*filled[-3:]}
     result, street = {}, False
     for at in filled:
         line = lines[at]
@@ -100,15 +108,44 @@ def names(text, known, services=(), own_domain=lambda domain: False) -> list[str
                 result[domain] = None
         line = " ".join(word for word in line.split() if "@" not in word and "://" not in word)
         line = ours.sub(f" {_OURS} ", line) if ours else line
-        if offered and (at not in edge or price_lines.has_amount(line)):
+        if offered and (at not in first | last or price_lines.has_amount(line)):
             line = offered.sub(" . ", line)
         line, street = _address(line, street)
+        words = line.split()
         for run, before in _runs(line):
-            if _is_name(run, before, lower, at in last and line.split() == run):
+            if _is_name(run, before, lower, at in last and words == run or at in first and words[:1] == run and _short(run[0])):
                 result[" ".join(run)] = None
         if len(result) >= _MOST:
             break
     return list(result)[:_MOST]
+
+
+def legal_name(name, text):
+    """The legal name that a text gives a business: its name with a legal form, "Acme LLC" for Acme, or the name itself
+    right after "legal name:" or "registered as". The name has to be all of it: not Northern Acme LLC, nor an Acme Limited
+    Edition. None when the text gives only the trading name."""
+    if not (core := diff._known_by(name, False)):
+        return None
+    called, words = False, r"[^\w\n]{1,3}".join(map(re.escape, core))
+    for line in text.splitlines():
+        for match in re.finditer(rf"(?<!\w){words}(?!\w)(,? ([^\W\d_]+(?:\.[^\W\d_]+)*)(?!\w))?", line, re.IGNORECASE):
+            before, form = line[max(0, match.start() - _BESIDE):match.start()], (match[2] or "").replace(".", "")
+            last = (before.split() or [""])[-1]
+            if last == "&" or last[:1].isupper() and last[-1].isalnum() and last.casefold() not in _ORDINARY:
+                continue  # the name began before it
+            if (form == "gmbh" or form[:1].isupper() and form.casefold() in _LEGAL or form.isupper() and form.casefold() in diff._LEGAL - {"co", "company"}
+                    ) and _ends(line, match.end(), form.casefold() in _CLEAR):
+                written = " ".join(match[0].split())
+                return name if diff.company_words(name) == diff.company_words(written) else written
+            called |= (_CALLED_LEGAL.search(before) is not None and not re.search(r"\bnot\b|n['\u2019]t\b", before)
+                       and _ends(line, match.end(2) - len(match[2]) if match[2] else match.end(), True))
+    return name if called else None
+
+
+def _ends(line, at, clear):
+    """Whether a name ends there. After a form that is a word too, a sentence has to go on as one."""
+    after = line[at:at + _BESIDE].lstrip()
+    return not after[:1].isalnum() and after[:1] != "&" or bool(re.match(r"[a-z]" if clear else r"(?:is|was|has|will)\b", after))
 
 
 def signed(text, people_known, street, own_domain) -> bool:

@@ -35,9 +35,9 @@ class Batch:
         self.client, self.session, self.owner, self.id = client, session, owner, None
 
     def add(self, values, *, sources=None, about=None, near=None, logo=None):
-        """values: {path: value or (value, {field: ...})}. One pasted source unless said otherwise, and no source is
-        written to anybody."""
-        about = {key: {"written_to": {}, **item} for key, item in (about or {}).items()}
+        """values: {path: value or (value, {field: ...})}. One pasted source unless said otherwise, and each source is headed
+        with its own names and written to nobody."""
+        about = {key: {"written_to": {}, "signed": True, "headed": dict.fromkeys(item.get("business", ()), True), **item} for key, item in (about or {}).items()}
         sections = {}
         for path, value in values.items():
             value, more = value if isinstance(value, tuple) else (value, {})
@@ -289,7 +289,7 @@ FILE = [{"id": 1, "kind": "file", "name": "brochure.pdf", "state": "read"}]
 
 def test_a_clients_document_gives_nothing_until_a_yes(batch):
     rated(batch).add({LEGAL: "Birch IT", NAME: "Jane Reed", F % 0: "We work.", S % 0: {"name": "Audits"}}, sources=FILE,
-                     about={"1": {"business": ["Birch IT"], "mentions": ["Birch IT"]}}).save()
+                     about={"1": {"business": ["Birch IT"]}}).save()
     assert {batch.state(path) for path in (LEGAL, NAME, F % 0, S % 0)} == {"whose"}
     batch.accept("source:1")
     assert [batch.state(path) for path in (LEGAL, NAME, F % 0, S % 0)] == ["saved", "whose", "saved", "saved"]
@@ -311,13 +311,17 @@ def test_no_to_a_source_ends_its_dispute(batch):
     ours = {"id": 1, "kind": "paste", "name": "Pasted text 1", "state": "read", "ours": True}
     batch.add({LEGAL: ("Acme LLC", sides("Acme LLC", "Birch LLC")), "proposal.visual_style": ("Dark", sides("Plain", "Dark"))},
               sources=[ours, {**FILE[0], "id": 2}]).save()
-    assert batch.state(LEGAL) == batch.state("proposal.visual_style") == "conflict"
-    batch.post("skip", paths=["source:2"])
+    # What the file says is no side while it waits for its own answer. What we say ourselves stands.
     assert batch.state(LEGAL) == "saved" and batch.settings().identity.legal_name == "Acme LLC"
+    assert (batch.field("proposal.visual_style")["proposed"], batch.state("proposal.visual_style")) == ("Plain", "unsure")
+    batch.post("skip", paths=["source:2"])
+    assert batch.state(LEGAL) == "saved"
     field = batch.field("proposal.visual_style")
     assert (field["proposed"], field["hold"], field["options"]) == ("Plain", "unsure", [])
     batch.accept("source:2")  # changed their mind
     assert batch.state("proposal.visual_style") == "conflict" and len(batch.field("proposal.visual_style")["options"]) == 2
+    # The other name is a question now too, and nothing is saved in its place until it has its answer.
+    assert batch.state(LEGAL) == "conflict" and batch.settings().identity.legal_name != "Acme LLC"
 
 
 def test_what_was_removed_can_be_put_back(batch):
@@ -803,7 +807,7 @@ def test_a_list_says_what_it_replaces_and_waits_for_the_question_whose_it_is(bat
     batch.save()
     assert [one["replaces"] for one in _questions(batch)[0]["lists"]] == [1]
     batch.add({S % 0: {"name": "Phones", "default_billing_rate": 150}}, sources=[{**LISTS[0], "ours": False}],
-              about={"1": {"domain": None, "structured": False, "business": ["Birch IT"], "mentions": []}}).save()
+              about={"1": {"domain": None, "structured": False, "business": ["Birch IT"]}}).save()
     assert batch.state(S % 0) == "whose" and _questions(batch) == []
 
 
@@ -923,8 +927,11 @@ def test_price_lists_that_name_nobody_become_one_choice_or_move_to_the_next(batc
     read()
     assert batch.state(S % 0) == batch.state(rate) == "whose"
     batch.accept("source:1")
+    question, = _questions(batch)  # the prices of the other two come with their own yes
+    assert [one["paths"] for one in question["lists"]] == [[rate]] and batch.field(rate)["proposed"] == 90 and batch.state(S % 0) == "saved"
+    batch.accept("source:2", "source:3")
     question, = _questions(batch)
-    assert [one["edits"][rate] for one in question["lists"]] == [90, 110, 130] and batch.state(S % 0) == "saved"
+    assert [one["edits"][rate] for one in question["lists"]] == [90, 110, 130]
     batch.post("undo", paths=[S % 0])
     batch.session.delete(batch.services()["Backups"])
     batch.session.commit()
@@ -963,7 +970,7 @@ def test_a_disputed_name_is_not_trusted_in_another_spelling_either(batch, given)
     batch.add({LEGAL: ("Harbor Lane LLC", sides), F % 0: "We work.", F % 1: ("We bake.", {"source_ids": [2]}),
                F % 2: ("We bill.", {"source_ids": [3]})}, sources=_named(1, 2, 3),
               about={"1": {"business": [given, "Birch IT", "Harbor Lane IT Services Inc."]}, "2": {"business": ["Harbor Lane LLC"]},
-                     "3": {"business": ["Harbor Lane IT Services Inc."]}}).save()
+                     "3": {"business": ["Harbor Lane IT Services Inc."]}})  # nobody was asked about 2 and 3 yet
     batch.accept("source:1")
     # The third name is another company's as far as anyone can tell, and nobody disputes it.
     assert [batch.state(path) for path in (LEGAL, F % 0, F % 1, F % 2)] == ["conflict", "saved", "whose", "saved"]
@@ -985,12 +992,16 @@ def test_a_file_that_is_written_to_a_name_confirmed_later_is_not_ours(batch, wri
     assert batch.state(F % 0) == wanted
 
 
-def test_a_yes_to_one_file_makes_the_next_one_with_that_name_ours(batch):
+@pytest.mark.parametrize("asked", [True, False])
+def test_a_yes_to_one_file_makes_the_next_one_with_that_name_ours(batch, asked):
+    """Not one that the owner was asked about already: that one keeps its question until its own answer."""
     about = {key: {"business": ["Harbor Lane Technology LLC"]} for key in ("1", "2")}
-    batch.add({F % 0: "We work.", F % 1: ("We bake.", {"source_ids": [2]})}, sources=_named(1, 2), about=about).save()
-    assert [batch.state(path) for path in (F % 0, F % 1)] == ["whose", "whose"]
+    batch.add({F % 0: "We work.", F % 1: ("We bake.", {"source_ids": [2]})}, sources=_named(1, 2), about=about)
+    if asked:
+        batch.save()
+        assert [batch.state(path) for path in (F % 0, F % 1)] == ["whose", "whose"]
     batch.accept("source:1")
-    assert [batch.state(path) for path in (F % 0, F % 1)] == ["saved", "saved"]
+    assert [batch.state(path) for path in (F % 0, F % 1)] == ["saved", "whose" if asked else "saved"]
 
 
 @pytest.mark.parametrize("kind", ["file", "url"])
@@ -1005,8 +1016,8 @@ def test_nothing_of_a_source_is_saved_while_it_is_asked_whose_it_is(batch, kind)
     assert {path: batch.state(path) for path in values} == dict.fromkeys(values, "whose")
     assert batch.state(S % 0 + ".default_billing_rate") == "whose"
     assert batch.state(F % 2) == "saved" and batch.settings().writer.facts == ["We rest."] and batch.services() == {}
-    batch.accept(F % 0)  # a yes to one value is a yes to that value
-    assert batch.settings().writer.facts == ["We rest.", "We work."] and batch.state(P % 0) == "whose"
+    batch.accept(F % 0, code=422)  # no card offers it
+    assert batch.settings().writer.facts == ["We rest."] and batch.state(P % 0) == "whose"
     batch.accept("source:2")
     assert {path: batch.state(path) for path in values} == dict.fromkeys(values, "saved") | {F % 1: "price"}
     assert batch.state(S % 0 + ".default_billing_rate") == "price"

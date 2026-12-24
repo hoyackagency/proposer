@@ -177,7 +177,7 @@ def save_stated(fill_id: UUID, session: SessionDep, principal: Principal | None 
 @router.post("/autofill/{fill_id}/skip")
 def skip_fields(fill_id: UUID, data: SkipRequest, session: SessionDep,
                 principal: Principal | None = Owner) -> SetupFillRead:
-    return jobs.read(decide.skip(session, _batch(session, fill_id), data.paths, data.all, principal))
+    return jobs.read(decide.skip(session, _batch(session, fill_id), data.paths, data.all, principal, data.later))
 
 
 @router.post("/autofill/{fill_id}/undo")

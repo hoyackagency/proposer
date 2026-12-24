@@ -52,6 +52,7 @@ class ExportFacts:
     client_budget: float | None = None
     client_monthly_budget: float | None = None
     budget_over: bool = False
+    monthly_figure: float | None = None  # what a month of the plan costs, as the budget sentence names it
     pricing_total: float | None = None
     payment_terms: PaymentTerms | None = None
     contract_gaps: list[tuple[str, list[str], list[str]]] = field(default_factory=list)

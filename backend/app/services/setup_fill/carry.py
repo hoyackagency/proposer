@@ -122,7 +122,8 @@ class _Carried:
     def _stays(self, path, field, other):
         """Whether a single earlier value stays beside or instead of the new one."""
         if path == RATE and field.get("proposed") is None:
-            return False  # the card that asks for the rate comes back by itself while a service waits for it
+            # Its card comes back by itself while a service waits for it. One that was skipped is no card again.
+            return other is None and self.decided.get(path, {}).get("state") == "skipped"
         if path == LOGO and self.logo is None:
             return False  # its picture is gone
         if other is None:
@@ -210,9 +211,19 @@ def _disputed(field, other):
             "hold": "guess" if field["origin"] == "guess" else "conflict"}
 
 
+def _with_all_sides(old):
+    """The earlier read with the sides that were set aside back in the values without an answer. They meet the new ones
+    whole, and decide.py sets aside again what still waits or was refused."""
+    aside, decided = dict(old.get("aside") or {}), old.get("decisions", {})
+    sections = [{**section, "fields": [{**field, **aside.pop(field["path"])} if field["path"] in aside and field["path"] not in decided
+                                       else field for field in section["fields"]]} for section in old["sections"]]
+    return {**old, "sections": sections, "aside": aside}
+
+
 def merge(new: dict, old: dict, logo=None) -> dict:
     """What the row of the new read holds, with the earlier one in it. `logo` says whether the earlier logo can still be
     shown or undone: "kept", "same" when the new read found the same one, or None."""
+    old = _with_all_sides(old)
     it = _Carried(new, old, logo)
     sections = {section["id"]: {**section, "fields": [field for field in section["fields"] if field["path"] not in it.repeated]}
                 for section in new["sections"]}
@@ -253,11 +264,11 @@ def merge(new: dict, old: dict, logo=None) -> dict:
         # A call that fails says so of every source that was in it. What was read fully before is still there.
         failed = twin["state"] != "read" and source["state"] == "read" or twin["state"] == "failed" and source["state"] != "failed"
         answered = f"source:{source['id']}" in it.decided
-        sources[number] = {**twin, "ours": source["ours"] if answered else twin["ours"] or source["ours"],
+        # A question that was asked stays asked, and one that was put off stays put off.
+        sources[number] = {**twin, "ours": source["ours"] if answered else twin["ours"] or source["ours"], "asks": source.get("asks"),
                            **({"state": source["state"], "message": source["message"]} if failed else {})}
         mine = about.get(str(number), {})
-        about[str(number)] = {**theirs, **mine, **{key: list(dict.fromkeys([*mine.get(key, ()), *theirs.get(key, ())]))
-                                                   for key in ("business", "mentions")}}
+        about[str(number)] = {**theirs, **mine, "business": list(dict.fromkeys([*mine.get("business", ()), *theirs.get("business", ())]))}
     for path, places in it.by_path(old.get("near"), lambda places: [
             {**place, "source_id": it.numbers[place["source_id"]]} for place in places]).items():
         near[path] = [*near.get(path, ()), *(place for place in places if place not in near.get(path, ()))]

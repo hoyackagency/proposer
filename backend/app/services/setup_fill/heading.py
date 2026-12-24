@@ -1,9 +1,9 @@
 """Whether a file is the paper of a business: headed with its name, and written to nobody. By code only.
 
 A stranger's letter, request or quote can have our name in its first lines too, as the one it is for. So any sign that
-somebody else wrote it counts against it: a greeting, a sender, a request. Our name on top is never enough by itself:
-the reader has to name us, or something else in it is ours, and nobody else may be named (strangers.py, screen.Whose).
-Worked out while the text is there, for every name of the read (batch._about)."""
+somebody else wrote it counts against it: a greeting, a sender, a request. Our name is never enough by itself: something
+else in it has to be ours, and nobody else may be named (strangers.py, screen.Whose). Worked out while the text is
+there, for every name of the read (batch._about)."""
 import re
 
 from app.services.setup_fill import diff
@@ -17,7 +17,8 @@ BEFORE = frozenset(("welcome", "to", "about", "us", "we", "are", "is", "this", "
                      "hello", "from", "who", "what", "do", "page", "catalog", "catalogue", "rates", "rate", "card", "sheet", "facts", "flyer",
                      "guide", "handbook", "menu", "and", "all", "new", "spring", "summer", "autumn", "winter", "january", "confidential"))
 _PAPER = re.compile(r"\b(?:quotes?|quotation|requests?|rf[pqi]|tender|invoice|estimate|(?:purchase |work )?order|bid|letter|proposal|enquiry|inquiry"
-                    r"|application|complaint|reminder|offer (?:no|number|for|to|\d))\b")
+                    r"|application|complaint|reminder|questionnaire|survey|form|record|review|ticket|account|minutes|notes?|message"
+                    r"|offer (?:no|number|for|to|\d))\b")
 # These look at the start of one line at a time. Over line ends, the time grows with the square of the empty lines.
 _START = r"\W{0,20}"
 _GREETING = re.compile(_START + r"(?:dear|hi|hello|good (?:morning|day|afternoon|evening)|to whom)\b(?!@| from\b)")
@@ -40,11 +41,6 @@ def _any(signs, lines):
     return any(sign.match(line.casefold().replace("\u2019", "'")) for line in lines for sign in signs)
 
 
-def requests(text) -> bool:
-    """Whether whoever wrote it asks for something to be done or sent."""
-    return _REQUEST.search(text.casefold().replace("\u2019", "'")) is not None
-
-
 def _at(core, line):
     words = diff._words(line, False)
     return next((at for at in range(len(words)) if words[at:at + len(core)] == core), None), words
@@ -65,26 +61,10 @@ def _heads(core, lines):
 def headed(names, text) -> dict[str, bool]:
     """{name: whether the text is a paper headed with it and written to nobody}"""
     lines = _top(text)
-    if (requests(text) or _any((_GREETING, _SIGN_OFF, _LABEL), lines) or _YOURS.search(text.casefold())
+    if (_REQUEST.search(text.casefold().replace("\u2019", "'")) or _any((_GREETING, _SIGN_OFF, _LABEL), lines) or _YOURS.search(text.casefold())
             or any(_PAPER.search(line.casefold()) for line in lines[:TOP] if len(line.split()) <= _SHORT)):
         return dict.fromkeys(names, False)
     return {name: bool(core := diff._known_by(name, False)) and _heads(core, lines) for name in names}
-
-
-def unclear(names, text) -> dict[str, bool]:
-    """{name: whether it stands in the first lines of a letter, a quote or the like that it does not sign}. The assistant
-    may take it for the sender's then, and it can be the one the paper is for."""
-    lines = _top(text)
-    first = [line for line in lines[:TOP] if len(line.split()) <= _SHORT]
-    if not (_any((_GREETING, _SIGN_OFF), lines) or any(_PAPER.search(line.casefold()) for line in first)):
-        return dict.fromkeys(names, False)
-    result = {}
-    for name in names:
-        core, words = diff._known_by(name, False), diff._words(text, False)
-        by = any(words[at - 1] in ("by", "from") and words[at:at + len(core)] == core for at in range(1, len(words)))
-        result[name] = bool(core) and not by and any(_at(core, line)[0] is not None for line in first) and all(
-            _at(core, line)[0] is None for line in lines[TOP:][-3:])
-    return result
 
 
 def products(names, known, services, text) -> list[str]:

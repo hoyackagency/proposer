@@ -146,7 +146,7 @@ def test_pricing_regeneration_rows(gateway):
         proposal = seed(session)
         pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(force_llm=True))
         before = {r.id for r in ledger()}
-        saved = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing"))
+        saved = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing", instruction="Plan it again."))
         assert saved.status == "section-regenerated"
     rows = [r for r in ledger() if r.id not in before]
     assert len(rows) == 1

@@ -87,7 +87,7 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
     # The glance page's terms caption uses the words Pricing prints: the engine Pricing's terms on the engine basis; on
     # the model basis Pricing's own paragraph when the terms were read from it, else the resolved terms (None there
     # means no payment table). A draft that hides its prices prints no terms: they speak of a price.
-    printed_terms = engagement.pricing_terms_paragraph(draft.pricing)
+    printed_terms = engagement.pricing_terms_paragraph(engagement.with_plan_pace(draft.pricing, draft.pricing_model))
     if basis == "engine":
         terms_text = payment_terms_text(session, proposal)
     elif schedule.prices_hidden:

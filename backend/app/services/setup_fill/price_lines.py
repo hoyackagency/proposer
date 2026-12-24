@@ -118,6 +118,13 @@ def _named(name, services):
     return near if len({grounding.normalize(one.value["name"]) for one in near}) == 1 else []
 
 
+def _elsewhere(name, found, source):
+    """A service of the other sources that a line is about, and the line's own name for it."""
+    services = [one for one in found if one.path == SERVICES and one.origin == "stated" and isinstance(one.value, dict)
+                and source not in one.source_ids]
+    return next(((one[0], own) for own in (name, name.split(",")[0]) if (one := _named(own, services))), None)
+
+
 def _kept(name, amount, services):
     """Whether this price is on a service already, also as one row of its prices: Small office under Network care."""
     words = set(diff._words(name, False))
@@ -141,6 +148,14 @@ def _add(found, read, source, text):
     for name, amount, said, clear in lines(text):
         services = [one for one in _of(found, source) if one.origin == "stated"]
         same = _named(name, services) or _named(name.split(",")[0], services)
+        if not same and amount is not None and (there := _elsewhere(name, found, source)):
+            # Another file gives the service. This one names it too, with its price: combine.py brings them together when
+            # the name is the same, and the price waits like all that this file says. The name is the one of this file:
+            # a similar one can be a stranger's.
+            one, own = there
+            found.append(one.model_copy(update={"value": {"name": own, **_priced(name, amount, said)},
+                                                "source_ids": [source], "evidence": said, "note": None}))
+            continue
         unpriced = same and not any(_amounts(one.value) for one in same)
         if unpriced and amount is not None:
             for one in same:
@@ -173,4 +188,4 @@ def add(found: list[Finding], read: list[Finding], texts):
 
 def message(names):
     shown = ", ".join(names[:_SHOWN]) + (f" and {len(names) - _SHOWN} more" if len(names) > _SHOWN else "")
-    return f"{'A price was' if len(names) == 1 else f'{len(names)} prices were'} left out: {shown}. Add {'it' if len(names) == 1 else 'them'} in Offerings."
+    return f"{'A price was' if len(names) == 1 else f'{len(names)} prices were'} left out: {shown}. Add {'it' if len(names) == 1 else 'them'} in Catalog, under Offerings."

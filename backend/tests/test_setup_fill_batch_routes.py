@@ -59,7 +59,7 @@ def test_decisions_reach_decide_and_only_for_a_batch(member, monkeypatch):
     calls = []
     monkeypatch.setattr(jobs, "get", lambda session, fill_id: fill)
     monkeypatch.setattr(decide, "save_stated", lambda session, fill, principal: calls.append("save") or fill)
-    monkeypatch.setattr(decide, "skip", lambda session, fill, paths, everything, principal:
+    monkeypatch.setattr(decide, "skip", lambda session, fill, paths, everything, principal, later=False:
                         calls.append((paths, everything)) or fill)
     monkeypatch.setattr(decide, "undo", lambda session, fill, paths, principal:
                         (fill, [{"path": paths[0], "message": "This was changed since. Edit it in Settings."}]))
