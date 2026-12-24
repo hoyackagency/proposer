@@ -1,17 +1,20 @@
 """17-15 step 4: a typed start date prints real dates; without one weeks stay. A simple glance page for typed prices."""
+import json
 from datetime import date, timedelta
 
 import pytest
 
 import app.services.document_service as docs
 from app.schemas.estimates import PriceChoice
-from app.services import engagement, shows
+from app.schemas.quote import LineOffer
+from app.services import engagement, engagement_binding, shows
 from app.services.engagement import GLANCE_HEADING
 from app.services.engine_pricing import engine_offer_view
 from app.services.engine_pricing_render import day, key_dates
 from app.services.engine_runs.calendar import working_weeks
 from app.services.estimates import choice, store
 from tests.settings_fixtures import ACME, http, make_proposal, owner_client, signed_in  # noqa: F401
+from tests.quote_fixtures import quote_line
 from tests.test_charts_binding import fake_render  # noqa: F401
 from tests.test_engine_pricing_standard import offered  # noqa: F401
 from tests.test_msa_2026 import api, bound  # noqa: F401
@@ -96,7 +99,6 @@ def test_typed_prices_get_a_simple_glance_page(job) -> None:  # noqa: F811
     choice.save_start_date(session, proposal, a_monday())
     assert shows.read(session, proposal).glance_reason is None
     draft = docs.latest_proposal_draft(session, proposal.id)
-    from app.services import engagement_binding
     page = docs._glance_body(proposal, engagement_binding.bind(session, proposal, draft, charts=False))
     assert "$500.00 a month" in page and "$1,000.00" in page and "| Due at signing | $200.00 |" in page  # 20% of the firewall, as in Pricing
     assert f"Work starts on {day(a_monday().isoformat())}." in page and "$150" not in page
@@ -104,6 +106,48 @@ def test_typed_prices_get_a_simple_glance_page(job) -> None:  # noqa: F811
     proposal.include_glance = False
     session.commit()
     assert docs.render_preview_html(session, proposal.id).count(GLANCE_HEADING) == 0
+
+
+@pytest.fixture
+def listed(job):  # noqa: F811
+    """A written proposal with typed prices, a workshop at $0.00 and the at-a-glance page."""
+    session, proposal, _, out = job
+    proposal.include_glance = True
+    session.commit()
+    write(session, proposal)
+    show(session, proposal, [])
+    session.add_all(items(proposal, percent=20))
+    session.commit()
+    session.refresh(proposal)
+    return session, proposal, out
+
+
+def test_an_item_at_zero_does_not_stop_the_export(listed) -> None:
+    session, proposal, out = listed
+    assert docs.generate_docx(session, proposal.id, output_dir=out)
+    page = docs.generate_markdown(session, proposal.id, output_dir=out)  # without force: a finding would refuse it
+    text = next(out.rglob(page.filename)).read_text(encoding="utf-8")
+    assert "| Kickoff workshop | $0.00 |" in text.split(f"# {GLANCE_HEADING}")[1]
+
+
+def test_the_glance_page_and_pricing_agree_once_the_regular_price_is_accepted(listed) -> None:
+    session, proposal, _ = listed
+    free = quote_line(3, "Training day", "one_time_fee", "one_time", "1", "800.00", proposal_id=proposal.id)
+    free.offer_json = LineOffer(kind="free", label="Free training", show_value=True).model_dump_json()
+    session.add(free)
+    session.commit()
+    session.refresh(proposal)
+
+    def page():
+        draft = docs.latest_proposal_draft(session, proposal.id)
+        return docs._glance_body(proposal, engagement_binding.bind(session, proposal, draft, charts=False))
+
+    assert "| Training day | Free |" in page()
+    proposal.status = "accepted"
+    proposal.acceptance_json = json.dumps({"accepted_on": date.today().isoformat(), "price": "regular"})
+    session.commit()
+    session.refresh(proposal)
+    assert "| Training day | $800.00 |" in page() and "| Products and one-time fees | $1,800.00 |" in page()
 
 
 def test_the_route(owner_client, db_session) -> None:  # noqa: F811
