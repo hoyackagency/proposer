@@ -95,7 +95,8 @@ Campaigns (reusable proposal blueprints — voice, win themes, deliverables, pri
 Agent configs: `list_agent_configs`, `create_agent_config`, `update_agent_config`
 
 Proposals: `list_proposals`, `get_proposal`, `create_proposal`, `update_proposal`, `delete_proposal`,
-`get_msa_fields`, `get_proposal_contracts`, `set_proposal_contracts`. `create_proposal` and `update_proposal` take
+`get_msa_fields`, `get_proposal_contracts`, `set_proposal_contracts`, `get_proposal_shows`, `set_proposal_shows` (the
+graphs and the at-a-glance page, with the reason for each graph that cannot be shown). `create_proposal` and `update_proposal` take
 `offering_key` and `review_gate` (see Offerings) and `contract_ids` (the contracts the proposal includes, in order;
 omitted on create, the offering's or the workspace's default contracts apply). `create_offering` and
 `update_offering` take `default_contract_ids` (null follows the workspace, [] means none).
