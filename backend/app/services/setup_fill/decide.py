@@ -39,7 +39,7 @@ from app.schemas.setup_fill import (
     SourceRead,
 )
 from app.services import contract_library, file_store, offerings, settings_store
-from app.services.setup_fill import carry, diff, kinds, retention, screen, targets
+from app.services.setup_fill import carry, diff, kinds, repeats, retention, screen, targets
 from app.services.setup_fill.apply import LOGO, RATE, _check_selection, _save
 from app.services.setup_fill.apply_rows import apply_row
 from app.services.setup_fill.screen import PROJECTS, SERVICES
@@ -1289,6 +1289,19 @@ class _Work:
         self._confirm_contract()
         return refused
 
+    def undo_copies(self):
+        """A fact that only repeats company, signer or service details goes when one of them is undone. Reads leave such
+        facts out now (combine.py), and earlier ones saved them. A yes of a person stays, and so does an older fact."""
+        found = [field for _, field in self.fields() if field.origin == "stated" and not _DETAIL.fullmatch(field.path)]
+        every = repeats.Details((field.path, field.proposed) for field in found)
+        left = repeats.Details((field.path, field.proposed) for field in found if self.state(field.path) != "undone")
+        for section, field in self.fields():
+            made = self.decisions.get(field.path, {})
+            if section.id == "facts.facts" and made.get("state") == "saved" and made["automatic"] and not made["undo"]["existed"]:
+                line = made["undo"]["line"]
+                if every.repeated(line) and not left.repeated(line) and self.undo_one(field.path) is None:
+                    self.decide(field.path, "undone")
+
     def undo_one(self, path):
         """Put back what was there before. Returns why not, if it was changed since."""
         if _SOURCE.fullmatch(path):
@@ -1557,6 +1570,7 @@ def undo(session, fill, paths, principal) -> tuple[SetupFill, list[NotUndone]]:
     """Put back the values from before. A value changed since stays, and is listed with the reason."""
     def action(work):
         refused = work.undo(work.with_method(paths))
+        work.undo_copies()
         work.refresh()
         return refused
 

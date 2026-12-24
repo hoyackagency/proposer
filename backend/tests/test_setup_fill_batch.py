@@ -918,3 +918,19 @@ def test_a_source_that_was_read_fully_stays_read_when_a_later_read_fails(reader,
     body = finish(reader.client, db_session, send(reader.client, ("old.txt", old.encode()), ("new.txt", new.encode())))
     assert states(body) == [("old.txt", "read"), ("new.txt", "partly")]
     assert [source["message"] for source in body["sources"]] == [None, batch.PART_FAILED]
+
+
+def test_a_detail_that_waits_for_a_yes_is_not_saved_as_a_fact(reader, db_session):
+    street, said = "410 Harbor Street, Suite 2, Galveston, TX 77550", "Avery Walker, Owner"
+    text = f"{street}. {said}. Laptop setup: $95. Team of 11 engineers."
+    reader.answers = {
+        "business": {"address_lines": [quote(["410 Harbor Street, Suite 2", "Galveston, TX 77550"], street)]},
+        "account": {"full_name": [quote("Avery Walker", said)], "title": [quote("Owner", said)]},
+        "services": {"offerings": [quote({"name": "Laptop setup", "pricing_table": [{"milestone": "Laptop setup", "estimate": 95}]},
+                                         "Laptop setup: $95")]},
+        "facts": {"facts": [quote(value, value) for value in (street, said, "Laptop setup: $95", "Team of 11 engineers")]}}
+    found = save(reader.client, finish(reader.client, db_session, send(reader.client, texts=[text])))
+    assert state(found, STREET) == "whose" and state(found, SIGNER_NAME) == "whose"
+    assert [field["proposed"] for path, field in found.items() if path.startswith("facts")] == ["Team of 11 engineers"]
+    db_session.expire_all()
+    assert settings_store.get_org_settings(db_session, CLIENT_ORG).writer.facts == ["Team of 11 engineers"]

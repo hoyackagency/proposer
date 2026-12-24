@@ -988,3 +988,16 @@ def test_a_promise_beside_a_price_is_told_too(batch):
         ("price", warned), ("price", None), ("commitment", None), ("price", warned)]
     batch.accept(F % 0)
     assert batch.field(F % 0)["note"] is None and batch.settings().writer.facts == [both]
+
+
+def test_undoing_a_detail_leaves_no_copy_of_it_in_the_facts(batch):
+    """Reads from before 17-18 hold such copies. One that a person said yes to, or that was there before, stays."""
+    batch.write("writer", facts=["Acme LLC."])
+    rated(batch).add({LEGAL: "Acme LLC", NAME: "Owner Person", MAIL: "owner@acme.test", S % 0: {"name": "Audits"}, S % 1: {"name": "Backups"},
+                      F % 0: "The legal name is Acme LLC", F % 1: "Owner Person, owner@acme.test", F % 2: "We offer audits and backups",
+                      F % 3: "We offer backups", F % 4: "Audits since 2014", F % 5: "Acme LLC.", F % 6: ("Audits by Acme", {"confidence": "low"})}).save()
+    batch.accept(F % 6)
+    assert len(batch.settings().writer.facts) == 7
+    batch.post("undo", paths=[LEGAL, NAME, S % 0])
+    assert batch.settings().writer.facts == ["Acme LLC.", "We offer backups", "Audits since 2014", "Audits by Acme"]
+    assert [batch.state(F % at) for at in (0, 1, 2, 3, 6)] == ["undone", "undone", "undone", "saved", "saved"]

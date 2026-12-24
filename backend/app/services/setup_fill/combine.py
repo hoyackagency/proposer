@@ -11,7 +11,7 @@ import json
 import re
 
 from app.schemas.setup_fill import Finding, Option
-from app.services.setup_fill import diff, targets
+from app.services.setup_fill import diff, repeats, targets
 from app.services.setup_fill.grounding import normalize, restrict, web_address
 from app.services.setup_fill.sections import ITEMS
 
@@ -458,6 +458,9 @@ def combine(found: list[Finding], ours: set[int] | None = None, dropped: set[str
     for finding in sorted(found, key=lambda item: min(item.source_ids, default=0)):
         by_path.setdefault(finding.path, []).append(finding)
     _business_ways(by_path)
+    if "facts.facts" in by_path:
+        details = repeats.Details((one.path, one.value) for group in by_path.values() for one in group if one.origin == "stated")
+        by_path["facts.facts"] = [one for one in by_path["facts.facts"] if not details.repeated(one.value)]
     stated = {path: items for path, group in by_path.items() if (items := [one for one in group if one.origin == "stated"])}
     guessed = {path: items for path, group in by_path.items() if (items := [one for one in group if one.origin == "guess"])}
     _legal_endings(stated)
