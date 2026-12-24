@@ -64,9 +64,14 @@ def _runs(line):
         before = _OURS if token == _OURS else word.casefold()
 
 
+def _short(word):
+    """KPMG, but also USB: a name only where one stands."""
+    return word.isupper() and len(word) <= _ACRONYM
+
+
 def _is_name(run, before, lower, alone):
     """Two capital words side by side, a firm's legal form, or one word where a name stands."""
-    legal = any(word.replace(".", "").casefold() in _LEGAL for word in run)
+    legal, stands = any(word.replace(".", "").casefold() in _LEGAL for word in run), before in _LEADS or alone
     words = [word for word in run if word.replace(".", "").casefold() not in diff._LEGAL]
     while words and words[0].casefold() in _SMALL:
         del words[0]
@@ -75,14 +80,14 @@ def _is_name(run, before, lower, alone):
 
     def own(word):  # a word that is no ordinary one
         plain = word.casefold()
-        return (not (word.isupper() and len(word) <= _ACRONYM) and len(word) > 1 and plain not in _ORDINARY
+        return ((stands or not _short(word)) and len(word) > 1 and plain not in _ORDINARY
                 and (len(words) > 1 and before in _LEADS or not {plain, plain.rstrip("s"), plain + "s"} & lower))
 
     if not any(map(own, words)):
         return False
     if len(words) > 1 or legal and before != _OURS:
         return True
-    return before in _LEADS or alone
+    return stands
 
 
 def names(text, known, services=(), own_domain=lambda domain: False) -> list[str]:
@@ -92,7 +97,7 @@ def names(text, known, services=(), own_domain=lambda domain: False) -> list[str
     ours, offered = _pattern(known), _pattern(services)
     lower = {word for line in lines for word in re.findall(r"[^\W\d_]+", line) if word.islower()}
     filled = [at for at, line in enumerate(lines) if line]
-    edge, last = {*filled[:heading.TOP], *filled[-3:]}, {*filled[-3:]}
+    first, last = {*filled[:heading.TOP]}, {*filled[-3:]}
     result, street = {}, False
     for at in filled:
         line = lines[at]
@@ -101,11 +106,11 @@ def names(text, known, services=(), own_domain=lambda domain: False) -> list[str
                 result[domain] = None
         line = " ".join(word for word in line.split() if "@" not in word and "://" not in word)
         line = ours.sub(f" {_OURS} ", line) if ours else line
-        if offered and (at not in edge or price_lines.has_amount(line)):
+        if offered and (at not in first | last or price_lines.has_amount(line)):
             line = offered.sub(" . ", line)
         line, street = _address(line, street)
         for run, before in _runs(line):
-            if _is_name(run, before, lower, at in last and line.split() == run):
+            if _is_name(run, before, lower, at in last and line.split() == run or at in first and line.split()[:1] == run and _short(run[0])):
                 result[" ".join(run)] = None
         if len(result) >= _MOST:
             break

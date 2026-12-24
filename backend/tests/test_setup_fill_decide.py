@@ -35,9 +35,9 @@ class Batch:
         self.client, self.session, self.owner, self.id = client, session, owner, None
 
     def add(self, values, *, sources=None, about=None, near=None, logo=None):
-        """values: {path: value or (value, {field: ...})}. One pasted source unless said otherwise, and no source is
-        written to anybody."""
-        about = {key: {"written_to": {}, "signed": True, **item} for key, item in (about or {}).items()}
+        """values: {path: value or (value, {field: ...})}. One pasted source unless said otherwise, and each source is headed
+        with its own names and written to nobody."""
+        about = {key: {"written_to": {}, "signed": True, "headed": dict.fromkeys(item.get("business", ()), True), **item} for key, item in (about or {}).items()}
         sections = {}
         for path, value in values.items():
             value, more = value if isinstance(value, tuple) else (value, {})
@@ -289,7 +289,7 @@ FILE = [{"id": 1, "kind": "file", "name": "brochure.pdf", "state": "read"}]
 
 def test_a_clients_document_gives_nothing_until_a_yes(batch):
     rated(batch).add({LEGAL: "Birch IT", NAME: "Jane Reed", F % 0: "We work.", S % 0: {"name": "Audits"}}, sources=FILE,
-                     about={"1": {"business": ["Birch IT"], "mentions": ["Birch IT"]}}).save()
+                     about={"1": {"business": ["Birch IT"]}}).save()
     assert {batch.state(path) for path in (LEGAL, NAME, F % 0, S % 0)} == {"whose"}
     batch.accept("source:1")
     assert [batch.state(path) for path in (LEGAL, NAME, F % 0, S % 0)] == ["saved", "whose", "saved", "saved"]
@@ -807,7 +807,7 @@ def test_a_list_says_what_it_replaces_and_waits_for_the_question_whose_it_is(bat
     batch.save()
     assert [one["replaces"] for one in _questions(batch)[0]["lists"]] == [1]
     batch.add({S % 0: {"name": "Phones", "default_billing_rate": 150}}, sources=[{**LISTS[0], "ours": False}],
-              about={"1": {"domain": None, "structured": False, "business": ["Birch IT"], "mentions": []}}).save()
+              about={"1": {"domain": None, "structured": False, "business": ["Birch IT"]}}).save()
     assert batch.state(S % 0) == "whose" and _questions(batch) == []
 
 

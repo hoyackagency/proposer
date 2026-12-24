@@ -267,8 +267,7 @@ def merge(new: dict, old: dict, logo=None) -> dict:
         sources[number] = {**twin, "ours": source["ours"] if answered else twin["ours"] or source["ours"],
                            **({"state": source["state"], "message": source["message"]} if failed else {})}
         mine = about.get(str(number), {})
-        about[str(number)] = {**theirs, **mine, **{key: list(dict.fromkeys([*mine.get(key, ()), *theirs.get(key, ())]))
-                                                   for key in ("business", "mentions")}}
+        about[str(number)] = {**theirs, **mine, "business": list(dict.fromkeys([*mine.get("business", ()), *theirs.get("business", ())]))}
     for path, places in it.by_path(old.get("near"), lambda places: [
             {**place, "source_id": it.numbers[place["source_id"]]} for place in places]).items():
         near[path] = [*near.get(path, ()), *(place for place in places if place not in near.get(path, ()))]

@@ -450,9 +450,8 @@ class Whose:
         if source.kind == "url":
             return any(map(self.business_is, names))
         # A client's or a supplier's paper names the business too, and a form may name nobody else. So a file is ours only
-        # when something else in it is ours as well, it names nobody else, and it does not say that it is for us.
-        return (bool(about.get("signed")) and any(map(self.business_is, (*names, *about.get("mentions", ()))))
-                and not about.get("requests") and not any(it and self.business_is(name) for name, it in about.get("unclear", {}).items())
+        # when it is headed with our name, something else in it is ours as well, and it names nobody else.
+        return (bool(about.get("signed")) and any(it and self.business_is(name) for name, it in about.get("headed", {}).items())
                 and all(map(self._longer_name, names))
                 and all(self._longer_name(name) or self.person_is(name) for name in about.get("others", ())))
 

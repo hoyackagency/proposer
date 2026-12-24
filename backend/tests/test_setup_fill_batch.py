@@ -413,7 +413,6 @@ def test_what_is_near_a_detail_names_everyone_there(reader, db_session):
     near = row.result_json["near"]
     assert near["business.identity.address_lines"][0]["names"] == ["Birch IT"]
     assert near["account.person.title"][0]["names"] == ["Owner Person", "Jane Smith", "bob jones"]
-    assert set(row.result_json["about"]["1"]["mentions"]) == {"Acme", "Acme LLC", "Birch IT", "Owner Person"}
 
 
 def test_a_dropped_clients_name_still_restricts_every_text(reader, db_session):

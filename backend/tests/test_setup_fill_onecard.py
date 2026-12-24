@@ -108,6 +108,47 @@ def test_a_form_with_only_our_name_asks(reader, db_session, form, given):
     assert settings(db_session).writer.facts == [] and asking(found) == ["source:1"]
 
 
+# Papers about us that nobody signs with a name we can tell: each holds our address or our owner as well.
+UNSIGNED = {
+    "acronym on top": "KPMG audit of Acme\nHERE\nFACT.", "acronym after by": "Prepared by KPMG\nabout Acme, HERE\nFACT.",
+    "acronym below": "Acme\nHERE\nTill audit by KPMG\nFACT.", "acronym at the end": "Acme\nHERE\nFACT.\nKPMG",
+    "acronym second": "Acme\nNHS approved in 2024\nHERE\nFACT.", "record": "Acme\nSupplier record\nHERE\nFACT.",
+    "vendor form": "Vendor questionnaire\n1. Name: Acme\n2. Contact: HERE\n3. FACT.", "supplier review": "Supplier review\nAcme, HERE\nScore 4 of 5\nFACT.",
+    "account": "Account statement\nAcme\nHERE\nFACT.\nPay within 30 days.", "account below": "Acme\nHERE\nAccount statement\nFACT.",
+    "reply": "HERE wrote: does your shop help Acme?\nyes we do. FACT.", "website message": "New message from our website\nHERE of Acme asks for a visit.\nFACT.",
+    "our lease": "Lease of a shop\nThe tenant is Acme, HERE.\nFACT.", "harbor news": "This month in the harbor news: Acme and HERE.\nFACT.",
+    "attn": "Attn. HERE\nAcme\nFACT.", "asked": "HERE at Acme asked us for a price.\nFACT.", "small letters": "birch bakery\nacme supplier notes: Acme, HERE\nFACT."}
+
+
+@pytest.mark.parametrize("here", ["3 Beacon Steps, Salem", "Owner Person"])
+@pytest.mark.parametrize("label", [*UNSIGNED, *STRANGERS])
+def test_our_address_or_our_owner_in_a_strangers_paper_is_no_yes(reader, db_session, label, here):
+    settings_store.merge_group(db_session, CLIENT_ORG, "identity", lambda _: {"address_lines": ["3 Beacon Steps", "Salem"]}, actor=OLIVE)
+    db_session.commit()
+    text = UNSIGNED[label].replace("HERE", here) if label in UNSIGNED else STRANGERS[label][0].replace("Acme", f"Acme, {here}", 1)
+    reader.answers = {"facts": {"facts": [quote(FACT, FACT)]}, "business": {"prepared_by": [quote("Acme", "Acme")]}}
+    _, found = read(reader, db_session, ("paper.txt", text.replace("FACT", FACT)))
+    assert settings(db_session).writer.facts == [] and asking(found) == ["source:1"]
+
+
+def test_an_owner_who_signs_in_with_the_name_of_the_business_is_no_second_sign(reader, db_session, signed_in):
+    owner = person("owner", CLIENT_ORG)
+    object.__setattr__(owner.person, "display_name", "Acme")
+    reader.client = signed_in(owner)
+    reader.answers = {"facts": {"facts": [quote(FACT, FACT)]}}
+    _, found = read(reader, db_session, ("about.txt", f"Acme\n{FACT}."))
+    assert settings(db_session).writer.facts == [] and asking(found) == ["source:1"]
+
+
+@pytest.mark.parametrize("domain, ours", [("harbor.example", False), ("harborlane.example", False), ("harborlaneit.example", True)])
+def test_a_mail_domain_is_ours_only_with_our_whole_name(reader, db_session, domain, ours):
+    settings_store.merge_group(db_session, CLIENT_ORG, "identity", lambda _: {"prepared_by": "Harbor Lane IT"}, actor=OLIVE)
+    db_session.commit()
+    reader.answers = {"facts": {"facts": [quote(FACT, FACT)]}}
+    _, found = read(reader, db_session, ("about.txt", f"About Harbor Lane IT\n{FACT}.\nsales@{domain}"))
+    assert (settings(db_session).writer.facts == [FACT], asking(found) == []) == (ours, ours)
+
+
 # ---- our own papers ----
 
 @pytest.mark.parametrize("given", [None, "Acme"])
