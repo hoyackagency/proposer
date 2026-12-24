@@ -13,7 +13,7 @@ from app.services.engagement import (
     _price, _when, is_trivial_for_charts, pricing_hours,
     weeks_shown,
 )
-from app.services.engine_pricing_render import effort_range, money, team
+from app.services.engine_pricing_render import day, effort_range, money, team
 from app.services.engine_runs.calendar import end_date, working_weeks
 from app.services.identity import current_identity, export_name
 
@@ -315,9 +315,10 @@ def phases_spec(schedule: EngagementSchedule) -> dict:
              "hours_label": pricing_hours(schedule, p.hours), "weeks_label": f"{_num(round(p.end - p.begin, 1))}w",
              "final": i == final} for i, p in enumerate(schedule.phases)]
     largest = max(schedule.phases, key=lambda p: p.hours)
+    begins = f" Week 1 starts on {day(schedule.start_date.isoformat())}." if schedule.start_date else ""
     return {
         "kind": "phases", "title": "Milestones over time",
-        "caption": PLANNED_CAPTION if schedule.phase_basis == "planned" else DERIVED_CAPTION,
+        "caption": (PLANNED_CAPTION if schedule.phase_basis == "planned" else DERIVED_CAPTION) + begins,
         "alt": (f"{_plural(len(bars), 'milestone')} over {weeks_shown(schedule)} weeks; {_title_label(largest.id)} is the largest at "
                 f"{_num(largest.hours)} hours."),
         "source": source_caption(), "width": WIDTH, "height": row_height("phases", len(bars)),
@@ -379,7 +380,7 @@ def investment_spec(schedule: EngagementSchedule, *, height: int = 300) -> dict:
         raise ChartOmitted("the payment schedule has a single invoice")
     if schedule.terms is not None and schedule.terms.type == "upwork_hourly" and schedule.basis == "model":
         return _weekly_investment_spec(schedule, height)
-    dated = schedule.basis == "engine" and schedule.start_date is not None  # without a start date weeks print
+    dated = schedule.start_date is not None  # without a start date weeks print
     if dated and any(i.date is None for i in schedule.invoices):
         raise ChartOmitted("the payment schedule has no dates")
     # The glance table offers this collapse; the chart uses it only above eight monthly invoices.

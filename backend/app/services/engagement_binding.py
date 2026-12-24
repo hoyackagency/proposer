@@ -35,6 +35,21 @@ def insert_markers(pricing: str, kinds: tuple[str, ...]) -> str:
     return pricing.rstrip("\n") + "\n\n" + block
 
 
+def _bind_typed(proposal, draft, start):
+    """A draft whose prices a person typed has no hours and so no schedule: its glance page lists the items. Proposals
+    from before the new graphs keep the document they had."""
+    from app.services import quote
+    from app.services.charts import choices
+    from app.services.engine_pricing_render import day
+
+    begins = f"Work starts on {day(start.isoformat())}." if start is not None else None
+    update = {"pricing": f"{draft.pricing.rstrip()}\n\n{begins}"} if begins else {}
+    glance = quote.glance(proposal, draft) if choices.new_drawings(proposal) else None
+    if glance is not None:
+        update["engagement"] = {"schedule": None, "terms_text": None, "typed": "\n\n".join(p for p in (glance, begins) if p)}
+    return draft.model_copy(update=update) if update else draft
+
+
 def bind(session, proposal, draft, *, charts: bool, mask=None):
     """The draft with its engagement schedule (and, with charts=True, the schedule charts); Gov, Planning and
     retired-variant drafts, and drafts whose schedule is degenerate, come back as the same object."""
@@ -43,7 +58,9 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
     from app.services import engagement
     from app.services.charts import choices, ranges
     from app.services.company_profile import get_profile
+    from app.services.commercial import draft_types_prices
     from app.services.engine_pricing import engine_offer_view, payment_terms_text, standard_template
+    from app.services.estimates import store
     from app.services.proposal_writer_service import _structured_payment_terms
 
     if not isinstance(draft, ProposalDraft) or not standard_template(session, proposal, draft):
@@ -79,9 +96,17 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
     if view is not None:
         basis, schedule = "engine", engagement.from_offer_view(view, terms)
     elif draft.pricing_model is not None:
-        basis, schedule = "model", engagement.from_pricing_model(draft.pricing_model, terms)
+        model, start = draft.pricing_model, store.start_date(session, proposal)
+        if start is not None:
+            model = model.model_copy(update={"start_date": start, "start_date_assumed": False})
+        basis, schedule = "model", engagement.from_pricing_model(model, terms)
+        if schedule is not None and start is not None:
+            schedule = engagement.dated(schedule, start)
+            draft = draft.model_copy(update={"pricing": engagement.with_dates(draft.pricing, schedule, draft.pricing_model.start_date)})
     else:
         basis, schedule = "model", None
+    if schedule is None and draft_types_prices(draft):
+        return _bind_typed(proposal, draft, store.start_date(session, proposal))
     if schedule is None:
         log.info("engagement schedule is degenerate for proposal %s; no glance page or schedule charts", proposal.id)
         return draft

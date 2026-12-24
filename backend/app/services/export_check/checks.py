@@ -10,7 +10,7 @@ from app.services.document_profiles import GOV_SECTIONS
 from app.services.exhibits import THIRD_PARTY_TITLE_RE
 from app.services.export_check.model import ExportFacts, ExportText, Hit, Section, excerpt
 from app.services.export_check.patterns import CONTACT_PATTERNS, address_pattern
-from app.services.quote import OFFER_HEADER, SUMMARY_LABEL
+from app.services.quote import GLANCE_HEADER, OFFER_HEADER, SUMMARY_LABEL
 from app.services.price_text import FREE_WORDING_RE, amount_number, amounts, is_client_budget, our_amounts
 
 ALL_FORMATS = frozenset({"md", "docx", "pdf"})
@@ -143,14 +143,14 @@ def _is_summary_header(cells: list[str]) -> bool:
 
 
 def _is_quote_header(cells: list[str] | None) -> bool:
-    return cells is not None and (_is_summary_header(cells) or cells == OFFER_HEADER or (cells[0] == QUOTE_LINE_TABLE_FIRST_CELL and "Unit price" in cells))
+    return cells is not None and (_is_summary_header(cells) or cells in (OFFER_HEADER, GLANCE_HEADER) or (cells[0] == QUOTE_LINE_TABLE_FIRST_CELL and "Unit price" in cells))
 
 
 def _quote_tables(text: str) -> list[tuple[list[str], list[list[str]], tuple[int, int]]]:
     """The quote block's tables in `text`: (header cells, body rows, (first line, last line + 1)).
 
-    A table is the Quote Summary, the offer table or one of the three line tables (and the options table), which all open with an
-    "Item" header cell and a "Unit price" cell; it runs until the first line that is not a row of the same width, or the next quote table's header.
+    A table is the Quote Summary, the offer table, the at-a-glance page's list of items, or one of the three line tables (and the
+    options table), which all open with an "Item" header cell and a "Unit price" cell; it runs until the first line that is not a row of the same width, or the next quote table's header.
     """
     lines = text.split("\n")
     tables, index = [], 0
@@ -619,6 +619,9 @@ def check_typed_amount_stated(text: ExportText, facts: ExportFacts) -> list[Hit]
         return []
     pricing = [replace(s, text=_without_quote_tables(s.text)) for s in text.sections if s.top == "Pricing" and not s.in_contract]
     found = [Hit(s.heading, "", excerpt(s.text, start, end), s.text[start:end]) for s in pricing for start, end in our_amounts(s.text)]
+    # The at-a-glance page prints the same items and totals as Pricing, an item at $0.00 too.
+    text = replace(text, sections=[replace(s, text=_without_quote_tables(s.text)) if GLANCE_HEADING_RE.search(s.heading) else s
+                                   for s in text.sections])
     return [replace(hit, message=f"The text says {' '.join(hit.amount.split())}. You did not type that price. Change the text, or add the price as an item.")
             for hit in found + _amounts_beside_hidden_prices(text, facts)
             if amount_number(hit.amount) not in facts.typed_amounts]

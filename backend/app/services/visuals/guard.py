@@ -85,13 +85,28 @@ def check_scene(text: str | None, client, *, workspace=None) -> list[str]:
         problems.append("the scene contains digits (spell quantities out or leave them out)")
     if _QUOTE.search(value):
         problems.append("the scene contains quotation marks or backticks")
+    return problems + _names_in(value, client, workspace, "scene")
+
+
+LOOK_MAX = 1500  # as long as the workspace's own look
+
+
+def check_look(text: str, client) -> list[str]:
+    """One proposal's own look goes to the picture service too, so it names nobody. Digits stay: a look may hold colour codes."""
+    value = " ".join(text.split())
+    problems = [f"the look is longer than {LOOK_MAX:,} characters"] if len(value) > LOOK_MAX else []
+    return problems + _names_in(value, client, None, "look")
+
+
+def _names_in(value: str, client, workspace, what: str) -> list[str]:
+    problems: list[str] = []
     if _ADDRESS.search(value):
-        problems.append("the scene contains a web address or email")
+        problems.append(f"the {what} contains a web address or email")
     named = [term for term in name_terms(client, workspace) if _mentions(value, term)]
     for i, term in enumerate(named):
         # One line per name: not the last name again beside the full one, nor a name the client and the contact share.
         if not any(_mentions(other, term) and (not _mentions(term, other) or j < i) for j, other in enumerate(named) if j != i):
-            problems.append(f"Leave {term} out of the scene: a cover names no client and no company")
+            problems.append(f"Leave {term} out of the {what}: a cover names no client and no company")
     return problems
 
 

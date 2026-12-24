@@ -1,5 +1,6 @@
 """How a proposal's prices are made, and the low and high a person typed for its hours."""
 
+from datetime import date
 from decimal import Decimal
 from typing import Literal
 
@@ -75,7 +76,8 @@ class EstimateRead(BaseModel):
     """way: how this proposal's prices are made now; null when nobody has said and there is no rate, so the page asks.
     level: where that was chosen. typed_refused: why the prices cannot be typed here. regenerate: the draft was written
     another way, so its Pricing has to be regenerated. hours: null when there are no hours to give a low and a high for.
-    own: the proposal has an answer of its own. workspace_way: how its prices are made without one; null without a rate."""
+    own: the proposal has an answer of its own. workspace_way: how its prices are made without one; null without a rate.
+    start_date: the day a person typed for the start of the work; null and weeks print. start_refused: why none can be typed."""
 
     way: PriceWay | None
     level: Literal["proposal", "client", "workspace"] | None
@@ -85,6 +87,16 @@ class EstimateRead(BaseModel):
     typed_refused: str | None
     regenerate: bool
     hours: HoursRangeRead | None
+    start_date: date | None = None
+    start_refused: str | None = None
+
+
+class StartDateUpdate(BaseModel):
+    """The first day of the work, or null to go back to weeks."""
+
+    model_config = _STRICT
+
+    start_date: date | None
 
 
 class EstimateFigures(BaseModel):

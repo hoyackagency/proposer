@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 
 from app.api.deps import PersonIfOffered, SessionDep
 from app.models.proposal import Proposal
-from app.schemas.estimates import EstimateRead, HoursRangeUpdate, MethodEstimateRead, MethodEstimateWrite, PriceChoice
+from app.schemas.estimates import EstimateRead, HoursRangeUpdate, MethodEstimateRead, MethodEstimateWrite, PriceChoice, StartDateUpdate
 from app.services import write_jobs
 from app.services.adversarial.service import review_in_progress
 from app.services.engine_pricing import ConflictError
@@ -45,6 +45,15 @@ def choose_prices(proposal_id: UUID, payload: PriceChoice, session: SessionDep):
 def save_range(proposal_id: UUID, payload: HoursRangeUpdate, session: SessionDep):
     try:
         return service.save_range(session, _proposal(session, proposal_id), payload)
+    except service.Refused as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.put("/start", dependencies=[PersonIfOffered], response_model=EstimateRead)
+def save_start_date(proposal_id: UUID, payload: StartDateUpdate, session: SessionDep):
+    """The day the work would start. With one, dates print in place of weeks."""
+    try:
+        return service.save_start_date(session, _free(session, proposal_id), payload.start_date)
     except service.Refused as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

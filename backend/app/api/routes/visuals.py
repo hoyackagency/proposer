@@ -41,6 +41,7 @@ class SlotUpdate(BaseModel):
     scene: str | None = None
     caption: str | None = None
     skipped: bool | None = None
+    look: str | None = None  # the cover's look for this proposal alone; null or empty: the workspace's look
     actor: Actor = "agent"
 
 
