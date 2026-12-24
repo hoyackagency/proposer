@@ -197,7 +197,8 @@ def setup_status(request: Request, session: SessionDep) -> setup_interview.Setup
 def next_question(request: Request, session: SessionDep,
                   passed_over: Annotated[list[str] | None, Query()] = None) -> setup_interview.Question:
     """`passed_over`: the steps that the person wants to leave for later. The caller remembers them, nothing is stored."""
-    return setup_interview.next_question(setup_status(request, session), passed_over or ())
+    return setup_interview.next_question(session, organization_of(session), setup_status(request, session),
+                                         passed_over or ())
 
 
 @router.post("/interview/answer", responses={202: {"model": SetupFillRead}})

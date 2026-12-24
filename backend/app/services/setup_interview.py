@@ -10,6 +10,7 @@ from sqlmodel import select
 from app.models import Campaign, ContractTemplate, SetupFill
 from app.schemas.contract import CONTRACT_KINDS, TITLE_MAX_CHARS
 from app.schemas.setup_fill import SETUP_FORMAT, SETUP_VERSION
+from app.services.industries.resolve import industry_of
 from app.services.planning_documents.templates import READY_MADE
 from app.services.settings_store import NEUTRAL_SETTINGS, get_org_settings
 from app.services.setup_fill import jobs, parse, zero
@@ -150,7 +151,7 @@ def status(session, organization_id, can_set_up=True):
                        starting_values=ours)
 
 
-def next_question(progress, passed_over=()):
+def next_question(session, organization_id, progress, passed_over=()):
     """The first question that is still open and that the person did not pass over in this conversation."""
     if not set(passed_over) <= set(QUESTIONS):
         raise HTTPException(422, "Choose a workspace setup step.")
@@ -166,6 +167,11 @@ def next_question(progress, passed_over=()):
         return Question(complete=False, passed_over=passed,
                         message=f"Only what you passed over is left: {left}. You can answer it any time.")
     _, question, example = QUESTIONS[step.id]
+    if step.id in ("services", "experience", "facts"):
+        # The question is the same for everyone; the example is from the kind of work that the workspace chose.
+        settings = get_org_settings(session, organization_id)
+        if industry := industry_of(settings, settings.document_defaults.document_profile):
+            example = getattr(industry.setup, step.id)
     return Question(complete=False, section=step.id, question=question, example=example, passed_over=passed)
 
 
