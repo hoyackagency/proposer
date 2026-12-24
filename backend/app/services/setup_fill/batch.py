@@ -10,6 +10,9 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
   {"2": {"domain": host of a web address or None, "structured": a block found in an uploaded file,
          "business": [business and legal names the source gives],
          "written_to": {each business name of the read: whether the text is written to it}, "mentions": [known names found in its text. They do not say whose it is],
+         "headed": {the same names: whether it is a paper headed with that name and written to nobody (heading.py)},
+         "requests": whether it asks for something, "unclear": {the same names: whether it stands in the first lines of a letter or
+         a quote that it does not sign},
          "digest": tells the same source again in a later read, "warnings": those of `row.warnings` it caused}}.
   Known names are the workspace, the saved company and signer, the owner, and every business name in the read.
 - near: {path: [{"source_id", "value", "names": [names of businesses, or of people, within 500 characters]}]} for the
@@ -57,6 +60,7 @@ from app.services.setup_fill import (
     diff,
     extractor,
     grounding,
+    heading,
     jobs,
     kinds,
     parse,
@@ -546,6 +550,7 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
         for one in every:
             if one.id in unpriced:
                 one.message = " ".join(filter(None, (one.message, price_lines.message(unpriced[one.id]))))
+    found = _without_products(found, known, plain)
     about = _about(stored, found, known, plain)
     whose = screen.Whose(business=tuple(known["business"]), people=tuple(known["people"]), email=known["email"], about=about)
     combined, unused = _combine(found, {one.id for one in every if whose.ours(one)}, clients)
@@ -682,6 +687,19 @@ def _by_site(finding, stored):
         item["id"] in finding.source_ids and item["kind"] == "url" for item in stored["sources"])
 
 
+def _without_products(found, known, plain):
+    """In a paper headed with a known name of the business, something it sells is no other name of it."""
+    gone = set()
+    for source, text in plain.items():
+        if any(heading.headed(known["business"], text).values()):
+            given = [one.value for one in found if one.path in screen.NAMES_OF_BUSINESS and one.source_ids == [source] and isinstance(one.value, str)]
+            services = [one.value["name"] for one in found if one.path == screen.SERVICES and source in one.source_ids
+                        and isinstance(one.value, dict) and isinstance(one.value.get("name"), str)]
+            gone |= {(source, name) for name in heading.products(given, known["business"], services, text)}
+    return [one for one in found if one.path not in screen.NAMES_OF_BUSINESS or len(one.source_ids) != 1
+            or not isinstance(one.value, str) or (one.source_ids[0], one.value) not in gone]
+
+
 def _about(stored, found, known, plain):
     about = {key: dict(value) for key, value in stored["about"].items()}
     for one in found:
@@ -693,8 +711,11 @@ def _about(stored, found, known, plain):
                            *(name for name in known["people"] if "@" not in name)])
     for source, text in plain.items():
         about[str(source)]["mentions"] = [name for name in names if diff.names_client(name, text)]
-        about[str(source)]["written_to"] = _written_to(dict.fromkeys(
-            [*known["business"], *(name for item in about.values() for name in item["business"])]), text)
+        businesses = list(dict.fromkeys([*known["business"], *(name for item in about.values() for name in item["business"])]))
+        about[str(source)]["written_to"] = _written_to(businesses, text)
+        about[str(source)]["headed"] = heading.headed(businesses, text)
+        about[str(source)]["requests"] = heading.requests(text)
+        about[str(source)]["unclear"] = heading.unclear(businesses, text)
     return about
 
 
@@ -702,7 +723,7 @@ def _written_to(names, text):
     """{name: whether the text is written to that business}. One place is enough: "Dear Acme", "Finch asks the Acme team",
     a line "To Acme", "Quote for Acme". So is a text that names it only after "to" or "for". Worked out for every name of
     the read, because the text is gone when the owner says which of them is theirs."""
-    found = dict.fromkeys(names, False)
+    found, text = dict.fromkeys(names, False), re.sub(r"\S+@\S+", " ", text)  # hello@acme.example greets nobody
     for umlauts in (False, True):  # as diff.names_client does
         words, places = diff._words(text, umlauts), {}
         for at, word in enumerate(words):
@@ -722,7 +743,7 @@ def _calls(core, words, places, labels):
             return True
     for at in (at for at in places if words[at:at + size] == core):
         at = next((back for back in range(at - 1, max(at - 6, -1), -1) if words[back] not in _BETWEEN), None)
-        before.append(None if at is None else words[at])
+        before.append(None if at is None or words[at] == "to" and at and words[at - 1] == "welcome" else words[at])
         if before[-1] in _CALLED or before[-1] in _TO and at and words[at - 1] in _SENT:
             return True
     return bool(before) and all(word in _TO for word in before)

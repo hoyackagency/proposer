@@ -176,3 +176,42 @@ def test_a_price_the_check_took_out_is_named_too(reader, db_session):
     reader.answers = _services(["Till repair"], pricing_table=[{"milestone": "Yearly inspection", "estimate": 75}])
     body, _ = read(reader, db_session, texts=["Till repair costs 75 dollars"])
     assert body["sources"][0]["message"] == "A price was left out: Till repair. Add it in Offerings."
+
+
+# ---- our own paper, and the paper of somebody else ----
+
+WE = "We repair tills for shops"
+OWN = ["Acme\nPrice list 2026\n{}.\nTill repair: $75", "ACME LLC\n3 Beacon Steps, Salem\nhello@acme.example\n{}.", "# Acme | IT for small shops\n\n{}.",
+       "Price list\nAcme\n{}.", "Welcome to Acme.\n{}.", "Acme Night Watch\n{}. A guard looks after the screens at night.",
+       "About Acme\nAcme works in Salem. {}. We rebuilt the network of Birch Market.", "Acme - our promise\n{}. You always reach a person.",
+       "Company profile\nAcme\n\n{}.\nCall us, or write to acme.shop@gmail.com", "Acme Networks\nServices\n{}.\nCable run: $60"]
+OTHERS = ["Acme\n3 Beacon Steps\nSalem\n\nDear Sir or Madam,\n{}. Our tills are broken.\n\nMary Finch", "Acme\nQuote 1182\n{}. 12 tills, $300 each\nBrass Otter",
+          "Acme\n3 Beacon Steps\n\n{}. We need a new network by May.\nFinch Holdings", "Request for Acme\n{}.", "Acme, please quote us for ten tills.\n{}.",
+          "Brass Otter Bakery\nAcme\nTills for March\n{}.", "Acme\n{}. We are looking for a partner in Salem.", "Acme\nInvoice 77\n{}.\nPay within 30 days",
+          "Acme\nTills for the harbor shop\n{}.\norders@brassotter.example", "Acme\n{}.\nThank you for your visit on Monday.\nRegards,\nMary Finch",
+          "To: Acme\nFrom: Finch\n{}.", "Acme and Finch Holdings\nWorking together\n{}.", "Acme\nTills for March\n{}.\nBrass Otter Bakery Ltd, York"]
+
+
+@pytest.mark.parametrize("given", [None, "product"])
+@pytest.mark.parametrize("text", OWN)
+def test_our_own_paper_is_read_without_the_question(reader, db_session, text, given):
+    text, name = text.format(WE), "Till care"
+    reader.answers = {"facts": {"facts": [quote(WE, WE)]}}
+    if given:
+        text += f" {name} is our plan."
+        name = "Night Watch" if "Night Watch" in text else name
+        reader.answers |= {"business": {"prepared_by": [quote(name, name)]}, **_services([name])}
+    _, found = read(reader, db_session, ("own.txt", text))
+    assert state(found, FACT) == "saved" and WE in settings(db_session).writer.facts
+    assert settings(db_session).identity.prepared_by != name and BUSINESS not in found
+
+
+@pytest.mark.parametrize("given", [None, "Acme"])  # the reader may take the name in the first line for the sender's
+@pytest.mark.parametrize("text", OTHERS)
+def test_the_paper_of_somebody_else_still_asks(reader, db_session, text, given):
+    text = text.format(WE)
+    if given and text.endswith(("York", ".example")) or given and ("and Finch" in text or text.startswith("Brass")):
+        given = "Brass Otter Bakery" if "Brass" in text else "Finch Holdings"  # these name their sender clearly
+    reader.answers = {"facts": {"facts": [quote(WE, WE)]}, "business": {"prepared_by": [quote(given, given)]} if given else {}}
+    _, found = read(reader, db_session, ("paper.txt", text))
+    assert state(found, FACT) == "whose" and settings(db_session).writer.facts == []
