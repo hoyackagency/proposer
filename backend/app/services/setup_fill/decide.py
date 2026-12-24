@@ -9,6 +9,7 @@ becomes a field of its own right after it: `services.offerings[0].default_billin
 
 Every function gets a row of the signed-in member with path "batch", and commits its own transaction."""
 import json
+import logging
 import re
 from copy import deepcopy
 from datetime import UTC, datetime
@@ -48,6 +49,7 @@ from app.services.setup_fill.visible import visible
 FACTS_PER_READ = 10  # saved without a yes
 NOT_READY = "fill_not_ready"
 MOVED = {"code": "fill_moved", "message": "You have added more since, and everything is together now. Reload the page to see it."}
+LOG = logging.getLogger(__name__)
 CHOOSE = "Select valid fields from this review and edit only your selection."
 CHANGED = "This was changed since. Edit it in Settings."
 CHANGED_SERVICE = "This was changed since. Edit it in Offerings."
@@ -585,13 +587,21 @@ class _Work:
         if found := self.find(LOGO):
             found[1].preview = None
 
-    def automatic(self):
-        """Save everything that is safe. What was saved can make more safe (a name, a rate), so look again after it."""
-        self.problems = {}
+    def waited(self):
+        """The services that waited for the hourly rate, as the owner last saw them."""
+        return {field.path for section, field in self.fields()
+                if section.id == SERVICES and field.hold == "rate_needed" and self.state(field.path) is None}
+
+    def automatic(self, only=None):
+        """Save everything that is safe, or what is safe of the items in `only`. What was saved can make more safe (a
+        name, a rate), so look again after it."""
+        self.problems = {path: why for path, why in self.problems.items() if only is not None and path not in only}
         for _ in range(5):
             self.refresh()
             ready = [(SECTIONS[section.id], field, field.proposed) for section, field in self.fields()
-                     if self.state(field.path) is None and field.hold is None and field.status != "same"]
+                     if self.state(field.path) is None and field.hold is None and field.status != "same"
+                     and (only is None or field.path in only
+                          or (part := _DETAIL.fullmatch(field.path)) and self._item(part[1]) in only)]
             details = [item for item in ready if (match := _DETAIL.fullmatch(item[1].path))
                        and self.state(self._item(match[1])) in (None, "saved")]
             items = self._usable([item for item in ready if not _DETAIL.fullmatch(item[1].path)])
@@ -1419,6 +1429,18 @@ def _run(session, fill, principal, action):
 def save_stated(session, fill, principal) -> SetupFill:
     """Save what is safe and has no decision yet. Repeating it changes nothing."""
     return _run(session, fill, principal, _Work.automatic)[0]
+
+
+def rate_given(session, fill, principal) -> None:
+    """The first hourly rate was saved, and not on a card of this read. Save the services that waited for it. The lock
+    and the decisions keep it to one time. The rate is saved already, so a failure here is no failure of that: the
+    services stay on their cards, and are saved when the review is opened."""
+    if fill is None or fill.status != "completed" or fill.result_json.get("moved"):
+        return
+    try:
+        _run(session, fill, principal, lambda work: work.automatic(only=waited) if (waited := work.waited()) else None)
+    except Exception as exc:  # noqa: BLE001 -- see above
+        LOG.warning("The services that waited for the hourly rate were not saved (%s).", type(exc).__name__)
 
 
 def accept(session, fill, paths, edits, principal) -> ApplyResult:

@@ -691,3 +691,51 @@ def test_a_kind_we_do_not_have_is_said_and_one_we_have_can_be_chosen_instead(bat
     assert batch.state(KIND) == "not_saved" and batch.field(KIND)["invalid_reason"] == kinds.NOT_YET
     batch.accept(KIND, edits={KIND: "agency"})
     assert chosen(batch) == ("agency", "sfp") and batch.field(KIND)["status"] == "empty"
+
+
+# ---- a rate that is given somewhere else ----
+
+def _patch_rate(batch, rate):
+    now = batch.client.get("/api/v1/settings").json()
+    answer = batch.client.patch("/api/v1/settings/commercial", headers={"If-Match": str(now["version"])},
+                                json={**now["settings"]["commercial"], "default_billing_rate": rate})
+    assert answer.status_code == 200, answer.text
+    # The version in the answer is the one that the next change starts from, also when a project got its service.
+    assert answer.json()["version"] == batch.client.get("/api/v1/settings").json()["version"]
+    return answer.json()
+
+
+def _answer_rate(batch, rate):
+    review = batch.client.post("/api/v1/setup/interview/answer", json={"section": "services", "text": f"${rate} an hour"}).json()
+    assert batch.client.post(f"{ROOT}/{review['id']}/apply", json={"accept": [RATE]}).status_code == 200
+
+
+@pytest.mark.parametrize(("give", "rate"), [(_patch_rate, 80), (_patch_rate, 0), (_answer_rate, 80), (_answer_rate, 0)])
+def test_a_rate_given_anywhere_saves_what_waited_for_it_once(batch, give, rate):
+    batch.add({S % 0: {"name": "Managed IT"}, S % 1: {"name": "Audits"}, S % 2: ({"name": "Backups"}, {"origin": "guess"}),
+               S % 3: ({"name": "Phones"}, {"origin": "guess"}), P % 0: {**WORK, "offerings": ["Managed IT"]}}).save()
+    batch.post("skip", paths=[S % 1])
+    batch.accept(S % 2)
+    assert not batch.services()
+    give(batch, rate)
+    assert {name: row.default_billing_rate for name, row in batch.services().items()} == {"Managed IT": rate, "Backups": rate}
+    assert [batch.state(S % at) for at in range(4)] == ["saved", "skipped", "saved", "guess"]
+    assert batch.settings().writer.past_performance[0].offerings == [batch.services()["Managed IT"].offering_key]
+    give(batch, 120)
+    batch.save()
+    assert {name: row.default_billing_rate for name, row in batch.services().items()} == {"Managed IT": rate, "Backups": rate}
+
+
+def test_only_what_waited_is_saved_and_a_failure_never_loses_the_rate(batch, monkeypatch):
+    batch.add({S % 0: {"name": "Managed IT"}, F % 0: "We work."})  # nobody opened this read yet
+    settings = _patch_rate(batch, 80)
+    assert settings["settings"]["commercial"]["default_billing_rate"] == 80
+    assert not batch.services() and batch.settings().writer.facts == []
+    batch.save()
+    assert list(batch.services()) == ["Managed IT"]
+    batch.write("commercial", default_billing_rate=None)
+    batch.add({S % 0: {"name": "Audits"}}).save()
+    with monkeypatch.context() as broken:
+        broken.setattr(decide._Work, "write", lambda *_, **__: 1 / 0)
+        assert _patch_rate(batch, 90)["settings"]["commercial"]["default_billing_rate"] == 90
+    assert batch.settings().commercial.default_billing_rate == 90 and batch.state(S % 0) == "rate_needed"

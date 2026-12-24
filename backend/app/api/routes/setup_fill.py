@@ -24,7 +24,7 @@ from app.schemas.setup_fill import (
     UndoResult,
 )
 from app.services import runtime_resolver, setup_interview
-from app.services.settings_store import actor_of
+from app.services.settings_store import actor_of, get_org_settings
 from app.services.setup_fill import batch, decide, jobs, prompts, website
 from app.services.setup_fill.sections import CSV_TEMPLATES, SCOPES, SECTIONS
 
@@ -151,7 +151,15 @@ def apply_fill(fill_id: UUID, data: ApplyRequest, session: SessionDep,
     fill = jobs.get(session, fill_id)
     if fill.path == "batch":
         return decide.accept(session, fill, data.accept, data.edits, principal)
-    return apply(session, fill, data.accept, data.edits, actor_of(principal))
+
+    def rate():
+        return get_org_settings(session, organization_of(session)).commercial.default_billing_rate
+
+    before = rate()
+    result = apply(session, fill, data.accept, data.edits, actor_of(principal))
+    if before is None and rate() is not None:
+        decide.rate_given(session, batch.latest(session), principal)
+    return result
 
 
 def _batch(session, fill_id):
