@@ -186,4 +186,4 @@ def add(found: list[Finding], read: list[Finding], texts):
 
 def message(names):
     shown = ", ".join(names[:_SHOWN]) + (f" and {len(names) - _SHOWN} more" if len(names) > _SHOWN else "")
-    return f"{'A price was' if len(names) == 1 else f'{len(names)} prices were'} left out: {shown}. Add {'it' if len(names) == 1 else 'them'} in Offerings."
+    return f"{'A price was' if len(names) == 1 else f'{len(names)} prices were'} left out: {shown}. Add {'it' if len(names) == 1 else 'them'} in Catalog, under Offerings."

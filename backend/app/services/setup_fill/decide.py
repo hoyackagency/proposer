@@ -53,7 +53,7 @@ MOVED = {"code": "fill_moved", "message": "You have added more since, and everyt
 LOG = logging.getLogger(__name__)
 CHOOSE = "Select valid fields from this review and edit only your selection."
 CHANGED = "This was changed since. Edit it in Settings."
-CHANGED_SERVICE = "This was changed since. Edit it in Offerings."
+CHANGED_SERVICE = "This was changed since. Edit it in Catalog, under Offerings."
 OWN_WORDS = "You already have your own text for this, so nothing was changed."
 NAMED = "This project names the client in its own text, and that text was changed since. Take the name out in Settings first."
 KEPT = "Kept. It is saved together with the rest."
@@ -1530,7 +1530,7 @@ class _Work:
                 if value is None and detail == "default_billing_rate":
                     value = self.settings().commercial.default_billing_rate
                     if value is None:
-                        return "This service needs a rate. Change it in Offerings."
+                        return "This service needs a rate. Change it in Catalog, under Offerings."
                 value = _EMPTY.get(detail) if value is None else value
                 if detail.startswith("match_criteria."):
                     criteria[detail.partition(".")[2]] = value if value is not None else "" if detail.endswith("description") else []

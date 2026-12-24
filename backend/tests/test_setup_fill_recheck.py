@@ -302,7 +302,7 @@ def test_every_price_of_a_plain_list_is_kept_with_one_question(reader, db_sessio
     body = reader.client.get(f"{ROOT}/{body['id']}").json()
     question, = body["price_questions"]
     assert [one["prices"] for one in question["lists"]] == [12 - missing]
-    assert body["sources"][0]["message"] == ("2 prices were left out: Wall mount for a screen, Desk phone. Add them in Offerings." if missing else None)
+    assert body["sources"][0]["message"] == ("2 prices were left out: Wall mount for a screen, Desk phone. Add them in Catalog, under Offerings." if missing else None)
     assert all(state(found, path) == "price" for path in question["paths"])
 
 
@@ -311,13 +311,13 @@ def test_a_price_that_finds_no_place_is_named_on_its_source(reader, db_session):
     reader.answers = _services(["Till repair"])
     body, found = read(reader, db_session, texts=[text])
     assert _prices(found) == [75]
-    assert body["sources"][0]["message"] == "2 prices were left out: Till repair, Paper rolls. Add them in Offerings."
+    assert body["sources"][0]["message"] == "2 prices were left out: Till repair, Paper rolls. Add them in Catalog, under Offerings."
 
 
 def test_a_price_the_check_took_out_is_named_too(reader, db_session):
     reader.answers = _services(["Till repair"], pricing_table=[{"milestone": "Yearly inspection", "estimate": 75}])
     body, _ = read(reader, db_session, texts=["Till repair costs 75 dollars when the shop is open"])
-    assert body["sources"][0]["message"] == "A price was left out: Till repair. Add it in Offerings."
+    assert body["sources"][0]["message"] == "A price was left out: Till repair. Add it in Catalog, under Offerings."
 
 
 @pytest.mark.parametrize("line", ["Birch Street Bakery: $4,000", "Rosa Finch: $95 per hour", "Budget: $5,000", "Paid by Finch Tills: $300"])
@@ -337,7 +337,7 @@ def test_a_price_is_read_whole_or_left_out_and_named(reader, db_session, line, a
     reader.answers = _services(["Till repair"])
     body, found = read(reader, db_session, texts=[f"We repair tills.\n{line}"])
     assert _prices(found) == ([amount] if amount else [])
-    assert body["sources"][0]["message"] == (None if amount else "A price was left out: Till repair. Add it in Offerings.")
+    assert body["sources"][0]["message"] == (None if amount else "A price was left out: Till repair. Add it in Catalog, under Offerings.")
     assert not any(path.endswith(".default_billing_rate") and field["proposed"] for path, field in found.items())
     if "EUR" in line and amount:
         table, = (field["proposed"] for path, field in found.items() if path.endswith(".pricing_table"))
