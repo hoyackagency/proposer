@@ -182,6 +182,49 @@ def test_the_prices_of_our_list_stay_when_the_other_file_is_refused(reader, db_s
     assert "source:1" not in asking(review(reader, body))
 
 
+def offering(names, *, priced=()):
+    """What the reader gives for services: each name with its quote where the text holds that quote."""
+    return lambda text: {"offerings": [quote({"name": name, **({"pricing_table": [{"milestone": name, "estimate": priced[said]}]} if said in priced else {})}, said)
+                                       for name, said in names if said in text]}
+
+
+@pytest.mark.parametrize("ours", ["text", "file"])
+def test_a_price_of_our_list_never_brings_the_name_of_a_strangers_service(reader, db_session, ours):
+    list_, theirs = "Acme price list\nManaged help desk: $60", "Quote for Acme\nLarkfield Managed Help Desk for shops."
+    reader.answers = {"services": offering([("Larkfield Managed Help Desk", "Larkfield Managed Help Desk for shops")])}
+    settings_store.merge_group(db_session, CLIENT_ORG, "commercial", lambda _: {"default_billing_rate": 90}, actor=OLIVE)
+    db_session.commit()
+    files = [("theirs.txt", theirs), *([("ours.txt", list_)] if ours == "file" else [])]
+    body, found = read(reader, db_session, *files, texts=[list_] if ours == "text" else ())
+    assert "source:1" in asking(found) and not any("Larkfield" in name for name in saved_prices(db_session))
+    skip(reader, body, paths=["source:1"])
+    if ours == "file":
+        accept(reader.client, body, "source:2")
+    found = review(reader, body)
+    question, = found["price_questions"]
+    accept(reader.client, body, *question["lists"][0]["paths"])
+    assert saved_prices(db_session) == {"Managed help desk": [60]}
+
+
+@pytest.mark.parametrize("answers", ["y1 y2", "y2 y1", "n1 y2", "y2 n1"])
+def test_the_same_price_in_two_files_is_not_lost_with_one_of_them(reader, db_session, answers):
+    three = list(WANTED.items())[:3]
+    said = {f"{name} for ${price:,}": price for name, price in three}
+    brochure = "Acme\n" + "\n".join(f"{one}, all of it." for one in said)
+    reader.answers = {"services": offering([*((name, f"{name} for ${price:,}") for name, price in three),
+                                            *((name, f"{name}: ${WANTED[name]}") for name in list(WANTED)[3:])], priced=said)}
+    settings_store.merge_group(db_session, CLIENT_ORG, "commercial", lambda _: {"default_billing_rate": 90}, actor=OLIVE)
+    db_session.commit()
+    body, found = read(reader, db_session, ("brochure.txt", brochure), ("prices.txt", PRICES))
+    assert not any(one["message"] for one in found["sources"])  # an answer can still place them
+    for answer in answers.split():
+        path = "source:" + answer[1]
+        accept(reader.client, body, path) if answer[0] == "y" else skip(reader, body, paths=[path])
+        for question in review(reader, body)["price_questions"]:
+            accept(reader.client, body, *question["lists"][0]["paths"], edits=question["lists"][0]["edits"])
+    assert saved_prices(db_session) == {name: [price] for name, price in WANTED.items()}
+
+
 # ---- nothing of a file before its yes ----
 
 def two_sides(reader, session):

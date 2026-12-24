@@ -119,10 +119,10 @@ def _named(name, services):
 
 
 def _elsewhere(name, found, source):
-    """The service that a line is about in the other sources."""
+    """A service of the other sources that a line is about, and the line's own name for it."""
     services = [one for one in found if one.path == SERVICES and one.origin == "stated" and isinstance(one.value, dict)
                 and source not in one.source_ids]
-    return _named(name, services) or _named(name.split(",")[0], services)
+    return next(((one[0], own) for own in (name, name.split(",")[0]) if (one := _named(own, services))), None)
 
 
 def _kept(name, amount, services):
@@ -148,11 +148,13 @@ def _add(found, read, source, text):
     for name, amount, said, clear in lines(text):
         services = [one for one in _of(found, source) if one.origin == "stated"]
         same = _named(name, services) or _named(name.split(",")[0], services)
-        if not same and amount is not None and (there := _elsewhere(name, found, source)) and not _kept(name, amount, there):
-            # Another file gives the service. This one names it too, with its price: combine.py brings them together, and
-            # the price waits like all that this file says.
-            found.append(there[0].model_copy(update={"value": {"name": there[0].value["name"], **_priced(name, amount, said)},
-                                                     "source_ids": [source], "evidence": said, "note": None}))
+        if not same and amount is not None and (there := _elsewhere(name, found, source)):
+            # Another file gives the service. This one names it too, with its price: combine.py brings them together when
+            # the name is the same, and the price waits like all that this file says. The name is the one of this file:
+            # a similar one can be a stranger's.
+            one, own = there
+            found.append(one.model_copy(update={"value": {"name": own, **_priced(name, amount, said)},
+                                                "source_ids": [source], "evidence": said, "note": None}))
             continue
         unpriced = same and not any(_amounts(one.value) for one in same)
         if unpriced and amount is not None:
