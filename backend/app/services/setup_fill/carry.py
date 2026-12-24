@@ -170,6 +170,25 @@ class _Carried:
                 "source_ids": sorted({*self.sources(field["source_ids"]), *(key for other in repeats for key in other["source_ids"])}),
                 "similar": [path for other in field.get("similar", ()) if (path := self.path(other))]}
 
+    def said(self):
+        """What each source says of an item, also those that were found to repeat it."""
+        new = self.new.get("said") or {}
+        result = {path: entry for path, entry in new.items() if path not in self.repeated}
+        for path, entry in self.by_path(self.old.get("said")).items():
+            ours = lambda one: {**one, "source_ids": self.sources(one["source_ids"])}  # noqa: E731
+            whole, by = ours(entry["whole"]), [ours(one) for one in entry["by"]]
+            known = {key for one in by for key in one["source_ids"]}
+            for other, mine in self.repeated.items():
+                if mine and self.path(mine) == path:
+                    more = [{**one, "source_ids": keys} for one in new.get(other, {}).get("by", ())
+                            if (keys := [key for key in one["source_ids"] if key not in known])]
+                    by, known = by + more, known | {key for one in more for key in one["source_ids"]}
+            result[path] = {
+                **entry, "by": by, "whole": {**whole, "source_ids": sorted({*whole["source_ids"], *known})},
+                "made": [self.path(one) for one in entry.get("made", ())], "hand": self.by_path(entry.get("hand")),
+                "instead": self.by_path(entry.get("instead"), lambda one: [self.field(one[0]), one[1] and self.decision(one[1])])}
+        return result
+
     def decision(self, made):
         made = {key: value for key, value in made.items() if key != "counted"}  # the limit on facts is one for each read
         if "parent" in made.get("undo", {}):
@@ -281,4 +300,4 @@ def merge(new: dict, old: dict, logo=None) -> dict:
         "names": {**{path: name for path, name in it.names.items() if path not in it.repeated}, **it.by_path(it.old_names)},
         "aside": it.by_path(old.get("aside"), lambda one: {**one, "options": it.options(one["options"]),
                                                           "source_ids": it.sources(one["source_ids"])}),
-        "confirmed_contract_defaults": old.get("confirmed_contract_defaults", False)}
+        "said": it.said(), "confirmed_contract_defaults": old.get("confirmed_contract_defaults", False)}

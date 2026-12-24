@@ -62,7 +62,7 @@ SAID = {  # what each file says. Something is in one file, something in several,
                 "projects": [{"title": "Shop network", "client_type": "Grocer", "summary": "We rebuilt the shop network for a small grocer", "outcomes": ["One network for all tills"], "tags": ["tills"]}],
                 "facts": ["We repair tills for care homes", "We answer every call in person"], "terms": 30},
     "two.txt": {"services": [{"name": DESK, "exclusions": ["Printers"], "target_client_profile": "Small offices"}, {"name": WATCH, "pricing_table": [{"milestone": WATCH, "estimate": 45}]}],
-                "projects": [{"title": "Shop network", "client_type": "Grocer", "summary": "We rebuilt the shop network for a grocer", "tags": ["cables"]}],
+                "projects": [{"title": "Shop network", "client_type": "Grocer", "summary": "We rebuilt the shop network for a grocer", "outcomes": [], "tags": ["cables"]}],
                 "facts": ["We answer every call in person", "We work in the whole county"], "terms": 45},
     "three.txt": {"services": [{"name": DESK, "description": "Answers small offices", "deliverables": ["a spare laptop"]}],
                   "projects": [], "facts": ["We work in the whole county"], "terms": 30},
@@ -78,7 +78,7 @@ def says(reader):
 
     reader.answers = {
         "services": of("offerings", lambda said: [quote(item, line(item)) for item in said["services"]]),
-        "experience": of("past_performance", lambda said: [quote(item, line(item)) for item in said["projects"]]),
+        "experience": of("past_performance", lambda said: [quote({**item, "outcomes": [quote(one, one) for one in item["outcomes"]]}, line(item)) for item in said["projects"]]),
         "facts": of("facts", lambda said: [quote(one, one) for one in said["facts"]])}
 
 
@@ -93,11 +93,8 @@ def text_of(name):
 
 def end_state(session, found):
     """All that is saved, and what is still asked."""
-    questions = {}
-    for path, field in fields(found).items():
-        if field["decision"] is None and field["hold"]:
-            label = field["label"], json.dumps(field["proposed"], sort_keys=True)
-            questions[label] = field["hold"], sorted(json.dumps(one["value"]) for one in field["options"])
+    questions = sorted([field["label"], field["hold"], json.dumps(field["proposed"], sort_keys=True), *(json.dumps(one["value"]) for one in field["options"])]
+                       for field in fields(found).values() if field["decision"] is None and field["hold"])
     writer = settings(session).writer
     return {"services": {name: {key: sorted(part) if isinstance(part, list) else part for key, part in row.items()} for name, row in rows(session).items()},
             "projects": {entry.title: (entry.client_type, entry.summary, sorted(entry.outcomes), sorted(entry.tags)) for entry in writer.past_performance},

@@ -897,8 +897,8 @@ def _unusable(section, key, value, settings):
 
 def _review(combined, malformed, scope, settings, services, contracts, warnings, site, said):
     """The combined findings as the sections of a review, through the same checks as a pasted answer. `malformed` ones
-    are only shown, with the reason why they cannot be used. `said` is given what each source says of an item that
-    several of them name, by the path of the item."""
+    are only shown, with the reason why they cannot be used. `said` is given what each source says of a service or
+    a project, by its path."""
     document, by_path, places, refused = {"format": SETUP_FORMAT, "version": SETUP_VERSION}, {}, {}, []
     for at, one in enumerate(combined):
         if not _in_scope(one, scope):

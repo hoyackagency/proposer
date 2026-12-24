@@ -298,12 +298,17 @@ def _merge(path, items, ours, dropped):
     said = [item.model_dump(mode="json", include={"value", "source_ids", "evidence", "confidence"}) for item in items]
     return base.model_copy(update={"value": value, "source_ids": sources, "confidence": confidence, "note": note, "evidence": evidence,
                                    "options": options, "hold": "conflict" if options else None,
-                                   "said": said if path != _CONTRACTS and len(_sources(items)) > 1 else []})
+                                   "said": said if path != _CONTRACTS else []})
 
 
-def again(path, said, ours):
-    """One item from what is left of `said`, after some of its sources were answered with no."""
-    return _merge(path, [Finding(path=path, **one) for one in said], ours, set())
+def again(path, said, ours, clients):
+    """One item from what is left of `said`, after some of its sources were answered with no. `clients` were named by any
+    of them: a text that holds such a name still says so."""
+    item = _merge(path, [Finding(path=path, **one) for one in said], ours, set())
+    for name in clients if path == _PROJECTS else ():
+        if not item.value.get("client_name"):
+            item.value = restrict(item.value, name)
+    return item
 
 
 def _clusters(path, items):
