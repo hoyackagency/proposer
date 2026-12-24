@@ -480,6 +480,21 @@ def test_organization_kind_reads_core_and_a_client_organization_starts_neutral(c
         assert session.exec(select(OrgSettingsRow).where(OrgSettingsRow.organization_id.in_([acme, shop]))).all() == []
 
 
+def test_the_cover_prints_the_workspaces_name_from_core_until_somebody_types_one(client, world, app_engine):
+    from app.models import Proposal
+    from app.services import company_profile
+
+    acme, shop = world.organization("acme"), world.organization("shop", kind="client", apps=())
+    of = lambda organization_id: Proposal(title="T", organization_id=organization_id)  # noqa: E731
+    assert company_profile.prepared_by(of(shop)) == company_profile.workspace_name(shop) == "Shop"
+    assert company_profile.prepared_by(of(acme)) == "Brandon Cross"  # a typed name
+    assert company_profile.prepared_by(of(uuid.uuid4())) == "Proposal team"  # no such workspace
+    world.run("UPDATE core.organizations SET name = :name WHERE id = :id", name="  Corner \n Shop ", id=shop)
+    with Session(app_engine) as session:   # unscoped, as a job's session is
+        assert company_profile.printed_identity(session, shop).prepared_by == "Corner Shop"
+        assert company_profile.get_profile(session, shop).prepared_by == "Proposal team"
+
+
 def test_the_plan_in_core_limits_proposals_and_revisions_and_a_subscription_sets_them(client, world, app_engine,
                                                                                        superuser):
     """NRST-122 end to end against `core` 0018: an internal organization is on `internal`, which limits nothing; an

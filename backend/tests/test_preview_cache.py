@@ -117,8 +117,21 @@ def test_fingerprint_names_its_sources() -> None:
     doc = preview_cache.__doc__
     for source in ("proposal", "client", "qarecord", "pricingmodel", "agentrun", "engine_run", "quote_line",
                    "quote_version", "proposal_visual_slot", "proposal_visual_candidate", "proposal_visual_request",
-                   "org_settings", "contract_template", "RENDER_VERSION", "STATIC_VERSION", "fonts"):
+                   "org_settings", "core.organizations", "contract_template", "RENDER_VERSION", "STATIC_VERSION", "fonts"):
         assert source in doc
+
+
+def test_the_preview_follows_a_renamed_workspace(db_session, monkeypatch) -> None:
+    """The cover prints the workspace's name until somebody types one, and that name is in no proposer table."""
+    from app.services import company_profile
+    from tests.settings_fixtures import CLIENT_ORG
+
+    names = {CLIENT_ORG: "Northwind Security"}
+    monkeypatch.setattr(company_profile, "workspace_name", names.get, raising=False)
+    proposal = _org_proposal(db_session, CLIENT_ORG)
+    assert "Prepared by: Northwind Security" in preview_cache.preview_html(db_session, proposal.id, "url")[0]
+    names[CLIENT_ORG] = "Northwind Defense"
+    assert "Prepared by: Northwind Defense" in preview_cache.preview_html(db_session, proposal.id, "url")[0]
 
 
 def test_second_preview_is_served_from_the_cache(offered, fake_render, renders) -> None:

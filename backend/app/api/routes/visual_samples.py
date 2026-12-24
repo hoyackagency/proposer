@@ -17,7 +17,7 @@ from app.core import plan_features
 from app.core.auth import Owner
 from app.core.config import get_settings
 from app.models import VisualSample
-from app.services.settings_store import get_org_settings
+from app.services.company_profile import printed_identity
 from app.services.visuals import guard, prompts, samples, service
 from app.services.visuals.comfy import uses_gemini
 from app.services.visuals.config import load_renderer_config
@@ -84,7 +84,7 @@ def create_visual_sample(body: VisualSampleCreate, session: SessionDep, request:
         raise HTTPException(503, "Artwork generation is disabled.")
     if service.credits_exhausted():
         raise HTTPException(409, service.CREDITS_MESSAGE)
-    identity = get_org_settings(session, workspace).identity
+    identity = printed_identity(session, workspace)
     if guard.check_scene(body.scene, None, workspace=identity):
         raise HTTPException(422, "Describe a fictional scene without company names, digits, quotes, email or web addresses.")
     try:
