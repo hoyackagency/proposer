@@ -258,3 +258,18 @@ def test_a_typed_rate_and_hidden_prices_win_over_the_words(writer, workspace):  
     proposal.billing_rate_override = 110
     session.commit()
     assert write(session, proposal, adversarial_constraints="Charge $90 an hour.").pricing_model.billing_rate == 110
+
+
+@pytest.mark.parametrize("budgets, over, asks", [
+    (dict(target_budget=13000), dict(total_budget=15000), False),  # 120 hours at $100 are $12,000, whatever total the reply gives
+    (dict(target_budget=11000), dict(total_budget=9000), True),
+    (dict(target_monthly_budget=6600), dict(weekly_burn=1900), False),  # 15 hours a week at $100 are $6,500 a month
+    (dict(target_monthly_budget=6000), dict(weekly_burn=900), True),
+    (dict(target_monthly_budget=1050, pricing_method="subscription"), dict(total_budget=15000, monthly_fee=1250), False),
+    (dict(target_monthly_budget=950, pricing_method="subscription"), dict(total_budget=9000, monthly_fee=750), True),
+])
+def test_the_budget_is_compared_with_the_price_the_draft_will_show(budgets, over, asks):
+    """The reply names the firm's rate, but its own totals do not follow from it."""
+    checks = pws._pricing_checks(ProposalWriterRequest(**budgets), None, billing_rate=100, default_pace=15)
+    _, _, problems = pws._priced_cost_model(reply_at(100, budget_gap_reason="", **over), checks)
+    assert any(problem.startswith(pws.BUDGET_GAP_PROBLEM) for problem in problems) is asks

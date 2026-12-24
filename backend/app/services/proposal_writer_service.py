@@ -2651,21 +2651,28 @@ def _unpriced_figures(data: dict, checks: PricingChecks | None = None) -> list[s
         total = data.get("total_budget")
         if fee is not None and months is not None and isinstance(total, (int, float)) and abs(fee * months - total) > 1:
             problems.append(f"monthly_fee × term_months is ${fee * months:,.0f}, not total_budget ${total:,.0f}")
-    if checks and isinstance(data.get("total_budget"), (int, float)):
-        # The client's budget is compared with the price at the firm's rate, which is what the draft will say.
-        named = _number(data.get("billing_rate"))
-        at_firm_rate = (checks.price_rate(named) or named) / named if named and named > 0 else 1
-        total = round(data["total_budget"] * at_firm_rate, 2)
-        monthly = _number(data.get({"subscription": "monthly_fee", "t_and_m": "weekly_burn"}.get(checks.method)))
-        if monthly is not None:
-            monthly = round(monthly * at_firm_rate, 2)
-            if checks.method == "t_and_m":
-                monthly = math.ceil(monthly * 52 / 12)
+    if checks and (priced := _priced_reply(data, checks, pace=checks.pace)) is not None:
+        # The client's budget is compared with the price the draft will show: the hours at the firm's rate.
+        total = priced.total_budget
+        monthly = {"subscription": priced.monthly_fee, "t_and_m": math.ceil(priced.weekly_burn * 52 / 12)}.get(checks.method)
         over = ((checks.target_budget and total > checks.target_budget)
                 or (checks.target_monthly_budget and monthly is not None and monthly > checks.target_monthly_budget))
         if over and not str(data.get("budget_gap_reason") or "").strip():
             problems.append(f"{BUDGET_GAP_PROBLEM} although the price exceeds the client's budget")
     return problems
+
+
+def _priced_reply(data: dict, checks: PricingChecks, *, pace: float | None = None) -> PricingCostModel | None:
+    """The reply's hours at the rate the draft will use; None for null or malformed figures, which are the full model
+    validator's responsibility."""
+    try:
+        model = PricingCostModel.model_validate(data)
+    except ValidationError:
+        return None
+    if checks.billing_rate:
+        model = model.model_copy(update={"billing_rate": checks.billing_rate})
+    return _normalize_pricing_model(_method_fields(model, checks.method), checks.resolved_rate(model.billing_rate), pace=pace,
+                                    default_pace=checks.default_pace or PricingCostModel().recommended_weekly_hours)
 
 
 def _pace_week_problem(hours: float, pace: float, last: float) -> str | None:
@@ -2691,12 +2698,7 @@ def _planned_week_problems(data: dict, milestones: list, checks: PricingChecks) 
     if problems or len(spans) != len(milestones):
         return [PLANNED_WEEKS_PROBLEM + problem for problem in problems]
     # Validate against the same normalized hours and subscription money that finalisation uses.
-    # Null/malformed figures remain the full model validator's responsibility.
-    try:
-        normalized = _normalize_pricing_model(_method_fields(PricingCostModel.model_validate(data), checks.method),
-                                              checks.resolved_rate(_number(data.get("billing_rate"))), default_pace=checks.default_pace)
-    except ValidationError:
-        normalized = None
+    normalized = _priced_reply(data, checks)
     pace = checks.pace
     if pace is None and checks.method == "subscription":
         fee = normalized.monthly_fee if normalized else data.get("monthly_fee")
