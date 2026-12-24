@@ -149,6 +149,16 @@ def test_a_note_alone_does_not_turn_the_graphs_back_on(offered) -> None:
     assert shows.save(session, proposal.id, shows.ShowsUpdate(graphs=["timeline"])).include_charts is True
 
 
+def test_an_automatic_price_without_a_start_date_prints_the_payments_graph(offered, fake_render) -> None:
+    session, proposal, *_ = offered
+    adopt_story_run(session, proposal)
+    proposal.include_glance = True
+    show(session, proposal, ["payments"])
+    row = next(g for g in shows.read(session, proposal).graphs if g.name == "payments")
+    assert (row.on, row.state, row.reason) == (True, "ready", None)
+    assert '<svg class="investment">' in docs.render_preview_html(session, proposal.id)
+
+
 def test_an_older_proposal_loses_only_what_is_removed_until_the_new_graphs_are_asked_for(offered) -> None:
     session, proposal, *_ = offered
     proposal.defaults_snapshot = {k: v for k, v in (proposal.defaults_snapshot or {}).items() if k != "shows"} or None

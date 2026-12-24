@@ -379,7 +379,7 @@ def investment_spec(schedule: EngagementSchedule, *, height: int = 300) -> dict:
         raise ChartOmitted("the payment schedule has a single invoice")
     if schedule.terms is not None and schedule.terms.type == "upwork_hourly" and schedule.basis == "model":
         return _weekly_investment_spec(schedule, height)
-    dated = schedule.basis == "engine"
+    dated = schedule.basis == "engine" and schedule.start_date is not None  # without a start date weeks print
     if dated and any(i.date is None for i in schedule.invoices):
         raise ChartOmitted("the payment schedule has no dates")
     # The glance table offers this collapse; the chart uses it only above eight monthly invoices.
