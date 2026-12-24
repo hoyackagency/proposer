@@ -9,6 +9,7 @@ from datetime import date, datetime, timezone
 
 from sqlmodel import Session
 
+from app.core.auth import granting_person
 from app.models import Proposal
 from app.models.quote import QuoteLine
 from app.schemas.offers import (Acceptance, AcceptanceWrite, LineOffer, LineOfferWrite, ProposalOffer,
@@ -16,15 +17,15 @@ from app.schemas.offers import (Acceptance, AcceptanceWrite, LineOffer, LineOffe
 from app.services import quote
 from app.services.commercial import (earliest_open_day, is_expired, planned_valid_until,
                                      printed_valid_until, workspace_today)
+from app.services.offer_templates import Refusal
 from app.services.settings_store import get_org_settings
 
 
 SENT_LOCK = "This proposal was sent, so what it shows can't change. Set it back to Draft to change it."
 PERSON_ONLY = "A person has to grant a discount or a free item."
-PERSON_SETTLES = "This offer has ended, so a person has to record how the client accepted."
 PERSON_PICKS = "A person has to say which offer the client accepted."
-ITEMS_LOCK = "This proposal has an offer or a recorded acceptance, so a person has to change its items and terms."
-ACCEPTANCE_LOCK = "How the client accepted is recorded, so a person has to change it."
+PERSON_CHANGES = ("This proposal has an offer or a recorded acceptance, so a person has to change its status, prices, items "
+                  "and terms.")
 OFFER_CHANGED = "The offer changed after the last copy. Which one did the client accept?"
 ACCEPTED_LOCK = "This proposal was accepted, so its offer can't change."
 NOTHING_ENDS = "Nothing in this offer would end on that day. Add a discount, or a free item with its normal price shown, first."
@@ -35,6 +36,15 @@ def is_draft(proposal: Proposal) -> bool:
     """Whether what the proposal shows (graphs, the at-a-glance page, the cover) may still change. Every other status
     means it left: sent, pending, accepted, declined."""
     return (proposal.status or "draft") == "draft"
+
+
+def require_person(proposal: Proposal | None, principal) -> None:
+    """With an offer or a recorded acceptance only a signed-in person changes the status, the template, a price, the items
+    and terms, the engine price or the acceptance: they decide what was given away. Called by the routes with the STORED
+    proposal, before anything of the request is applied. The app's own background work does not pass here."""
+    if (proposal is not None and (quote.has_offer(proposal) or proposal.acceptance_json)
+            and not granting_person(principal)[0]):
+        raise Refusal(403, PERSON_CHANGES, "person_required")
 
 
 class OfferRefused(Exception):
@@ -211,8 +221,9 @@ def _settle_version(session: Session, proposal: Proposal, draft, number: int, an
 def accept(session: Session, proposal: Proposal, answer: AcceptanceWrite | None, *, recorder: str | None,
            person: bool) -> None:
     """Settle the price the client accepted, before the status is saved (nothing is committed here). In time, the offer
-    holds, also when it is recorded later. After its last day, by the server's own day, a person says which price holds,
-    and a person says which offer holds when it changed after the client's copy; the server never picks."""
+    holds, also when it is recorded later. After its last day the caller says which price holds, and a person says which
+    offer holds when it changed after the client's copy; the server never picks. With an offer on the proposal only a
+    person gets here (require_person)."""
     from app.services import quote_view
 
     today = workspace_today(session, proposal)
@@ -236,16 +247,12 @@ def accept(session: Session, proposal: Proposal, answer: AcceptanceWrite | None,
     price = None
     if proposal.proposal_template == "default" and quote.summary(proposal, draft).offers:
         ends, price = _ends(proposal), "offer"
-        if not person and ends is not None and ends < earliest_open_day(session, proposal):
-            raise PermissionError(PERSON_SETTLES)
         if (answer is None or answer.accepted_on is None) and ends is not None and earliest_open_day(session, proposal) <= ends < today:
             accepted_on = ends  # with no time zone set it is still the last day somewhere, so nobody is called late
         if ends is not None and accepted_on > ends:
             if answer is None or answer.price is None:
                 raise OfferRefused("acceptance_needs_price", f"This offer ended on {quote.day_text(ends)}. Say when the "
                                    "client accepted, and whether the regular price or the offer price holds.")
-            if answer.price == "offer" and not person:
-                raise PermissionError(PERSON_ONLY)
             price = answer.price
     proposal.acceptance_json = Acceptance(accepted_on=accepted_on, price=price, quote_version=version,
                                           recorded_by=recorder, recorded_at=datetime.now(timezone.utc)).model_dump_json()

@@ -19,7 +19,7 @@ from app.schemas.usage import GenerationLimitResponse
 from app.services.agent_service import run_cross_examination, run_pain_chain
 from app.services.exhibits import ExhibitValidationError
 from app.services.hermes_client import redact
-from app.services import generation_usage, preview_cache, write_jobs
+from app.services import generation_usage, offers, preview_cache, write_jobs
 from app.services.commercial import BillingRateMissing
 from app.services.gov_writer_service import BidNeedsPrice
 from app.services.variants.registry import RetiredVariantError
@@ -69,6 +69,16 @@ def pricing(proposal_id: UUID, session: SessionDep) -> dict:
     if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     return {"status": "deferred", "message": "Use the pricing endpoints for deterministic MVP calculators."}
+
+
+# What a write may be asked to charge. Without these a write is text, which stays open to keys.
+PRICE_FIELDS = ("pricing_method", "billing_rate_override", "payment_terms", "target_budget", "target_monthly_budget",
+                "planning_tier", "planning_billing", "engagement_term")
+
+
+def _require_person_for_price(proposal: Proposal, payload: ProposalWriterRequest | None, principal) -> None:
+    if payload is not None and any(getattr(payload, name) is not None for name in PRICE_FIELDS):
+        offers.require_person(proposal, principal)
 
 
 def _queue_write(session: SessionDep, proposal_id: UUID, kind: str, payload) -> JSONResponse:
@@ -155,10 +165,12 @@ def write_proposal(
     session: SessionDep,
     payload: ProposalWriterRequest | None = None,
     background: bool = False,
+    principal=auth.Caller,
 ) -> AgentRun:
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
+    _require_person_for_price(proposal, payload, principal)
     _refuse_planning_for_client(proposal, payload)
     _refuse_ignored_rate(session, proposal, payload)
     if background:
@@ -190,10 +202,12 @@ def write_proposal_from_input(
     session: SessionDep,
     payload: ProposalWriterInputRequest,
     background: bool = False,
+    principal=auth.Caller,
 ) -> AgentRun:
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
+    _require_person_for_price(proposal, payload, principal)
     _refuse_planning_for_client(proposal, payload)
     _refuse_ignored_rate(session, proposal, payload)
     LOGGER.info(
@@ -284,7 +298,10 @@ def latest_proposal_writer_run(proposal_id: UUID, session: SessionDep, allow_emp
 
 
 @router.patch("/draft", response_model=AgentRunRead)
-def update_proposal_draft(proposal_id: UUID, session: SessionDep, payload: GovDraftUpdate | ProposalDraftUpdate) -> AgentRun:
+def update_proposal_draft(proposal_id: UUID, session: SessionDep, payload: GovDraftUpdate | ProposalDraftUpdate,
+                          principal=auth.Caller) -> AgentRun:
+    if getattr(payload, "pricing", None) is not None:
+        offers.require_person(session.get(Proposal, proposal_id), principal)
     try:
         run = update_latest_proposal_draft(session, proposal_id, payload)  # it commits
     except ExhibitValidationError as exc:
@@ -306,7 +323,10 @@ def regenerate_draft_section(
     proposal_id: UUID,
     session: SessionDep,
     payload: ProposalSectionRegenerateRequest,
+    principal=auth.Caller,
 ) -> AgentRun:
+    if payload.section_key == "pricing":
+        offers.require_person(session.get(Proposal, proposal_id), principal)
     # Refused (402) before it runs when the plan has no room: a revision past the proposal's revisions, or, for a
     # proposal with no ledger row yet (imported, or written before the ledger), a new proposal past the month's. Its
     # place is held while it runs. Planning documents never reach here (no proposal_writer run).

@@ -8,7 +8,8 @@ from sqlmodel import Session
 
 from app.api.channel import ChannelDep
 from app.api.deps import SessionDep
-from app.models import AgentRun, PlanningDocument, WriteJob
+from app.core.auth import Caller
+from app.models import AgentRun, PlanningDocument, Proposal, WriteJob
 from app.schemas.agent import AgentRunRead, WriteJobRead
 from app.schemas.planning_document import (
     PlanningCatalogItem,
@@ -22,7 +23,7 @@ from app.schemas.planning_document import (
     PlanningSettingsRead,
     PlanningSettingsUpdate,
 )
-from app.services import write_jobs
+from app.services import offers, write_jobs
 from app.services.planning_documents import service, templates
 from app.services.planning_documents.catalog import DOCUMENT_CATALOG, planning_settings
 from app.services.planning_documents.generate import generate_documents
@@ -105,8 +106,11 @@ def update_settings(
     proposal_id: UUID,
     payload: PlanningSettingsUpdate,
     session: SessionDep,
+    principal=Caller,
 ) -> PlanningSettingsRead:
     fields = payload.model_fields_set
+    if payload.apply_profile or fields & {"methodology", "max_block_hours"}:
+        offers.require_person(session.get(Proposal, proposal_id), principal)
     for name in ("profile", "kinds", "methodology"):
         if name in fields and getattr(payload, name) is None:
             raise HTTPException(status_code=422, detail=f"{name} cannot be null")

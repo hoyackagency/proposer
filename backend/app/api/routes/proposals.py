@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
 from sqlmodel import Session, select
 
-from app.api.deps import SessionDep
+from app.api.deps import PersonIfOffered, SessionDep
 from app.core.auth import Caller, granting_person
 from app.core.tenancy import organization_of
 from app.models import GeneratedDocument, Proposal, QARecord
@@ -209,14 +209,16 @@ def _validity_columns(session, proposal: Proposal, choice: ValidityChoice, *, up
     return {"validity_mode": choice.mode, "valid_until": choice.until}
 
 
+# What decides the price, or what the client accepted. The campaigns carry the service and its way of charging.
+PERSON_FIELDS = {"status", "acceptance", "proposal_template", "pricing_method", "billing_rate_override", "payment_terms",
+                 "support_annual_percent", "offering_key", "campaign_ids_json", "bidding_methodology", "max_block_hours"}
+
+
 def _settle_acceptance(session, proposal: Proposal, payload: ProposalUpdate, status_before: str, principal) -> bool:
     """Record how the client accepted, with the price that holds; forget it when the proposal is no longer accepted.
-    True when the quote has to be frozen again for it. 409 with a code when a person has to answer first. A recorded
-    acceptance is replaced or cleared only by a person; the version saved with it stays in the history."""
+    True when the quote has to be frozen again for it. 409 with a code when a person has to answer first. The version
+    saved with an earlier acceptance stays in the history."""
     person, name = granting_person(principal)
-    if proposal.acceptance_json and not person and (proposal.status != "accepted" or payload.acceptance is not None):
-        session.rollback()
-        raise PermissionError(offers.ACCEPTANCE_LOCK)
     if proposal.status != "accepted":
         if payload.acceptance is not None:
             raise HTTPException(422, "Mark the proposal as accepted to record how the client accepted.")
@@ -242,6 +244,8 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
+    if payload.model_fields_set & PERSON_FIELDS:
+        offers.require_person(proposal, principal)
     data = payload.model_dump(exclude_unset=True)
     contract_ids = data.pop("contract_ids", None)
     if contract_ids:
@@ -350,7 +354,7 @@ def _freeze_for_status(session, proposal, has_lines: bool) -> None:
         _freeze_failed(session, proposal, has_lines, exc)
 
 
-@router.delete("/{proposal_id}")
+@router.delete("/{proposal_id}", dependencies=[PersonIfOffered])
 def delete_proposal(proposal_id: UUID, session: SessionDep) -> dict:
     """Refuse while a review worker holds the evidence, then one delete that the database cascades to every child row
     (WS15), one commit, and only then the files. The file paths are collected as plain values before the delete: the

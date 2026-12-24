@@ -307,11 +307,12 @@ def as_key(monkeypatch):
     from contextlib import contextmanager
 
     from app.api.routes import proposals, quote as quotes
+    from app.services import offers
 
     @contextmanager
     def block():
         with monkeypatch.context() as patch:
-            for routes in (proposals, quotes):
+            for routes in (proposals, quotes, offers):
                 patch.setattr(routes, "granting_person", lambda _principal: (False, None))
             yield
     return block
@@ -325,7 +326,7 @@ def test_after_the_last_day_only_a_person_records_the_acceptance(priced, monkeyp
     early = {"status": "accepted", "acceptance": {"accepted_on": "2026-12-30", "price": "offer"}}
     with as_key():
         refused = http.patch(url, json=early)
-    assert refused.status_code == 403 and refused.json()["detail"] == offers.PERSON_SETTLES
+    assert refused.status_code == 403 and refused.json()["detail"] == offers.PERSON_CHANGES
     assert http.get(url).json()["status"] == "draft"
     assert http.patch(url, json=early).json()["acceptance"]["price"] == "offer"
 
@@ -335,11 +336,62 @@ def test_a_key_cannot_bring_an_older_offer_back(priced, as_key):
     for percent in ("40", "5"):
         http.put(f"{url}/quote/offer", json={"discount": {"value": percent}})
         markdown_of(s, proposal)
+    older = {"status": "accepted", "acceptance": {"quote_version": 1}}
     with as_key():
-        refused = http.patch(url, json={"status": "accepted", "acceptance": {"quote_version": 1}})
-        assert refused.status_code == 403 and refused.json()["detail"] == offers.PERSON_PICKS
-        assert http.patch(url, json={"status": "accepted"}).json()["acceptance"]["quote_version"] == 2  # nothing changes
-    assert http.get(f"{url}/quote").json()["offers"]["discount"]["value"] == "5.00"
+        assert http.patch(url, json=older).json()["detail"] == offers.PERSON_CHANGES
+    http.delete(f"{url}/quote/offer")  # nothing is offered now, but the client's copies still state an offer
+    with as_key():
+        refused = http.patch(url, json=older)
+    assert refused.status_code == 403 and refused.json()["detail"] == offers.PERSON_PICKS
+    assert http.get(f"{url}/quote").json()["offers"]["discount"] is None
+
+
+@pytest.mark.parametrize("held", ["offer", "acceptance", None])
+def test_a_key_changes_no_price_status_or_term_under_an_offer_or_an_acceptance(priced, monkeypatch, as_key, held):
+    """Each route once. Without an offer and without an acceptance it answers as before (never this 403)."""
+    from fastapi import HTTPException
+
+    from app.api.routes import agents
+
+    def stop(*_args, **_kwargs):
+        raise HTTPException(409, "No write in this test.")
+
+    monkeypatch.setattr(agents, "_refuse_sync_write", stop)
+    monkeypatch.setattr(agents, "_refuse_over_limit", stop)
+    http, s, proposal, url, line = priced
+    if held == "offer":
+        assert http.put(f"{url}/quote/offer", json={"discount": {"value": "10"}}).status_code == 200
+    if held == "acceptance":
+        assert http.patch(url, json={"status": "accepted", "acceptance": {"accepted_on": "2026-12-01"}}).json()["acceptance"]
+    run, item = uuid4(), f"{url}/quote/lines/{line}"
+    calls = [("PATCH", url, body) for body in (
+        {"proposal_template": "gov", "status": "accepted"}, {"proposal_template": "default"}, {"pricing_method": "t_and_m"},
+        {"billing_rate_override": 1}, {"payment_terms": None}, {"support_annual_percent": 1}, {"offering_key": "none"},
+        {"campaign_ids_json": "[]"}, {"bidding_methodology": "sfp"}, {"max_block_hours": 8}, {"acceptance": None})]
+    calls[0] = calls[0] if held else ("PATCH", url, {"proposal_template": "default", "status": "draft"})
+    calls += [
+        ("PUT", f"{url}/engine-offer", {"run_id": str(run), "row_id": "a"}), ("DELETE", f"{url}/engine-offer", None),
+        ("POST", f"{url}/engine-runs/{run}/adopt", None), ("PUT", f"{url}/planning-documents/settings", {"methodology": "sfp"}),
+        ("POST", f"{url}/agents/write-proposal", {"billing_rate_override": 1}),
+        ("POST", f"{url}/agents/write-from-input", {"input_text": "Notes", "pricing_method": "t_and_m"}),
+        ("PATCH", f"{url}/agents/draft", {"pricing": "One dollar."}),
+        ("POST", f"{url}/agents/draft/regenerate-section", {"section_key": "pricing"}),
+        ("POST", f"{url}/quote/lines", LINE), ("PUT", f"{url}/quote/lines/order", {"line_ids": [line]}),
+        ("PATCH", item, {"unit_price": 1}), ("DELETE", item, None), ("PUT", f"{url}/quote/terms", {"term_months": 6}),
+        ("POST", f"{url}/quote/apply-offering", None), ("PATCH", url, {"status": "sent"}), ("DELETE", url, None)]
+    with as_key():
+        for path, body in (("agents/write-from-input", {"input_text": "Notes"}), ("agents/draft", {"executive_summary": "New."}),
+                           ("sources/notes", {"text": "A note."})):
+            method = "PATCH" if path == "agents/draft" else "POST"
+            assert http.request(method, f"{url}/{path}", json=body).status_code != 403, path
+        assert http.patch(url, json={"title": "Renamed"}).status_code == http.get(f"{url}/quote").status_code == 200
+        for method, path, body in calls:
+            answer = http.request(method, path, json=body)
+            if held:
+                assert (answer.status_code, answer.json()["detail"]) == (403, offers.PERSON_CHANGES), (method, path, body)
+            else:
+                assert answer.status_code != 403, (method, path, body)
+    assert (http.get(url).status_code == 200) is bool(held)
 
 
 def test_a_key_changes_items_and_terms_only_without_an_offer(priced, as_key):
@@ -352,7 +404,7 @@ def test_a_key_changes_items_and_terms_only_without_an_offer(priced, as_key):
     with as_key():
         for call in (http.patch(item, json={"unit_price": 50000}), http.delete(item), http.put(f"{url}/quote/terms", json=terms),
                      http.post(f"{url}/quote/lines", json=LINE)):
-            assert call.status_code == 403 and call.json()["detail"] == offers.ITEMS_LOCK
+            assert call.status_code == 403 and call.json()["detail"] == offers.PERSON_CHANGES
     assert http.patch(item, json={"unit_price": 600}).status_code == 200
 
 
@@ -367,7 +419,7 @@ def test_a_key_cannot_change_a_recorded_acceptance(priced, monkeypatch, as_key):
     with as_key():
         for change in (regular, {"status": "sent"}):
             refused = http.patch(url, json=change)
-            assert refused.status_code == 403 and refused.json()["detail"] == offers.ACCEPTANCE_LOCK
+            assert refused.status_code == 403 and refused.json()["detail"] == offers.PERSON_CHANGES
         assert http.patch(url, json={"title": "Renamed"}).status_code == 200
     kept = http.get(url).json()
     assert kept["status"] == "accepted" and kept["acceptance"]["price"] == "offer"
