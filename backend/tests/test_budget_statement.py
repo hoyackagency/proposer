@@ -120,7 +120,8 @@ def test_no_checks_keeps_todays_behaviour() -> None:
 
 def test_finalize_names_the_budget_in_pricing_and_the_executive_summary() -> None:
     out = pws._finalize_client_facing_draft(draft(model(budget_gap_reason=REASON)), None,
-                                            ProposalWriterRequest(target_budget=55000, pricing_method="fixed_price"), commercial=HOYACK_SETTINGS.commercial)
+                                            ProposalWriterRequest(target_budget=55000, pricing_method="fixed_price"),
+                                            billing_rate=175, commercial=HOYACK_SETTINGS.commercial)
     assert (out.pricing_model.client_budget, out.pricing_model.pricing_method, out.pricing_model.budget_gap_reason) == (55000, "fixed_price", REASON)
     sentence = f"This price is $11,500 (21%) above your stated budget of $55,000. {REASON}"
     assert sentence in out.pricing
@@ -144,7 +145,8 @@ def test_revision_conclude_restores_a_dropped_statement() -> None:
     from app.schemas.adversarial import MasterRevision
     from tests.test_adversarial import _live_prepared
     kept = pws._finalize_client_facing_draft(draft(model(budget_gap_reason=REASON)), None,
-                                             ProposalWriterRequest(target_budget=55000, pricing_method="fixed_price"), commercial=HOYACK_SETTINGS.commercial)
+                                             ProposalWriterRequest(target_budget=55000, pricing_method="fixed_price"),
+                                            billing_rate=175, commercial=HOYACK_SETTINGS.commercial)
     prepared = _live_prepared()
     prepared.raw = kept.model_dump(mode="json")
     candidate = {**prepared.raw, "executive_summary": f"Revised.\n\n{EXECUTIVE_SIGNATURE_BLOCK}"}

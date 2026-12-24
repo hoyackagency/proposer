@@ -615,3 +615,29 @@ def test_a_real_model_plan_is_corrected_inside_generation_and_the_chain_prices_i
     assert gateway["kinds"].count("jira_plan") == 2  # the engine's refusal reached the model before anything was stored
     [run] = engine_runs(engine, proposal.id)
     assert run.status == "complete" and run.adopted
+
+
+@pytest.mark.parametrize("level", ["write", "proposal", "client", "workspace"])
+def test_a_rate_of_zero_stops_before_the_engine_prices_the_work(engine, scripted, target_date, monkeypatch, level):
+    from app.services import commercial
+    from tests.settings_fixtures import HOYACK_SETTINGS
+
+    proposal = seed(engine)
+    with Session(engine) as session:
+        row = session.get(Proposal, proposal.id)
+        client = session.get(Client, row.client_id)
+        row.billing_rate_override = 0 if level == "proposal" else None
+        client.billing_rate = 0 if level == "client" else None
+        session.add(row)
+        session.add(client)
+        session.commit()
+    if level == "workspace":
+        settings = HOYACK_SETTINGS.model_copy(update={
+            "commercial": HOYACK_SETTINGS.commercial.model_copy(update={"default_billing_rate": 0})})
+        monkeypatch.setattr(commercial, "get_org_settings", lambda *a, **k: settings)
+    result = chain(engine, proposal, **({"billing_rate_override": 0} if level == "write" else {}))
+    assert (result.status, result.reason) == ("fallback", "prices_hidden")
+    with Session(engine) as session:
+        assert session.get(Proposal, proposal.id).engine_offer is None
+    assert engine_runs(engine, proposal.id) == []
+    assert set(docs(engine, proposal.id).values()) == {"reviewed"}

@@ -41,10 +41,13 @@ def _percent(rate: Decimal) -> str:
     return f"{rate.normalize():f}%"
 
 
-def support_line(proposal: Proposal | None) -> str:
+def support_line(proposal: Proposal | None, *, hidden: bool = False) -> str:
+    """The writer's support fact. `hidden`: the proposal shows no prices, so the percentage is left out."""
     percent = proposal.support_annual_percent if proposal else None
     if not percent:
         return "Ongoing support: not offered"
+    if hidden:
+        return "Ongoing support: offered as an option; the application states that its price will be agreed in writing"
     return f"Ongoing support: offered at {_percent(Decimal(str(percent)))} of the project price per year, as an option"
 
 

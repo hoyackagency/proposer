@@ -12,7 +12,7 @@ from app.api.channel import ChannelDep
 from app.api.deps import SessionDep
 from app.models.engine_run import EngineRun
 from app.models.proposal import Proposal
-from app.services.engine_pricing import draft_run_mismatch, offer_applies, offer_status, stale_reason
+from app.services.engine_pricing import draft_run_mismatch, hours_allowance, offer_applies, offer_status, stale_reason
 from app.services.engine_runs import service
 from app.services.engine_runs.schemas import EngineRunInput
 
@@ -112,6 +112,9 @@ def engine_offer_status(proposal_id: UUID, session: SessionDep) -> dict:
     }
     if offer and offer.get("exception"):
         status["exception"] = offer["exception"]
+    allowance = hours_allowance(view) if view else None
+    if allowance:  # for the firm: the client view does not carry it
+        status["hours_allowance"] = allowance.model_dump()
     return status
 
 

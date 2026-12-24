@@ -8,12 +8,11 @@ from decimal import Decimal
 
 from app.estimation.engine.uncertainty import multiplier, normal_cdf, sigmas
 from app.estimation.registry import registry
-from app.services.engine_pricing_render import hours as fmt_hours
 from app.services.engagement import (
     WEEKS_PER_MONTH, EngagementSchedule, _cents, _clip, _hidden_months, _invoice_label, _invoice_money,
     _price, _when, is_trivial_for_charts, pricing_hours,
 )
-from app.services.engine_pricing_render import money, team
+from app.services.engine_pricing_render import effort_range, money, team
 from app.services.engine_runs.calendar import end_date, working_weeks
 from app.services.identity import current_identity, export_name
 
@@ -144,20 +143,10 @@ def cone_spec(view, run) -> dict:
                 raise ChartOmitted("the estimate range is not increasing")
             nxt["hours"] = str(Decimal(prev["hours"]) + Decimal("0.1"))
             nxt["date"] = end_date(start, Decimal(nxt["hours"]) / rate, holidays).isoformat()
-    p = {pt["p"]: pt for pt in points}
-    if not view.phase3 and percentile == 70:
-        caption = "The band shows the likely range of total effort; we price at the 70% estimate."
-        alt = (f"Estimated effort: {fmt_hours(p[50]['hours'])} hours at 50%, {fmt_hours(p[70]['hours'])} hours at 70% (priced), "
-               f"{fmt_hours(p[80]['hours'])} hours at 80%, with finish dates {p[50]['date']}, {p[70]['date']} and {p[80]['date']}.")
-    else:
-        caption = (f"The band shows a modeled scenario range; we price at modeled P{percentile}. "
-                   "Calibration is not validated; measured coverage is not assessed.")
-        alt = (f"Estimated effort: {fmt_hours(p[50]['hours'])} hours at P50, {fmt_hours(p[70]['hours'])} hours at P70, "
-               f"{fmt_hours(p[80]['hours'])} hours at P80; modeled P{percentile} is priced. Finish dates are "
-               f"{p[50]['date']}, {p[70]['date']} and {p[80]['date']}.")
+    text = effort_range(view)
     return {
         "kind": "cone", "title": "Estimated effort and finish date",
-        "caption": caption, "alt": alt,
+        "caption": text, "alt": text,
         "source": source_caption(), "width": WIDTH, "height": CONE_HEIGHT, "priced": percentile, "points": points,
     }
 
@@ -205,12 +194,11 @@ def heatmap_spec(view, run) -> dict:
         alt = (f"Our offer ({offer['label']}, {offer['price']}) has a {round(offer['cells'][end_index] * 100)}% chance of finishing by "
                f"{ends[end_index]:%B %Y}{by_target}.")
     else:
-        title = "Modeled probability of finishing by each month, by team size"
-        caption = ("Each cell is a modeled probability under the run's uncertainty assumptions. "
-                   "Calibration is not validated; measured coverage is not assessed. The outlined row is our offer.")
-        alt = (f"Our offer ({offer['label']}, {offer['price']}) uses modeled P{percentile} effort; the modeled probability of "
-               f"finishing by {ends[end_index]:%B %Y} is {round(offer['cells'][end_index] * 100)}%{by_target}. "
-               "Calibration is not validated; measured coverage is not assessed.")
+        title = "Estimated chance of finishing by each month, by team size"
+        caption = ("Each cell is the estimated chance of finishing by the end of that month. It rests on this estimate's own "
+                   "assumptions, not on measured results. The outlined row is our offer.")
+        alt = (f"Our offer ({offer['label']}, {offer['price']}) has an estimated {round(offer['cells'][end_index] * 100)}% chance of "
+               f"finishing by {ends[end_index]:%B %Y}{by_target}. This rests on the estimate's own assumptions, not on measured results.")
     return {
         "kind": "heatmap", "title": title, "caption": caption, "alt": alt,
         "source": source_caption(), "width": WIDTH, "height": row_height("heatmap", len(out_rows)),
@@ -422,6 +410,8 @@ def _shares(prices: list[float]) -> list[int]:
 
 def stacked_spec(schedule: EngagementSchedule, *, height: int = STACKED_HEIGHT) -> dict:
     """The page's pricing bar: one stacked bar of the milestones' prices (a numeric kind: the amounts are the bound schedule's)."""
+    if schedule.prices_hidden:
+        raise ChartOmitted("the proposal does not show prices")
     priced = [p for p in schedule.phases if p.price > 0]
     if len(priced) < 3:
         raise ChartOmitted("the engagement has too few milestones for a breakdown")

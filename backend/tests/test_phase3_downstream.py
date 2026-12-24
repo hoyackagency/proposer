@@ -53,8 +53,8 @@ def test_offer_render_schedule_evidence_and_charts_use_selected_percentile(perce
     total = next(line for line in table.splitlines() if line.startswith("| Total |"))
     assert f"| Total | | {render.hours(selected)} |" in total
     for text in (render.standard_pricing(view, {}, "Terms."), render.gov_content(view, "Terms.")):
-        assert f"modeled P{percentile}" in text
-        assert "70%, priced" not in text and "70th-percentile" not in text
+        assert render.effort_range(view) in text
+        assert "modeled" not in text and "70%, priced" not in text and "70th-percentile" not in text
         assert "measured confidence" not in text.lower()
 
     schedule = from_offer_view(view, None)
@@ -68,11 +68,10 @@ def test_offer_render_schedule_evidence_and_charts_use_selected_percentile(perce
     assert effort["P70"] == "1,333.0"
 
     cone = chart_data.cone_spec(view, run)
-    assert cone["priced"] == percentile and f"modeled P{percentile}" in cone["caption"]
+    assert cone["priced"] == percentile and cone["caption"] == render.effort_range(view)
     assert next(point for point in cone["points"] if point["p"] == percentile)["date"] == view.row["end_date"]
     heatmap = chart_data.heatmap_spec(view, run)
-    assert f"modeled P{percentile}" in heatmap["alt"]
-    assert "measured coverage is not assessed" in heatmap["caption"]
+    assert "not on measured results" in heatmap["alt"] and "not on measured results" in heatmap["caption"]
     offer = next(row for row in heatmap["rows"] if row["offer"])
     end = date.fromisoformat(view.row["end_date"])
     month = next(index for index, value in enumerate(heatmap["months"]) if date.fromisoformat(value["end"]) >= end)
@@ -98,7 +97,7 @@ def test_bind_standard_uses_selected_percentile_everywhere(bound, percentile):
     for text in (bound_draft.pricing, bound_draft.engine_contract["fees"]):
         total = next(line for line in text.splitlines() if line.startswith("| Total |"))
         assert f"| Total | | {render.hours(selected)} |" in total
-    assert f"modeled P{percentile}" in bound_draft.pricing
+    assert render.effort_range(view) in bound_draft.pricing and "modeled" not in bound_draft.pricing
     assert "70%, priced" not in bound_draft.pricing and "70th-percentile" not in bound_draft.pricing
 
 
@@ -130,8 +129,7 @@ def test_default_p70_offer_view_and_wording_remain_legacy_compatible():
     view = offer_view()
     hours = view.hours
     assert render.effort_range(view) == (
-        f"Estimated effort: {render.hours(hours['P50'])} hours (50%), {render.hours(hours['P70'])} hours (70%, priced), "
-        f"{render.hours(hours['P80'])} hours (80%). {render.EFFORT_NOTE}"
+        f"We expect about {render.hours(hours['P50'])} hours of work. The price covers {render.hours(hours['P70'])} hours."
     )
     evidence = engine_offer_evidence(view)["estimated_effort_hours"]
     assert list(evidence) == ["P50", "P70 (priced)", "P80"]
@@ -139,14 +137,14 @@ def test_default_p70_offer_view_and_wording_remain_legacy_compatible():
 
 
 
-def test_phase3_default_p70_offer_documents_evidence_and_charts_use_modeled_semantics():
+def test_phase3_default_p70_offer_documents_evidence_and_charts_say_what_the_price_covers():
     view, run = phase3_offer(70)
     assert view.priced_percentile == 70 and view.phase3 is True
     assert view.hours["P70"] == "1333.0"
 
     for text in (render.standard_pricing(view, {}, "Terms."), render.gov_content(view, "Terms.")):
-        assert "modeled P70" in text
-        assert "Calibration is not validated; measured coverage is not assessed." in text
+        assert render.effort_range(view) in text and "The price covers 1,333.0 hours." in text
+        assert "modeled P70" not in text and "Calibration" not in text
         assert "calibrated sizing" not in text and "70th-percentile" not in text and "70%, priced" not in text
 
     evidence = engine_offer_evidence(view)
@@ -157,15 +155,13 @@ def test_phase3_default_p70_offer_documents_evidence_and_charts_use_modeled_sema
     }
 
     cone = chart_data.cone_spec(view, run)
-    assert "modeled P70" in cone["caption"] and "modeled P70 is priced" in cone["alt"]
-    assert "Calibration is not validated; measured coverage is not assessed." in cone["caption"]
+    assert cone["caption"] == cone["alt"] == render.effort_range(view)
     heatmap = chart_data.heatmap_spec(view, run)
-    assert heatmap["title"] == "Modeled probability of finishing by each month, by team size"
-    assert "modeled P70" in heatmap["alt"]
-    assert "Calibration is not validated; measured coverage is not assessed." in heatmap["caption"]
+    assert heatmap["title"] == "Estimated chance of finishing by each month, by team size"
+    assert "not on measured results" in heatmap["alt"] and "not on measured results" in heatmap["caption"]
 
 
-def test_phase3_default_p70_standard_binding_uses_modeled_semantics(bound):
+def test_phase3_default_p70_standard_binding_says_what_the_price_covers(bound):
     http, session, proposal, draft, tmp_path = bound
     run = service.create_run(session, proposal.id, mixed_input().model_copy(update={"quote_policy": QuotePolicy()}))
     assert run.status == "complete", run.reason
@@ -175,12 +171,12 @@ def test_phase3_default_p70_standard_binding_uses_modeled_semantics(bound):
 
     bound_draft = bind_standard(session, proposal, draft)
     assert bound_draft.pricing_model.total_hours == 1333.0
-    assert "modeled P70" in bound_draft.pricing
-    assert "Calibration is not validated; measured coverage is not assessed." in bound_draft.pricing
+    assert "The price covers 1,333.0 hours." in bound_draft.pricing
+    assert "modeled P70" not in bound_draft.pricing and "Calibration" not in bound_draft.pricing
     assert "calibrated sizing" not in bound_draft.pricing and "70th-percentile" not in bound_draft.pricing
 
 
-def test_phase3_default_p70_gov_binding_uses_modeled_semantics(session):
+def test_phase3_default_p70_gov_binding_says_what_the_price_covers(session):
     proposal = seed(session, context=False)
     _, draft = generate(session, proposal)
     run = service.create_run(session, proposal.id, mixed_input().model_copy(update={"quote_policy": QuotePolicy()}))
@@ -191,6 +187,6 @@ def test_phase3_default_p70_gov_binding_uses_modeled_semantics(session):
 
     bound_draft = bind_gov(session, proposal, draft)
     price = next(section for section in bound_draft.sections if section.id == "price_cost")
-    assert "modeled P70" in price.content
-    assert "Calibration is not validated; measured coverage is not assessed." in price.content
+    assert "The price covers 1,333.0 hours." in price.content
+    assert "modeled P70" not in price.content and "Calibration" not in price.content
     assert "calibrated sizing" not in price.content and "70th-percentile" not in price.content

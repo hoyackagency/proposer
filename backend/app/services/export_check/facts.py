@@ -55,6 +55,31 @@ def pricing_total(pricing, draft) -> float | None:
     return None
 
 
+def price_choice_facts(proposal, pricing, draft) -> dict:
+    """Whether this document hides its prices (the draft's own choice; the live one when there is no draft), and where
+    the rate is now 0 while the draft still shows a price worked out from hours. A price from an engine offer is never
+    hidden, and a draft with no total (free or unpriced work) shows no price to hide. A planning engagement's fee
+    cannot be hidden, so its check asks for a rate instead."""
+    from app.services import proposal_writer_service as pws
+    from app.services.commercial import draft_hides_prices, estimate_hides_prices, hides_prices_now
+    from app.services.msa_template_service import library_session
+    from app.services.quote_view import hide_source
+
+    if draft_hides_prices(draft):
+        return {"prices_hidden": True}
+    if draft is None and estimate_hides_prices(pricing):
+        return {"prices_hidden": True}
+    if draft is not None and (getattr(draft, "engine_run_id", None) or pricing_total(pricing, draft) is None):
+        return {}
+    session = library_session(proposal)
+    latest = pws._latest_writer_run(session, proposal.id) if draft is not None and session is not None else None
+    if pws.is_planning_run(latest):
+        sent = pws.write_shows_prices(session, proposal, latest)  # a rate sent with the write itself priced it
+        return {"price_choice": None if sent else hides_prices_now(session, proposal), "planning_fee": True}
+    source = hide_source(session, proposal) if session is not None else None
+    return {"prices_hidden": source is not None} if draft is None else {"price_choice": source}
+
+
 def _msa_gaps(proposal, client, draft) -> tuple[list[str], list[str]]:
     """(keys with no value at all, client keys printed as generic words) for the attached MSA; both empty when hidden."""
     from app.services import file_store
@@ -158,6 +183,7 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
         visual_ready=dict(visual_ready or {}),
         # Rule R10: `draft` is the one the export path bound; totals() reads its schedule and nothing is re-bound here.
         quote_totals=quote.totals(proposal, draft) if quote.has_quote(proposal) else None,
+        **price_choice_facts(proposal, pricing, draft),
     )
 
 

@@ -1,0 +1,96 @@
+"""The firm's hourly rate prices a proposal, never a rate the AI writes in its reply (17-10, 17-14 finding 6).
+
+The AI answers at $125 an hour in every test. With the firm's $100, 120 hours are $12,000, not $15,000."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from app.models import Client, PricingModel
+from app.schemas.proposal_writer import ProposalSectionRegenerateRequest, ProposalWriterRequest
+from app.services import proposal_writer_service as pws
+from tests.settings_fixtures import HOYACK_SETTINGS
+from tests.test_fixed_price_pricing import milestones, reply_json
+from tests.test_prices_hidden_writer import workspace, write, writer  # noqa: F401
+
+METHODS = ("t_and_m", "fixed_price", "subscription")
+
+
+def reply_at_125(**over) -> str:
+    work = milestones(80, 40)
+    for milestone in work:
+        milestone["estimate"] = milestone["hours"] * 125
+    return reply_json(work, **{"billing_rate": 125, "recommended_weekly_hours": 15, "weekly_burn": 1875, "timeline_weeks": 8,
+                               "total_hours": 120, "total_budget": 15000, "monthly_fee": 1250, "term_months": 12, **over})
+
+
+def priced(model) -> tuple:
+    return model.billing_rate, model.total_hours, model.total_budget, model.weekly_burn, [m.estimate for m in model.milestones]
+
+
+AT_100 = (100, 120, 12000, 1500, [8000, 4000])
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("level", ["workspace", "client", "proposal", "write"])
+def test_the_firms_rate_prices_the_draft(writer, workspace, method, level):  # noqa: F811
+    session, proposal, _, replies = writer
+    replies.append(reply_at_125())
+    workspace(100 if level == "workspace" else 90)
+    if level == "client":
+        session.get(Client, proposal.client_id).billing_rate = 100
+    if level == "proposal":
+        proposal.billing_rate_override = 100
+    session.commit()
+    draft = write(session, proposal, pricing_method=method, **({"billing_rate_override": 100} if level == "write" else {}))
+    model = draft.pricing_model
+    assert (model.billing_rate, model.total_hours, model.total_budget, [m.estimate for m in model.milestones]) == (100, 120, 12000, [8000, 4000])
+    assert "$12,000" in draft.pricing and "$15,000" not in draft.pricing and "$125" not in draft.pricing
+    if method == "subscription":
+        assert model.monthly_fee == 1000
+    record = session.query(PricingModel).filter_by(proposal_id=proposal.id).one()
+    assert (record.hourly_rate, record.total_project_budget) == (100, 12000)
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_a_regenerated_pricing_section_uses_it_too(writer, workspace, method):  # noqa: F811
+    session, proposal, _, replies = writer
+    replies.append(reply_at_125())
+    workspace(100)
+    write(session, proposal, pricing_method=method)
+    workspace(110)
+    run = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing"))
+    model = pws.ProposalDraft.model_validate_json(run.output_json).pricing_model
+    assert (run.model_used != "deterministic-pricing-fallback", model.billing_rate, model.total_budget) == (True, 110, 13200)
+
+
+def test_with_no_rate_anywhere_the_replys_own_rate_is_kept():
+    """Only a caller that knows no rate reads the reply's: a write without one is refused before the AI is asked."""
+    model = pws.PricingCostModel.model_validate_json(reply_at_125())
+    assert priced(pws._normalize_pricing_model(model, None, default_pace=15))[:3] == (125, 120, 15000)
+    assert priced(pws._normalize_pricing_model(model, 100, default_pace=15)) == AT_100
+
+
+@pytest.mark.parametrize("firm_rate, budget, asks", [(100, 13000, False), (150, 16000, True), (100, 11000, True)])
+@pytest.mark.parametrize("method", ["t_and_m", "fixed_price"])
+def test_the_budget_is_compared_at_the_firms_rate(firm_rate, budget, asks, method):
+    """At $125 the reply costs $15,000: over 13,000, although the firm's price of $12,000 fits; under 16,000, although
+    $18,000 does not."""
+    request = ProposalWriterRequest(pricing_method=method, target_budget=budget)
+    checks = pws._pricing_checks(request, None, billing_rate=firm_rate, default_pace=15)
+    _, _, problems = pws._priced_cost_model(reply_at_125(budget_gap_reason=""), checks)
+    assert any(problem.startswith(pws.BUDGET_GAP_PROBLEM) for problem in problems) is asks
+
+
+def test_the_figures_filled_in_for_a_fixed_price_use_it():
+    checks = pws._pricing_checks(ProposalWriterRequest(pricing_method="fixed_price"), None, billing_rate=100, default_pace=15)
+    work = [{**m, "estimate": None} for m in milestones(80, 40)]
+    model, _, _ = pws._priced_cost_model(reply_at_125(milestones=work, total_budget=0, weekly_burn=None), checks)
+    assert (model.total_budget, model.weekly_burn, [m.estimate for m in model.milestones]) == (12000, 1500, [8000, 4000])
+
+
+def test_a_draft_written_without_the_ai_uses_it_over_an_older_saved_price():
+    """The saved price may hold a rate an earlier AI reply set."""
+    saved = SimpleNamespace(hourly_rate=125, total_project_budget=12000)
+    draft = pws._fallback_draft([], saved, ProposalWriterRequest(), billing_rate=100, commercial=HOYACK_SETTINGS.commercial)
+    assert (draft.pricing_model.billing_rate, draft.pricing_model.total_hours, draft.pricing_model.total_budget) == (100, 120, 12000)

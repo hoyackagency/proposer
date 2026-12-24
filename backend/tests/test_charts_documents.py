@@ -49,7 +49,7 @@ def test_docx_has_three_pictures_with_descriptions(offered, fake_render) -> None
     s.add(proposal); s.commit()
     without = _pictures(s, proposal, out / "off")
     assert with_charts.count("<pic:pic") - without.count("<pic:pic") == 4  # WS12: + investment on the glance page
-    assert with_charts.count('descr="Estimated effort') == 1
+    assert with_charts.count('descr="We expect about') == 1
     assert "chart:" not in with_charts and "chart:" not in without
 
 

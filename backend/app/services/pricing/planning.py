@@ -69,6 +69,13 @@ class PlanningPricingError(ValueError):
     """Raised instead of returning a guessed or partial planning price."""
 
 
+class PlanningPricesHidden(PlanningPricingError):
+    """The rate is 0: the owner does not show prices, and a planning engagement is its fixed fee."""
+
+    def __init__(self) -> None:
+        super().__init__("Prices are hidden for this proposal. Enter a rate on the proposal to price a planning engagement.")
+
+
 class PlanningSettingsError(PlanningPricingError):
     """The PLANNING_* server settings are invalid: a server error, never the client's."""
 
@@ -247,6 +254,12 @@ def _billed_hours(tier: str, raw: float, rules: PlanningRules, billing: str = CA
     raise PlanningPricingError(f"unknown tier {tier!r}")
 
 
+def refuse_hidden_rate(billing_rate: float) -> None:
+    """Asks for a rate when it is 0. A writer calls this before it sizes the plan, so a refused write makes no model call."""
+    if billing_rate == 0 and not isinstance(billing_rate, bool):
+        raise PlanningPricesHidden()
+
+
 def _validate(scope: PlanningScopeInputs, billing_rate: float, rules: PlanningRules) -> None:
     if scope.engagement_kind not in PLANNING_KINDS:
         raise PlanningPricingError(f"unknown engagement_kind {scope.engagement_kind!r}; expected one of {PLANNING_KINDS}")
@@ -271,6 +284,7 @@ def _validate(scope: PlanningScopeInputs, billing_rate: float, rules: PlanningRu
             raise PlanningPricingError("audit with zero repos or locations; an audit needs something to inventory")
         if scope.ux_views or scope.prototype:
             raise PlanningPricingError("audit engagements carry no UX views and no prototype")
+    refuse_hidden_rate(billing_rate)
     if not isinstance(billing_rate, (int, float)) or isinstance(billing_rate, bool) or not math.isfinite(billing_rate) or billing_rate <= 0:
         raise PlanningPricingError("billing_rate must be a positive number; the calculator never picks a rate")
     if billing_rate > MAX_BILLING_RATE:

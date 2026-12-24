@@ -13,10 +13,10 @@ from app.services.pricing.planning import PlanningRules, price_planning_scope
 
 def create_t_and_m_pricing(session: Session, proposal_id: UUID, request: TAndMPricingRequest) -> PricingModel:
     """T&M sprint pricing. Without a request rate the rate is the resolved one (app.services.commercial); with none
-    of them: BillingRateMissing, a 422."""
+    of them: BillingRateMissing, a 422. At a rate of 0 (prices are not shown) the hours are saved with a total of 0."""
     from app.services.commercial import billing_rate_for
 
-    if not request.hourly_rate:
+    if request.hourly_rate is None:
         proposal = session.get(Proposal, proposal_id)
         client = session.get(Client, proposal.client_id) if proposal is not None else None
         request = request.model_copy(update={"hourly_rate": billing_rate_for(session, client, proposal)})
@@ -37,7 +37,7 @@ def create_t_and_m_pricing(session: Session, proposal_id: UUID, request: TAndMPr
         timeline_weeks=timeline_weeks,
         total_project_budget=round(total, 2),
         value_inputs_json=request.model_dump_json(),
-        value_outputs_json=json.dumps({"sprint_cost": request.hourly_rate * 100}),
+        value_outputs_json=json.dumps({"sprint_cost": request.hourly_rate * 100, **({"prices_hidden": True} if request.hourly_rate == 0 else {})}),
         pricing_rationale="T&M sprint blocks are recommended when scope is iterative or integration complexity is not fully known.",
     )
     session.add(record)

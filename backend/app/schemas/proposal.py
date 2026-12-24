@@ -38,7 +38,7 @@ class ProposalCreate(BaseModel):
     msa_template: str | None = Field(default=None, description=OMIT)
     campaign_ids_json: str = "[]"
     pricing_method: str | None = Field(default=None, description=OMIT)
-    billing_rate_override: float | None = None
+    billing_rate_override: float | None = Field(default=None, ge=0)  # 0: this proposal does not show prices
     upwork_safe: bool | None = Field(default=None, description=OMIT)
     include_charts: bool | None = Field(default=None, description=OMIT)
     include_glance: bool | None = Field(default=None, description=OMIT)
@@ -70,7 +70,7 @@ class ProposalUpdate(BaseModel):
     msa_template: str | None = None
     campaign_ids_json: str | None = None
     pricing_method: str | None = None
-    billing_rate_override: float | None = None
+    billing_rate_override: float | None = Field(default=None, ge=0)  # 0: this proposal does not show prices
     upwork_safe: bool | None = None
     include_charts: bool | None = None
     include_glance: bool | None = None

@@ -78,6 +78,8 @@ EXPECTED_CHECKS = {
     "raw_markdown": "block", "total_mismatch": "block", "quote_total_mismatch": "block", "payment_conflict": "block",
     "warranty_language": "warn", "stray_dollars": "warn", "internal_leak": "block", "layout_overflow": "warn",
     "engine_stale": "block", "delivery_block_too_large": "block", "budget_unstated": "warn",
+    "hidden_price_stated": "block", "hidden_price_wording": "warn", "price_choice_proposal": "block",
+    "price_choice_default": "warn", "contract_without_price": "warn",
     "internal_wording": "warn", "engine_run_changed": "warn", "chart_missing": "warn", "visual_unapproved": "warn",
 }
 

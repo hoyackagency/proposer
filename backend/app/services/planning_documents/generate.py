@@ -160,12 +160,13 @@ def _system(kind: DocumentKind, max_block_hours=None, engine: bool = False, rate
         CONTENT_MODELS[kind].model_json_schema(), sort_keys=True)
 
 
-def _call_options(session: Session, proposal: Proposal, kind: DocumentKind, engine_check: bool) -> dict:
+def _call_options(session: Session, proposal: Proposal, kind: DocumentKind, engine_check: bool,
+                  sent_rate: float | None = None) -> dict:
     """Two correction requests for every kind (one validator error is reported per attempt, and a stopped keystone kind
     wastes the whole chain); the Jira plan's engine dry run as the check only when the caller asks for it."""
     options: dict = {"retries": 2}
     if engine_check and kind == "jira_plan":
-        options["check"] = plan_check(session, proposal)
+        options["check"] = plan_check(session, proposal, sent_rate)
     return options
 
 
@@ -230,6 +231,7 @@ def generate_documents(
     should_stop: Callable[[], bool] | None = None,
     optional_kinds: frozenset[str] = frozenset(),
     engine_check: bool = False,
+    sent_rate: float | None = None,
 ) -> AgentRun:
     """Generate ``request.kinds`` in catalog order, one Hermes call per kind (the register is derived from the plan).
 
@@ -241,7 +243,7 @@ def generate_documents(
     the run as before.
     ``engine_check`` (only the unattended chain asks, for a story-point proposal) makes the Jira plan pass an engine dry
     run inside its correction loop; the manual route stores the reply as an editable draft and the engine reports at run
-    creation.
+    creation. ``sent_rate`` is the hourly rate sent with the write, for that dry run.
     """
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
@@ -318,7 +320,7 @@ def generate_documents(
                         timeout=get_settings().hermes_timeout_seconds,
                         repair=lambda value, kind=kind: repair_content(
                             kind, value, engine_roles=story_points, hours_per_story_point=rate),
-                        **_call_options(session, proposal, kind, engine_check),
+                        **_call_options(session, proposal, kind, engine_check, sent_rate),
                     )
                 replied = True
                 document = session.exec(select(PlanningDocument).where(

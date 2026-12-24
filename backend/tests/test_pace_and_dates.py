@@ -294,7 +294,7 @@ def test_regeneration_keeps_final_fee_pace_calendar_and_terms_coherent(db_sessio
     from app.services.engagement import from_pricing_model
 
     proposal = seed(db_session)
-    proposal.pricing_method = 'subscription'
+    proposal.pricing_method, proposal.billing_rate_override = 'subscription', 175
     db_session.add(proposal)
     db_session.commit()
     skewed = model_sub(milestones=[dict(milestone=n, scope=n, hours=400, estimate=1) for n in ('Platform', 'Ops')],
