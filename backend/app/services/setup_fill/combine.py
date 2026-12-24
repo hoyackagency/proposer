@@ -88,21 +88,30 @@ def _joined(findings):
     return _best(findings).model_copy(update={"source_ids": _sources(findings)})
 
 
-def _alike(path, findings):
-    """Findings of one path, those with the same value together."""
+def _alike(path, findings, ours):
+    """Findings of one path, those with the same value together. A part gives way to the whole, but says nothing for the
+    words that only the whole has. So the whole keeps its own sources, and one of them has to be ours or to give both."""
     groups = {}
     for finding in findings:
         groups.setdefault(_form(path, finding.value), []).append(finding)
     for part in sorted(groups, key=len) if path in _WHOLE else ():
-        if whole := next((form for form in groups if form != part and _within(_name_words(part) if isinstance(part, str) else part,
-                                                                              _name_words(form) if isinstance(form, str) else form)), None):
-            groups[whole] = [_best(groups[whole]).model_copy(update={"source_ids": _sources([*groups[whole], *groups.pop(part)])})]
+        words, given = _name_words(part) if isinstance(part, str) else part, set(_sources(groups[part]))
+        for whole in groups:
+            if whole == part or not _within(words, _name_words(whole) if isinstance(whole, str) else whole):
+                continue
+            known = set(_sources(groups[whole]))
+            # A first name is no second name. Jane Reed and Jane Reed Holloway can be two people.
+            if given <= known or (ours is None or ours & known) and not (path.endswith("full_name") and len(words) > 1):
+                del groups[part]
+                break
     return [_joined(group) for group in groups.values()]
 
 
-def _single(path, findings):
-    values = _alike(path, findings)
-    best = _best(values)
+def _single(path, findings, ours):
+    values = _alike(path, findings, ours)
+    # Of several, one that a source of ours gives stands first.
+    values.sort(key=lambda item: ours is not None and not ours & set(item.source_ids))
+    best = _best([item for item in values if ours is None or ours & set(item.source_ids)] or values)
     if len(values) == 1:
         return best
     # The options say which source gave which value. For a guess, they are the other guesses.
@@ -476,7 +485,7 @@ def combine(found: list[Finding], ours: set[int] | None = None, dropped: set[str
         sure, guesses = stated.get(path, []), guessed.get(path, [])
         if path not in _LISTS:
             if sure or guesses:
-                one = _single(path, sure or guesses)
+                one = _single(path, sure or guesses, ours)
                 result.append(one if sure else one.model_copy(update={"hold": "guess"}))
             continue
         if path in _TEXT:

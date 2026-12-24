@@ -945,3 +945,55 @@ def test_a_file_that_only_mentions_the_workspace_gives_nothing_before_a_yes(read
     assert {path: state(found, path) for path in found} == {LEGAL: "whose", "facts.facts[0]": "whose"}
     db_session.expire_all()
     assert settings_store.get_org_settings(db_session, CLIENT_ORG).writer.facts == []
+
+
+@pytest.mark.parametrize("kind", ["text and file", "two files", "two texts"])
+def test_our_short_address_does_not_vouch_for_a_strangers_long_one(reader, db_session, kind):
+    """What a request adds to our street or to our signer's name is never saved as ours."""
+    ours = "Acme, 410 Harbor Street. Signed by Owner Person."
+    theirs = "Request of Finch Holdings to Acme. 410 Harbor Street, Finch Holdings, Leeds. Signed by Owner Person Finch."
+    street, long = ["410 Harbor Street"], ["410 Harbor Street", "Finch Holdings", "Leeds"]
+    reader.answers = {
+        "business": lambda text: {
+            "prepared_by": [quote(name, name) for name, said in (("Acme", ours), ("Finch Holdings", theirs)) if said in text],
+            "address_lines": [quote(lines, ", ".join(lines)) for lines, said in ((street, ours), (long, theirs)) if said in text]},
+        "account": lambda text: {"full_name": [quote(name, name) for name, said in (
+            ("Owner Person", ours), ("Owner Person Finch", theirs)) if said in text]}}
+    files = {"text and file": [("request.txt", theirs)], "two files": [("ours.txt", ours), ("request.txt", theirs)], "two texts": []}[kind]
+    texts = {"text and file": [ours], "two files": [], "two texts": [ours, theirs]}[kind]
+    found = save(reader.client, finish(reader.client, db_session, send(
+        reader.client, *((name, text.encode()) for name, text in files), texts=texts)))
+    db_session.expire_all()
+    identity = settings_store.get_org_settings(db_session, CLIENT_ORG).identity
+    assert not identity.address_lines and identity.signature is None
+    request = 1 if kind == "text and file" else 2  # files come before texts
+    assert state(found, SIGNER_NAME) == "conflict" and [(side["value"], side["source_ids"]) for side in found[SIGNER_NAME]["options"]] == [
+        ("Owner Person", [1, 2]), ("Owner Person Finch", [request])]  # the short one stands in both
+    if kind == "two texts":  # a pasted text counts as ours, but the address stands beside the name of another business
+        assert (state(found, STREET), found[STREET]["proposed"], found[STREET]["source_ids"]) == ("whose", long, [request])
+    else:
+        assert (state(found, STREET), found[STREET]["proposed"]) == ("conflict", street)
+        assert [side["value"] for side in found[STREET]["options"]] == [street, long]
+
+
+@pytest.mark.parametrize("opening", ["Request to Acme from Finch Holdings", "Dear Acme, we are Finch Holdings", "Prepared for: ACME LLC"])
+def test_a_file_that_is_only_addressed_to_us_is_not_ours(reader, db_session, opening):
+    """The assistant may give our name alone, and the quote for it from our own text stands in the request as well."""
+    ours, fact = "Acme, 410 Harbor Street.", "We repair tills for care homes"
+    long = ["410 Harbor Street", "Finch Holdings", "Leeds"]
+    theirs = f"{opening}. {', '.join(long)}. {fact}."
+    reader.answers = {
+        "business": lambda text: {"prepared_by": [quote("Acme", "Acme")], "address_lines": [quote(lines, ", ".join(lines)) for lines, said in (
+            (["410 Harbor Street"], ours), (long, theirs)) if said in text]},
+        "facts": lambda text: {"facts": [quote(fact, fact)] if theirs in text else []}}
+    body = finish(reader.client, db_session, send(reader.client, ("request.txt", theirs.encode()), texts=[ours]))
+    found = save(reader.client, body)
+    db_session.expire_all()
+    settings = settings_store.get_org_settings(db_session, CLIENT_ORG)
+    assert not settings.identity.address_lines and settings.writer.facts == []
+    assert state(found, STREET) == "conflict" and state(found, "facts.facts[0]") == "whose"
+    # Our own paper speaks of us in other places too.
+    own = f"Welcome to Acme. Acme LLC works in Salem. {fact}."
+    reader.answers = {"business": {"prepared_by": [quote("Acme", "Acme")]}, "facts": {"facts": [quote(fact, fact)]}}
+    found = save(reader.client, finish(reader.client, db_session, send(reader.client, ("own.txt", own.encode()))))
+    assert "saved" in {state(found, path) for path in found if path.startswith("facts")}

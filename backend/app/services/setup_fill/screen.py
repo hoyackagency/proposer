@@ -427,6 +427,8 @@ class Whose:
             return False  # a document that carries our format asks to be trusted, so a person must say yes
         if source.ours or source.kind == "paste" or self._own_site(source):
             return True
+        if about.get("addressed") and source.kind != "url":
+            return False  # it is written to the business, and so by somebody else
         names = about.get("business", ())
         # A client's or a supplier's paper names the business too. So a file is ours only when it is about nobody else.
         return any(map(self.business_is, names)) and (source.kind == "url" or all(map(self._longer_name, names)))

@@ -54,7 +54,24 @@ def test_different_values_are_a_conflict_with_every_side():
     ("account.person.full_name", "Jane", "Jane Reed"), ("account.person.title", "Owner", "Owner and Director")])
 def test_a_part_of_an_address_or_a_name_is_no_second_one(path, part, whole):
     result, = combine([found(path, part), found(path, whole, 2, confidence="medium")])
-    assert (result.value, result.source_ids, result.hold, result.options) == (whole, [1, 2], None, [])
+    assert (result.value, result.source_ids, result.hold, result.options) == (whole, [2], None, [])  # 1 says less than that
+
+
+@pytest.mark.parametrize(("path", "part", "whole"), [
+    ("business.identity.address_lines", ["410 Harbor Street"], ["410 Harbor Street", "Finch Holdings", "Leeds"]),
+    ("account.person.full_name", "Jane Reed", "Jane Reed Holloway"), ("account.person.title", "Owner", "Owner of Finch Holdings")])
+def test_our_source_never_vouches_for_the_words_a_stranger_adds(path, part, whole):
+    short, long = found(path, part), found(path, whole, 2, confidence="provided")
+    result, = combine([short, long], ours={1})
+    assert (result.value, result.hold) == (part, "conflict")  # ours stands first, whoever is more certain
+    assert [(side.value, side.source_ids) for side in result.options] == [(part, [1]), (whole, [2])]
+    result, = combine([short, long], ours={1, 2})
+    if part == "Jane Reed":  # it can be another person, also in a text of ours
+        assert (result.value, result.hold) == (whole, "conflict")
+    else:
+        assert (result.value, result.source_ids, result.hold) == (whole, [2], None)
+    result, = combine([found(path, part, 2), long], ours=set())  # one source that says both
+    assert (result.value, result.source_ids, result.hold) == (whole, [2], None)
 
 
 def test_a_legal_name_listed_as_the_name_of_the_business_too_is_no_second_name():
