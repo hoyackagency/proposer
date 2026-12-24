@@ -312,8 +312,8 @@ def test_regeneration_keeps_final_fee_pace_calendar_and_terms_coherent(db_sessio
         return skewed
     monkeypatch.setattr(pws, '_run_pricing_modeler', pricing)
     monkeypatch.setattr(pws, '_resolve_llm_config', lambda *a, **kw: FAKE_LLM)
-    run = pws._regenerate_pricing_section(db_session, proposal.id, writer_draft(), SimpleNamespace(id=uuid4()),
-                                         ProposalWriterRequest(target_date=APR1, target_milestone='1', weekly_hours=weekly_hours), None)
+    run = pws._regenerate_pricing_section(db_session, proposal.id, writer_draft(), SimpleNamespace(id=uuid4(), input_json="{}"),
+                                         ProposalWriterRequest(target_date=APR1, target_milestone='1', weekly_hours=weekly_hours), "Plan it again.")
     model = PricingCostModel.model_validate(json.loads(run.output_json)['pricing_model'])
     assert model.monthly_fee == 23333.33 and model.total_budget == 140000
     assert model.recommended_weekly_hours == (weekly_hours or 30.77)

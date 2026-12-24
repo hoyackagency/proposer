@@ -97,9 +97,9 @@ def test_i2_real_regeneration(
         db_session,
         prop.id,
         current,
-        SimpleNamespace(id=uuid4()),
+        SimpleNamespace(id=uuid4(), input_json="{}"),
         ProposalWriterRequest(target_budget=10000, pricing_method="fixed_price"),
-        None,
+        "Plan it again.",
     )
     result = json.loads(run.output_json)
     expected = pws.budget_statement(

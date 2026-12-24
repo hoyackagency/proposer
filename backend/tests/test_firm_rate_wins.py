@@ -113,7 +113,7 @@ def test_pricing_regenerated_while_the_ai_is_away_keeps_the_hours_too(writer, wo
     write(session, proposal)
     workspace(100)
     monkeypatch.setattr(pws, "_run_pricing_modeler", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("the model is away")))
-    run = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing"))
+    run = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing", instruction="Plan it again."))
     model = pws.ProposalDraft.model_validate_json(run.output_json).pricing_model
     assert (run.model_used, *priced(model)[:3]) == ("deterministic-pricing-fallback", 100, 120, 12000)
 

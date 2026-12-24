@@ -536,7 +536,7 @@ def test_pricing_regeneration_corrects_an_unpriced_reply(writer_env) -> None:
     regenerated = _expert_model().model_copy(update={"constraint_rationale": "Regenerated rationale."})
     regenerated.milestones[0].milestone = "Regenerated pilot"
     _pricing_responder(writer_env, [_unpriced_json(), regenerated.model_dump_json()])
-    run = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing"))
+    run = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing", instruction="Plan it again."))
     sent = writer_env.requests[sent_before:]
     assert len(sent) == 2 and [m["role"] for m in _messages(sent[1])] == ["system", "user"]  # one self-contained turn
     follow_up = _messages(sent[1])[1]["content"]

@@ -403,5 +403,5 @@ def test_legacy_pricing_regeneration_keeps_the_unordered_qa_read(env, monkeypatc
             select(QARecord).where(QARecord.question_key == key)).one().id)  # the fixture really differs
         latest = pws._latest_writer_run(session, proposal_id)
         assert [r.question_key for r in writer_qa_records(session, proposal_id, latest, ordered=False)] == unordered
-        pws.regenerate_proposal_section(session, proposal_id, ProposalSectionRegenerateRequest(section_key="pricing"))
+        pws.regenerate_proposal_section(session, proposal_id, ProposalSectionRegenerateRequest(section_key="pricing", instruction="Plan it again."))
     assert seen == [unordered]

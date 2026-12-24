@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable, Iterator, Sequence
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -1680,6 +1680,97 @@ def _save_draft_run(
     return run
 
 
+def _runs_behind(session: Session, run: AgentRun, max_depth: int = 64) -> Iterator[AgentRun]:
+    """The runs this one was derived from, the nearest first."""
+    for _ in range(max_depth):
+        data = _loads_dict(run.input_json)
+        parent_id = next((data[key] for key in WRITER_LINEAGE_KEYS if data.get(key)), None)
+        parent = session.get(AgentRun, UUID(str(parent_id))) if parent_id else None
+        if parent is None or parent.proposal_id != run.proposal_id:
+            return
+        yield parent
+        run = parent
+
+
+# What was asked for with the write and settles the price beside the rate. An edit's run does not have them.
+ASKED_WITH_THE_WRITE = ("adversarial_constraints", "pricing_method", "payment_terms")
+
+
+def _with_what_was_asked(session: Session, run: AgentRun, request: ProposalWriterRequest) -> ProposalWriterRequest:
+    """The request with the owner's words, way of charging and terms of the write behind `run`: without them, Pricing
+    regenerated after an edit, or for the second time, would follow other ones."""
+    if "adversarial_constraints" in _loads_dict(run.input_json):
+        return request
+    source = next((each for each in _runs_behind(session, run) if "adversarial_constraints" in _loads_dict(each.input_json)), None)
+    if source is None:
+        return request
+    asked = _writer_request_from_run(source)
+    words = (asked.adversarial_constraints or "") + (request.adversarial_constraints or "")  # the request's: this instruction
+    return request.model_copy(update={"adversarial_constraints": words or None, "pricing_method": asked.pricing_method,
+                                      "payment_terms": asked.payment_terms})
+
+
+def _priced_plan_before(session: Session, run: AgentRun, hidden: PricingCostModel) -> PricingCostModel | None:
+    """The plan of the last draft behind `run` that showed its prices, when `hidden` is that plan without them: it still
+    has the words and the monthly fee that hiding the prices took out."""
+    def work(model: PricingCostModel) -> list:
+        return [(m.hours, m.start_week, m.end_week) for m in model.milestones]
+
+    for parent in _runs_behind(session, run):
+        output = _loads_dict(parent.output_json)
+        if output.get("engine_run_id") or not output.get("pricing_model"):
+            return None
+        model = PricingCostModel.model_validate(output["pricing_model"])
+        if not model.prices_hidden:
+            return model if work(model) == work(hidden) else None
+    return None
+
+
+def _plan_to_keep(session: Session, run: AgentRun, current: ProposalDraft, request: ProposalWriterRequest,
+                  instruction: str | None) -> tuple[PricingCostModel | None, str | None]:
+    """The draft's own plan for Regenerate Pricing, or None and why a new one is written (`new_plan_because`)."""
+    if (instruction or "").strip():
+        return None, "instruction"
+    plan = current.pricing_model
+    # An engine offer's price is the offer's, not hours at a rate.
+    if plan is None or current.engine_run_id or not any(m.hours > 0 for m in plan.milestones):
+        return None, "no_plan"
+    if plan.prices_hidden:
+        plan = _priced_plan_before(session, run, plan) or plan
+    if plan.pricing_method:  # an older draft did not keep what it was asked for
+        if (plan.client_budget, plan.client_monthly_budget) != (request.target_budget or None, request.target_monthly_budget or None):
+            return None, "budget_changed"
+        if explicit_pace(request) not in (None, plan.recommended_weekly_hours):
+            return None, "pace_changed"
+    return plan, None
+
+
+def _plan_at_rate(plan: PricingCostModel, rate: float, method: str, request: ProposalWriterRequest,
+                  commercial: CommercialSettings) -> PricingCostModel:
+    """The kept plan priced at `rate` and charged by `method`: its hours, weeks and weekly pace stay."""
+    from app.services.engagement import weeks_named
+
+    data = without_reply_prices(plan.model_dump(mode="json"), rate, plan.client_budget)
+    model = _normalize_pricing_model(_method_fields(PricingCostModel.model_validate(data), method), rate,
+                                     default_pace=commercial.weekly_pace_hours)
+    if method != "subscription" or model.prices_hidden or model.monthly_fee:
+        return model
+    # A plan that was not charged by the month names no months: those of the terms, else of the agreed term, else its weeks.
+    months = (model.term_months or (request.payment_terms and request.payment_terms.term_months)
+              or (request.engagement_term and request.engagement_term.initial_months) or math.ceil(weeks_named(model) * 12 / 52))
+    return model.model_copy(update={"term_months": months, "monthly_fee": round(model.total_budget / months, 2)})
+
+
+def _outgrows_budget(plan: PricingCostModel, priced: PricingCostModel, request: ProposalWriterRequest, method: str) -> bool:
+    """Whether the kept plan is above a stated budget at its new price that it was not above before."""
+    def over(model: PricingCostModel, by: str) -> set[bool]:
+        asked = model.model_copy(update={"client_budget": request.target_budget or None,
+                                         "client_monthly_budget": request.target_monthly_budget or None})
+        return {"monthly" in sentence for _, sentence, above in _budget_sentences(asked, by, within=False) if above}
+
+    return bool(over(priced, method) - over(plan, plan.pricing_method or method))
+
+
 def _regenerate_pricing_section(
     session: Session,
     proposal_id: UUID,
@@ -1692,6 +1783,8 @@ def _regenerate_pricing_section(
     if proposal is None:
         raise ValueError("Proposal not found")
     writer_request = _follow_live_choice(session, proposal, latest_run, writer_request)
+    writer_request = _with_what_was_asked(session, latest_run, writer_request)
+    asked = writer_request.model_dump(mode="json", include=set(ASKED_WITH_THE_WRITE))
     client = session.get(Client, proposal.client_id)
     from app.services.proposal_definition import writer_qa_records
 
@@ -1701,19 +1794,28 @@ def _regenerate_pricing_section(
         writer_request = writer_request.model_copy(update={"payment_terms": _resolve_payment_terms(writer_request, proposal)})
     commercial = get_org_settings(session, proposal).commercial
     billing_rate = _effective_billing_rate(commercial, client, writer_request, proposal)  # refused before any model call
-    model_used = "deterministic-pricing-fallback"
     today = date.today()
-    try:
-        cost_model = _run_pricing_modeler(proposal, client, qa_records, pricing, current, writer_request, session=session, today=today)
-        llm_config = _resolve_llm_config(writer_request, role="pricing", session=session)
-        model_used = _llm_model_used(llm_config)
-    except Exception:
-        cost_model = _fallback_cost_model(_fallback_budget(writer_request, pricing, billing_rate), billing_rate, commercial.weekly_pace_hours,
-                                          internal=auth.is_internal(proposal.organization_id))
     method = effective_pricing_method(writer_request, proposal, _proposal_campaigns(proposal))
-    billing_rate = _followed_rate(_stated_rate(writer_request, proposal, billing_rate), cost_model.billing_rate, billing_rate)
-    normalized = _normalize_writer_pricing(cost_model, billing_rate, writer_request, method, session,
-                                           commercial=commercial)
+    stated = _stated_rate(writer_request, proposal, billing_rate)
+    normalized, model_used = None, "deterministic-plan-kept"
+    plan, new_plan_because = _plan_to_keep(session, latest_run, current, writer_request, instruction)
+    if plan is not None:  # only the price is new: no model writes another plan
+        rate = _followed_rate(stated, plan.billing_rate or stated, billing_rate)
+        normalized = _plan_at_rate(plan, rate, method, writer_request, commercial)
+        if _outgrows_budget(plan, normalized, writer_request, method):
+            normalized, new_plan_because = None, "over_budget"
+    if new_plan_because:
+        model_used = "deterministic-pricing-fallback"
+        try:
+            cost_model = _run_pricing_modeler(proposal, client, qa_records, pricing, current, writer_request, session=session, today=today)
+            llm_config = _resolve_llm_config(writer_request, role="pricing", session=session)
+            model_used = _llm_model_used(llm_config)
+        except Exception:
+            cost_model = _fallback_cost_model(_fallback_budget(writer_request, pricing, billing_rate), billing_rate, commercial.weekly_pace_hours,
+                                              internal=auth.is_internal(proposal.organization_id))
+        billing_rate = _followed_rate(stated, cost_model.billing_rate, billing_rate)
+        normalized = _normalize_writer_pricing(cost_model, billing_rate, writer_request, method, session,
+                                               commercial=commercial)
     if normalized:
         normalized = normalized.model_copy(update={"engagement_term": getattr(current.pricing_model, "engagement_term", None)})
         normalized = _apply_calendar(normalized, writer_request, today=today, max_pace=commercial.max_pace_hours)
@@ -1741,9 +1843,11 @@ def _regenerate_pricing_section(
             "regenerated_from_run_id": str(newest.id),
             "section_key": "pricing",
             "instruction": instruction,
+            "new_plan_because": new_plan_because,  # None: the plan of the draft was kept
             **_sent_rate_fields(writer_request, latest_run),
             **({"target_budget": writer_request.target_budget} if writer_request.target_budget is not None else {}),
             **_rc3_request_fields(writer_request),
+            **asked,
             "pricing_model_id": str(cost_model_record.id) if cost_model_record else None,
             "hermes_profile": writer_request.hermes_profile,
             "research_mode": writer_request.research_mode,
