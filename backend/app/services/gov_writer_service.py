@@ -686,6 +686,13 @@ def update_gov_draft(session, proposal_id, latest, update):
     return _save(session, proposal_id, draft, {**_recorded_request(payload), "edited_from_run_id": str(latest.id)}, latest.model_used)
 
 
+def _draft_now(session, proposal_id, read):
+    """The run and the draft a new section goes into: a person can have saved an edit while the model worked."""
+    from app.services import proposal_writer_service as pws
+    newest = pws.newest_draft_run(session, proposal_id, read)
+    return newest, parse_draft(json.loads(newest.output_json))
+
+
 def regenerate_gov_section(session, proposal_id, latest, request):
     from app.services import proposal_writer_service as pws
     if request.section_key not in GOV_BY_ID:
@@ -712,6 +719,7 @@ def regenerate_gov_section(session, proposal_id, latest, request):
         if request.instruction:
             evidence["pricing_instruction"] = request.instruction
         price, snapshot, source, variant = _price(session, proposal, client, qa, pws._proposal_campaigns(proposal), None, writer_request, evidence)
+        latest, draft = _draft_now(session, proposal_id, latest)
         draft.pricing_snapshot = {**snapshot, "section": price.model_dump()}
         draft.pricing_source = source
         draft.commercial_variant = variant
@@ -723,6 +731,7 @@ def regenerate_gov_section(session, proposal_id, latest, request):
         result = _generate_narrative(
             payload["evidence"], price, writer_request, request.section_key, request.instruction, session=session, outline=draft.outline
         )
+        latest, draft = _draft_now(session, proposal_id, latest)
         if draft.outline is None:  # a draft from before the outline: keep the one this section was written to
             draft.outline = result.outline
         # The section was written through the gov profile, so the new run carries that label.

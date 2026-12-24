@@ -49,6 +49,7 @@ from app.services.variants import registry as variant_registry
 from app.services import exhibits as exhibits_service
 from app.services import greeting
 from app.services import quote as quote_service
+from app.services.document_profiles import PROMISE_RULE
 from app.services.price_text import name_without_price, without_prices, without_stale_prices
 from app.services.support_pricing import support_line
 from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks, private_runtime, runtime_resolver
@@ -1627,6 +1628,20 @@ def _latest_writer_run(session: Session, proposal_id: UUID) -> AgentRun | None:
     ).first()
 
 
+def newest_draft_run(session: Session, proposal_id: UUID, read: AgentRun) -> AgentRun:
+    """The run a new section goes into, once the model has answered: the draft that was `read` before, or the one with the
+    edits a person saved since. Takes the draft lock, so the caller saves without a commit in between."""
+    from app.services.adversarial.answers import refuse_edit_while_pass_runs
+    from app.services.engine_pricing import ConflictError
+
+    lock_proposal_drafts(session, proposal_id)
+    refuse_edit_while_pass_runs(session, proposal_id)
+    newest = _latest_writer_run(session, proposal_id) or read
+    if newest.id != read.id and newest.status in {"running", "failed"}:
+        raise ConflictError("The proposal is being written again, so the new text of this section was not saved.")
+    return newest
+
+
 def _save_draft_run(
     session: Session,
     proposal_id: UUID,
@@ -1703,6 +1718,13 @@ def _regenerate_pricing_section(
         normalized = normalized.model_copy(update={"engagement_term": getattr(current.pricing_model, "engagement_term", None)})
         normalized = _apply_calendar(normalized, writer_request, today=today, max_pace=commercial.max_pace_hours)
     normalized, resolved, method = _terms_for_draft(normalized, writer_request, proposal, session, qa_records=qa_records)
+    # The model took its time, and only Pricing is new: the rest is the draft as it is now.
+    from app.services.engine_pricing import refuse_pricing_edit
+
+    newest = newest_draft_run(session, proposal_id, latest_run)
+    if newest.id != latest_run.id:
+        current = ProposalDraft.model_validate_json(newest.output_json)
+    refuse_pricing_edit(session, proposal, current)
     # The new Pricing is not an engine offer's: an offer that is still set, and out of date, stops the export itself.
     data = {**current.model_dump(), "engine_run_id": None}
     if normalized:
@@ -1710,13 +1732,13 @@ def _regenerate_pricing_section(
         data["pricing_model"] = normalized.model_dump()
         data["pricing"] = _render_pricing_model_markdown(normalized, resolved.text, method=method)
     merged = exhibits_service.refresh_computed_exhibit(ensure_budget_statement(ProposalDraft.model_validate(data), previous=current.pricing_model))
-    cost_model_record = _save_ai_cost_model(session, proposal_id, normalized)
+    cost_model_record = _save_ai_cost_model(session, proposal_id, normalized, commit=False)
     return _save_draft_run(
         session,
         proposal_id,
         merged,
         input_json={
-            "regenerated_from_run_id": str(latest_run.id),
+            "regenerated_from_run_id": str(newest.id),
             "section_key": "pricing",
             "instruction": instruction,
             **_sent_rate_fields(writer_request, latest_run),
@@ -1732,7 +1754,8 @@ def _regenerate_pricing_section(
     )
 
 
-def _save_ai_cost_model(session: Session, proposal_id: UUID, cost_model: PricingCostModel | None) -> PricingModel | None:
+def _save_ai_cost_model(session: Session, proposal_id: UUID, cost_model: PricingCostModel | None, *,
+                        commit: bool = True) -> PricingModel | None:
     if cost_model is None:
         return None
     from app.services.engagement import validate_monthly_payment_terms
@@ -1759,8 +1782,9 @@ def _save_ai_cost_model(session: Session, proposal_id: UUID, cost_model: Pricing
         pricing_rationale=cost_model.constraint_rationale,
     )
     session.add(record)
-    session.commit()
-    session.refresh(record)
+    if commit:
+        session.commit()
+        session.refresh(record)
     return record
 
 
@@ -2860,6 +2884,8 @@ Research mode: {research_mode}
 Discovery record:
 {qa}
 
+{PROMISE_RULE}
+
 {writing_rules}{planning_rules}{experience_block}
 """
     return context + (f"\n{engine_facts.strip()}\n" if engine_facts else "")
@@ -3390,10 +3416,11 @@ def _calendar_rows(cost_model: PricingCostModel) -> list[str]:
 
 
 def _render_pricing_model_markdown(cost_model: PricingCostModel, payment_terms: str, *, method: str = "t_and_m") -> str:
-    from app.services.engagement import terms_from_pricing_text, validate_monthly_payment_terms
+    from app.services.engagement import terms_from_pricing_text, terms_words_for_plan, validate_monthly_payment_terms
 
     validate_monthly_payment_terms(cost_model, cost_model.payment_terms)
     validate_monthly_payment_terms(cost_model, terms_from_pricing_text(payment_terms))
+    payment_terms = terms_words_for_plan(payment_terms, cost_model)
     if cost_model.prices_hidden:
         return _render_hidden_pricing_markdown(cost_model, method)
     lines = [

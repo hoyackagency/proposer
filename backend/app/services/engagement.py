@@ -210,6 +210,11 @@ def planned_weeks_valid(model: PricingCostModel) -> bool:
     return bool(model.milestones) and all(ok(m) for m in model.milestones)
 
 
+def plan_weeks(model: PricingCostModel) -> float:
+    """The weeks the schedule runs: to the last planned week, else the model's own timeline."""
+    return max(float(m.end_week) for m in model.milestones) if planned_weeks_valid(model) else float(model.timeline_weeks)
+
+
 def blackout_week_bounds(start: date, window: DateRange) -> tuple[float, float]:
     """Inclusive client dates as half-open working-week offsets, shared by charts and validation.
 
@@ -241,8 +246,7 @@ def from_pricing_model(model: PricingCostModel, terms: PaymentTerms | None) -> E
     only; a total of 0 without that choice is still degenerate.
     """
     validate_monthly_payment_terms(model, terms)
-    planned = planned_weeks_valid(model)
-    weeks = max(float(m.end_week) for m in model.milestones) if planned else float(model.timeline_weeks)
+    planned, weeks = planned_weeks_valid(model), plan_weeks(model)
     hidden = model.prices_hidden
     total_hours, total_price = float(model.total_hours), 0.0 if hidden else _cents(float(model.total_budget)) / 100
     if not model.milestones or weeks < 1 or not (_finite_positive(total_hours) and (hidden or _finite_positive(total_price))):
@@ -328,9 +332,22 @@ _DEPOSIT = re.compile(r"invoice (\d+(?:\.\d+)?)% of the approved project budget 
 _DAYS_AFTER = re.compile(r"payment due (\d+) days after")
 _DUE_WITHIN = re.compile(r"[Ii]nvoices are due within (\d+) days")
 _MONTHLY_FEE = re.compile(r"invoice a flat monthly fee of \$([\d,]+(?:\.\d+)?) at the start of each month for (\d+) months?")
-_CEILING = re.compile(r"Monthly invoices will not exceed \$([\d,]+(?:\.\d+)?)\.")
+_CEILING = re.compile(r"(?:Monthly invoices|The final invoice) will not exceed \$([\d,]+(?:\.\d+)?)\.")
 _REVIEW = re.compile(r"(\d+) business days to review")
 _UPWORK_HOURLY = re.compile(r"bills? the hours worked each week through an Upwork hourly contract(?:, with a weekly limit of (\d+) hours)?")
+
+
+MONTHLY_WORDS = "invoice monthly based on time accrued"
+ONE_INVOICE_WORDS = "send one final invoice when the work ends, based on time accrued"
+
+
+def terms_words_for_plan(text: str, model: PricingCostModel) -> str:
+    """The terms sentence as this plan's schedule bills it: a plan of a month or less has no monthly invoice
+    (_model_invoices gives the deposit and one final row), so its words promise none. Any other terms stay as they are."""
+    if MONTHLY_WORDS not in text or not 0 < plan_weeks(model) <= WEEKS_PER_MONTH:  # 0: a model that names no length
+        return text
+    return (text.replace(MONTHLY_WORDS, ONE_INVOICE_WORDS)
+            .replace("Monthly invoices will not exceed", "The final invoice will not exceed"))
 
 
 def pricing_terms_paragraph(text: str) -> str | None:
@@ -353,7 +370,8 @@ LEGACY_TERMS_SENTENCES: tuple[str, ...] = (
 def terms_from_pricing_text(text: str) -> PaymentTerms | None:
     """The terms Proposer itself wrote into a Pricing section, read back from its own template sentences.
 
-    Only the vocabulary of `_structured_payment_terms` (the hourly sentence the settings generate included), `_escrow_text`,
+    Only the vocabulary of `_structured_payment_terms` (the hourly sentence the settings generate included, in both of its
+    wordings, `terms_words_for_plan`), `_escrow_text`,
     `LEGACY_TERMS_SENTENCES` and the free-text parser's templates is recognised; a reworded or hand-written sentence
     gives None (no terms, no payment table)."""
     sentence = pricing_terms_paragraph(text)
@@ -383,7 +401,7 @@ def terms_from_pricing_text(text: str) -> PaymentTerms | None:
         kind = "substantial_completion"
     elif "on acceptance of each milestone" in sentence:
         kind = "net"
-    elif "invoice monthly based on time accrued" in sentence:
+    elif MONTHLY_WORDS in sentence or ONE_INVOICE_WORDS in sentence:
         kind = "deposit_monthly"
         due = _DUE_WITHIN.search(sentence)
         net_days = int(due.group(1)) if due else None

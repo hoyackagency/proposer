@@ -471,6 +471,27 @@ def test_regenerating_a_section_reuses_the_stored_outline_and_an_old_draft_gets_
     assert parse_draft(json.loads(newest.output_json)).outline == fake_calls.outline
 
 
+@pytest.mark.parametrize("section_id", ["quality_risk", "price_cost"])
+def test_an_edit_saved_while_a_section_is_written_stays(session, fake_calls, monkeypatch, section_id):
+    proposal = seed(session)
+    _, draft = generate(session, proposal)
+    step = "_price" if section_id == "price_cost" else "_generate_narrative"
+    price = next(s for s in draft.sections if s.id == "price_cost")
+    real = getattr(gov, step) if step != "_price" else lambda *a, **k: (
+        price, draft.pricing_snapshot, draft.pricing_source, draft.commercial_variant)
+
+    def slow(*args, **kwargs):
+        edited = next(s for s in draft.sections if s.id == "technical_approach").model_copy(update={"content": "Typed meanwhile."})
+        sections = [edited if s.id == edited.id else s for s in draft.sections]
+        pws.update_latest_proposal_draft(session, proposal.id, GovDraftUpdate(template_key="gov", sections=sections))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(gov, step, slow)
+    run = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key=section_id))
+    kept = next(s for s in parse_draft(json.loads(run.output_json)).sections if s.id == "technical_approach")
+    assert kept.content == "Typed meanwhile."
+
+
 def test_a_single_section_write_with_a_stored_outline_is_one_call_the_shared_prefix_then_the_section_tail(fake_calls, session):
     narrative = _write(session, section_id="technical_approach", instruction="Stress the audit trail", outline=OUTLINE)
     [call] = fake_calls

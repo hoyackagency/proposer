@@ -127,6 +127,9 @@ def _matching(section, item, supplied_id, settings, offerings, contracts):
 # Legal forms written after a company's name. "Acme Inc." and "Acme" name the same client.
 _LEGAL = frozenset(("inc", "incorporated", "llc", "llp", "lp", "ltd", "limited", "plc", "gmbh", "ag", "co", "company",
                     "corp", "corporation", "sa", "bv", "nv", "pty"))
+_DOTTED = re.compile(r"(?<![^\W_])(?:[a-z]\.){1,3}[a-z]\b")  # L.L.C., S.A.
+_ONE_FORM = {"limited": "ltd", "incorporated": "inc", "corporation": "corp", "company": "co"}
+_STREETS = {"street": "st", "avenue": "ave", "road": "rd", "boulevard": "blvd", "drive": "dr", "lane": "ln", "suite": "ste"}
 # What is written where a name is withheld or unknown. None of these is a name.
 _NO_NAME = targets.STAND_INS | {"confidential", "undisclosed", "anonymous", "withheld"}
 _UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue"})
@@ -145,6 +148,7 @@ def _words_of(text, umlauts):
     if umlauts:
         text = text.translate(_UMLAUTS)
     bare = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    bare = _DOTTED.sub(lambda match: joined if (joined := match[0].replace(".", "")) in _LEGAL else match[0], bare)
     return tuple(re.findall(r"[^\W_]+", bare))
 
 
@@ -167,6 +171,26 @@ def _known_by(name, umlauts):
     if _no_name(core):
         return [] if core == full or _no_name(full) else full
     return core
+
+
+def company_words(name) -> tuple:
+    """The words of a company's name, with its legal form written in one way. The form stays: an LLC and an Ltd are two."""
+    words = _bare(_words(name, False))
+    at = len(words)
+    while at > 1 and words[at - 1] in _LEGAL:
+        at -= 1
+        words[at] = _ONE_FORM.get(words[at], words[at])
+    return tuple(words)
+
+
+def address_words(lines) -> tuple:
+    """The words of an address, with Street and St. written in one way."""
+    return tuple(_STREETS.get(word, word) for word in _words(" ".join(map(str, lines)), False))
+
+
+def same_but_for_the_form(one, other) -> bool:
+    """Whether two names are the same once their legal forms are taken off. Not enough to call them one company."""
+    return any((core := _bare(_known_by(one, umlauts))) and core == _bare(_known_by(other, umlauts)) for umlauts in (False, True))
 
 
 def names_client(name, text, whole=False) -> bool:

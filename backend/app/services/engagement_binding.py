@@ -87,21 +87,28 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
     # The glance page's terms caption uses the words Pricing prints: the engine Pricing's terms on the engine basis; on
     # the model basis Pricing's own paragraph when the terms were read from it, else the resolved terms (None there
     # means no payment table). A draft that hides its prices prints no terms: they speak of a price.
+    printed_terms = engagement.pricing_terms_paragraph(draft.pricing)
     if basis == "engine":
         terms_text = payment_terms_text(session, proposal)
     elif schedule.prices_hidden:
         terms_text = None
     else:
         terms_text = pricing_caption or (_structured_payment_terms(terms) if terms else None)
+        if terms_text and engagement.MONTHLY_WORDS not in (printed_terms or ""):  # a draft from before the short wording keeps its own
+            terms_text = engagement.terms_words_for_plan(terms_text, draft.pricing_model)
     update: dict = {"engagement": {"schedule": schedule, "terms_text": terms_text}}
-    printed_terms = engagement.pricing_terms_paragraph(draft.pricing)
     if terms_text and printed_terms and " ".join(printed_terms.split()) == " ".join(terms_text.split()):
         # Legacy drafts sometimes repeat the complete Pricing terms as a scope
         # bullet, which Exhibit A then repeats again. Remove only that exact
         # duplicate on this render copy; retain every distinct scope condition.
         canonical_terms = " ".join(terms_text.split())
-        update["scope_limitations"] = [item for item in draft.scope_limitations
-                                       if " ".join(item.split()) != canonical_terms]
+
+        def repeats_terms(item: str) -> bool:
+            words = " ".join(item.split())  # the writer was given the monthly wording, also when Pricing prints one invoice
+            return words == canonical_terms or (
+                basis == "model" and engagement.terms_words_for_plan(words, draft.pricing_model) == canonical_terms)
+
+        update["scope_limitations"] = [item for item in draft.scope_limitations if not repeats_terms(item)]
     if charts and chart_service.wanted(session, proposal, draft):
         from app.services.document_service import glance_wanted
 

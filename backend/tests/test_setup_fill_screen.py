@@ -63,16 +63,31 @@ def source(key=1, kind="file", **values):
 
 def test_whose_a_source_is():
     def ours(kind="file", about=None, email="jane@acme.test", yes=(), no=(), **values):
-        return screen.Whose(business=("Acme",), email=email, about={"1": about or {}}, yes=frozenset(yes),
+        return screen.Whose(business=("Acme",), email=email, about={"1": {"written_to": {}, **(about or {})}}, yes=frozenset(yes),
                             no=frozenset(no)).ours(source(kind=kind, **values))
 
     assert ours("paste") and ours(ours=True)
-    assert ours(about={"mentions": ["Acme LLC"]}) and not ours(about={"mentions": ["Birch IT", "Jane Reed"]}) and not ours()
+    # A client's or a supplier's paper names us too. A file is ours when it is about nobody else.
+    assert ours(about={"business": ["Acme LLC"]}) and not ours(about={"mentions": ["Acme LLC"]}) and not ours()
+    assert not ours(about={"business": ["Birch IT", "Acme"]}) and ours(about={"business": ["Acme", "Acme Technology LLC"]})
     assert ours("url", {"domain": "acme.test"}) and ours("url", {"domain": "shop.acme.test"})
     assert not ours("url", {"domain": "notacme.test"}) and not ours("url", {"domain": "gmail.com"}, "a@gmail.com")
     assert ours("url", {"business": ["Acme"]}) and not ours("url", {"mentions": ["Acme"]})  # a site that only names us
     assert ours(yes=[1]) and not ours("paste", no=[1])
-    assert not ours(about={"structured": True, "mentions": ["Acme"]}) and ours(about={"structured": True}, yes=[1])
+    # Written to us, or read before that was looked at: a person says whose it is.
+    assert not ours(about={"business": ["Acme"], "written_to": {"Acme LLC": True}}) and not ours(about={"business": ["Acme"], "written_to": None})
+    assert ours(about={"business": ["Acme"], "written_to": {"Birch IT": True}}) and ours("url", {"business": ["Acme"], "written_to": None})
+    assert not ours(about={"structured": True, "business": ["Acme"]}) and ours(about={"structured": True}, yes=[1])
+
+
+@pytest.mark.parametrize(("one", "other", "same"), [
+    ("Harbor Lane LLC", "Harbor Lane LLC", True), ("Harbor Lane", "HARBOR LANE, L.L.C.", True), ("Harbor Lane LLC", "Harbor Lane, L.L.C.", True),
+    ("Harbor Lane Ltd", "Harbor Lane Limited", True), ("Harbor Lane Inc.", "Harbor Lane Incorporated", True),
+    ("The Harbor Lane Company", "Harbor Lane Co.", True), ("Harbor Lane S.A.", "Harbor Lane SA", True),
+    ("Harbor Lane LLC", "Harbor Lane Ltd", False), ("Harbor Lane IT Services Inc.", "Harbor Lane LLC", False),
+    ("Harbor Lane IT Services Inc.", "Harbor Lane", False), ("Confidential", "Confidential", False), ("", "", False)])
+def test_one_name_in_several_spellings(one, other, same):
+    assert screen._is(one, other) is screen._is(other, one) is same
 
 
 def test_company_and_signer_need_the_known_name_beside_them():

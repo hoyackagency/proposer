@@ -8,7 +8,8 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
   Only decide.py writes it. jobs.read puts the three named keys on the field with that path.
 - about: what decide.py needs once the texts are gone, per source id as a string:
   {"2": {"domain": host of a web address or None, "structured": a block found in an uploaded file,
-         "business": [business and legal names the source gives], "mentions": [known names found in its text],
+         "business": [business and legal names the source gives],
+         "written_to": {each business name of the read: whether the text is written to it}, "mentions": [known names found in its text. They do not say whose it is],
          "digest": tells the same source again in a later read, "warnings": those of `row.warnings` it caused}}.
   Known names are the workspace, the saved company and signer, the owner, and every business name in the read.
 - near: {path: [{"source_id", "value", "names": [names of businesses, or of people, within 500 characters]}]} for the
@@ -108,6 +109,13 @@ _PARTY = re.compile(r"(?m)\b(?i:from|sender|sent by|on behalf of|company|client|
 _SIGNED = re.compile(r"(?m)\b(?i:regards|best wishes|sincerely|yours truly|yours faithfully|thank you|thanks)[ \t]*[,.!]?[ \t]*"
                      r"\n\s*((?:[^\n]{2,60}(?:\n|\Z)){1,3})")
 _MAIL_DOMAIN = re.compile(r"@([\w-]+(?:\.[\w-]+)+)")
+_CALLED = frozenset(("dear", "attn", "attention", "hi", "hello", "ask", "asks", "asking"))
+_TO = _CALLED | {"to", "for"}
+_BETWEEN = frozenset(("the", "our", "all", "everyone", "team", "friends", "people", "staff", "colleagues", "at", "of"))  # "Dear friends at Acme"
+_SENT = frozenset(("addressed", "prepared", "submitted", "sent", "written", "request", "quote", "quotation", "estimate", "invoice",
+                   "bill", "letter", "message", "proposal"))  # to or for
+# A line that opens with "To", or a label. A line that goes on with a small "to" is the middle of a sentence.
+_LABEL = re.compile(r"(?m)^[^\S\n]*T[Oo]\b([^\n]{0,200})|\b(?i:to|for|client|customer|recipient)[^\S\n]*:([^\n]{0,200})")
 
 
 class _Taken:
@@ -652,7 +660,39 @@ def _about(stored, found, known, plain):
                            *(name for name in known["people"] if "@" not in name)])
     for source, text in plain.items():
         about[str(source)]["mentions"] = [name for name in names if diff.names_client(name, text)]
+        about[str(source)]["written_to"] = _written_to(dict.fromkeys(
+            [*known["business"], *(name for item in about.values() for name in item["business"])]), text)
     return about
+
+
+def _written_to(names, text):
+    """{name: whether the text is written to that business}. One place is enough: "Dear Acme", "Finch asks the Acme team",
+    a line "To Acme", "Quote for Acme". So is a text that names it only after "to" or "for". Worked out for every name of
+    the read, because the text is gone when the owner says which of them is theirs."""
+    found = dict.fromkeys(names, False)
+    for umlauts in (False, True):  # as diff.names_client does
+        words, places = diff._words(text, umlauts), {}
+        for at, word in enumerate(words):
+            places.setdefault(word, []).append(at)
+        labels = [diff._words(match[1] or match[2] or "", umlauts) for match in _LABEL.finditer(text)]
+        for name in found:
+            if core := diff._known_by(name, umlauts):
+                found[name] = found[name] or _calls(core, words, places.get(core[0], ()), labels)
+    return found
+
+
+def _calls(core, words, places, labels):
+    size, before = len(core), []
+    for line in labels:
+        first = next((at for at, word in enumerate(line[:6]) if word not in _BETWEEN), 0)
+        if any(line[at:at + size] == core for at in range(first + 1)):
+            return True
+    for at in (at for at in places if words[at:at + size] == core):
+        at = next((back for back in range(at - 1, max(at - 6, -1), -1) if words[back] not in _BETWEEN), None)
+        before.append(None if at is None else words[at])
+        if before[-1] in _CALLED or before[-1] in _TO and at and words[at - 1] in _SENT:
+            return True
+    return bool(before) and all(word in _TO for word in before)
 
 
 def _spots(path, value):

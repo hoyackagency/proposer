@@ -11,7 +11,7 @@ import json
 import re
 
 from app.schemas.setup_fill import Finding, Option
-from app.services.setup_fill import diff, targets
+from app.services.setup_fill import diff, repeats, targets
 from app.services.setup_fill.grounding import normalize, restrict, web_address
 from app.services.setup_fill.sections import ITEMS
 
@@ -26,6 +26,7 @@ _SERVICES, _PROJECTS, _CONTRACTS = "services.offerings", "experience.past_perfor
 _LISTS = frozenset(ITEMS)
 _TEXT = {_SERVICES: "description", _PROJECTS: "summary", _CONTRACTS: "body_markdown"}  # tells two items of one name apart
 _FOR = {_SERVICES: "target_client_profile", _PROJECTS: "client_name"}  # two that differ are never one item
+_WHOLE = ("business.identity.address_lines", "account.person.full_name", "account.person.title")  # a part of one is no second one
 _DISPUTED = ("default_pricing_method", "default_billing_rate", "pricing_table")
 _AUDIENCE = 40  # characters. A longer description of the audience does not fit in a name.
 _NAME = 120
@@ -65,10 +66,10 @@ def _form(path, value):
         if detail in ("website", "scheduling_url"):
             return web_address(value)
         if detail in ("prepared_by", "legal_name", "full_name"):
-            return _name_words(value) or normalize(value)
+            return (_name_words if detail == "full_name" else diff.company_words)(value) or normalize(value)
         return normalize(value)
     if detail == "address_lines" and isinstance(value, list):
-        return _name_words(" ".join(map(str, value)))
+        return diff.address_words(value)
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
     return normalize(json.dumps(value, sort_keys=True, ensure_ascii=False))
@@ -87,17 +88,30 @@ def _joined(findings):
     return _best(findings).model_copy(update={"source_ids": _sources(findings)})
 
 
-def _alike(path, findings):
-    """Findings of one path, those with the same value together."""
+def _alike(path, findings, ours):
+    """Findings of one path, those with the same value together. A part gives way to the whole, but says nothing for the
+    words that only the whole has. So the whole keeps its own sources, and one of them has to be ours or to give both."""
     groups = {}
     for finding in findings:
         groups.setdefault(_form(path, finding.value), []).append(finding)
+    for part in sorted(groups, key=len) if path in _WHOLE else ():
+        words, given = _name_words(part) if isinstance(part, str) else part, set(_sources(groups[part]))
+        for whole in groups:
+            if whole == part or not _within(words, _name_words(whole) if isinstance(whole, str) else whole):
+                continue
+            known = set(_sources(groups[whole]))
+            # A first name is no second name. Jane Reed and Jane Reed Holloway can be two people.
+            if given <= known or (ours is None or ours & known) and not (path.endswith("full_name") and len(words) > 1):
+                del groups[part]
+                break
     return [_joined(group) for group in groups.values()]
 
 
-def _single(path, findings):
-    values = _alike(path, findings)
-    best = _best(values)
+def _single(path, findings, ours):
+    values = _alike(path, findings, ours)
+    # Of several, one that a source of ours gives stands first.
+    values.sort(key=lambda item: ours is not None and not ours & set(item.source_ids))
+    best = _best([item for item in values if ours is None or ours & set(item.source_ids)] or values)
     if len(values) == 1:
         return best
     # The options say which source gave which value. For a guess, they are the other guesses.
@@ -127,6 +141,12 @@ def _legal_endings(found):
                     found[_BUSINESS] = [item.model_copy(update={"path": _BUSINESS}) for item in short]
             found[path] = [item for item in found[path] if not any(item is other for other in group)]
             found[path].extend([kept] if kept else long)
+    # The reader lists every name it sees. A legal name that a source gives beside the name of the business is not another one.
+    legal = {_name_words(item.value) for item in found.get(_LEGAL_NAME, ())}
+    others = {key for item in found.get(_BUSINESS, ()) if _name_words(item.value) not in legal for key in item.source_ids}
+    if others:
+        found[_BUSINESS] = [item for item in found[_BUSINESS]
+                            if _name_words(item.value) not in legal or not others.issuperset(item.source_ids)]
 
 
 def _longer(text):
@@ -398,11 +418,50 @@ def _resembles(one, other):
     return first == second or _share(first, second) >= SHARE
 
 
+# "We support our clients" does not name the service Support.
+_DONE_TO = frozenset(("our", "your", "their", "the", "all", "every", "each", "you", "them", "a", "an", "clients", "customers"))
+
+
+def _of_a_service(found):
+    """Tells which services of this read a sentence is about, if it is about some and so not about the whole business. One
+    that names or describes all of them is about the business."""
+    services = {}
+    for item in found.get(_SERVICES, ()):
+        if words := isinstance(item.value, dict) and _name_words(item.value.get("name")):
+            sold = [way["evidence"] for way in item.value.get("sold_as") or () if isinstance(way, dict) and way.get("evidence")]
+            services.setdefault(words, []).extend(normalize(quote) for quote in (item.evidence, *sold) if quote)
+
+    def about(quote):
+        row = _name_words(quote)
+        said, words = normalize(quote or ""), set(map(_one, row))
+        done = {word for word, after in zip(row, row[1:], strict=False) if after in _DONE_TO} - {
+            word for word, after in zip(row, (*row[1:], ""), strict=True) if after not in _DONE_TO}
+        named = {name for name in services if set(map(_one, name)) <= words and not (len(name) == 1 and name[0] in done)}
+        told = named or {name for name, quotes in services.items() if said and any(said in one for one in quotes)}
+        return told if told != set(services) or named and len(services) == 1 else set()
+
+    return about
+
+
+def _one(word):
+    """Repair and repairs are one word here."""
+    return word.removesuffix("s") if len(word) > 3 else word
+
+
 def _business_ways(found):
     """`proposal.defaults.sold_as` holds the ways the whole business charges. Services are not multiplied by it: the
-    sentence is kept as a fact, and the owner says which way is the usual one."""
-    for finding in found.pop("proposal.defaults.sold_as", ()):
+    sentence is kept as a fact, and the owner says which way is the usual one. The way of a named service is no way of
+    the whole business."""
+    about = _of_a_service(found)
+    usual, listed = found.get(_USUAL, ()), found.pop("proposal.defaults.sold_as", ())
+    _to_services(found, about, [(one, one.value, one.evidence) for one in usual if one.origin == "stated"] + [
+        (one, way["value"], way.get("evidence") or one.evidence) for one in listed if one.origin == "stated"
+        for way in (one.value if isinstance(one.value, list) else [one.value]) if isinstance(way, dict) and way.get("value")])
+    if _USUAL in found:
+        found[_USUAL] = [finding for finding in usual if not about(finding.evidence)]
+    for finding in listed:
         ways = finding.value if isinstance(finding.value, list) else [finding.value]
+        ways = [way for way in ways if not about(way.get("evidence") or finding.evidence if isinstance(way, dict) else finding.evidence)]
         for way in ways:
             way = way if isinstance(way, dict) else {"value": way}
             if way.get("value") in (None, "auto"):
@@ -413,6 +472,34 @@ def _business_ways(found):
             if quote and len(ways) > 1 and finding.origin == "stated":
                 found.setdefault("facts.facts", []).append(finding.model_copy(update={
                     "path": "facts.facts", "value": quote, "evidence": quote}))
+
+
+def _new_facts(found, ours):
+    """The facts that say more than the details of this read. Each source of a fact is asked by itself: the details have to
+    be its own or ours, for what a stranger's paper says is left out with that paper."""
+    stated = [one for group in found.values() for one in group if one.origin == "stated"]
+    known = {}
+
+    def repeated(fact, source):
+        if source not in known:
+            known[source] = repeats.Details((one.path, one.value) for one in stated
+                                            if ours is None or source in one.source_ids or ours & set(one.source_ids))
+        return known[source].repeated(fact)
+
+    return [one for one in found["facts.facts"] if not all(repeated(one.value, source) for source in one.source_ids or (None,))]
+
+
+def _to_services(found, about, said):
+    """A way of charging that was read for the whole business, but whose quote is about one service, is that service's, when
+    the same source gives the service without a way."""
+    for at, item in enumerate(found.get(_SERVICES, ())):
+        if not isinstance(item.value, dict) or item.origin != "stated" or _ways(item):
+            continue
+        ways = {way: quote for one, way, quote in said if way != "auto" and set(one.source_ids) & set(item.source_ids)
+                and about(quote) == {_name_words(item.value.get("name"))}}
+        if ways:
+            found[_SERVICES][at] = item.model_copy(update={"value": {**item.value, "sold_as": [
+                {"value": way, "evidence": quote} for way, quote in ways.items()]}})
 
 
 def combine(found: list[Finding], ours: set[int] | None = None, dropped: set[str] | None = None) -> list[Finding]:
@@ -426,6 +513,8 @@ def combine(found: list[Finding], ours: set[int] | None = None, dropped: set[str
     for finding in sorted(found, key=lambda item: min(item.source_ids, default=0)):
         by_path.setdefault(finding.path, []).append(finding)
     _business_ways(by_path)
+    if "facts.facts" in by_path:
+        by_path["facts.facts"] = _new_facts(by_path, ours)
     stated = {path: items for path, group in by_path.items() if (items := [one for one in group if one.origin == "stated"])}
     guessed = {path: items for path, group in by_path.items() if (items := [one for one in group if one.origin == "guess"])}
     _legal_endings(stated)
@@ -434,7 +523,7 @@ def combine(found: list[Finding], ours: set[int] | None = None, dropped: set[str
         sure, guesses = stated.get(path, []), guessed.get(path, [])
         if path not in _LISTS:
             if sure or guesses:
-                one = _single(path, sure or guesses)
+                one = _single(path, sure or guesses, ours)
                 result.append(one if sure else one.model_copy(update={"hold": "guess"}))
             continue
         if path in _TEXT:

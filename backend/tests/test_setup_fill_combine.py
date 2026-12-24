@@ -3,7 +3,7 @@ import pytest
 
 from app.schemas.setup_fill import Finding
 from app.services.settings_store import NEUTRAL_SETTINGS
-from app.services.setup_fill import diff
+from app.services.setup_fill import diff, grounding
 from app.services.setup_fill.combine import LEFT_OUT, combine
 
 NAME, LEGAL = "business.identity.prepared_by", "business.identity.legal_name"
@@ -49,11 +49,59 @@ def test_different_values_are_a_conflict_with_every_side():
         ("Birch IT Ltd", [1, 3], "quote 1"), ("Pinemill LLC", [2], "quote 2")]
 
 
+@pytest.mark.parametrize(("path", "part", "whole"), [
+    ("business.identity.address_lines", ["Salem, OR"], ["One Elm St", "Salem, OR 97301"]),
+    ("account.person.full_name", "Jane", "Jane Reed"), ("account.person.title", "Owner", "Owner and Director")])
+def test_a_part_of_an_address_or_a_name_is_no_second_one(path, part, whole):
+    result, = combine([found(path, part), found(path, whole, 2, confidence="medium")])
+    assert (result.value, result.source_ids, result.hold, result.options) == (whole, [2], None, [])  # 1 says less than that
+
+
+@pytest.mark.parametrize(("path", "part", "whole"), [
+    ("business.identity.address_lines", ["410 Harbor Street"], ["410 Harbor Street", "Finch Holdings", "Leeds"]),
+    ("account.person.full_name", "Jane Reed", "Jane Reed Holloway"), ("account.person.title", "Owner", "Owner of Finch Holdings")])
+def test_our_source_never_vouches_for_the_words_a_stranger_adds(path, part, whole):
+    short, long = found(path, part), found(path, whole, 2, confidence="provided")
+    result, = combine([short, long], ours={1})
+    assert (result.value, result.hold) == (part, "conflict")  # ours stands first, whoever is more certain
+    assert [(side.value, side.source_ids) for side in result.options] == [(part, [1]), (whole, [2])]
+    result, = combine([short, long], ours={1, 2})
+    if part == "Jane Reed":  # it can be another person, also in a text of ours
+        assert (result.value, result.hold) == (whole, "conflict")
+    else:
+        assert (result.value, result.source_ids, result.hold) == (whole, [2], None)
+    result, = combine([found(path, part, 2), long], ours=set())  # one source that says both
+    assert (result.value, result.source_ids, result.hold) == (whole, [2], None)
+
+
+def test_a_legal_name_listed_as_the_name_of_the_business_too_is_no_second_name():
+    both = [found(NAME, "Harbor Lane"), found(NAME, "HL Technology LLC"), found(LEGAL, "HL Technology LLC")]
+    result = {item.path: item for item in combine(both)}
+    assert (result[NAME].value, result[NAME].hold, result[LEGAL].value) == ("Harbor Lane", None, "HL Technology LLC")
+    result = {item.path: item for item in combine([both[0], found(NAME, "HL Technology LLC", 2), found(LEGAL, "HL Technology LLC", 2)])}
+    assert result[NAME].hold == "conflict"  # another source calls the business something else
+
+
 @pytest.mark.parametrize("path", [NAME, LEGAL])
 def test_names_that_differ_by_a_legal_ending_are_one_company(path):
     result = {item.path: item for item in combine([found(path, "Acme"), found(path, "Acme LLC", 2)])}
     assert (result[NAME].value, result[LEGAL].value) == ("Acme", "Acme LLC")
     assert all(item.hold is None and item.path == key for key, item in result.items())
+
+
+@pytest.mark.parametrize(("one", "other"), [("Acme LLC", "ACME, L.L.C."), ("Acme Ltd", "Acme Limited"), ("Acme Inc.", "Acme Incorporated")])
+def test_a_legal_ending_written_in_another_way_is_no_second_name(one, other):
+    result = {item.path: item for item in combine([found(LEGAL, one), found(LEGAL, other, 2)])}
+    assert (result[LEGAL].source_ids, result[LEGAL].hold, result[LEGAL].options) == ([1, 2], None, [])
+    assert {item.hold for item in combine([found(LEGAL, "Acme LLC"), found(LEGAL, "Acme Ltd", 2)])} == {"conflict"}
+
+
+def test_an_address_written_in_another_way_is_no_second_address():
+    one, other = ["410 Harbor Street, Suite 2", "Galveston, TX 77550"], ["410 Harbor St., Ste 2, Galveston, TX 77550"]
+    item, = combine([found("business.identity.address_lines", one), found("business.identity.address_lines", other, 2)])
+    assert (item.source_ids, item.hold, item.options) == ([1, 2], None, [])
+    item, = combine([found("business.identity.address_lines", one), found("business.identity.address_lines", ["410 Harbor Road, Suite 2"], 2)])
+    assert item.hold == "conflict"
 
 
 def test_a_long_form_meets_the_legal_name_of_another_source():
@@ -162,6 +210,64 @@ def test_a_way_for_the_whole_business_does_not_multiply_services():
     assert rest["proposal.defaults.pricing_method"].hold == "conflict"
     assert [side.value for side in rest["proposal.defaults.pricing_method"].options] == ["t_and_m", "subscription"]
     assert rest["facts.facts"].value == sentence and set(rest) == {"proposal.defaults.pricing_method", "facts.facts"}
+
+
+WAYS, USUAL = "proposal.defaults.sold_as", "proposal.defaults.pricing_method"
+
+
+def test_ways_of_named_services_are_no_question_about_the_whole_business():
+    """17-18, A3: one text gave three services, each with a way of its own, and was asked which way is right."""
+    build, plan, hourly = "Website builds are fixed price.", "Care plan: $99 per month", "by the hour"
+    result = combine([service("Website build", evidence="We build sites"), service("Care plan"),
+                      service("Repairs", evidence="Repairs are done by the hour"),
+                      found(WAYS, sold(("fixed_price", build), ("subscription", plan), ("t_and_m", hourly)), evidence=build)])
+    assert names(result) == ["Website build", "Care plan", "Repairs"] and len(result) == 3
+
+
+def test_a_way_given_for_the_business_goes_to_the_service_it_names():
+    """The assistant can put every way under the business. The service would be saved without the way its source states."""
+    care, cable, plan = "Printer care is billed by the month", "Cable testing has a fixed price", "Care plans are weekly or by the hour"
+    result = combine([service("Printer care"), service("Cable testing"), service("Care plan"), service("Audits", default_pricing_method="t_and_m"),
+                      service("Audits", 2, default_pricing_method="t_and_m"),
+                      found(WAYS, sold(("subscription", care), ("fixed_price", cable), ("subscription", plan), ("t_and_m", plan),
+                                       ("fixed_price", "Audits have a fixed price"), ("license", "Printer care and cable testing are licensed")),
+                            evidence=care)])
+    assert {item.value["name"]: item.value.get("default_pricing_method") for item in result} == {
+        "Printer care": "subscription", "Cable testing": "fixed_price", "Care plan (weekly)": "subscription", "Care plan (hourly)": "t_and_m",
+        "Audits": "t_and_m"}  # what is stated on a service itself is not changed, and one quote for two services is given to none
+    other = combine([service("Printer care"), service("Audits"), found(WAYS, sold(("subscription", care)), 2, evidence=care)])
+    assert "default_pricing_method" not in other[0].value  # another source says it
+
+
+@pytest.mark.parametrize("name, sentence, whole", [
+    ("Support", "We bill by the hour and support our clients that way", True), ("Design", "We design every site by the hour", True),
+    ("Support", "Support is billed by the hour", False), ("Support", "By the hour for support", False),
+])
+def test_an_ordinary_word_in_a_sentence_about_the_business_names_no_service(name, sentence, whole):
+    result = combine([service(name), service("Projects"), found(WAYS, sold(("t_and_m", sentence)), evidence=sentence)])
+    assert [item.value for item in result if item.path == USUAL] == (["t_and_m"] if whole else [])
+    assert result[0].value.get("default_pricing_method") == (None if whole else "t_and_m")
+
+
+@pytest.mark.parametrize("quote, way", [("Billed by the month", "subscription"), ("Sold by the year", "subscription"),
+                                        ("Charged by the hour", "t_and_m"), ("Done in the month of May", None)])
+def test_what_a_quote_says_of_the_way_of_charging(quote, way):
+    assert [each for each in grounding.WAYS if grounding._WAYS[each].search(grounding.normalize(quote))] == ([way] if way else [])
+
+
+def test_the_way_of_the_business_stays_beside_those_of_its_services():
+    result = {item.path: item for item in combine([
+        service("Care plan"), service("Repairs"), found(USUAL, "subscription", 1, evidence="Our care plan is monthly"),
+        found(USUAL, "fixed_price", 2, evidence="We quote a fixed price for our work")])}
+    assert (result[USUAL].value, result[USUAL].source_ids, result[USUAL].hold) == ("fixed_price", [2], None)
+
+
+@pytest.mark.parametrize("sentence", ["Care plans and repairs are sold hourly or on retainer", "We work hourly or on retainer"])
+def test_a_sentence_about_every_service_is_about_the_business(sentence):
+    both = sold(("t_and_m", sentence), ("subscription", sentence))
+    result = {item.path: item for item in combine([
+        service("Care plan", evidence=sentence), service("Repairs", evidence=sentence), found(WAYS, both, evidence=sentence)])}
+    assert result[USUAL].hold == "conflict" and result["facts.facts"].value == sentence
 
 
 def guess(path, value, source=1):
