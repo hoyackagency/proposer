@@ -110,6 +110,32 @@ def starting_values(current):
     return [StartingValue(id=key, label=label, value=value) for key, label, value in found if value]
 
 
+def hours_note(session, organization_id, current) -> str | None:
+    """How the hours behind the rate are worked out and where to change it; None where hours make no price. It asks nothing."""
+    from app.services.estimates.methods import READY
+    from app.services.planning_documents.templates import resolve
+
+    if current.estimation.default == TYPED_PRICES or not current.commercial.default_billing_rate:
+        return None
+    live = [method for method in current.estimation.methods if not method.archived]
+    first = next((method for method in live if method.key == current.estimation.default), None)
+    try:
+        points = resolve(session, organization_id, current.document_defaults.document_profile).methodology == "story_points"
+    except ValueError:  # a template that is no longer there
+        points = False
+    if first is None and points:
+        first = next((method for method in live if method.based_on == "story_points"), READY[0])
+    if first is None:
+        return ('Northstar suggests the hours on each proposal. To use numbers of your own, add a method in Settings, Proposals, '
+                '"How you estimate".')
+    if first.based_on == "story_points" and first.lines[0].value is not None:
+        ours = ", our starting number" if first is READY[0] else ""
+        how = f"story points, {first.lines[0].value:g} hours a point without AI{ours}"
+    else:
+        how = f'your method "{first.name}"'
+    return f'Hours come from {how}. Change it in Settings, Proposals, "How you estimate".'
+
+
 def status(session, organization_id, can_set_up=True):
     current = get_org_settings(session, organization_id)
     identity, neutral = current.identity, NEUTRAL_SETTINGS
@@ -146,6 +172,8 @@ def status(session, organization_id, can_set_up=True):
         if (key == "proposal" and current.document_defaults == neutral.document_defaults
                 and current.visuals.style_prompt == neutral.visuals.style_prompt):
             note = "Using recommended defaults."
+        elif key == "services":
+            note = hours_note(session, organization_id, current)
         steps.append(Step(id=key, title=QUESTIONS[key][0], complete=not missing, missing=missing, note=note))
     pending = next((step.id for step in steps if not step.complete), None)
     ours = starting_values(current)
