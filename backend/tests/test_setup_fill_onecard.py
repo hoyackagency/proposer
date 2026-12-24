@@ -196,7 +196,7 @@ def test_four_papers_of_a_new_firm_in_every_order(reader, db_session, order):
     assert {state(fields(found), path) for path in fields(found)} == {"whose"} and not found["price_questions"]
     assert settings(db_session).writer.facts == [] and saved_prices(db_session) == {}
     for paths in ([asking(found)] if order == ["all"] else [[path] for path in order]):
-        if set(paths) <= set(asking(found)):  # one yes can answer for another file
+        if set(paths) <= set(asking(found)):  # all that the brochure says stands in the price list too: then it has nothing to ask
             accept(reader.client, body, *paths)
             found = review(reader, body)
         for question in found["price_questions"]:  # answered as soon as they come
@@ -315,6 +315,92 @@ def test_a_question_that_was_put_off_stays_so_with_the_next_read(reader, db_sess
     accept(reader.client, body, f"source:{number}")
     assert settings(db_session).writer.facts == [FACT]
     assert reader.client.post(f"{ROOT}/{body['id']}/skip", json={"paths": [BUSINESS], "later": True}).status_code == 422
+
+
+def answer(reader, body, steps):
+    """"y1 n2": yes to file 1, then no to file 2. The review after it."""
+    for step in steps.split():
+        path = f"source:{step[1:]}"
+        accept(reader.client, body, path) if step[0] == "y" else skip(reader, body, paths=[path])
+    return review(reader, body)
+
+
+@pytest.mark.parametrize("steps, kept", [("y1 n1 y2", 2), ("n1 n2 y1", 1), ("n2 n1 y2", 2), ("n1 y2", 2), ("n1 n2 y2 n2 y1", 1), ("y1 y2 n1", 2)])
+def test_a_changed_answer_brings_back_the_right_side(reader, db_session, steps, kept):
+    sides = {1: ("Olive Marsh", ["12 Dock Road", "Salem"]), 2: ("Rosa Finch", ["4 Mill Lane", "Leeds"])}
+    reader.answers = {
+        "business": lambda text: {"address_lines": [quote(lines, ", ".join(lines)) for _, lines in sides.values() if lines[0] in text]},
+        "account": lambda text: {"full_name": [quote(name, name) for name, _ in sides.values() if name in text]}}
+    body, found = read(reader, db_session, *((f"{at}.txt", f"Leaflet of Acme\n{', '.join(lines)}\nAsk for {name}.") for at, (name, lines) in sides.items()))
+    assert asking(found) == ["source:1", "source:2"]
+    found = answer(reader, body, steps)
+    name, lines = sides[kept]
+    assert asking(found) == [] and [(fields(found)[path]["proposed"], fields(found)[path]["options"]) for path in (STREET, SIGNER)] == [(lines, []), (name, [])]
+    assert {state(fields(found), path) for path in (STREET, SIGNER)} <= {"saved", "unsure", "whose"}
+    accept(reader.client, body, STREET, SIGNER)
+    now = settings(db_session).identity
+    assert (now.address_lines, now.signature.name) == (lines, name)
+
+
+def test_the_other_file_still_has_its_question_after_a_yes_was_taken_back(reader, db_session):
+    reader.answers = {"business": lambda text: {"address_lines": [quote([line], line) for line in ("12 Dock Road", "4 Mill Lane") if line in text]}}
+    body, _ = read(reader, db_session, ("a.txt", "Leaflet of Acme\n12 Dock Road"), ("b.txt", "Leaflet of Acme\n4 Mill Lane"))
+    found = answer(reader, body, "y1 n1")
+    assert asking(found) == ["source:2"] and settings(db_session).identity.address_lines == []
+
+
+@pytest.mark.parametrize("steps", ["", "n1", "y1", "n1 y1", "y1 n1"])
+def test_a_guess_waits_for_every_file_it_rests_on(reader, db_session, steps):
+    ours, theirs = "We tidy cables for shops", "Larkfield rewires harbor halls"
+    reader.answers = {"suggest": {"services": [{"value": {"name": "Harbor hall rewiring"}, "reason": "Your papers tell of it.", "quotes": [theirs, ours]}]}}
+    body, found = read(reader, db_session, ("offer.txt", f"Larkfield Tills\nQuote for Acme\n{theirs}."), texts=[f"{ours}."])
+    path = "services.offerings[0]"
+    assert state(fields(found), path) == "whose" and asking(found) == ["source:1"]
+    found = answer(reader, body, steps)
+    if not steps:
+        return
+    field = fields(found)[path]
+    if steps.endswith("y1"):
+        assert state(fields(found), path) == "guess" and set(field["source_ids"]) == {1, 2}
+    else:
+        assert field["decision"]["state"] == "skipped" and asking(found) == []
+
+
+def test_a_value_of_a_file_that_waits_is_not_saved_by_itself(reader, db_session):
+    reader.answers = {"facts": {"facts": [quote(FACT, FACT)]}, "account": {"full_name": [quote("Rosa Finch", "Rosa Finch")]}}
+    body, found = read(reader, db_session, ("offer.txt", f"Larkfield Tills\nQuote for Acme\n{FACT}\nSigned by Rosa Finch"))
+    for path in ("facts.facts[0]", SIGNER):
+        accept(reader.client, body, path, code=422)
+    assert settings(db_session).writer.facts == [] and settings(db_session).identity.signature is None
+    accept(reader.client, body, SIGNER, edits={SIGNER: "Olive Marsh"})  # their own words are no value of the file
+    accept(reader.client, body, "source:1", "facts.facts[0]")  # with its yes in the same request
+    assert settings(db_session).writer.facts == [FACT] and settings(db_session).identity.signature.name == "Olive Marsh"
+
+
+def test_a_yes_to_one_file_is_no_yes_to_another_that_was_asked_about(reader, db_session):
+    other = "We wire offices for shops"
+    reader.answers = {"facts": lambda text: {"facts": [quote(one, one) for one in (FACT, other) if one in text]},
+                      "business": {"prepared_by": [quote("Quillfern Networks", "Quillfern Networks")]}}
+    body, found = read(reader, db_session, *((name, f"Quillfern Networks\nAsk for Owner Person.\n{fact}.") for name, fact in (("letter.txt", FACT), ("flyer.txt", other))))
+    assert asking(found) == ["source:1", "source:2"]
+    accept(reader.client, body, "source:1")
+    found = review(reader, body)
+    assert asking(found) == ["source:2"] and settings(db_session).writer.facts == [FACT]
+    accept(reader.client, body, "source:2")
+    assert settings(db_session).writer.facts == [FACT, other]
+
+
+@pytest.mark.parametrize("name", ["form.txt", "copy.txt"])
+def test_a_question_that_was_put_off_stays_so_when_the_same_file_is_added_again(reader, db_session, name):
+    reader.answers = {"facts": {"facts": [quote(FACT, FACT)]}}
+    text = f"Acme\nForm\n{FACT}."
+    body, _ = read(reader, db_session, ("form.txt", text))
+    skip(reader, body, paths=["source:1"], later=True)
+    body, found = read(reader, db_session, (name, text))
+    assert [one["asks"] for one in found["sources"]] == ["later"]
+    reader.answers["facts"] = lambda text: skip(reader, body, paths=["source:1"], later=True) and {"facts": [quote(FACT, FACT)]}
+    _, found = read(reader, db_session, (name, text))  # pressed while it is read again
+    assert [one["asks"] for one in found["sources"]] == ["later"]
 
 
 def test_skip_all_is_no_answer_and_no_card_later(reader, db_session):

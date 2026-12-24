@@ -264,7 +264,8 @@ def merge(new: dict, old: dict, logo=None) -> dict:
         # A call that fails says so of every source that was in it. What was read fully before is still there.
         failed = twin["state"] != "read" and source["state"] == "read" or twin["state"] == "failed" and source["state"] != "failed"
         answered = f"source:{source['id']}" in it.decided
-        sources[number] = {**twin, "ours": source["ours"] if answered else twin["ours"] or source["ours"],
+        # A question that was asked stays asked, and one that was put off stays put off.
+        sources[number] = {**twin, "ours": source["ours"] if answered else twin["ours"] or source["ours"], "asks": source.get("asks"),
                            **({"state": source["state"], "message": source["message"]} if failed else {})}
         mine = about.get(str(number), {})
         about[str(number)] = {**theirs, **mine, "business": list(dict.fromkeys([*mine.get("business", ()), *theirs.get("business", ())]))}

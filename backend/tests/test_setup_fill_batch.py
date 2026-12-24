@@ -571,7 +571,7 @@ def test_a_yes_to_the_whole_signer_card(reader, db_session):
     assert [state(found, path) for path in paths] == ["whose"] * 3 and signature(db_session) is None
     assert found["account.person.scheduling_url"]["status"] == "invalid"
     assert "full name" not in found["account.person.scheduling_url"]["invalid_reason"].lower()
-    accept(reader.client, body, *paths)
+    accept(reader.client, body, "source:1", *paths)
     saved = signature(db_session)
     assert (saved.name, saved.title, saved.phones[0].number) == ("Owner Person", "Director", "503 555 0188")
 

@@ -55,6 +55,7 @@ CHOOSE = "Select valid fields from this review and edit only your selection."
 CHANGED = "This was changed since. Edit it in Settings."
 CHANGED_SERVICE = "This was changed since. Edit it in Catalog, under Offerings."
 OWN_WORDS = "You already have your own text for this, so nothing was changed."
+ASKED_FIRST = "Say first whether the file is about your business. Then this can be saved."
 NAMED = "This project names the client in its own text, and that text was changed since. Take the name out in Settings first."
 KEPT = "Kept. It is saved together with the rest."
 WAITS = "Ready. It is saved when you set your hourly rate."
@@ -159,6 +160,7 @@ class _Work:
         self.problems = stored.get("problems", {})  # path: [hold, reason], what the last automatic save left out
         self.confirmed = stored.get("confirmed_contract_defaults", False)
         self.waiting = {source.id for source in self.sources.values() if source.asks}  # whose they are is not known
+        self.shown = frozenset(self.waiting)  # a person was asked: only their answer says it, not a yes to another file
         # What reading and combining held, and each item's name as read, before this module writes over them.
         self.held = stored.get("held")
         self.names = stored.get("names")
@@ -215,7 +217,8 @@ class _Work:
         self._compare_all(settings, version, services, contracts)
         whose = self._whose(settings)
         self.divide()
-        self.waiting = {source.id for source in self.sources.values() if source.id not in whose.no and not whose.ours(source)}
+        self.waiting = {source.id for source in self.sources.values() if source.id not in whose.no
+                        and (not whose.ours(source) or source.id in self.shown - whose.yes)}
         while True:
             if self._settle():
                 self._compare_all(settings, version, services, contracts)
@@ -444,8 +447,7 @@ class _Work:
             return screen.detail_hit(section.id, match[2], field.proposed, names)
         if path == RATE and field.proposed is None:
             return "rate_needed"  # no source gave one: the card asks for it
-        if field.source_ids and path not in self.approved and (field.status != "same" or path in self.disputed) and self.waiting.issuperset(
-                field.source_ids):
+        if path not in self.approved and (field.status != "same" or path in self.disputed) and self._rests_on(self.waiting, field):
             return "whose"  # nothing of a source is offered before its own question has its yes, also no guess and no choice
         if field.status == "same":
             return "conflict" if path in self.disputed else None
@@ -501,6 +503,15 @@ class _Work:
             and self.state(other.path) not in ("skipped", "undone") and isinstance(other.proposed, dict)
             and (_same(self.names.get(other.path), name) or _same(other.proposed.get(naming), name))
             for group, other in self.fields())
+
+    @staticmethod
+    def _rests_on(sources, field):
+        """Whether a value has nothing left without these sources. A guess needs each one that it was made from."""
+        return bool(sources.intersection(field.source_ids) if field.origin == "guess" else field.source_ids and sources.issuperset(field.source_ids))
+
+    def _told(self, field):
+        """Every source that said something for this place, also a side that was set aside."""
+        return {*field.source_ids, *self.aside.get(field.path, {}).get("source_ids", ())}
 
     def _of(self, field):
         return [self.sources[key] for key in field.source_ids if key in self.sources]
@@ -903,6 +914,8 @@ class _Work:
             if _SOURCE.fullmatch(path):
                 continue
             section, field, value = self._chosen(path, edits)
+            if path not in edits and self.state(path) is None and path not in self.approved and self._rests_on(self.waiting, field):
+                raise HTTPException(422, ASKED_FIRST)
             if self.state(path) == "saved":
                 if path in edits:
                     changes.append((section, field, value))
@@ -1057,12 +1070,13 @@ class _Work:
         self.waiting.discard(source.id)
         self._ask_again(source.id)
         self._settle()
-        off = []
+        off, gone = [], self._refused()
         for section, field in self.fields():
             made = self.decisions.get(field.path, {})
             # Left out only because the source was unclear. What was skipped by itself stays out.
-            if source.id in field.source_ids and made.get("state") == "skipped" and (
-                    made.get("by") == "source" or made.get("by") == "all" and made.get("because") == "whose"):
+            if source.id in self._told(field) and made.get("state") == "skipped" and (
+                    made.get("by") == "source" or made.get("by") == "all" and made.get("because") == "whose") and not (
+                    field.origin == "guess" and self._rests_on(gone, field)):
                 del self.decisions[field.path]
                 if "columns" in made.get("undo", {}):
                     off.append((SECTIONS[section.id], field, made["undo"]))
@@ -1205,9 +1219,10 @@ class _Work:
                 self.decide(path, "skipped")
                 self.sources[source].ours = False
                 self.waiting.discard(source)
-                gone = {int(key[7:]) for key in self.decisions if key.startswith("source:") and self.state(key) == "skipped"}
+                self._settle()  # the side of another file is there again
+                gone = self._refused()
                 for _, field in self.fields():
-                    if (source in field.source_ids and self.state(field.path) is None and gone.issuperset(field.source_ids)
+                    if (source in field.source_ids and self.state(field.path) is None and self._rests_on(gone, field)
                             and not self._priced_by(field, gone)):
                         self._skip(field, "whose", "source")
                         field.hold = "whose"  # the no to the source is its answer, whatever else was to ask
@@ -1220,6 +1235,9 @@ class _Work:
             if self._skip(found[1], found[1].hold, by) and found[0].id in (SERVICES, PROJECTS) and not _DETAIL.fullmatch(path):
                 self._take_along(path, "skipped")
 
+    def _refused(self):
+        return {int(key[7:]) for key in self.decisions if key.startswith("source:") and self.state(key) == "skipped"}
+
     def _take_back(self, source, gone):
         """What was saved without a yes, only because this source seemed to be about the business. A yes of a person stays,
         and so does what was changed since."""
@@ -1230,7 +1248,7 @@ class _Work:
         paths = [path for path in paths if not ((part := _DETAIL.fullmatch(path)) and self._item(part[1]) in paths)]
         for path in self._take_out(paths):
             field = self.find(path)[1]
-            if gone.issuperset(field.source_ids):
+            if gone.issuperset(self._told(field)):
                 self.decide(path, "skipped", because="whose", by="source")
                 for _, one in self.fields():
                     if one is field or one.path.startswith(path + "."):
@@ -1249,8 +1267,7 @@ class _Work:
     def _settle(self) -> bool:
         """What a source answered with no says is no side of a dispute any more, and what one says that still waits for
         its answer is none yet. One side left is no dispute. Whether that changed anything."""
-        gone = {int(key[7:]) for key in self.decisions if key.startswith("source:") and self.state(key) == "skipped"}
-        known, changed = business_names(self.writes, self.org), False
+        gone, known, changed = self._refused(), business_names(self.writes, self.org), False
         for _, field in self.fields():
             if self.state(field.path) is not None:
                 continue

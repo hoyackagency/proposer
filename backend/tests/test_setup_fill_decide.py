@@ -970,7 +970,7 @@ def test_a_disputed_name_is_not_trusted_in_another_spelling_either(batch, given)
     batch.add({LEGAL: ("Harbor Lane LLC", sides), F % 0: "We work.", F % 1: ("We bake.", {"source_ids": [2]}),
                F % 2: ("We bill.", {"source_ids": [3]})}, sources=_named(1, 2, 3),
               about={"1": {"business": [given, "Birch IT", "Harbor Lane IT Services Inc."]}, "2": {"business": ["Harbor Lane LLC"]},
-                     "3": {"business": ["Harbor Lane IT Services Inc."]}}).save()
+                     "3": {"business": ["Harbor Lane IT Services Inc."]}})  # nobody was asked about 2 and 3 yet
     batch.accept("source:1")
     # The third name is another company's as far as anyone can tell, and nobody disputes it.
     assert [batch.state(path) for path in (LEGAL, F % 0, F % 1, F % 2)] == ["conflict", "saved", "whose", "saved"]
@@ -992,12 +992,16 @@ def test_a_file_that_is_written_to_a_name_confirmed_later_is_not_ours(batch, wri
     assert batch.state(F % 0) == wanted
 
 
-def test_a_yes_to_one_file_makes_the_next_one_with_that_name_ours(batch):
+@pytest.mark.parametrize("asked", [True, False])
+def test_a_yes_to_one_file_makes_the_next_one_with_that_name_ours(batch, asked):
+    """Not one that the owner was asked about already: that one keeps its question until its own answer."""
     about = {key: {"business": ["Harbor Lane Technology LLC"]} for key in ("1", "2")}
-    batch.add({F % 0: "We work.", F % 1: ("We bake.", {"source_ids": [2]})}, sources=_named(1, 2), about=about).save()
-    assert [batch.state(path) for path in (F % 0, F % 1)] == ["whose", "whose"]
+    batch.add({F % 0: "We work.", F % 1: ("We bake.", {"source_ids": [2]})}, sources=_named(1, 2), about=about)
+    if asked:
+        batch.save()
+        assert [batch.state(path) for path in (F % 0, F % 1)] == ["whose", "whose"]
     batch.accept("source:1")
-    assert [batch.state(path) for path in (F % 0, F % 1)] == ["saved", "saved"]
+    assert [batch.state(path) for path in (F % 0, F % 1)] == ["saved", "whose" if asked else "saved"]
 
 
 @pytest.mark.parametrize("kind", ["file", "url"])
@@ -1012,8 +1016,8 @@ def test_nothing_of_a_source_is_saved_while_it_is_asked_whose_it_is(batch, kind)
     assert {path: batch.state(path) for path in values} == dict.fromkeys(values, "whose")
     assert batch.state(S % 0 + ".default_billing_rate") == "whose"
     assert batch.state(F % 2) == "saved" and batch.settings().writer.facts == ["We rest."] and batch.services() == {}
-    batch.accept(F % 0)  # a yes to one value is a yes to that value
-    assert batch.settings().writer.facts == ["We rest.", "We work."] and batch.state(P % 0) == "whose"
+    batch.accept(F % 0, code=422)  # no card offers it
+    assert batch.settings().writer.facts == ["We rest."] and batch.state(P % 0) == "whose"
     batch.accept("source:2")
     assert {path: batch.state(path) for path in values} == dict.fromkeys(values, "saved") | {F % 1: "price"}
     assert batch.state(S % 0 + ".default_billing_rate") == "price"
