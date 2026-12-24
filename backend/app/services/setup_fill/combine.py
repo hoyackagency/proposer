@@ -463,6 +463,21 @@ def _business_ways(found):
                     "path": "facts.facts", "value": quote, "evidence": quote}))
 
 
+def _new_facts(found, ours):
+    """The facts that say more than the details of this read. Each source of a fact is asked by itself: the details have to
+    be its own or ours, for what a stranger's paper says is left out with that paper."""
+    stated = [one for group in found.values() for one in group if one.origin == "stated"]
+    known = {}
+
+    def repeated(fact, source):
+        if source not in known:
+            known[source] = repeats.Details((one.path, one.value) for one in stated
+                                            if ours is None or source in one.source_ids or ours & set(one.source_ids))
+        return known[source].repeated(fact)
+
+    return [one for one in found["facts.facts"] if not all(repeated(one.value, source) for source in one.source_ids or (None,))]
+
+
 def combine(found: list[Finding], ours: set[int] | None = None, dropped: set[str] | None = None) -> list[Finding]:
     """One finding per value or item, from the findings of every source.
 
@@ -475,8 +490,7 @@ def combine(found: list[Finding], ours: set[int] | None = None, dropped: set[str
         by_path.setdefault(finding.path, []).append(finding)
     _business_ways(by_path)
     if "facts.facts" in by_path:
-        details = repeats.Details((one.path, one.value) for group in by_path.values() for one in group if one.origin == "stated")
-        by_path["facts.facts"] = [one for one in by_path["facts.facts"] if not details.repeated(one.value)]
+        by_path["facts.facts"] = _new_facts(by_path, ours)
     stated = {path: items for path, group in by_path.items() if (items := [one for one in group if one.origin == "stated"])}
     guessed = {path: items for path, group in by_path.items() if (items := [one for one in group if one.origin == "guess"])}
     _legal_endings(stated)

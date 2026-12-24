@@ -1,8 +1,9 @@
 """Facts that say nothing but what a read found as a detail of the company, the signer or a service.
 
 Such a detail has a place of its own, and often a question. A copy of it among the facts would be saved without that
-question, and would stay when the detail is undone. By code only: every word and number of the fact has to be in the
-details it repeats. A word more ("not", "since 2014", "11 engineers") and it stays a fact."""
+question, and would stay when the detail is undone. By code only, and with a doubt the fact stays: one service with its
+own words and prices has to say all of it, or the company and the signer together. A word more ("not", "since 2014",
+"11 engineers", "in Galveston") and it is a fact. So it is when it puts words of several details together."""
 import re
 
 from app.services.setup_fill import diff, grounding
@@ -11,13 +12,15 @@ COMPANY, PERSON, SERVICE, RATE = ("business.identity.", "account.person.", "serv
                                   "services.commercial.default_billing_rate")
 _SMALL = frozenset(("the", "and", "for", "our", "your", "you", "we", "us", "with", "of", "to", "in", "on", "at", "a", "an", "is",
                     "are", "or", "by", "as", "it", "its", "that", "this", "they", "can", "be", "from", "s"))
-# What a detail is called when it is written as a sentence.
-_LABELS = frozenset((
+_LISTING = frozenset(("the", "and", "our", "we", "a", "an", "or"))  # between the names of several services
+# What a detail is called when it is written as a sentence. The words for a service count only beside its name.
+_IDENTITY = frozenset((
     "legal", "registered", "company", "business", "firm", "name", "named", "called", "address", "office", "located", "based",
-    "headquartered", "headquarter", "main", "email", "mail", "e", "website", "web", "site", "phone", "telephone", "tel",
-    "contact", "reach", "signer", "signatory", "sign", "signed", "proposal", "offer", "offered", "provide", "provided", "sell",
-    "sold", "service", "price", "priced", "cost", "charge", "charged", "rate", "fee", "usd", "dollar", "per", "each"))
-_SAME = {"limited": "ltd", "incorporated": "inc", "corporation": "corp"}
+    "headquartered", "headquarter", "find", "email", "mail", "e", "website", "phone", "telephone", "tel",
+    "contact", "reach", "signer", "signatory", "sign", "signed", "proposal"))
+_OFFERED = frozenset(("offer", "offered", "provide", "provided", "sell", "sold", "service"))
+_PRICED = frozenset(("price", "priced", "cost", "charge", "charged", "rate", "fee", "usd", "dollar"))
+_SAME = {"limited": "ltd", "incorporated": "inc", "corporation": "corp", "street": "st", "avenue": "ave", "road": "rd", "suite": "ste"}
 
 
 def _one(word):
@@ -30,89 +33,146 @@ def _words(text):
     return [_one(word) for word in diff._words(text, False)]
 
 
+def _telling(words):
+    return [word for word in words if word not in _SMALL]
+
+
 def _pairs(words):
     return set(zip(words, words[1:], strict=False))
 
 
-def _parts(value):
-    """Every text and every number in a value."""
+def _at(part, words):
+    """Where a row of words stands in another one, or None."""
+    return next((at for at in range(len(words) - len(part) + 1) if words[at:at + len(part)] == part), None) if part else None
+
+
+def _without(part, words):
+    """The words without a row of words, wherever it stands. None when it stands nowhere."""
+    found = None
+    while (at := _at(part, words)) is not None:
+        words = found = [*words[:at], *words[at + len(part):]]
+    return found
+
+
+def _texts(value):
+    """Every text in a value, in its order."""
     if isinstance(value, dict):
         value = [part for key, part in value.items() if key not in ("id", "default_pricing_method", "sold_as")]
     if isinstance(value, list):
-        return [part for item in value for part in _parts(item)]
-    return [value] if isinstance(value, (str, int, float)) and not isinstance(value, bool) else []
+        return [text for part in value for text in _texts(part)]
+    return [value] if isinstance(value, str) else []
 
 
-class _Detail:
-    """The words, the prices and the ways of charging of one service, or of the company and the signer together."""
+class _Service:
+    """What one service says of itself, or one row of its price table: its names, its other words, its prices, and the
+    ways it is charged."""
 
-    def __init__(self, name="", parts=(), ways=()):
-        texts = [_words(part) for part in parts if isinstance(part, str)]
-        self.name = frozenset(_words(name))
-        self.words = {word for text in texts for word in text}
-        self.pairs = {pair for text in texts for pair in _pairs(text)}
-        self.prices = {float(part) for part in parts if not isinstance(part, str)}
+    def __init__(self, names, value, prices, ways):
+        self.names = [_words(name) for name in names if isinstance(name, str) and _words(name)]
+        self.words = _telling([word for text in _texts(value) for word in _words(text)])
+        self.prices = {float(price) for price in prices if isinstance(price, (int, float)) and not isinstance(price, bool)}
         self.ways = {way for way in ways if way in grounding.WAYS}
+
+    def says(self, text):
+        """Whether it says all of a text, which may leave out what it does not need."""
+        priced = False
+
+        def price(match):
+            nonlocal priced
+            if not grounding._amounts(match[0]) & self.prices:
+                return match[0]
+            priced = True
+            return " "
+
+        text = grounding._NUMBER.sub(price, text) if self.prices else text
+        named = any(_at(name, _words(text)) is not None for name in self.names)
+        for way in (self.ways if priced or named else set()) | ({"t_and_m"} if priced else set()):
+            text = grounding._WAYS[way].sub(" ", text)
+        words = _words(text)
+        named = next((left for name in self.names if (left := _without(name, words)) is not None), None)
+        left = _telling(words if named is None else named)
+        if priced or named is not None:
+            left = [word for word in left if word not in _PRICED]
+        if named is not None:
+            left = [word for word in left if word not in _OFFERED]
+        if not left:
+            return named is not None or priced and not self.names
+        # One word alone, such as "laptops", is not what the service says of itself.
+        return (named is not None or len(left) > 1) and _at(left, self.words) is not None
 
 
 class Details:
     """`found` is (path, value) of the details. Paths of anything else are left aside."""
 
     def __init__(self, found):
-        known, self.exact, self.services, self.rate = [], [], [], None
+        self.exact, self.services, self.names, known, title = [], [], [], [], []
+        self.companies, self.person = [], set()
         for path, value in found:
             leaf = path.rpartition(".")[2]
             if path.startswith(SERVICE) and isinstance(value, dict) and isinstance(value.get("name"), str):
-                ways = [value.get("default_pricing_method"), *(way.get("value") for way in value.get("sold_as") or () if isinstance(way, dict))]
-                ways += ["t_and_m"] if value.get("default_billing_rate") else []
-                self.services.append(_Detail(value["name"], _parts(value), ways))
+                self._add_service(value)
             elif path == RATE and value:
-                self.rate = _Detail(parts=_parts(value), ways=("t_and_m",))
+                self.services.append(_Service((), None, [value], ()))
             elif path.startswith((COMPANY, PERSON)) and leaf in ("email", "website", "scheduling_url", "phones"):
                 self.exact += _patterns(leaf, value)
             elif path.startswith((COMPANY, PERSON)) and leaf not in ("colors", "logo_light"):
                 # The lines of an address are read as one text, so that its numbers have their neighbors.
-                known.append(" ".join(map(str, value)) if isinstance(value, list) else value)
-        self.known = _Detail(parts=[part for part in known if isinstance(part, str)])
+                text = " ".join(map(str, value)) if isinstance(value, list) else value
+                if not isinstance(text, str):
+                    continue
+                (title if leaf == "title" else known).append(_words(text))
+                if leaf in ("prepared_by", "legal_name"):
+                    self.companies.append(_words(text))
+                elif leaf == "full_name":
+                    self.person.update(_words(text))
+        self.companies.sort(key=len, reverse=True)
+        self.known, self.title = {word for words in known for word in words}, {word for words in title for word in words}
+        self.pairs = {pair for words in known for pair in _pairs(words)}
+
+    def _add_service(self, value):
+        name, rows = value["name"], [row for row in value.get("pricing_table") or () if isinstance(row, dict)]
+        ways = {value.get("default_pricing_method"), *(way.get("value") for way in value.get("sold_as") or () if isinstance(way, dict))}
+        self.names.append(_words(name))
+        rest = {key: part for key, part in value.items() if key not in ("name", "pricing_table")}
+        # The price of one row is the price of the whole service only when there is no other row.
+        single = [row.get("estimate") for row in rows] if len(rows) == 1 else []
+        self.services.append(_Service([name], [rest, rows], [value.get("default_billing_rate"), *single], ways))
+        self.services += [_Service([row.get("milestone")], [row, name], [row.get("estimate")], ways) for row in rows]
 
     def repeated(self, fact) -> bool:
         """Whether a fact only repeats these details."""
         if not isinstance(fact, str):
             return False
-        text, covered = grounding.normalize(fact), False
+        text, exact = grounding.normalize(fact), False
         for pattern in self.exact:
             text, count = pattern.subn(" ", text)
-            covered = covered or count > 0
-        said = set(_words(text))
-        if named := [service for service in self.services if service.name and service.name <= said]:
-            return self._only(text, named, covered)
-        return any(self._only(text, [one], covered) for one in (*self.services, *([self.rate] if self.rate else []), _Detail()))
+            exact = exact or count > 0
+        return self._who(_words(text), exact) or not exact and self._offered(text)
 
-    def _only(self, text, details, covered):
-        prices = {price for one in details for price in one.prices}
-
-        def priced(match):
-            nonlocal covered
-            if not grounding._amounts(match[0]) & prices:
-                return match[0]
-            covered = True
-            return " "
-
-        text = grounding._NUMBER.sub(priced, text) if prices else text
-        for way in {way for one in details for way in one.ways}:
-            text = grounding._WAYS[way].sub(" ", text)
-        details = [self.known, *details]
-        told, pairs = {word for one in details for word in one.words}, {pair for one in details for pair in one.pairs}
-        words = _words(text)
+    def _who(self, words, exact):
+        """Whether it says who the company and the signer are, and nothing more."""
+        known = self.known | (self.title if self.person & set(words) else set())  # an owner without a name can be any
+        covered = exact
         for before, word, after in zip([None, *words], words, [*words[1:], None], strict=False):
             if word.isdigit():  # the 2 of "Suite 2" is not the 2 of "2 offices"
-                if (before, word) not in pairs and (word, after) not in pairs:
+                if (before, word) not in self.pairs and (word, after) not in self.pairs:
                     return False
-            elif word in told:
-                covered = covered or word not in _SMALL and word not in _LABELS
-            elif word not in _SMALL and word not in _LABELS:
+            elif word not in known and word not in _SMALL and word not in _IDENTITY:
                 return False
+            covered = covered or word in known and word not in _SMALL and word not in _IDENTITY
         return covered
+
+    def _offered(self, text):
+        """Whether it says what one service says of itself, or only names several of them."""
+        for name in self.companies:  # "Harbor Lane offers" is "we offer"
+            text = re.sub(rf"(?<!\w){r'\W+'.join(map(re.escape, name))}s?(?!\w)", " ", text)
+        if any(service.says(text) for service in self.services):
+            return True
+        words, named = _words(text), 0
+        for name in sorted(self.names, key=len, reverse=True):
+            if name and (left := _without(name, words)) is not None:
+                words, named = left, named + 1
+        return named > 1 and all(word in _LISTING or word in _OFFERED for word in words)
 
 
 def _patterns(leaf, value):
