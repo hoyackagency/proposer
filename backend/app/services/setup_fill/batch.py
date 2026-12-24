@@ -60,6 +60,7 @@ from app.services.setup_fill import (
     jobs,
     kinds,
     parse,
+    people,
     retention,
     screen,
     sources,
@@ -532,6 +533,9 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
                                        if one.path == _COMPANY + "address_lines" and isinstance(one.value, list) else one)]
     every = [SourceRead.model_validate(item) for item in stored["sources"]]
     found = zero.only_said(found, every, plain, row.scope)
+    read = [one for one in map(Finding.model_validate, work["found"]) if not _by_site(one, stored)]
+    found = [one for one in found if _by_site(one, stored)] + people.without(
+        [one for one in found if not _by_site(one, stored)], read, plain, known["business"], known["people"])
     about = _about(stored, found, known, plain)
     whose = screen.Whose(business=tuple(known["business"]), people=tuple(known["people"]), email=known["email"], about=about)
     combined, unused = _combine(found, {one.id for one in every if whose.ours(one)}, clients)

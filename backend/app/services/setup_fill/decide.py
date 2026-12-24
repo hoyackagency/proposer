@@ -1189,6 +1189,7 @@ class _Work:
     def _settle(self):
         """What a source answered with no says is no side of a dispute any more. One side left is no dispute."""
         gone = {int(key[7:]) for key in self.decisions if key.startswith("source:") and self.state(key) == "skipped"}
+        known = business_names(self.writes, self.org)
         for _, field in self.fields():
             if self.state(field.path) is not None:
                 continue
@@ -1205,6 +1206,9 @@ class _Work:
                 # How sure the reader was of this side is not known, so it is still asked about.
                 field.proposed, field.evidence, field.confidence = left[0].value, left[0].evidence, "low"
             field.options = left if len(left) > 1 else []
+            if field.path in screen.NAMES_OF_BUSINESS and not any(
+                    screen._is(name, field.proposed) or diff.same_but_for_the_form(name, field.proposed) for name in known):
+                field.confidence = "low"  # the card of the source did not show this name, for it was disputed then
 
     def _skip(self, field, because, by):
         """`by` says how: the value itself, "all" of them, its "source", or the "item" it is a detail of."""
