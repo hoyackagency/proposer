@@ -13,6 +13,7 @@ from app.core import auth
 from app.models import Campaign, PricingModel
 from app.schemas.estimates import HoursRangeUpdate, PriceChoice
 from app.schemas.org_settings import EstimationSettings
+from app.schemas.payment_terms import PaymentTerms
 from app.schemas.pricing import TAndMPricingRequest
 from app.services import catalog, settings_store
 from app.services.adversarial.packet import build_packet
@@ -153,6 +154,26 @@ def test_a_deposit_in_percent_is_not_lost_with_the_usual_terms(job):
     session.commit()
     session.refresh(proposal)
     assert read_quote(session, proposal).totals.due_at_signing == 250
+
+
+@pytest.mark.parametrize("method, days", [("t_and_m", ""), ("fixed_price", " Invoices are due within 30 days."), ("subscription", "")])
+def test_the_usual_terms_speak_of_no_time_and_a_persons_own_terms_stay(job, method, days):
+    session, proposal, _, out = job
+    draft = write(session, proposal, pricing_method=method)
+    said = "20% of any products and one-time fees up front as a deposit."
+    assert draft.pricing.startswith(f"{TYPED_PRICES_LINE}\n\nPayment terms: ") and draft.pricing.endswith(said + days)
+    lines = items(proposal)
+    proposal.quote_terms_json = proposal.payment_terms_json = None
+    session.add_all(lines)
+    session.commit()
+    session.refresh(proposal)
+    assert read_quote(session, proposal).totals.due_at_signing == 200
+    for text in exported(session, proposal, out).values():
+        assert said in text and "time accrued" not in text and "project budget" not in text
+
+    proposal.payment_terms_json = PaymentTerms(type="substantial_completion", advance_percent=10, net_days=45).model_dump_json()
+    session.commit()
+    assert "payment due 45 days after substantial completion" in write(session, proposal, pricing_method=method).pricing
 
 
 def test_no_price_stops_the_export_and_cannot_be_passed_over(job):

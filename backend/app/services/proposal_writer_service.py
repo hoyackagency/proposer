@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from itertools import chain
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, Iterator, Sequence
 from uuid import UUID
 
@@ -3841,6 +3842,19 @@ def _structured_terms_text(terms: PaymentTerms) -> str:
     return f"Payment terms: {deposit}Hoyack will invoice on acceptance of each milestone, with payment due {days} days after invoice." + review
 
 
+def _typed_terms_sentence(terms: PaymentTerms, proposal: Proposal, cost_model: PricingCostModel) -> str:
+    """What the workspace's usual terms still mean where the person types the prices: no time is billed and there are no
+    milestones, so only the deposit, in the words and on the items of the quote, and the days to pay."""
+    from app.services.quote import effective_terms
+
+    parts = []
+    if terms.advance_percent and effective_terms(proposal, SimpleNamespace(pricing_model=cost_model)).deposit_basis == "one_time_percent":
+        parts.append(f"Hoyack will invoice {plain_number(terms.advance_percent)}% of any products and one-time fees up front as a deposit.")
+    if terms.net_days:
+        parts.append(f"Invoices are due within {terms.net_days} days.")
+    return in_export_voice(f"Payment terms: {' '.join(parts)}") if parts else ""
+
+
 def _payment_terms_for_request(request: ProposalWriterRequest | None, commercial: CommercialSettings) -> str:
     """The request's terms, else the terms its constraints state, else the organization's hourly terms."""
     if request is not None and request.payment_terms is not None:
@@ -4003,6 +4017,8 @@ def resolve_payment_terms(request: ProposalWriterRequest, proposal: Proposal, ca
 
     terms = terms_under_price(terms, cost_model)
     text = _structured_payment_terms(terms) if terms else (text or subscription_prompt_sentence(commercial))
+    if source == "method" and terms and cost_model is not None and cost_model.prices_typed:
+        text = _typed_terms_sentence(terms, proposal, cost_model)
     if proposal.upwork_safe:
         # Coerce the resolved text as well: free-text/no-deposit and pre-pricing subscription have no structured terms yet.
         method = effective_pricing_method(request, proposal, campaigns)
