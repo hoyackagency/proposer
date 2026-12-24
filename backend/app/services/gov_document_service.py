@@ -15,7 +15,8 @@ from pypdf import PdfReader
 
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument
-from app.services.commercial import printed_valid_until, stamp_valid_until, unstamped_on_failure, workspace_today
+from app.services.commercial import (earliest_open_day, printed_valid_until, stamp_valid_until, unstamped_on_failure,
+                                     workspace_today)
 from app.services.offers import export_guard
 from app.services.document_profiles import GOV_SECTIONS, GOV_BY_ID
 
@@ -231,7 +232,7 @@ def export(session, proposal, draft, format, *, force=False, output_dir=None, pe
     if persist:
         today = workspace_today(session, proposal)
         if not draft.bid_context.validity_period:  # else the bid's own offer validity is printed, not the date
-            export_guard(proposal, today=today)
+            export_guard(proposal, open_day=earliest_open_day(session, proposal))
         stamp_valid_until(session, proposal, today=today)
     client = session.get(Client, proposal.client_id)
     directory = proposal_directory(Path(output_dir or get_settings().generated_documents_dir).resolve(), proposal)

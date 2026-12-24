@@ -35,8 +35,8 @@ from app.services.design_tokens import HOYACK, PLAIN, Theme
 from app.services import engagement, greeting
 from app.services.engagement import GLANCE_HEADING, OUT_OF_SCOPE_POINTER, glance_markdown
 from app.services import exhibits as exhibits_service
-from app.services.commercial import (PRICES_NOT_SHOWN, SUPPORT_PRICE_NOT_SHOWN, draft_hides_prices, estimate_hides_prices,
-                                     stamp_valid_until, unstamped_on_failure, validity_sentence, workspace_now,
+from app.services.commercial import (PRICES_NOT_SHOWN, SUPPORT_PRICE_NOT_SHOWN, draft_hides_prices, earliest_open_day,
+                                     estimate_hides_prices, stamp_valid_until, unstamped_on_failure, validity_sentence, workspace_now,
                                      workspace_today)
 from app.services.offers import export_guard
 from app.services.company_profile import get_profile, prepared_by
@@ -277,7 +277,7 @@ def _gov_export_context(session: Session, proposal_id: UUID):
 def _date_export(session: Session, proposal: Proposal) -> None:
     """Before a saved export is written: refuse a chosen date that has passed, then stamp the workspace's default."""
     today = workspace_today(session, proposal)
-    export_guard(proposal, today=today)
+    export_guard(proposal, open_day=earliest_open_day(session, proposal))
     stamp_valid_until(session, proposal, today=today)
 
 

@@ -14,7 +14,7 @@ from app.schemas.proposal import (ProposalContractsRead, ProposalContractsWrite,
                                   ProposalRead, ProposalUpdate, ValidityChoice)
 from app.schemas.qa import QARecordCreate, QARecordRead
 from app.services.adversarial.service import delivery_guard
-from app.services.commercial import apply_support_default, is_marketplace, workspace_today
+from app.services.commercial import apply_support_default, earliest_open_day, is_marketplace
 from app.services.creation_defaults import CREATION_DEFAULT_FIELDS, apply_creation_defaults, sent_fields
 from app.services.company_profile import get_profile
 from app.services.document_storage import files_to_remove, remove
@@ -193,7 +193,7 @@ def _validity_columns(session, proposal: Proposal, choice: ValidityChoice) -> di
     if choice.mode == "date":
         if is_marketplace(proposal):
             raise HTTPException(422, "A marketplace proposal does not state an expiration date.")
-        if choice.until < workspace_today(session, proposal):
+        if choice.until < earliest_open_day(session, proposal):
             raise HTTPException(422, "Choose today or a later date.")
     return {"validity_mode": choice.mode, "valid_until": choice.until}
 

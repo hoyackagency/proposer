@@ -26,8 +26,8 @@ class OfferRefused(Exception):
         self.code = code
 
 
-def export_guard(proposal: Proposal, *, today: date) -> None:
+def export_guard(proposal: Proposal, *, open_day: date) -> None:
     """Refuses a chosen date that has passed. A passed default date is a warning of the export check, not a refusal."""
-    if proposal.validity_mode == "date" and is_expired(proposal, today=today):
+    if proposal.validity_mode == "date" and is_expired(proposal, open_day=open_day):
         raise OfferRefused("proposal_expired", f"This proposal expired on {proposal.valid_until:%B %-d, %Y}. "
                                                "Choose a new date or remove it.")

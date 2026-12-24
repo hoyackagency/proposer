@@ -29,14 +29,25 @@ from tests.test_msa_2026 import api, bound  # noqa: F401  (fixtures)
 SENTENCE = "This proposal is valid until December 31, 2026."
 
 
-def frozen(monkeypatch, day: date) -> None:
-    """The exports' today is `day`."""
+def frozen_at(monkeypatch, moment: datetime) -> None:
+    """It is `moment`; the server keeps UTC, as the image does."""
     class Today(date):
         @classmethod
         def today(cls):
-            return day
+            return moment.astimezone(timezone.utc).date()
+
+    class Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return moment.astimezone(tz) if tz else moment.astimezone(timezone.utc).replace(tzinfo=None)
 
     monkeypatch.setattr(commercial, "date", Today)
+    monkeypatch.setattr(commercial, "datetime", Now)
+
+
+def frozen(monkeypatch, day: date) -> None:
+    """The exports' today is `day`: late enough that the day before has ended everywhere."""
+    frozen_at(monkeypatch, datetime(day.year, day.month, day.day, 23, tzinfo=timezone.utc))
 
 
 @pytest.fixture
@@ -358,3 +369,100 @@ def test_an_older_app_that_saves_the_group_keeps_the_new_settings(out) -> None:
                 actor=Actor("sam", "Sam"))
     after = get_org_settings(s, proposal).commercial
     assert (after.validity_off, after.validity_days) == (True, 14)
+
+
+# --- The review of 2026-12-24 -------------------------------------------------------------------------------------
+
+
+def test_without_a_time_zone_the_last_day_is_not_cut_short(out, monkeypatch) -> None:
+    """7 pm on December 10 in Chicago is December 11 on the server. Nobody told it where the workspace is."""
+    http, s, proposal = out
+    frozen_at(monkeypatch, datetime(2026, 12, 11, 1, tzinfo=timezone.utc))
+    answer = choose(http, proposal, mode="date", until="2026-12-10")
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["expired"] is False
+    s.expire_all()
+    assert "valid until December 10, 2026" in markdown_of(s, proposal)
+    frozen_at(monkeypatch, datetime(2026, 12, 11, 12, 30, tzinfo=timezone.utc))  # December 10 has ended everywhere
+    with pytest.raises(OfferRefused):
+        docs_module.generate_markdown(s, proposal.id, force=True)
+    assert http.get(f"/api/v1/proposals/{proposal.id}").json()["expired"] is True
+    assert choose(http, proposal, mode="date", until="2026-12-09").status_code == 422
+
+
+def test_with_a_time_zone_the_last_day_ends_there(out, monkeypatch) -> None:
+    http, s, proposal = out
+    with_commercial(s, time_zone="America/Chicago")
+    frozen_at(monkeypatch, datetime(2026, 12, 11, 5, 30, tzinfo=timezone.utc))  # 11:30 pm on December 10
+    assert choose(http, proposal, mode="date", until="2026-12-10").json()["expired"] is False
+    s.expire_all()
+    docs_module.generate_markdown(s, proposal.id, force=True)
+    frozen_at(monkeypatch, datetime(2026, 12, 11, 6, 30, tzinfo=timezone.utc))
+    with pytest.raises(OfferRefused):
+        docs_module.generate_markdown(s, proposal.id, force=True)
+
+
+def test_a_passed_default_date_warns_after_the_last_day_ended_everywhere(out, monkeypatch) -> None:
+    _http, s, proposal = out
+    with_commercial(s, validity_days=9)
+    docs_module.generate_markdown(s, proposal.id, force=True)  # December 10
+    for hour, warned in ((1, []), (13, ["proposal_expired"])):
+        frozen_at(monkeypatch, datetime(2026, 12, 11, hour, tzinfo=timezone.utc))
+        record = docs_module.generate_markdown(s, proposal.id, force=True)
+        assert [f["id"] for f in json.loads(record.check_report_json)["findings"] if f["id"] == "proposal_expired"] == warned
+
+
+def test_a_list_reads_the_settings_once(out, monkeypatch) -> None:
+    from app.services import settings_store
+
+    http, s, proposal = out
+    with_commercial(s, validity_days=30, time_zone="America/Chicago")
+    reads: list[int] = []
+    row = settings_store._row
+    monkeypatch.setattr(settings_store, "_row", lambda *args: (reads.append(1), row(*args))[1])
+
+    def listed() -> tuple[int, int]:
+        reads.clear()
+        rows = http.get("/api/v1/proposals").json()
+        assert all(item["planned_valid_until"] == "2026-12-31" for item in rows)
+        return len(rows), len(reads)
+
+    _, one = listed()
+    s.add_all([Proposal(client_id=proposal.client_id, title=f"More {number}") for number in range(5)])
+    s.commit()
+    count, many = listed()
+    assert count >= 6 and many == one
+
+
+def test_the_zone_list_is_read_once(out, monkeypatch) -> None:
+    """available_timezones walks the zone files: 7 ms on every read of the settings."""
+    from app.schemas import org_settings
+
+    _http, s, proposal = out
+    with_commercial(s, time_zone="America/Chicago")
+    walks: list[int] = []
+    monkeypatch.setattr(org_settings, "available_timezones", lambda: walks.append(1) or {"America/Chicago"})
+    for _ in range(3):
+        assert get_org_settings(s, proposal).commercial.time_zone == "America/Chicago"
+    assert walks == []
+
+
+def test_a_stored_zone_the_server_does_not_know_reads_as_none_and_stays(out) -> None:
+    """An image without the zone's data must not lock the workspace out of its settings."""
+    from pydantic import ValidationError
+
+    http, s, proposal = out
+    with_commercial(s, time_zone="America/Chicago")
+    row = s.exec(select(OrgSettingsRow)).first()
+    row.settings = {**row.settings, "commercial": {**row.settings["commercial"], "time_zone": "Mars/Base"}}
+    s.add(row)
+    s.commit()
+    assert get_org_settings(s, proposal).commercial.time_zone is None
+    assert commercial.workspace_today(s, proposal) == date(2026, 12, 1)
+    assert http.get(f"/api/v1/proposals/{proposal.id}").status_code == 200
+    with_commercial(s, validity_days=14)  # another setting is saved: the zone is still stored
+    assert s.exec(select(OrgSettingsRow)).first().settings["commercial"]["time_zone"] == "Mars/Base"
+    with_commercial(s, time_zone="America/Denver")
+    assert get_org_settings(s, proposal).commercial.time_zone == "America/Denver"
+    with pytest.raises(ValidationError, match="Choose a time zone from the list"):
+        with_commercial(s, time_zone="Mars/Base")

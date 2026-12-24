@@ -33,7 +33,7 @@ from app.models import AgentConfig, OrgSettingsRow, Proposal, SettingsEvent
 from app.schemas.company_profile import CompanyProfile
 from app.schemas.org_settings import (
     GROUPS, CommercialSettings, EstimationSettings, HourlyTerms, IdentitySettings, OrgSettings, PlanningTemplatesSettings,
-    VisualsSettings, from_profile,
+    VisualsSettings, from_profile, zone_names,
 )
 from app.services import file_store, unknown_settings
 from app.services.org_settings_seed import (
@@ -235,8 +235,13 @@ _reported: set[tuple] = set()  # what _known_document has logged, so a read does
 
 def _known_document(row: OrgSettingsRow) -> dict:
     """The row's document without what a newer version of the app added. The names of the keys left out are logged,
-    once per organization in a process; their values never are."""
+    once per organization in a process; their values never are. A time zone this server has no data for is refused when
+    it is saved, and reads as none: a stored one must not close the settings."""
     document, unknown = unknown_settings.known(OrgSettings, row.settings)
+    zone = document.get("commercial", {}).get("time_zone")
+    if zone is not None and zone not in zone_names():
+        document["commercial"] = {**document["commercial"], "time_zone": None}
+        unknown = [*unknown, "commercial.time_zone"]
     if unknown and (seen := (row.organization_id, *unknown)) not in _reported:
         _reported.add(seen)
         LOGGER.warning("org_settings.unknown_keys_kept organization_id=%s keys=%s", row.organization_id or "none",
@@ -371,6 +376,10 @@ def _write(session: Session, organization_id: UUID | None, change: Callable[[Org
     # Not changed: it stays exactly as stored, with all that this version does not read in it.
     if "estimation" in row.settings and old.estimation == new.estimation:
         document["estimation"] = row.settings["estimation"]
+    # A stored zone this server does not know was read as none: it stays until another one is chosen.
+    zone = row.settings.get("commercial", {}).get("time_zone")
+    if zone is not None and old.commercial.time_zone is None and new.commercial.time_zone is None:
+        document["commercial"]["time_zone"] = zone
     stored, row.settings = row.settings, unknown_settings.keep(OrgSettings, row.settings, document)
     changes = [_whole(item, stored, row.settings) for item in changes]
     row.version += 1

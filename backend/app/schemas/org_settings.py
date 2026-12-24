@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from decimal import Decimal
+from functools import cache
 from typing import Annotated, Any, ClassVar, Literal
 from zoneinfo import available_timezones
 from uuid import UUID
@@ -21,6 +22,13 @@ from app.services.planning_documents.catalog import BiddingMethodology, Document
 from app.services.visuals import prompts
 
 _STRICT = ConfigDict(extra="forbid")
+
+
+@cache
+def zone_names() -> frozenset[str]:
+    """The time zones there are. Read once: available_timezones walks the zone files, and every read of the settings
+    checks its zone."""
+    return frozenset(available_timezones())
 
 
 class HourlyTerms(BaseModel):
@@ -82,7 +90,7 @@ class CommercialSettings(BaseModel):
 
     @model_validator(mode="after")
     def _pace_within_maximum(self) -> "CommercialSettings":
-        if self.time_zone is not None and self.time_zone not in available_timezones():
+        if self.time_zone is not None and self.time_zone not in zone_names():
             raise ValueError("Choose a time zone from the list")
         if self.weekly_pace_hours > self.max_pace_hours:
             raise ValueError("weekly_pace_hours must not be above max_pace_hours")
