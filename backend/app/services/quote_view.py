@@ -21,6 +21,8 @@ from app.models.quote import QuoteLine, QuoteVersion
 from app.schemas.quote import (
     QUOTE_PRESETS,
     HoursAllowance,
+    OfferedItem,
+    OfferedItems,
     OffersOut,
     QuoteLineCreate,
     QuoteLineOut,
@@ -294,6 +296,15 @@ def apply_offering(session: Session, proposal: Proposal) -> None:
         raise LookupError("This proposal has no offering")
     catalog.apply_offering_items(session, proposal, offering)
     session.commit()
+
+
+def offered_items(session: Session, proposal: Proposal) -> OfferedItems:
+    offering = campaign_for_proposal(session, proposal, proposal.offering_id)
+    if offering is None or proposal.proposal_template != "default":
+        return OfferedItems()
+    return OfferedItems(service=offering.name, items=[
+        OfferedItem(name=line.name, quantity=float(line.quantity), unit=line.unit, billing=line.billing, unit_price=float(line.unit_price))
+        for line in catalog.offering_lines(session, proposal, offering)])
 
 
 def _latest_version(session: Session, proposal_id: UUID) -> QuoteVersion | None:

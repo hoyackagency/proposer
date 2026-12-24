@@ -2608,7 +2608,7 @@ def audit_offer(proposal, client, pricing, request, commercial, *, hidden: bool 
     return "\n".join(
         [
             "Campaigns (deliverables, exclusions, tools and workflow):",
-            pws._campaign_context_block(campaigns, rate_approved=hidden),
+            pws._campaign_context_block(campaigns, rate_approved=hidden, quote_lines=proposal.quote_lines if proposal is not None else ()),
             "Owner constraints:",
             request.adversarial_constraints or "none provided",
             *budget_line,

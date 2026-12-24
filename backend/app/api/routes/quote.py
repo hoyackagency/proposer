@@ -10,6 +10,7 @@ from app.core.auth import Caller, granting_person
 from app.models.proposal import Proposal
 from app.schemas.offers import LineOfferWrite, ProposalOfferWrite
 from app.schemas.quote import (
+    OfferedItems,
     QuoteLineCreate,
     QuoteLineRead,
     QuoteLineUpdate,
@@ -164,6 +165,12 @@ def put_line_offer(proposal_id: UUID, line_id: UUID, payload: LineOfferWrite, se
 def delete_line_offer(proposal_id: UUID, line_id: UUID, session: SessionDep, principal=Caller):
     """The item is no longer free: its normal price is back."""
     return _set_line_offer(proposal_id, line_id, None, session, principal)
+
+
+@router.get("/offering-items", response_model=OfferedItems)
+def get_offered_items(proposal_id: UUID, session: SessionDep):
+    """The price items of the proposal's service that are not on its quote: "Add this service's 3 price items?"."""
+    return service.offered_items(session, _proposal(session, proposal_id))
 
 
 @router.post("/apply-offering", response_model=QuoteRead)

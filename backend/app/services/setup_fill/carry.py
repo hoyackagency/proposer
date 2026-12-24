@@ -302,7 +302,7 @@ def merge(new: dict, old: dict, logo=None) -> dict:
         "sources": [sources[number] for number in sorted(sources)], "about": about, "near": near,
         "clients": sorted({*new.get("clients", ()), *old.get("clients", ())}),
         "decisions": decisions, "said": it.said(), "again": it.by_path(old.get("again"), lambda one: {
-            **one, "later": [it.field(field) for field in one["later"]]}), "approved": it.by_path(old.get("approved")),
+            **one, "later": [it.field(field) for field in one["later"]]}), "approved": it.by_path(old.get("approved")), "quotes": it.by_path(old.get("quotes")),
         "problems": it.by_path(old.get("problems")), "held": {**held, **it.by_path(it.old_held)},
         "names": {**{path: name for path, name in it.names.items() if path not in it.repeated}, **it.by_path(it.old_names)},
         "aside": it.by_path(old.get("aside"), lambda one: {**one, "options": it.options(one["options"]),

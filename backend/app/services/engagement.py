@@ -250,6 +250,13 @@ def as_stated(model: PricingCostModel) -> PricingCostModel:
     return model.model_copy(update={"recommended_weekly_hours": plan_pace(model), "weekly_burn": plan_burn(model)})
 
 
+def rate_shown(model: PricingCostModel, method: str | None = None) -> bool:
+    """False for a fixed price that is not its hours at the rate, as in an estimate that AI makes faster: a client who
+    multiplies the two would find another price."""
+    apart = abs(float(model.total_hours) * float(model.billing_rate) - float(model.total_budget))
+    return (method or model.pricing_method) != "fixed_price" or apart <= max(1.0, 0.01 * float(model.total_budget))
+
+
 def pace_rows(hours: float, burn: float) -> tuple[str, str]:
     """Pricing's two ways to print the pace: alone, and with its weekly cost."""
     return f"| Pace | {hours:g} hrs/week |", f"| Recommended weekly burn | {hours:g} hrs/week (${burn:,.0f}/week) |"
@@ -326,7 +333,7 @@ def from_pricing_model(model: PricingCostModel, terms: PaymentTerms | None) -> E
             begin = end
     weekly_burn = plan_burn(model)
     invoices = _model_invoices(terms, phases, _cents(total_price), weeks) if terms and not hidden else []
-    rate = 0.0 if hidden else float(model.billing_rate)
+    rate = 0.0 if hidden or not rate_shown(model) else float(model.billing_rate)
     return EngagementSchedule("model", None, total_hours, total_price, plan_pace(model), weekly_burn, weeks, phases, invoices, terms, None,
                               billing_rate=rate if _finite_positive(rate) else None,
                               phase_basis="planned" if planned else "derived", bands=_bands(model, weeks), prices_hidden=hidden)

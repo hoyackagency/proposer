@@ -16,11 +16,11 @@ Hours = Field(ge=0, le=100_000, max_digits=9, decimal_places=2)
 
 class PriceChoice(BaseModel):
     """hourly: hours at a rate (`rate`, or the client's or the workspace's). typed: the person types the prices as quote
-    items. hidden: prices worked out from hours are not shown."""
+    items. hidden: prices worked out from hours are not shown. workspace: no answer of its own any more."""
 
     model_config = _STRICT
 
-    way: PriceWay
+    way: PriceWay | Literal["workspace"]
     rate: float | None = Field(default=None, gt=0, le=10_000)
 
     @model_validator(mode="after")
@@ -74,11 +74,14 @@ class HoursRangeRead(BaseModel):
 class EstimateRead(BaseModel):
     """way: how this proposal's prices are made now; null when nobody has said and there is no rate, so the page asks.
     level: where that was chosen. typed_refused: why the prices cannot be typed here. regenerate: the draft was written
-    another way, so its Pricing has to be regenerated. hours: null when there are no hours to give a low and a high for."""
+    another way, so its Pricing has to be regenerated. hours: null when there are no hours to give a low and a high for.
+    own: the proposal has an answer of its own. workspace_way: how its prices are made without one; null without a rate."""
 
     way: PriceWay | None
     level: Literal["proposal", "client", "workspace"] | None
     rate: float | None
+    own: bool
+    workspace_way: PriceWay | None
     typed_refused: str | None
     regenerate: bool
     hours: HoursRangeRead | None

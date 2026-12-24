@@ -25,6 +25,7 @@ from app.models import Campaign, ContractTemplate, SetupFill
 from app.schemas.company_profile import MAX_FACTS, ExperienceEntry
 from app.schemas.offering import OfferingMatchCriteria, OfferingUpdate
 from app.schemas.org_settings import TYPED_PRICES
+from app.schemas.quote import TablePrice
 from app.schemas.setup_fill import (
     SETUP_FORMAT,
     SETUP_VERSION,
@@ -39,8 +40,8 @@ from app.schemas.setup_fill import (
     SetupSectionRead,
     SourceRead,
 )
-from app.services import contract_library, file_store, offerings, settings_store
-from app.services.setup_fill import carry, combine, diff, kinds, repeats, retention, screen, targets
+from app.services import contract_library, file_store, offerings, price_items, settings_store
+from app.services.setup_fill import carry, combine, diff, kinds, price_lists, repeats, retention, screen, targets
 from app.services.setup_fill.apply import LOGO, RATE, _check_selection, _save
 from app.services.setup_fill.apply_rows import apply_row
 from app.services.setup_fill.screen import PROJECTS, SERVICES
@@ -170,6 +171,7 @@ class _Work:
             and isinstance(name := field.proposed.get("client_name"), str) and name)})
         self.decisions = stored.get("decisions", {})
         self.approved = stored.get("approved", {})  # a yes that waits for the hourly rate: {path: status at that time}
+        self.quotes = stored.get("quotes", {})  # path of a price table: what a yes put on quotes (settle_quotes)
         self.problems = stored.get("problems", {})  # path: [hold, reason], what the last automatic save left out
         self.confirmed = stored.get("confirmed_contract_defaults", False)
         self.waiting = {source.id for source in self.sources.values() if source.asks}  # whose they are is not known
@@ -199,7 +201,7 @@ class _Work:
         """Put everything back on the row."""
         result = {**self.fill.result_json, "sections": [item.model_dump(mode="json") for item in self.sections],
                   "sources": [item.model_dump(mode="json") for item in self.sources.values()],
-                  "decisions": self.decisions, "approved": self.approved, "problems": self.problems,
+                  "decisions": self.decisions, "approved": self.approved, "problems": self.problems, "quotes": self.quotes,
                   "held": self.held, "names": self.names, "aside": self.aside, "waiting": sorted(self.waiting),
                   "said": self.said, "again": self.again, "clients": self.clients,
                   "confirmed_contract_defaults": self.confirmed}
@@ -946,6 +948,48 @@ class _Work:
     @staticmethod
     def _snapshot(row):
         return {"key": row.offering_key, "name": row.name, "id": str(row.id), "updated_at": row.updated_at.isoformat()}
+
+    # ---- prices on quotes ----
+
+    def _with_changed_prices(self, paths, edits, quotes):
+        """The edits with the price tables as the person changed them on the question."""
+        for path, prices in quotes.items():
+            match = _DETAIL.fullmatch(path)
+            if path not in paths or not match or match[2] != "pricing_table" or not self.find(path):
+                raise HTTPException(422, CHOOSE)
+            table = edits.get(path, self.find(path)[1].proposed)
+            service = str((self.find(match[1])[1].proposed or {}).get("name") or price_lists.NO_NAME)
+            if not isinstance(table, list) or not {one.name.casefold() for one in prices} <= {
+                    one.name.casefold() for one in price_items.offered(table, service)[0]}:
+                raise HTTPException(422, CHOOSE)
+            if (now := price_items.agreed(table, prices, service)) != table:
+                edits = {**edits, path: now}
+        return edits
+
+    def _answer_quotes(self, quotes):
+        """A table that is saved anew without an answer has none any more (`decide`), and then the service asks."""
+        for path, prices in quotes.items():
+            if self.state(path) == "saved":
+                self.decisions[path]["quote"] = [one.model_dump() for one in prices]
+
+    def settle_quotes(self):
+        """Price items follow the answers: they come with the service of a price that got a yes, which can be saved later
+        than the price, and go when the price is undone."""
+        for path in dict.fromkeys([*self.quotes, *(path for path, made in self.decisions.items() if "quote" in made)]):
+            made, there = self.decisions.get(path, {}), self.quotes.get(path)
+            wanted = made.get("quote") if made.get("state") == "saved" else None
+            parent = self.decisions.get(made.get("undo", {}).get("parent"), {}) if wanted is not None else {}
+            key = parent["undo"].get("key") if parent.get("state") == "saved" else None
+            if there and (key is None or (there["key"], there["prices"]) != (key, wanted)):
+                if row := self.service(there["key"]):
+                    price_items.take_back(self.writes, row, there["made"])
+                del self.quotes[path]
+                there = None
+            if key and not there and (row := self.service(key)):
+                prices = [TablePrice.model_validate(one) for one in wanted]
+                done = price_items.put(self.writes, row, prices) if prices else price_items.refuse(self.writes, row)
+                self.quotes[path] = {"key": key, "prices": wanted, "made": done}
+        self.writes.commit()
 
     # ---- a yes ----
 
@@ -1716,6 +1760,7 @@ def _run(session, fill, principal, action):
         with Session(bind=session.connection(), info=session.info, join_transaction_mode="create_savepoint") as writes:
             work = _Work(writes, fill, principal, publication)
             answer = action(work)
+            work.settle_quotes()
             writes.commit()
         work.store()
         session.add(fill)
@@ -1749,9 +1794,9 @@ def rate_given(session, fill, principal) -> None:
         LOG.warning("The services that waited for the hourly rate were not saved (%s).", type(exc).__name__)
 
 
-def accept(session, fill, paths, edits, principal) -> ApplyResult:
+def accept(session, fill, paths, edits, principal, quotes=None) -> ApplyResult:
     """A yes on cards. "source:2" in paths means that source 2 is about this business. What the yes makes safe is saved
-    with it: the services that waited for a rate, and what waited for the source."""
+    with it: the services that waited for a rate, and what waited for the source. `quotes`: ApplyRequest says."""
     if not paths or not set(edits).issubset(paths) or any(_SOURCE.fullmatch(path) for path in edits):
         raise HTTPException(422, CHOOSE)
 
@@ -1759,7 +1804,8 @@ def accept(session, fill, paths, edits, principal) -> ApplyResult:
 
     def action(work):
         work.divide()
-        work.accept(paths, edits)
+        work.accept(paths, work._with_changed_prices(paths, edits, quotes or {}))
+        work._answer_quotes(quotes or {})
         work.automatic()
         work.result.settings_version = settings_store.current_version(work.writes, work.org)
         return work.result

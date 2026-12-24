@@ -60,7 +60,7 @@ def preview_method_estimate(proposal_id: UUID, payload: MethodEstimateWrite, ses
     """Calculates and saves nothing."""
     proposal = _proposal(session, proposal_id)
     try:
-        return methods.preview(payload.method, payload.items, methods._live_rate(session, proposal))
+        return methods.preview(payload.method, payload.items, methods._live_rate(session, proposal), methods.pricing_method_of(session, proposal))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -90,5 +90,9 @@ def use_method_estimate(proposal_id: UUID, payload: MethodEstimateWrite, session
 @router.delete("/method", dependencies=[PersonIfOffered], response_model=EstimateRead)
 def stop_method_estimate(proposal_id: UUID, session: SessionDep):
     proposal = _free(session, proposal_id)
-    methods.stop(session, proposal)
+    try:
+        methods.stop(session, proposal)
+    except ConflictError as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return service.read(session, proposal)

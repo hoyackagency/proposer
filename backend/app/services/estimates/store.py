@@ -46,12 +46,13 @@ def newest(session: Session, proposal_id) -> dict:
 
 
 def add(session: Session, proposal: Proposal, *, mode: Mode | None, ranges: dict | None, parts: list | None = None,
-        show_comparison: bool = False) -> PricingModel:
-    """A new answer; the caller commits. `mode` None: nobody chose, and the proposal goes on following its workspace."""
+        show_comparison: bool = False, back: bool = False) -> PricingModel:
+    """A new answer; the caller commits. `mode` None: nobody chose, and the proposal goes on following its workspace.
+    `back`: a person chose just that, after an answer of its own."""
     now = datetime.now(timezone.utc)
     row = PricingModel(proposal_id=proposal.id, model_type=MODEL_TYPE, hourly_rate=0, deposit_percentage=0,
                        value_inputs_json=json.dumps(
-                           {"v": 1, "mode": mode, "ranges": ranges} | ({"parts": parts, "show_comparison": show_comparison} if parts else {})), created_at=now, updated_at=now)
+                           {"v": 1, "mode": mode, "ranges": ranges} | ({"parts": parts, "show_comparison": show_comparison} if parts else {}) | ({"back": True} if back else {})), created_at=now, updated_at=now)
     session.add(row)
     return row
 

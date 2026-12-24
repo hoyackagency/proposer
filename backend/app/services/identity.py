@@ -271,6 +271,29 @@ def vendor_text(text: str, identity: ExportIdentity | None = None, *, attributiv
     return _VENDOR_WORD_RE.sub(noun, text)
 
 
+_SEED_VENDOR_NAME_RE = re.compile(r"(?i)\bHoyack\b(?:,?\s+LLC\b)?")
+_OWN_TEAM = "our team"
+
+
+def without_seed_vendor(text: str, identity: ExportIdentity | None = None) -> str:
+    """Text a model wrote for a client document, with the maker of this app never named as the vendor: "Hoyack" becomes
+    the workspace's own name, or "our team" when it has none. Unchanged for the Hoyack workspace. The caller decides
+    first that the proposal itself does not state the name (it may be about Hoyack)."""
+    if "hoyack" not in text.lower():
+        return text
+    name = vendor_name(identity)
+    if SEED_VENDOR.lower() in name.lower():
+        return text
+    if name != NEUTRAL_VENDOR:
+        return _SEED_VENDOR_NAME_RE.sub(lambda _: name, text)
+
+    def team(match: re.Match[str]) -> str:
+        before = text[:match.start()].rstrip(" \t*_")
+        return "Our team" if not before or before[-1] in ".!?\n>|" else _OWN_TEAM
+
+    return _SEED_VENDOR_NAME_RE.sub(team, text)
+
+
 def _uploaded(value: str | None) -> Path | None:
     """An uploaded logo's file: the setting is its path under client_assets_dir (app.services.settings_store.store_logo).
     A value that leads outside that directory is no logo, and so is a stored SVG: uploads are PNG only now, and an SVG

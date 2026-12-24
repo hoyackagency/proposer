@@ -5,20 +5,20 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
-from sqlmodel import select
+from sqlmodel import delete, select
 
 import app.services.document_service as docs
 import app.services.proposal_writer_service as pws
 from app.api.routes.dashboard import _dashboard_totals, dashboard_summary
 from app.core import auth
 from app.models import Campaign, PricingModel
-from app.models.quote import QuoteVersion
+from app.models.quote import OfferingItem, QuoteVersion
 from app.schemas.estimates import HoursRangeUpdate, PriceChoice
 from app.schemas.offers import LineOfferWrite, ProposalOfferWrite
 from app.schemas.org_settings import EstimationSettings
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.pricing import TAndMPricingRequest
-from app.services import catalog, offers, settings_store
+from app.services import catalog, offers, price_items, settings_store
 from app.services.adversarial.packet import build_packet
 from app.services.commercial import PRICES_NOT_SHOWN, TYPED_PRICES_LINE, BillingRateMissing, draft_hides_prices, draft_types_prices, workspace_today
 from app.services.estimates import choice, figures, listed, store
@@ -398,6 +398,17 @@ def test_a_services_listed_prices_become_quote_items_where_prices_are_typed(job,
     session.refresh(proposal)
     assert [(line.name, line.unit_price, line.billing, line.unit) for line in proposal.quote_lines] == [
         ("Backup watch", 180, "monthly", "each"), ("Laptop setup", 95, "one_time", "each"), ("Help desk", 25, "monthly", "user")]
+    prices, _ = price_items.offered(rows, offering.name)
+    price_items.put(session, offering, prices)  # a yes: now they are items, and still come once
+    another = make_proposal(session, proposal.organization_id)
+    for this, count in ((proposal, 0), (another, 3), (another, 0)):
+        lines = catalog.apply_offering_items(session, this, offering)
+        session.commit()
+        assert len(lines) == count and all(line.item_id for line in lines)
+    price_items.refuse(session, offering)
+    session.exec(delete(OfferingItem))
+    assert catalog.apply_offering_items(session, make_proposal(session, proposal.organization_id), offering) == []
+    offering.thunderstaff_defaults_json = "{}"
     types(False)
     other = make_proposal(session, proposal.organization_id)
     assert catalog.apply_offering_items(session, other, offering) == []  # by the hour they go on guiding the writer
@@ -459,3 +470,55 @@ def test_the_review_is_told_that_the_firm_set_the_prices(job):
     raw = json.loads(pws._latest_writer_run(session, proposal.id).output_json)
     policy = json.dumps(build_packet(session, proposal, raw, "rev")["source_policy"])
     assert "The firm set these prices itself" in policy and "chosen not to show prices" not in policy
+
+
+# Going back
+
+
+def _pricing(session, proposal):
+    draft = bound_latest_draft(session, proposal)
+    model = draft.pricing_model
+    return [(m.milestone, m.hours, m.estimate) for m in model.milestones], model.total_budget, model.billing_rate, draft.pricing
+
+
+def test_typed_and_back_keeps_the_hours_and_the_milestones_and_asks_no_model(job, types, workspace):  # noqa: F811
+    session, proposal, prompts, _ = job
+    types(False)
+    write(session, proposal)
+    before = _pricing(session, proposal)
+    assert before[0]
+    choice.choose(session, proposal, PriceChoice(way="typed"))
+    assert_typed(bound_latest_draft(session, proposal), session, proposal)
+    prompts.clear()
+    now = choice.choose(session, proposal, PriceChoice(way="workspace"))
+    assert _pricing(session, proposal) == before and not prompts
+    assert (now.way, now.regenerate, now.own, now.workspace_way) == ("hourly", False, False, "hourly")
+    choice.choose(session, proposal, PriceChoice(way="typed"))
+    assert choice.choose(session, proposal, PriceChoice(way="hourly", rate=200)).regenerate  # another rate: Regenerate Pricing
+    assert draft_types_prices(bound_latest_draft(session, proposal))
+
+
+def test_a_proposal_with_its_own_answer_goes_back_to_a_workspace_that_types_its_prices(job, workspace):  # noqa: F811
+    session, proposal, _, _ = job
+    write(session, proposal)
+    workspace(None)  # no rate anywhere: by the hour would ask for one
+    choice.choose(session, proposal, PriceChoice(way="hourly", rate=120))
+    regenerate(session, proposal, "pricing")
+    assert not draft_types_prices(bound_latest_draft(session, proposal))
+    now = choice.read(session, proposal)
+    assert (now.way, now.level, now.own, now.workspace_way) == ("hourly", "proposal", True, "typed")
+    now = choice.choose(session, proposal, PriceChoice(way="workspace"))
+    assert (now.way, now.level, now.own, now.regenerate) == ("typed", "workspace", False, False)
+    assert proposal.billing_rate_override is None
+    assert_typed(bound_latest_draft(session, proposal), session, proposal)
+
+
+def test_there_is_no_way_back_to_a_workspace_without_a_rate(job, types, workspace):  # noqa: F811
+    session, proposal, _, _ = job
+    types(False)
+    workspace(None)
+    choice.choose(session, proposal, PriceChoice(way="hourly", rate=120))
+    with pytest.raises(choice.Refused, match="no hourly rate to go back to"):
+        choice.choose(session, proposal, PriceChoice(way="workspace"))
+    session.refresh(proposal)
+    assert proposal.billing_rate_override == 120
