@@ -216,6 +216,21 @@ def test_ways_of_named_services_are_no_question_about_the_whole_business():
     assert names(result) == ["Website build", "Care plan", "Repairs"] and len(result) == 3
 
 
+def test_a_way_given_for_the_business_goes_to_the_service_it_names():
+    """The assistant can put every way under the business. The service would be saved without the way its source states."""
+    care, cable, plan = "Printer care is billed by the month", "Cable testing has a fixed price", "Care plans are weekly or by the hour"
+    result = combine([service("Printer care"), service("Cable testing"), service("Care plan"), service("Audits", default_pricing_method="t_and_m"),
+                      service("Audits", 2, default_pricing_method="t_and_m"),
+                      found(WAYS, sold(("subscription", care), ("fixed_price", cable), ("subscription", plan), ("t_and_m", plan),
+                                       ("fixed_price", "Audits have a fixed price"), ("license", "Printer care and cable testing are licensed")),
+                            evidence=care)])
+    assert {item.value["name"]: item.value.get("default_pricing_method") for item in result} == {
+        "Printer care": "subscription", "Cable testing": "fixed_price", "Care plan (weekly)": "subscription", "Care plan (hourly)": "t_and_m",
+        "Audits": "t_and_m"}  # what is stated on a service itself is not changed, and one quote for two services is given to none
+    other = combine([service("Printer care"), service("Audits"), found(WAYS, sold(("subscription", care)), 2, evidence=care)])
+    assert "default_pricing_method" not in other[0].value  # another source says it
+
+
 def test_the_way_of_the_business_stays_beside_those_of_its_services():
     result = {item.path: item for item in combine([
         service("Care plan"), service("Repairs"), found(USUAL, "subscription", 1, evidence="Our care plan is monthly"),

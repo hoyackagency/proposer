@@ -419,8 +419,8 @@ def _resembles(one, other):
 
 
 def _of_a_service(found):
-    """Tells whether a sentence is about some of the services of this read, and so not about the whole business. One that
-    names or describes all of them is about the business."""
+    """Tells which services of this read a sentence is about, if it is about some and so not about the whole business. One
+    that names or describes all of them is about the business."""
     services = {}
     for item in found.get(_SERVICES, ()):
         if words := isinstance(item.value, dict) and _name_words(item.value.get("name")):
@@ -431,7 +431,7 @@ def _of_a_service(found):
         said, words = normalize(quote or ""), set(map(_one, _name_words(quote)))
         named = {name for name in services if set(map(_one, name)) <= words}
         told = named or {name for name, quotes in services.items() if said and any(said in one for one in quotes)}
-        return bool(told) and (told != set(services) or bool(named) and len(services) == 1)
+        return told if told != set(services) or named and len(services) == 1 else set()
 
     return about
 
@@ -446,9 +446,13 @@ def _business_ways(found):
     sentence is kept as a fact, and the owner says which way is the usual one. The way of a named service is no way of
     the whole business."""
     about = _of_a_service(found)
+    usual, listed = found.get(_USUAL, ()), found.pop("proposal.defaults.sold_as", ())
+    _to_services(found, about, [(one, one.value, one.evidence) for one in usual if one.origin == "stated"] + [
+        (one, way["value"], way.get("evidence") or one.evidence) for one in listed if one.origin == "stated"
+        for way in (one.value if isinstance(one.value, list) else [one.value]) if isinstance(way, dict) and way.get("value")])
     if _USUAL in found:
-        found[_USUAL] = [finding for finding in found[_USUAL] if not about(finding.evidence)]
-    for finding in found.pop("proposal.defaults.sold_as", ()):
+        found[_USUAL] = [finding for finding in usual if not about(finding.evidence)]
+    for finding in listed:
         ways = finding.value if isinstance(finding.value, list) else [finding.value]
         ways = [way for way in ways if not about(way.get("evidence") or finding.evidence if isinstance(way, dict) else finding.evidence)]
         for way in ways:
@@ -476,6 +480,19 @@ def _new_facts(found, ours):
         return known[source].repeated(fact)
 
     return [one for one in found["facts.facts"] if not all(repeated(one.value, source) for source in one.source_ids or (None,))]
+
+
+def _to_services(found, about, said):
+    """A way of charging that was read for the whole business, but whose quote is about one service, is that service's, when
+    the same source gives the service without a way."""
+    for at, item in enumerate(found.get(_SERVICES, ())):
+        if not isinstance(item.value, dict) or item.origin != "stated" or _ways(item):
+            continue
+        ways = {way: quote for one, way, quote in said if way != "auto" and set(one.source_ids) & set(item.source_ids)
+                and about(quote) == {_name_words(item.value.get("name"))}}
+        if ways:
+            found[_SERVICES][at] = item.model_copy(update={"value": {**item.value, "sold_as": [
+                {"value": way, "evidence": quote} for way, quote in ways.items()]}})
 
 
 def combine(found: list[Finding], ours: set[int] | None = None, dropped: set[str] | None = None) -> list[Finding]:
