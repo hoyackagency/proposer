@@ -36,7 +36,7 @@ class MethodAI(BaseModel):
     times: Num | None = Field(default=None, ge=1, le=20, max_digits=4, decimal_places=2)
     kinds: list[Name] = Field(default_factory=list, max_length=20)
     included: bool = False
-    check_hours: Num = Field(default=Decimal(0), ge=0, le=10_000, max_digits=7, decimal_places=2)
+    check_hours: Num = Field(default_factory=lambda: Decimal(0), ge=0, le=10_000, max_digits=7, decimal_places=2)
 
 
 class EstimationMethod(BaseModel):
@@ -50,8 +50,8 @@ class EstimationMethod(BaseModel):
     gives: Literal["hours", "price"] = "hours"
     lines: list[MethodLine] = Field(min_length=1, max_length=40)
     source: Literal["starting", "judgment", "measured"] = "judgment"  # starting: Northstar's 4 hours a point
-    allowance_percent: Num = Field(default=Decimal(0), ge=0, le=200, max_digits=6, decimal_places=2)
-    hours_per_week: Num = Field(default=Decimal(30), gt=0, le=1_000, max_digits=6, decimal_places=2)
+    allowance_percent: Num = Field(default_factory=lambda: Decimal(0), ge=0, le=200, max_digits=6, decimal_places=2)
+    hours_per_week: Num = Field(default_factory=lambda: Decimal(30), gt=0, le=1_000, max_digits=6, decimal_places=2)
     ai: MethodAI | None = None
     explanation: str = Field(default="", max_length=1000)
 
