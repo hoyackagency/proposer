@@ -102,8 +102,13 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
         # bullet, which Exhibit A then repeats again. Remove only that exact
         # duplicate on this render copy; retain every distinct scope condition.
         canonical_terms = " ".join(terms_text.split())
-        update["scope_limitations"] = [item for item in draft.scope_limitations
-                                       if " ".join(item.split()) != canonical_terms]
+
+        def repeats_terms(item: str) -> bool:
+            words = " ".join(item.split())  # the writer was given the monthly wording, also when Pricing prints one invoice
+            return words == canonical_terms or (
+                basis == "model" and engagement.terms_words_for_plan(words, draft.pricing_model) == canonical_terms)
+
+        update["scope_limitations"] = [item for item in draft.scope_limitations if not repeats_terms(item)]
     if charts and chart_service.wanted(session, proposal, draft):
         from app.services.document_service import glance_wanted
 

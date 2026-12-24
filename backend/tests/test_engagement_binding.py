@@ -302,6 +302,9 @@ def test_the_glance_of_a_short_plan_says_what_its_pricing_says(standard_bound, r
     assert [i.label for i in d.engagement["schedule"].invoices] == ["Deposit", "Final"]
     assert d.engagement["terms_text"] in pricing
     assert ("invoice monthly" in d.engagement["terms_text"]) is not rewritten
+    # The writer was given the monthly sentence, so a scope bullet may repeat it: it goes in both cases.
+    repeated = draft.model_copy(update={"scope_limitations": ["Hosting is excluded.", words]})
+    assert bind(s, proposal, repeated, charts=False).scope_limitations == ["Hosting is excluded."]
 
 
 def test_unparsed_pricing_terms_give_no_caption(standard_bound) -> None:
