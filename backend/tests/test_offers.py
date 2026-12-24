@@ -2,14 +2,16 @@
 price of 0 never turn into each other, and the text, the quote, the export check and the frozen version agree."""
 
 import json
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from sqlmodel import select
 
 import app.services.document_service as docs
+from app.core.auth import granting_person
 from app.models.proposal import Proposal
 from app.models.quote import QuoteVersion
 from app.schemas.offers import LineOffer, ProposalOffer
@@ -295,3 +297,50 @@ def test_an_engine_price_is_the_total_the_discount_starts_from(offered):  # noqa
     assert abs(invoices - fee) <= Decimal("0.01")
     assert quote.totals(proposal, draft, offer=True).labor_total == (fee * 9 / 10).quantize(Decimal("0.01"))
     assert offers.offer_problem(s, proposal, draft) is None
+
+
+def test_a_last_day_that_is_not_over_somewhere_is_not_late(priced, monkeypatch):
+    """With no time zone set the server's day can be the next one while it is still the last evening for the client."""
+    http, s, proposal, url, line = priced
+    http.put(f"{url}/quote/offer", json={"discount": {"value": "10"}, "ends_on": "2026-12-31"})
+    monkeypatch.setattr(offers, "workspace_today", lambda *_: date(2027, 1, 1))
+    monkeypatch.setattr(offers, "earliest_open_day", lambda *_: END)
+    done = http.patch(url, json={"status": "accepted"}).json()
+    assert done["acceptance"]["price"] == "offer" and done["acceptance"]["accepted_on"] == "2026-12-31"
+
+
+@pytest.mark.parametrize("principal, wanted", [
+    (None, (True, "Sign-in is off")),
+    (SimpleNamespace(via="user", person=SimpleNamespace(display_name="Dana Lee")), (True, "Dana Lee")),
+    (SimpleNamespace(via="api_key", person=SimpleNamespace(display_name="Dana Lee")), (False, None)),
+    (SimpleNamespace(via="user", person=None), (False, None)),
+])
+def test_a_key_made_by_a_person_is_not_that_person(principal, wanted):
+    assert granting_person(principal) == wanted
+
+
+def test_a_room_file_from_before_the_offer_is_written_again_once(priced):
+    """The Sales Room shows a saved file beside the page: both must state the same amounts."""
+    from app.services import document_service, sales_funnel
+    from app.services.document_storage import resolve
+
+    http, s, proposal, url, line = priced
+
+    def stale(document):
+        return sales_funnel._states_another_offer(s, resolve(document.storage_key, proposal).read_text(encoding="utf-8"), document, proposal)
+
+    def export():
+        document = document_service.generate_markdown(s, proposal.id)
+        s.refresh(proposal)
+        return document
+
+    before = export()
+    assert not stale(before)
+    http.put(f"{url}/quote/offer", json={"discount": {"value": "10"}})
+    s.refresh(proposal)
+    assert stale(before)
+    with_offer = export()
+    assert not stale(with_offer)
+    http.put(f"{url}/quote/offer", json={"discount": {"value": "20"}})
+    s.refresh(proposal)
+    assert stale(with_offer) and not stale(export())

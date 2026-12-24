@@ -218,6 +218,8 @@ def accept(session: Session, proposal: Proposal, answer: AcceptanceWrite | None,
     price = None
     if proposal.proposal_template == "default" and quote.summary(proposal, draft).offers:
         ends, price = _ends(proposal), "offer"
+        if (answer is None or answer.accepted_on is None) and ends is not None and earliest_open_day(session, proposal) <= ends < today:
+            accepted_on = ends  # with no time zone set it is still the last day somewhere, so nobody is called late
         if ends is not None and accepted_on > ends:
             if answer is None or answer.price is None:
                 raise OfferRefused("acceptance_needs_price", f"This offer ended on {quote.day_text(ends)}. Say when the "
