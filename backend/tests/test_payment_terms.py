@@ -269,7 +269,7 @@ def test_effective_pricing_method_skips_auto():
 
 
 def test_discovery_text_reads_notes_and_answers():
-    qa = [SimpleNamespace(answer="Payable at each gate."), SimpleNamespace(answer=None)]
+    qa = [SimpleNamespace(question_key="solution_costs", answer="Payable at each gate."), SimpleNamespace(question_key="goal", answer=None)]
     assert pws.discovery_text(prop(notes="RFP notes."), qa) == "RFP notes.\nPayable at each gate."
 
 

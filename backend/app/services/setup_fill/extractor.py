@@ -11,7 +11,7 @@ from app.core.config import get_settings
 from app.schemas import setup_fill as schema
 from app.services import hermes_client, llm_ledger
 from app.services.setup_fill import diff, grounding, kinds, prompts, targets, zero
-from app.services.setup_fill.sections import REQUIRED, SECTIONS, for_scope
+from app.services.setup_fill.sections import DEFAULTS, REQUIRED, SAID_WITH_SERVICES, SECTIONS, for_scope, with_services
 from app.services.setup_fill.suggest import Way
 
 MAX_SOURCE = 160_000
@@ -106,18 +106,29 @@ _BATCH_RULES = {
         "quote and leave pricing_method out. A way that is given for one named service is not a way of the whole "
         "business: leave it out here. "),
 }
+# For a text about services, which can say how the whole business works as well.
+_WITH_SERVICES_RULE = ("Fill in defaults only with what the source says of the whole business. A way of charging that is given "
+                       "for one named service belongs to that service: leave it out there. ")
 _PARTS = ("The source has one or more parts, each under a heading such as Source 2. The headings are ours: never quote "
           "one, and take each quote from one part only. ")
 _NO_QUOTE = "A result without a matching quote was left out."
 
 
-def groups(scope):
+def groups(scope, with_defaults=False):
+    """The sections to read, one call for each step. `with_defaults`: a text about services is read for the kind of work and
+    the way of charging too (sections.with_services), in the same call."""
     allowed = {item.id for name in diff.normalize_scope(scope) for item in for_scope(name)}
     result = {}
     for key, section in SECTIONS.items():
         if key in allowed and key in _ALLOWED:
             result.setdefault(section.step, []).append(key)
+    if with_defaults and with_services(allowed):
+        result["services"].append(DEFAULTS)
     return [tuple(ids) for ids in result.values()]
+
+
+def _beside_services(key, group):
+    return key == DEFAULTS and any(other.startswith("services.") for other in group)
 
 
 @lru_cache(maxsize=32)
@@ -130,6 +141,8 @@ def extraction_model(group, batch=False):
             for name, field in _OBJECTS[section_id].model_fields.items():
                 if f"{section_id}.{name}" == kinds.METHOD:
                     continue  # comes with the kind of work, never from a source
+                if _beside_services(section_id, group) and name not in SAID_WITH_SERVICES:
+                    continue
                 # Draft fields are optional. Omission expresses an unknown answer.
                 value_type = get_args(field.annotation)[0]
                 quoted[name] = ((Annotated[list[Quote[value_type]] | None, _AS_LIST], Field(default=None, max_length=20))
@@ -152,9 +165,12 @@ def extraction_model(group, batch=False):
 
 @lru_cache(maxsize=32)
 def system_prompt(group, batch=False):
-    guide = "\n".join(prompts.field_guide(f"section:{key}", reading=True) for key in group)
+    guide = "\n".join(prompts.field_guide(f"section:{key}", reading=True, only=SAID_WITH_SERVICES if _beside_services(key, group) else ())
+                      for key in group)
     shape = json.dumps(extraction_model(group, batch).model_json_schema(), ensure_ascii=False, separators=(",", ":"))
     rules = "".join(_LIST_RULES.get(key, "") + (_BATCH_RULES.get(key, "") if batch else "") for key in group)
+    if any(_beside_services(key, group) for key in group):
+        rules += _WITH_SERVICES_RULE
     if batch:
         rules += _PARTS
     # A past project's title is a name for the work that the rule above asks for. Its client's name is never made up.

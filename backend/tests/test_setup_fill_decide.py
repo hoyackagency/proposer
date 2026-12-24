@@ -683,7 +683,7 @@ def test_a_kind_of_work_waits_for_one_yes_that_saves_its_method_too(batch):
 def test_another_kind_is_chosen_on_the_card_and_a_skip_leaves_both(batch):
     batch.add({KIND: ("msp", {"options": [{"value": "msp", "source_ids": [1]}, {"value": "agency", "source_ids": [1]}]})}).save()
     assert batch.state(KIND) == "conflict"
-    batch.accept(KIND, code=422, edits={KIND: "consulting"})
+    batch.accept(KIND, code=422, edits={KIND: "gov"})
     batch.accept(KIND, edits={KIND: "software_development"})
     assert chosen(batch) == ("software_development", "story_points")
     batch.id = None
@@ -694,7 +694,7 @@ def test_another_kind_is_chosen_on_the_card_and_a_skip_leaves_both(batch):
 
 def test_a_kind_we_do_not_have_is_said_and_one_we_have_can_be_chosen_instead(batch):
     unknown = {"status": "invalid", "invalid_reason": kinds.NOT_YET, "default_accept": False}
-    batch.add({KIND: ("consulting", unknown)}).save()
+    batch.add({KIND: ("gov", unknown)}).save()
     assert batch.state(KIND) == "not_saved" and batch.field(KIND)["invalid_reason"] == kinds.NOT_YET
     batch.accept(KIND, edits={KIND: "agency"})
     assert chosen(batch) == ("agency", "sfp") and batch.field(KIND)["status"] == "empty"

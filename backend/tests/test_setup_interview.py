@@ -1,7 +1,16 @@
 # ruff: noqa: F401,F811
+from datetime import UTC, datetime
+
+from sqlalchemy import update
+
+from app.models import SettingsEvent
+from app.services import hermes_client
+from app.services.setup_fill import worker
 from app.services.setup_fill.sections import example
 from tests.settings_fixtures import CLIENT_ORG, GLOBEX, KINDS, http, person, signed_in
 from tests.test_setup_fill_autofill import ROOT, block, member
+from tests.test_setup_fill_extractor import quote
+from tests.test_setup_fill_worker import enabled
 
 BASE = "/api/v1/setup"
 
@@ -245,3 +254,122 @@ def test_a_member_and_a_viewer_get_no_setup(signed_in, monkeypatch):
         assert (status["can_set_up"], status["next"], status["message"]) == (False, None, "An owner sets up this workspace.")
         question = client.get(BASE + "/interview/next").json()
         assert question["section"] is None and question["message"] == "An owner sets up this workspace."
+
+
+KIND, METHOD, CHARGE = (f"proposal.defaults.{key}" for key in ("document_profile", "bidding_methodology", "pricing_method"))
+
+
+def test_a_services_answer_takes_the_kind_of_work_and_the_way_of_charging_and_no_other_default(member):
+    document = {"format": "northstar-setup", "version": 1,
+                "services": {"commercial": {"default_billing_rate": 150}, "offerings": [{"name": "Network care"}]},
+                "proposal": {"defaults": {"document_profile": "MSP / Managed IT", "pricing_method": "subscription",
+                                          "bidding_methodology": "story_points", "proposal_template": "gov", "include_charts": False},
+                             "visual_style": "Warm colors", "brief": "A brief"}}
+    review, fields = _answer(member, block(document))
+    assert [(part["id"], part["step"], part["state"]) for part in review["sections"]] == [
+        ("services.commercial", "services", "ready"), ("services.offerings", "services", "ready"),
+        ("proposal.defaults", "proposal", "ready")]
+    assert set(fields) == {RATE, "services.offerings[0]", KIND, METHOD, CHARGE}
+    assert (fields[KIND]["proposed"], fields[METHOD]["proposed"], fields[CHARGE]["proposed"]) == ("msp", "sfp", "subscription")
+    # What the chat's own check wants of a row before it asks for a yes.
+    assert all(fields[path]["confidence"] == "provided" and fields[path]["status"] in ("empty", "same") and not fields[path]["note"]
+               and fields[path]["own_yes"] and not fields[path]["default_accept"] for path in (KIND, METHOD, CHARGE))
+    accept = [RATE, "services.offerings[0]", KIND, CHARGE]
+    assert member.post(f"{ROOT}/{review['id']}/apply", json={"accept": accept}).status_code == 200
+    saved = member.get("/api/v1/settings").json()["settings"]["document_defaults"]
+    assert [saved[key] for key in ("document_profile", "bidding_methodology", "pricing_method")] == ["msp", "sfp", "subscription"]
+    assert saved["include_charts"] and saved["proposal_template"] == "default"
+    # The page's own "Fill this page" reads the same way, and one card reads only its own.
+    page = member.post(ROOT, data={"text": block(document), "scope": "step:services"}).json()
+    assert [part["id"] for part in page["sections"]] == ["services.commercial", "services.offerings", "proposal.defaults"]
+    card = member.post(ROOT, data={"text": block(document), "scope": "section:services.offerings"}).json()
+    assert [part["id"] for part in card["sections"]] == ["services.offerings"]
+
+
+def test_a_services_answer_without_them_shows_no_proposal_defaults_and_an_unknown_kind_is_said(member):
+    document = {"format": "northstar-setup", "version": 1, "services": {"offerings": [{"name": "Network care"}]}}
+    for defaults in ({"include_charts": False}, {"bidding_methodology": "sfp"}, "msp"):
+        review, _ = _answer(member, block({**document, "proposal": {"defaults": defaults}}))
+        assert [part["id"] for part in review["sections"]] == ["services.offerings"]
+    _, fields = _answer(member, block({**document, "proposal": {"defaults": {"document_profile": "Plumbing"}}}))
+    assert fields[KIND]["status"] == "invalid" and set(fields) == {"services.offerings[0]", KIND}
+    assert fields[KIND]["invalid_reason"] == "We don't have your kind of work yet, so we did not save one."
+
+
+def test_an_answer_in_words_about_services_is_read_for_them_too(enabled, db_session, monkeypatch):
+    said = {}
+
+    def read(profile, system, user, model, **kwargs):
+        said["system"], said["model"] = system, model
+        defaults = {"document_profile": quote("mssp", "We are an MSSP"), "pricing_method": quote("subscription", "we charge monthly")}
+        return model.model_validate({"offerings": [quote({"name": "Monitoring"}, "Monitoring")], **({"defaults": defaults} if said.get("yes") else {})})
+
+    monkeypatch.setattr(hermes_client, "chat_json", read)
+    text = "We are an MSSP and we charge monthly. Monitoring is what we sell."
+    for yes in (True, False):
+        said["yes"] = yes
+        queued = enabled.post(BASE + "/interview/answer", json={"section": "services", "text": text}).json()
+        assert queued["path"] == "model" and worker.tick(db_session.bind)
+        parts = {part["id"]: part for part in enabled.get(f"{ROOT}/{queued['id']}").json()["sections"]}
+        assert ("proposal.defaults" in parts) is yes and parts["services.offerings"]["state"] == "ready"
+        if yes:
+            fields = {field["path"]: field for field in parts["proposal.defaults"]["fields"]}
+            assert {path: field["proposed"] for path, field in fields.items()} == {KIND: "mssp", METHOD: "sfp", CHARGE: "subscription"}
+            assert all(field["own_yes"] and not field["default_accept"] for field in fields.values())
+    assert "include_charts" not in said["system"] and "proposal_template" not in said["system"]
+    assert set(said["model"].model_fields["defaults"].annotation.__args__[0].model_fields) == {"document_profile", "pricing_method"}
+
+
+SPLIT = "Business consulting, or IT consulting and integration?"
+
+
+def _save_kind(member, key):
+    current = member.get("/api/v1/settings").json()["settings"]["document_defaults"]
+    response = member.patch("/api/v1/settings/document_defaults", json={**current, "document_profile": key},
+                            headers={"If-Match": str(member.get("/api/v1/settings").json()["version"])})
+    assert response.status_code == 200, response.text
+    return response.json()["version"]
+
+
+def _kind_asked(member):
+    status = member.get(BASE + "/status").json()
+    asked = [item for item in status["starting_values"] if item["value"] == SPLIT]
+    assert len(asked) <= 1 and all(item["id"] == "kind_of_work" and "Choose yours once" in status["starting_note"] for item in asked)
+    assert [name for step in status["steps"] for name in step["missing"]] == MISSING  # it is no missing answer
+    return bool(asked)
+
+
+def _before_the_release(session):
+    """What was saved so far was saved before the new kinds came."""
+    session.execute(update(SettingsEvent.__table__).values(at=datetime(2026, 12, 1, tzinfo=UTC)))
+    session.commit()
+
+
+def test_the_old_consulting_is_asked_once_which_of_the_two_it_is(member, db_session):
+    version = _save_kind(member, "consulting")
+    assert not _kind_asked(member)  # chosen since the new ones came
+    _before_the_release(db_session)
+    assert _kind_asked(member)
+    assert _save_kind(member, "consulting") == version + 1 and not _kind_asked(member)  # the same again is an answer
+    assert _save_kind(member, "consulting") == version + 1  # and is kept once
+    changes = member.get("/api/v1/settings/history").json()[0]["changes"]
+    assert changes == [{"field": "document_defaults.document_profile", "old": "consulting", "new": "consulting"}]
+
+
+def test_another_change_leaves_the_question_and_a_yes_or_another_kind_answers_it(member, db_session):
+    from app.services import settings_store
+    from tests.settings_fixtures import OLIVE
+
+    def merge(**values):
+        settings_store.merge_group(db_session, CLIENT_ORG, "document_defaults", lambda _: values, actor=OLIVE)
+        return settings_store.current_version(db_session, CLIENT_ORG)
+
+    _save_kind(member, "consulting")
+    _before_the_release(db_session)
+    version = merge(include_charts=False)
+    assert _kind_asked(member) and merge(include_charts=False) == version  # nothing was said about the kind
+    assert merge(document_profile="consulting") == version + 1 and not _kind_asked(member)
+    _before_the_release(db_session)
+    assert _kind_asked(member)
+    _save_kind(member, "it_integration")
+    assert not _kind_asked(member)

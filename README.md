@@ -190,6 +190,11 @@ planning documents to generate, the bidding methodology and the block-hour cap),
 ## Discovery
 
 - **Interview:** `POST /proposals/{id}/interview/start`, `/answer`, `GET /status`.
+- **About the kind of work:** `GET /proposals/{id}/interview/trade` lists the questions and quantities for the proposal's
+  kind of work, and `PUT .../trade/{key}` saves one answer in place of the one before (409 while a review runs). They are not
+  counted with the interview. `GET /industries` lists the nine kinds of work with example services that open in the service
+  form. The content is `backend/app/data/industry_profiles.yaml`, checked at startup; a proposal made before its
+  `applies_from` day gets no questions.
 - **Pasted notes or a transcript:** `POST /proposals/{id}/agents/write-from-input` takes raw input, plus
   optional owner `adversarial_constraints` and pricing options, and writes the draft in one
   call. `/transcripts` stores and analyzes transcripts. `/imports/extract-text` reads `.docx` and
@@ -226,8 +231,8 @@ A proposal can carry optional, versioned planning documents, written from a froz
 kinds, in catalog order: `lean_canvas`, `brd`, `frd`, `nfr`, `ux`, `backend`, `openapi`, `database`, `jira_plan` and
 `jira_register` (derived from the plan, never edited directly).
 
-- **Settings** (`PUT /proposals/{id}/planning-documents/settings`): `document_profile` (`general`,
-  `software_development`, `planning` or `gov`), the kinds to write, `bidding_methodology` (`sfp`, `story_points`,
+- **Settings** (`PUT /proposals/{id}/planning-documents/settings`): `document_profile` (a planning
+  template key, listed by `GET /planning-templates`), the kinds to write, `bidding_methodology` (`sfp`, `story_points`,
   `bottom_up` or `mixed`) and `max_block_hours`. A profile's defaults apply only with `apply_profile=true`.
 - **Generate** (`POST .../planning-documents/generate`): needs a `definition_snapshot_id` and runs as a background
   job by default (202 with a write job; poll `GET /proposals/{id}/agents/write-jobs/{job_id}`). One model call per

@@ -12,15 +12,29 @@ _DEFAULTS = "proposal.defaults."
 KIND, METHOD, FORMAL = (_DEFAULTS + key for key in ("document_profile", "bidding_methodology", "proposal_template"))
 # How the business works. A person says yes to each of these, whatever a source says and in every way of setup.
 ASKED = frozenset((KIND, METHOD, FORMAL, _DEFAULTS + "pricing_method"))
-# The kinds that keep their meaning. The others are split or renamed later, and "gov" is chosen for one proposal.
-OFFERED = ("general", "msp", "mssp", "agency", "software_development")
+# "gov" is chosen for one proposal and "planning" is a paid plan, so neither is what a business does.
+OFFERED = ("general", "software_development", "msp", "mssp", "it_integration", "cloud_devops", "ai_automation",
+           "data_engineering", "erp_crm", "consulting", "agency")
 NOT_YET = "We don't have your kind of work yet, so we did not save one."
+# Other names for a kind, compared without case, "/", "&" and other signs. A name that fits two kinds is in none of them,
+# except the names Settings showed before 2026-12-24 ("Software product", "Consulting and professional services"): each of
+# them kept its key, and the person sees the new name before the yes.
 _NAMES = {
-    "msp": ("managed it", "managed it services", "managed service provider", "managed services provider", "managed services"),
-    "mssp": ("managed security", "managed security services", "managed security service provider",
-             "managed security services provider"),
+    "software_development": ("software", "software company", "software product", "custom software", "web development",
+                             "app development"),
+    "msp": ("managed it", "msp managed it", "managed it services", "managed service provider", "managed services provider",
+            "managed services", "it support"),
+    "mssp": ("managed security", "mssp cybersecurity", "managed security services", "managed security service provider",
+             "managed security services provider", "cybersecurity", "cyber security", "cybersecurity services"),
+    "it_integration": ("it consulting", "it consultancy", "it consulting systems integration", "it consulting and integration",
+                       "it integration", "systems integration", "system integration", "systems integrator", "system integrator"),
+    "cloud_devops": ("cloud", "devops", "cloud services", "cloud consulting", "cloud engineering", "cloud infrastructure"),
+    "ai_automation": ("ai", "artificial intelligence", "ai and automation", "ai consulting", "ai development"),
+    "data_engineering": ("data", "data and analytics", "data analytics", "analytics", "data services", "data consulting"),
+    "erp_crm": ("erp", "crm", "erp consulting", "crm consulting", "erp implementation", "crm implementation"),
+    "consulting": ("business consultancy", "management consulting", "management consultancy", "strategy consulting",
+                   "consulting and professional services"),
     "agency": ("creative agency", "marketing agency", "design agency"),
-    "software_development": ("software", "software development", "software company", "custom software"),
 }
 
 

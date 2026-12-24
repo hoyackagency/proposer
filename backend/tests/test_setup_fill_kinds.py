@@ -5,6 +5,8 @@ import json
 import pytest
 from app.schemas.setup_fill import Finding
 from app.services import settings_store
+from app.services.industries.content import INDUSTRIES
+from app.services.planning_documents.templates import READY_MADE
 from app.services.settings_store import NEUTRAL_SETTINGS
 from app.services.setup_fill import batch, diff, extractor, kinds, prompts
 from app.services.setup_fill.sections import example
@@ -22,6 +24,14 @@ def rows(**defaults):
 @pytest.mark.parametrize(("said", "key", "method"), [
     ("msp", "msp", "sfp"), ("MSP", "msp", "sfp"), ("Managed IT services (MSP)", "msp", "sfp"), ("mssp", "mssp", "sfp"),
     ("Agency", "agency", "sfp"), ("Software development", "software_development", "story_points"), ("general", "general", "sfp"),
+    # The nine kinds as they are written on our own pages and plans.
+    ("Software Development", "software_development", "story_points"), ("MSP / Managed IT", "msp", "sfp"),
+    ("MSSP / Cybersecurity", "mssp", "sfp"), ("IT Consulting / Systems Integration", "it_integration", "sfp"),
+    ("Cloud / DevOps", "cloud_devops", "sfp"), ("AI Automation", "ai_automation", "story_points"),
+    ("Data Engineering", "data_engineering", "story_points"), ("ERP / CRM", "erp_crm", "sfp"), ("ERP & CRM", "erp_crm", "sfp"),
+    ("Business Consulting", "consulting", "sfp"), ("it_integration", "it_integration", "sfp"),
+    # The names Settings showed before.
+    ("Software product", "software_development", "story_points"), ("Consulting and professional services", "consulting", "sfp"),
 ])
 def test_an_offered_kind_brings_its_own_method_and_is_never_ticked(said, key, method):
     made = rows(document_profile=said, bidding_methodology="bottom_up")
@@ -29,7 +39,7 @@ def test_an_offered_kind_brings_its_own_method_and_is_never_ticked(said, key, me
     assert not made[KIND].default_accept and not made[METHOD].default_accept
 
 
-@pytest.mark.parametrize("said", ["consulting", "Consulting and professional services", "gov", "planning", "Plumbing"])
+@pytest.mark.parametrize("said", ["professional services", "gov", "planning", "Plumbing"])
 def test_a_kind_we_do_not_have_is_said_and_not_saved(said):
     made = rows(document_profile=said, bidding_methodology="sfp", include_charts=False)
     assert made[KIND].status == "invalid" and made[KIND].invalid_reason == kinds.NOT_YET
@@ -53,7 +63,7 @@ def test_two_kinds_are_one_question_and_the_method_is_none_of_its_own():
     assert [option.value for option in made[KIND].options] == ["msp", "software_development"]
     assert made[KIND].hold == "conflict" and made[METHOD].options == [] and made[METHOD].proposed == "sfp"
     # One we do not have is no side of a dispute, and General says nothing beside another.
-    made = reviewed(found(KIND, "consulting"), found(KIND, "general", 2), found(KIND, "msp", 3))
+    made = reviewed(found(KIND, "Bakery"), found(KIND, "general", 2), found(KIND, "msp", 3))
     assert made[KIND].proposed == "msp" and made[KIND].options == [] and made[KIND].hold is None
     made = reviewed(found(KIND, "Bakery"))
     assert made[KIND].status == "invalid" and made[KIND].invalid_reason == kinds.NOT_YET
@@ -92,7 +102,17 @@ def test_no_example_can_become_a_saved_choice():
     assert "Leave it out unless" in text and '"agency"' not in text and '"examples"' not in text
     asked = extractor.system_prompt(("proposal.defaults", "proposal.visual_style"), batch=True)
     assert "document_profile" in asked and "bidding_methodology" not in asked and "examples" not in asked
-    assert "consulting" not in json.dumps(prompts.scoped_schema("section:proposal.defaults"))
+
+
+def test_every_text_that_names_kinds_names_each_offered_one():
+    """A reader that is not told about a kind answers with its own words for it, and those can be unknown here."""
+    schema = json.dumps(prompts.scoped_schema("section:proposal.defaults"))
+    asked = extractor.system_prompt(("proposal.defaults",), batch=True)
+    for text in (schema, asked, prompts.render("master")):
+        assert not [key for key in kinds.OFFERED if key != "general" and key not in text]
+        assert "gov (" not in text and "professional services" not in text
+    assert set(INDUSTRIES) < set(kinds.OFFERED) < set(READY_MADE)
+    assert "the main kind of work we do" in prompts.plain("master")
 
 
 def test_an_offer_or_a_promise_in_words_is_never_ticked_or_part_of_a_yes_to_everything(member):

@@ -58,7 +58,8 @@ def extract_import_text(filename: str, data: bytes) -> str:
 
 
 def strip_nul_bytes(value: str) -> str:
-    return value.replace("\x00", "")
+    """Without what the database refuses: NUL, and half of a character pair (an emoji cut in two)."""
+    return value.replace("\x00", "").encode("utf-8", "ignore").decode("utf-8")
 
 
 def _pdf_brief_text(data: bytes) -> str:

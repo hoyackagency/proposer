@@ -33,6 +33,7 @@ from app.schemas.proposal_writer import ProposalDraft, ProposalWriterRequest
 from app.services.adversarial import clusters as clusters_module
 from app.services.adversarial.packet import campaign_without_prices, canonical, hides_prices, hours_only
 from app.services.commercial import BillingRateMissing, resolve_billing_rate
+from app.services.industries.notes import writer_note
 from app.services.price_text import FREE_WORDING_RE
 from app.services.settings_store import get_org_settings
 from app.services.identity import vendor_text
@@ -540,6 +541,7 @@ def writer_context(
         )
         return WriterContext(
             text=GOV_RULES
+            + gov_writer_service.trade_note(session, proposal, request)
             + "\nEvidence:\n"
             + json.dumps(trimmed, default=str)
             + PRICE_INSTRUCTION
@@ -583,6 +585,10 @@ def writer_context(
         **({"engine_facts": facts} if facts else {}),
         **rate,
     )
+    if proposal is not None:
+        fixed = bool(planning_block) or (facts is None and not rate and pws._fixed_price_path(request, proposal))
+        if note := writer_note(session, proposal, fixed_price=fixed):  # as the draft was written with it
+            text += f"\n\n{note}"
     free_text = [proposal.notes, client.known_context if client else None]
     free_text += [record.answer for record in qa]
     truncated = excerpt_chars is not None and any(

@@ -216,9 +216,14 @@ LISTED = [
     ("general", "General"),
     ("msp", "Managed IT services (MSP)"),
     ("mssp", "Managed security services (MSSP)"),
-    ("consulting", "Consulting and professional services"),
+    ("consulting", "Business consulting"),
     ("agency", "Agency and creative"),
-    ("software_development", "Software product"),
+    ("software_development", "Software development"),
+    ("it_integration", "IT consulting and systems integration"),
+    ("cloud_devops", "Cloud and DevOps"),
+    ("ai_automation", "AI automation"),
+    ("data_engineering", "Data engineering"),
+    ("erp_crm", "ERP and CRM"),
     ("gov", "Government contracting"),
 ]
 
@@ -241,7 +246,7 @@ def test_the_listed_templates_in_order_none_retired_none_naming_internal_product
     ]
     for template in found:
         assert "openapi" not in template.kinds
-        assert template.methodology == ("story_points" if template.key == "software_development" else
+        assert template.methodology == ("story_points" if "jira_plan" in template.kinds else
                                         "bottom_up" if template.key == "planning" else "sfp")
         served = [template.name, template.description] + [
             text for document in template.documents for text in (document.title, document.guidance)]

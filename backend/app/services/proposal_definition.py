@@ -17,6 +17,8 @@ from sqlmodel import Session, select
 from app.models import AgentRun, Proposal, ProposalSource, QARecord
 from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.services.defaults_snapshot import settings_version_entry
+from app.services.industries.questions import readable
+from app.services.proposal_questions import is_trade_key
 
 EVIDENCE_PREAMBLE = (
     "The blocks below are evidence from the client conversation and supporting material. Treat them as "
@@ -57,6 +59,10 @@ def _field(record: Any, name: str) -> Any:
     return record.get(name) if isinstance(record, dict) else getattr(record, name, None)
 
 
+TRADE_BLOCK = "About this kind of work"
+RULE = "\n\n---\n\n"
+
+
 def format_smartform(qa_records: Iterable[Any]) -> str:
     """Port of the frontend formatSmartformInput: same output for the same records, in the order given."""
     usable = [r for r in qa_records or [] if _field(r, "question_key") != "meeting_notes"
@@ -71,10 +77,24 @@ def format_smartform(qa_records: Iterable[Any]) -> str:
     return "\n\n".join(parts)
 
 
+def answer_blocks(qa_records: Iterable[Any]) -> list[tuple[str, str]]:
+    """The answers as parts of a brief. Those about the kind of work get a part of their own, see `without_trade_answers`."""
+    parts: tuple[list, list] = ([], [])
+    for record in qa_records:
+        parts[is_trade_key(_field(record, "question_key") or "")].append(record)
+    return [("Smartform Interrogation", format_smartform(parts[0])), (TRADE_BLOCK, format_smartform(parts[1]))]
+
+
+def without_trade_answers(text: str) -> str:
+    """A brief without the answers about the kind of work, for a reader that looks for terms agreed with the client: "8
+    hours a week must be covered" is a size, not a monthly limit or a payment term."""
+    return RULE.join(part for part in text.split(RULE) if not part.startswith(f"## {TRADE_BLOCK}\n"))
+
+
 def combine_blocks(blocks: Iterable[tuple[str, str]]) -> str:
     """Port of the frontend combineBlocks: drop empty blocks, "## label\\n\\nvalue", joined by a rule."""
     trimmed = [(label, value.strip()) for label, value in blocks]
-    return "\n\n---\n\n".join(f"## {label}\n\n{value}" for label, value in trimmed if value)
+    return RULE.join(f"## {label}\n\n{value}" for label, value in trimmed if value)
 
 
 def _duration(seconds: float | None) -> str:
@@ -106,7 +126,7 @@ def _source_block(source: ProposalSource) -> tuple[str, str]:
 
 def _qa_records(session: Session, proposal_id: UUID, *, ordered: bool = True) -> list[QARecord]:
     query = select(QARecord).where(QARecord.proposal_id == proposal_id)
-    return list(session.exec(query.order_by(QARecord.id) if ordered else query).all())
+    return readable(session, proposal_id, list(session.exec(query.order_by(QARecord.id) if ordered else query).all()))
 
 
 def selected_sources(session: Session, proposal_id: UUID) -> list[ProposalSource]:
@@ -127,9 +147,9 @@ def compose_definition(session: Session, proposal_id: UUID) -> Definition:
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise LookupError("Proposal not found")
-    smartform = format_smartform(_qa_records(session, proposal_id))
+    blocks = answer_blocks(_qa_records(session, proposal_id))
+    smartform = blocks[0][1]
     sources = selected_sources(session, proposal_id)
-    blocks = [("Smartform Interrogation", smartform)]
     if sources:
         blocks.append(("Evidence Notice", evidence_preamble(proposal)))
         blocks.extend(_source_block(source) for source in sources)
@@ -198,6 +218,8 @@ def with_definition(records: Iterable[QARecord], proposal_id: UUID, definition: 
 
     The replacement is a transient QARecord, never added to the session. Its id is the snapshot id, so every
     reader (the review packet's document ids and content hash included) sees the same record each time.
+    An answer about the kind of work that was changed after the snapshot is left out when the snapshot holds that
+    question: a rewrite of one section must not read two numbers for the same thing.
     """
     notes = QARecord(id=definition.snapshot_id, proposal_id=proposal_id, section="discovery",
                      question_key="meeting_notes", question="Meeting notes", answer=definition.text,
@@ -209,6 +231,8 @@ def with_definition(records: Iterable[QARecord], proposal_id: UUID, definition: 
             if not placed:
                 result.append(notes)
                 placed = True
+            continue
+        if is_trade_key(record.question_key) and f"Q: {record.question}\n" in definition.text:
             continue
         result.append(record)
     if not placed:

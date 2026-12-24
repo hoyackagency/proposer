@@ -1,7 +1,7 @@
 """Portable prompts built from the same allowlisted model as incoming documents."""
 import json
 
-from app.schemas.setup_fill import SetupDocument
+from app.schemas.setup_fill import KINDS_OF_WORK, SetupDocument
 from app.services.setup_fill import kinds
 from app.services.setup_fill.sections import STEPS, example, for_scope
 
@@ -74,9 +74,7 @@ _GUIDE = {
     "body_markdown": "Exact text of the supplied contract",
     "include_by_default": "Whether to include this contract on new proposals",
     "proposal_template": "Use gov for formal bids and default for standard proposals",
-    "document_profile": ("The main kind of work the business does: msp (managed IT services), mssp (managed security "
-                         "services), agency or software_development. For any other kind, its name in a few words. "
-                         "Leave it out unless it is stated"),
+    "document_profile": f"The main kind of work the business does: {KINDS_OF_WORK} Leave it out unless it is stated",
     "pricing_method": "The usual way of charging, for the whole business. Leave it out unless it is stated",
     "include_glance": "Include an engagement summary",
     "include_visuals": "Include graphical covers",
@@ -103,8 +101,8 @@ _GUIDE = {
 _READING = {"experience.past_performance.client_type": "Leave it out when the text gives no hint"}
 
 
-def field_guide(scope: str, reading: bool = False) -> str:
-    """Human-readable help for the same fields the extraction prompt asks about."""
+def field_guide(scope: str, reading: bool = False, only: tuple[str, ...] = ()) -> str:
+    """Human-readable help for the same fields the extraction prompt asks about, or for `only` these of them."""
     lines = []
     for section in for_scope(scope):
         lines.extend([f"### {section.title}", f"`{section.id}` — {section.description}"])
@@ -113,6 +111,8 @@ def field_guide(scope: str, reading: bool = False) -> str:
             for field in sample:
                 if f"{section.id}.{field}" == kinds.METHOD:
                     continue  # comes with the kind of work, so nobody is asked for it
+                if only and field not in only:
+                    continue
                 label = (_GUIDE.get(f"{section.id}.{field}")
                          or _GUIDE.get(field, field.replace("_", " ").capitalize()))
                 if reading and f"{section.id}.{field}" in _READING:
@@ -155,7 +155,7 @@ block, with no comments or other text. Keep the format and version shown in the 
 # Prices are never asked for by amount, only the way of charging.
 _PLAIN = {
     "account": "My name, job title and work contact details",
-    "business": "The business: its name, legal name, address and website",
+    "business": "The business: its name, legal name, address and website, and the main kind of work we do",
     "services": ("Each service I sell, listed separately: who it is for, what is included, and how I charge for it "
                  "(for example by the hour, a fixed price, or monthly)"),
     "experience": "Work I have finished: the kind of client, what I did, and the result",

@@ -171,12 +171,6 @@ def _audit(owner_answers=()) -> str:
                                  owner_answers=owner_answers)
 
 
-def _transcript() -> str:
-    from app.services import transcript_service
-
-    return json.dumps(transcript_service.finishing_touches_answers(), indent=1, sort_keys=True)
-
-
 # Every builder of a Proposer-authored prompt (or prompt part), by name. Each takes the monkeypatch fixture.
 BUILDERS = {
     "writer_standard": lambda mp: _writer_tasks(mp, ProposalWriterRequest(include_exhibits=True)),
@@ -198,7 +192,6 @@ BUILDERS = {
     "planning_writer": _planning_writer,
     "planning_writer_short": lambda mp: _planning_writer(mp, short_bid=True),
     "reviewer_packet_engine_offer": lambda mp: json.dumps(packet.engine_offer_evidence(_fake_view()), indent=1),
-    "transcript_canned_answers": lambda mp: _transcript(),
 }
 
 

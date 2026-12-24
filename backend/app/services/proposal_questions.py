@@ -1,3 +1,5 @@
+from collections.abc import Iterable
+
 DISCOVERY_QUESTIONS = [
     {
         "section": "overview",
@@ -55,6 +57,19 @@ DISCOVERY_QUESTIONS = [
         "question": "Why should they do any of this?",
     },
 ]
+
+# Answers about the kind of work (app/services/industries/questions.py) are kept in the same table under these prefixes.
+# They are not part of the discovery interview: not counted there, and never read as something agreed with the client.
+TRADE_PREFIXES = ("driver.", "trade.")
+
+
+def is_trade_key(key: str) -> bool:
+    return key.startswith(TRADE_PREFIXES)
+
+
+def answered_keys(keys: Iterable[str]) -> set[str]:
+    """The interview questions among the stored keys. Other answers are stored beside them."""
+    return {question["question_key"] for question in DISCOVERY_QUESTIONS} & set(keys)
 
 
 def next_question(answered_keys: set[str]) -> dict | None:
