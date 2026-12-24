@@ -12,6 +12,7 @@ from app.services.setup_fill.screen import PROJECTS, SERVICES
 from app.services.setup_fill.sections import ITEMS, SECTIONS
 
 RATE = "services.commercial.default_billing_rate"
+FACTS = "facts.facts"
 _ITEM = re.compile(r"([a-z_]+\.[a-z_]+)\[(\d+)\](.*)")
 _SOURCE = re.compile(r"source:(\d+)")
 
@@ -105,6 +106,15 @@ class _Carried:
                     name = _says(section["id"], field, self.old_names)
                     self.namesakes.update({there: self.paths[path] for there, other in mine.items() if there not in self.repeated
                                            and other["origin"] != "guess" and _says(section["id"], other, self.names) == name})
+            if section["id"] == FACTS:
+                self._reworded(section["fields"], mine)
+
+    def _reworded(self, before, mine):
+        """A source that was read fully gives no new facts when it is read again, only the same ones in other words."""
+        gave = {key for field in before for key in field["source_ids"]}
+        known = {self.numbers[source["id"]] for source in self.old["sources"] if source["state"] == "read" and source["id"] in gave}
+        self.repeated.update({path: None for path, other in mine.items() if path not in self.repeated and other["source_ids"]
+                              and other["origin"] == "stated" and known.issuperset(other["source_ids"])})
 
     def _stays(self, path, field, other):
         """Whether a single earlier value stays beside or instead of the new one."""
@@ -237,7 +247,8 @@ def merge(new: dict, old: dict, logo=None) -> dict:
         if twin is None:
             sources[number], about[str(number)] = {**source, "id": number}, theirs
             continue
-        failed = twin["state"] == "failed" and source["state"] != "failed"
+        # A call that fails says so of every source that was in it. What was read fully before is still there.
+        failed = twin["state"] != "read" and source["state"] == "read" or twin["state"] == "failed" and source["state"] != "failed"
         answered = f"source:{source['id']}" in it.decided
         sources[number] = {**twin, "ours": source["ours"] if answered else twin["ours"] or source["ours"],
                            **({"state": source["state"], "message": source["message"]} if failed else {})}

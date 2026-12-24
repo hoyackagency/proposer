@@ -885,3 +885,36 @@ def test_the_page_is_told_whether_the_answers_come_from_different_sources(reader
     assert field["hold"] == "conflict" and [side["source_ids"] for side in field["options"]] == ([[1], [2]] if apart else [[1], [1]])
     assert field["sources_disagree"] is apart
     assert all("sources_disagree" not in other for other in fields(body).values() if not other.get("options"))
+
+
+# ---- a source that was read before ----
+
+TEAM, AGAIN = "Team of 11 engineers based in Oregon", "Team has 11 engineers, all based in Oregon"
+
+
+def _fact(values):
+    """The assistant words a fact its own way each time, over the same quote."""
+    return lambda text: {"facts": [quote(value, said) for value, said in values if said in text]}
+
+
+def test_a_fact_of_a_source_read_before_is_not_added_in_other_words(reader, db_session):
+    old, new = f"Acme. {TEAM}.", "Acme. We work in Salem."
+    reader.answers = {"facts": _fact([(TEAM, TEAM)])}
+    save(reader.client, finish(reader.client, db_session, send(reader.client, texts=[old])))
+    reader.answers = {"facts": _fact([(AGAIN, TEAM), ("We work in Salem", "We work in Salem")])}
+    body = finish(reader.client, db_session, send(reader.client, texts=[old, new]))
+    save(reader.client, body)
+    db_session.expire_all()
+    assert settings_store.get_org_settings(db_session, CLIENT_ORG).writer.facts == [TEAM, "We work in Salem"]
+    assert sorted(field["proposed"] for path, field in fields(body).items() if path.startswith("facts")) == [TEAM, "We work in Salem"]
+    assert states(body) == [("Pasted text 1", "read"), ("Pasted text 2", "read")]
+
+
+def test_a_source_that_was_read_fully_stays_read_when_a_later_read_fails(reader, db_session):
+    old, new = f"Acme. {TEAM}.", "Acme. We work in Salem."
+    reader.answers = {"facts": _fact([(TEAM, TEAM)])}
+    save(reader.client, finish(reader.client, db_session, send(reader.client, ("old.txt", old.encode()))))
+    reader.answers = {"facts": hermes_client.HermesError("x")}
+    body = finish(reader.client, db_session, send(reader.client, ("old.txt", old.encode()), ("new.txt", new.encode())))
+    assert states(body) == [("old.txt", "read"), ("new.txt", "partly")]
+    assert [source["message"] for source in body["sources"]] == [None, batch.PART_FAILED]
