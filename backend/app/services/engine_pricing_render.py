@@ -1,5 +1,6 @@
 """Client-facing markdown for an engine offer (WS3c). Pure: OfferView in, markdown out."""
 
+import math
 import re
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
@@ -169,7 +170,7 @@ def pricing_summary(view, terms_text: str) -> str:
         lines.append(f"| Rate for specialized items | {money(row['premium_unit'])}/hour |")
     effort = f"{hours(row['billed_hours'])} hours" + (" (includes team coordination)" if row["resources"] > 1 and view.approved_rate is None else "")
     lines += [f"| Billed effort | {effort} |", f"| Total price | {money(row['fee'])} |",
-              f"| Estimated completion | {day(row['end_date'])} |"]
+              f"| Estimated completion | {finish(view, row['end_date'])} |"]
     text = "\n".join(lines)
     return f"{text}\n\n{terms_text.strip()}" if terms_text and terms_text.strip() else text
 
@@ -180,7 +181,20 @@ def payment_schedule(view) -> str:
     return "\n".join(lines)
 
 
+def _week(view, end_date: str) -> str:
+    """ "Week 3": the week of the work in which this day falls, for a plan nobody gave a start date."""
+    return f"Week {max(math.ceil((date.fromisoformat(end_date) - date.fromisoformat(view.start_date)).days / 7), 1)}"
+
+
+def finish(view, end_date: str) -> str:
+    return _week(view, end_date) if view.weeks_only else day(end_date)
+
+
 def key_dates(view) -> str:
+    if view.weeks_only:
+        lines = ["| Milestone | Estimated completion |", "| --- | --- |"]
+        lines += [f"| {d['id']} | {_week(view, d['end_date'])} (estimated) |" for d in view.milestone_dates]
+        return "\n".join([*lines, "", "Weeks count from the start of the work."])
     lines = ["| Milestone | Estimated completion |", "| --- | --- |", f"| Start | {day(view.start_date)} |"]
     lines += [f"| {d['id']} | {day(d['end_date'])} (estimated) |" for d in view.milestone_dates]
     lines.append(f"| Final completion | {day(view.row['end_date'])} |")
@@ -250,10 +264,10 @@ def _alternatives_note(view) -> str:
 
 
 def alternatives(view) -> str:
-    if not view.alternatives:
+    if not view.alternatives or "teams" in view.hidden_notes:
         return ""
     lines = ["| Team | Price | Estimated completion |", "| --- | ---: | --- |"]
-    lines += [f"| {team(r['resources'], r['pace'])} | {money(r['fee'])} | {day(r['end_date'])} |" for r in view.alternatives]
+    lines += [f"| {team(r['resources'], r['pace'])} | {money(r['fee'])} | {finish(view, r['end_date'])} |" for r in view.alternatives]
     return _alternatives_note(view) + "\n\n" + "\n".join(lines)
 
 
@@ -284,7 +298,7 @@ def standard_pricing(view, scope, terms_text, charts=()) -> str:
     def mark(kind):
         return chart_marker(kind) if kind in charts else ""
     parts = [milestone_table(view, scope), mark("story_points"), pricing_summary(view, terms_text), payment_schedule(view),
-             alternatives(view), mark("heatmap"), SCHEDULE_HEADING, key_dates(view), mark("timeline"), effort_range(view), mark("cone")]
+             alternatives(view), mark("heatmap"), mark("team_options"), SCHEDULE_HEADING, key_dates(view), mark("timeline"), mark("phases"), "" if "hours" in view.hidden_notes else effort_range(view), mark("cone"), mark("uncertainty_cone")]
     return "\n\n".join(p for p in parts if p)
 
 
@@ -300,7 +314,7 @@ def gov_content(view, terms_text, charts=()) -> str:
     def mark(kind):
         return chart_marker(kind) if kind in charts else ""
     parts = [mark("story_points"), pricing_summary(view, terms_text), payment_schedule(view), SCHEDULE_HEADING, key_dates(view),
-             mark("timeline"), alternatives(view), mark("heatmap"), effort_range(view), mark("cone")]
+             mark("timeline"), mark("phases"), alternatives(view), mark("heatmap"), mark("team_options"), "" if "hours" in view.hidden_notes else effort_range(view), mark("cone"), mark("uncertainty_cone")]
     return "\n\n".join(p for p in parts if p)
 
 
@@ -322,7 +336,7 @@ def facts_block(view, terms_text) -> str:
 
     lines = [vendor_text("Controlling price facts (computed by Hoyack's estimating engine; use them exactly and never "
                          "change, round or recompute them):"),
-             f"- Team: {team(row['resources'], row['pace'])} for {row.get('elapsed_weeks', row['weeks'])} weeks; estimated completion {day(row['end_date'])}.",
+             f"- Team: {team(row['resources'], row['pace'])} for {row.get('elapsed_weeks', row['weeks'])} weeks; estimated completion {finish(view, row['end_date'])}.",
              f"- Total price: {money(row['fee'])}. Do not state any other total, rate or hour figure."]
     fact = target_fact(view)
     if fact:

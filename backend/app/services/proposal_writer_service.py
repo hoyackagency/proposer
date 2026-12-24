@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from itertools import chain
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, Iterator, Sequence
 from uuid import UUID
 
@@ -56,9 +57,11 @@ from app.services.price_text import (name_without_monthly_fee, name_without_pric
 from app.services.support_pricing import support_line
 from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks, private_runtime, runtime_resolver
 from app.services.commercial import (
-    HIDDEN_PRICES_WRITER_RULE, PRICES_NOT_SHOWN, BillingRateMissing, draft_hides_prices, hides_prices_now,
+    HIDDEN_PRICES_WRITER_RULE, PRICES_NOT_SHOWN, TYPED_PRICES_LINE, TYPED_PRICES_WRITER_RULE, BillingRateMissing,
+    draft_hides_prices, hides_prices_now,
     hourly_terms_sentence, level_rates, org_default_terms, plain_number, resolve_billing_rate, subscription_prompt_sentence,
 )
+from app.services.estimates.store import TYPED_PRICE_TYPE, newest_price, types_prices
 from app.services.settings_store import get_org_settings
 from app.services.identity import (
     current_identity, executive_signature_re, in_export_voice, render_signature, render_upwork_signature, vendor_name,
@@ -855,7 +858,7 @@ def run_proposal_writer(
         qa_records = readable(session, proposal_id, session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all())
     else:
         qa_records = definition_qa_records(session, proposal_id, definition)
-    pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
+    pricing = newest_price(session, proposal_id)
     requested_terms = request.payment_terms  # only terms the request itself carried are ever stored (WS12)
     if _is_standard_writer_path(proposal, request):
         short = (
@@ -1851,10 +1854,12 @@ def _regenerate_pricing_section(
     from app.services.proposal_definition import writer_qa_records
 
     qa_records = writer_qa_records(session, proposal_id, latest_run, ordered=False)  # the legacy read was unordered
-    pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
+    pricing = newest_price(session, proposal_id)
     if _is_standard_writer_path(proposal, writer_request):
         writer_request = writer_request.model_copy(update={"payment_terms": _resolve_payment_terms(writer_request, proposal)})
     commercial = get_org_settings(session, proposal).commercial
+    if types_prices(proposal, session):  # code writes it: no model is asked
+        return use_typed_prices(session, proposal, latest_run, writer_request, qa_records=qa_records, asked=asked)
     billing_rate = _effective_billing_rate(commercial, client, writer_request, proposal)  # refused before any model call
     today = date.today()
     method = effective_pricing_method(writer_request, proposal, _proposal_campaigns(proposal))
@@ -1938,6 +1943,31 @@ def _regenerate_pricing_section(
     )
 
 
+def use_typed_prices(session: Session, proposal: Proposal, latest_run: AgentRun, writer_request: ProposalWriterRequest, *,
+                     qa_records: Sequence[QARecord] | None = None, asked: dict | None = None) -> AgentRun:
+    """The newest draft with the prices the person types: its hours and its worked-out price go, its Pricing is written by
+    code, and every other section stays as it is. No model is asked."""
+    from app.services.engine_pricing import refuse_pricing_edit
+
+    commercial = get_org_settings(session, proposal).commercial
+    model, resolved, method = _terms_for_draft(typed_pricing_model(commercial), writer_request, proposal, session, qa_records=qa_records)
+    model = model.model_copy(update={"pricing_method": method})
+    newest = newest_draft_run(session, proposal.id, latest_run)
+    current = ProposalDraft.model_validate_json(newest.output_json)
+    refuse_pricing_edit(session, proposal, current)
+    data = {**current.model_dump(), "engine_run_id": None, "pricing_model": model.model_dump(),
+            "pricing": _render_pricing_model_markdown(model, resolved.text, method=method)}
+    merged = exhibits_service.refresh_computed_exhibit(keep_letter(ProposalDraft.model_validate(data), current.pricing_model))
+    record = _save_ai_cost_model(session, proposal.id, model, commit=False)
+    return _save_draft_run(
+        session, proposal.id, merged,
+        input_json={"regenerated_from_run_id": str(newest.id), "section_key": "pricing", "instruction": None,
+                    **_rc3_request_fields(writer_request), **(asked or {}), "pricing_model_id": str(record.id),
+                    "hermes_profile": writer_request.hermes_profile, "research_mode": writer_request.research_mode},
+        status="section-regenerated", model_used="typed-prices", layout_reason="section_regenerated",
+    )
+
+
 def _save_ai_cost_model(session: Session, proposal_id: UUID, cost_model: PricingCostModel | None, *,
                         commit: bool = True) -> PricingModel | None:
     if cost_model is None:
@@ -1954,7 +1984,7 @@ def _save_ai_cost_model(session: Session, proposal_id: UUID, cost_model: Pricing
 
     record = PricingModel(
         proposal_id=proposal_id,
-        model_type="ai_cost_model",
+        model_type=TYPED_PRICE_TYPE if cost_model.prices_typed else "ai_cost_model",
         hourly_rate=round(cost_model.billing_rate, 2),
         estimated_hours=round(cost_model.total_hours, 2),
         sprint_blocks=max(1, round(cost_model.total_hours / 100)) if cost_model.total_hours else None,
@@ -2233,7 +2263,9 @@ def _run_writer_tasks(
     today = today or date.today()
     started = time.perf_counter()
     # Ruling U: each task goes to its role's profile (estimate -> estimator, pricing -> pricing, write -> writer).
-    roles = ("estimator", "writer") if engine_facts else ("estimator", "pricing", "writer")
+    typed = not engine_facts and types_prices(proposal, session)  # the person types the prices: no step sizes or prices
+    no_pricing_step = bool(engine_facts) or typed
+    roles = ("estimator", "writer") if no_pricing_step else ("estimator", "pricing", "writer")
     configs = _role_configs(request, roles, session=session)
     llm_config = configs["writer"]  # the writer role's config labels the logged events
     _log_generation_event(
@@ -2288,7 +2320,8 @@ def _run_writer_tasks(
     internal = auth.is_internal(proposal.organization_id)
     adversarial_estimator = llm_tasks.Persona(
         role="Adversarial Proposal Estimator",
-        goal=("Challenge scope and assumptions so the proposal sizes the real work honestly in hours." if hidden else
+        goal=("Challenge scope and assumptions, and name what is excluded and what can go wrong." if typed else
+              "Challenge scope and assumptions so the proposal sizes the real work honestly in hours." if hidden else
               "Challenge scope and assumptions so the proposal prices the real work honestly at the approved rate; the client's budget is their wish, not our constraint."),
         backstory=(
             f"You are a pragmatic senior delivery lead. You protect {'the applicant' if private else vendor_text('both Hoyack')} "
@@ -2327,13 +2360,15 @@ def _run_writer_tasks(
             "Do not mark explicit In Scope, required, critical, must include, or most important items as exclusions. Protected scope may be simplified, but it must remain in scope unless the user explicitly removes it. "
             "This adversarial memo is internal only; it may discuss overridden estimates or conflicting assumptions, but the final client-facing proposal must not. "
             "Never frame a controlling constraint as a conflict in the client-facing proposal; simply write the proposal around the controlling constraint. "
-            + ("The client's own dates are client facts, not internal estimates; the proposal names them. " + HIDDEN_PRICES_WRITER_RULE
+            + ("The client's own dates are client facts, not internal estimates; the proposal names them. "
+               + (TYPED_PRICES_WRITER_RULE if typed else HIDDEN_PRICES_WRITER_RULE)
                if hidden else
                "The client's own budget, cap and dates are client facts, not internal estimates; the proposal names them.")
-            + (" " + (HIDDEN_FIXED_PRICE_SCOPE_RULE if hidden else FIXED_PRICE_SCOPE_RULE) if fixed_price else "")
+            + (" " + (HIDDEN_FIXED_PRICE_SCOPE_RULE if hidden else FIXED_PRICE_SCOPE_RULE) if fixed_price and not typed else "")
             + f"\n\n{context}"
         ),
-        expected_output="A concise adversarial scope and estimate memo with exclusions, delivery risks, and the honest size of the work.",
+        expected_output=("A concise adversarial scope memo with exclusions and delivery risks, without hours or prices." if typed else
+                         "A concise adversarial scope and estimate memo with exclusions, delivery risks, and the honest size of the work."),
         profile=profiles["estimator"],
     )
     pricing_task = llm_tasks.TaskSpec(
@@ -2391,7 +2426,9 @@ def _run_writer_tasks(
             "scope_limitations, adversarial_estimate_notes, research_plan and relevant_experience_ids must be arrays of strings. "
             + _writer_exhibits_instruction(request)
             + "overview_objectives, issues_you_face, solutions_that_define_success, pricing, and executive_summary must be polished client-facing prose strings. "
-            + (vendor_text(ENGINE_PRICING_WRITER_RULE) if engine_facts else (
+            + (vendor_text(ENGINE_PRICING_WRITER_RULE) if engine_facts else
+               "pricing_model must be null and pricing one short sentence, which the application replaces. " + TYPED_PRICES_WRITER_RULE + " "
+               if typed else (
                 "pricing_model must be the exact structured JSON object produced by the Pricing Model Expert. "
                 "The pricing field will be deterministically rendered from pricing_model after generation, so keep it brief if needed. "
                 + (HIDDEN_PRICES_WRITER_RULE + " " if hidden else
@@ -2430,10 +2467,10 @@ def _run_writer_tasks(
         ),
         expected_output="Valid JSON matching the requested keys.",
         # With engine facts the engine prices the work, so the pricing sizing task never runs (WS3c).
-        context=("estimate",) if engine_facts else ("estimate", "pricing"),
+        context=("estimate",) if no_pricing_step else ("estimate", "pricing"),
         profile=profiles["writer"],
     )
-    tasks = [estimate_task, writer_task] if engine_facts else [estimate_task, pricing_task, writer_task]
+    tasks = [estimate_task, writer_task] if no_pricing_step else [estimate_task, pricing_task, writer_task]
     _log_generation_event(
         "writer.kickoff.start",
         proposal=proposal,
@@ -2449,7 +2486,7 @@ def _run_writer_tasks(
     caller = "writer.section" if llm_ledger.current().caller == "writer.section" else "writer.draft"
     profile, timeout = profiles["writer"], get_settings().hermes_timeout_seconds  # every task names its own profile
     with llm_ledger.scope(caller=caller):
-        if engine_facts:
+        if no_pricing_step:
             outputs = llm_tasks.run_sequence(profile, tasks, timeout=timeout)
         else:
             # The pricing reply is checked before the writer copies it: the writer reads the checked JSON.
@@ -2483,6 +2520,9 @@ def _run_writer_tasks(
     )
     if engine_facts:
         return ProposalDraft.model_validate_json(_extract_json(raw))
+    if typed:  # the finished draft's Pricing and its model are built by code
+        return _writer_draft(raw, fixed_price=False, decline=lambda _: raw)
+
     def decline(declined: str) -> str:
         with llm_ledger.scope(caller=caller):
             return llm_tasks.follow_up(profile, writer_task, outputs, declined, WRITER_PRICE_CORRECTION, timeout=timeout)
@@ -2709,6 +2749,7 @@ def _priced_cost_model(raw: str, checks: PricingChecks | None = None) -> tuple[P
     if not isinstance(data, dict):
         return None, text, ["the reply is not a JSON object"]
     data.pop("prices_hidden", None)  # the owner's choice, never the model's
+    data.pop("prices_typed", None)
     if checks is not None and checks.hidden:
         data = _hidden_figures(data)
     elif checks is not None:
@@ -3010,6 +3051,7 @@ def _proposal_context(
     if billing_rate is None:
         billing_rate = _context_billing_rate(session, client, request, proposal)
     hidden = billing_rate == 0 and not engine_facts and _is_standard_writer_path(proposal, request)
+    typed = hidden and types_prices(proposal, session)
     no_rate = {"billing_rate"} if billing_rate == 0 else set()  # a stored 0 is a choice, never a price of $0
     qa = "\n".join(
         f"- {record.question}: {context_excerpt(record.answer, excerpt_chars)}"
@@ -3028,8 +3070,9 @@ def _proposal_context(
     pricing_text = pricing.model_dump_json() if pricing and not hidden else "{}"
     campaigns = _proposal_campaigns(proposal)
     private = proposal.membership_id is not None
-    campaign_text = "" if private else _campaign_context_block(
-        campaigns, rate_approved=bool(request.billing_rate_override or proposal.billing_rate_override), hidden=hidden)
+    campaign_text = "" if private else _campaign_context_block(  # nothing written on a service that is switched off
+        [campaign for campaign in campaigns if campaign.is_active], rate_approved=bool(request.billing_rate_override or proposal.billing_rate_override), hidden=hidden,
+        typed=typed)
     pricing_method = _selected_pricing_method(request, proposal)
     # A planning request is one path: the Hoyack rules carry it even when the
     # proposal's campaign names another variant (a retired variant).
@@ -3053,6 +3096,8 @@ def _proposal_context(
         short=bool(request.short_bid),
         **({"hidden": True} if hidden else {}),
     )
+    if typed:
+        writing_rules = _typed_price_rules(writing_rules)
     research_mode = (request.research_mode or ("plan" if request.allow_research_plan else "off")).lower().strip()
     experience_block = "\n\n" + experience_service.prompt_block(company_profile.get_profile(session, proposal.organization_id), proposal.experience, _proposal_offering_key(session, proposal)) if standard_path and not private else ""
     planning_suffix = ""
@@ -3084,7 +3129,7 @@ Internal fallback pricing object: {pricing_text}
 Client blended billing rate: {rate_text}
 Selected pricing method: {pricing_method}{planning_suffix}
 Research mode: {research_mode}
-{_pace_line(request, proposal, commercial, hidden=hidden)}
+{"Prices: typed by the firm; state no hours and no price" if typed else _pace_line(request, proposal, commercial, hidden=hidden)}
 {facts_block}
 {support_fact}Adversarial constraints:
 {request.adversarial_constraints or "none provided"}
@@ -3173,6 +3218,13 @@ def _fallback_draft(
 
 NEUTRAL_STAGE = "Confirm what is needed, agree the plan, do the work, review it and hand it over."
 NEUTRAL_TASKS = (("Confirm needs", .10), ("Agree the plan", .15), ("Do the work", .50), ("Review", .15), ("Hand over", .10))
+
+
+def typed_pricing_model(commercial: CommercialSettings) -> PricingCostModel:
+    """What a draft holds in place of a cost model when the person types the prices: no hours and no price. Every field
+    is set, as the class has starting values of its own."""
+    return PricingCostModel(billing_rate=0, recommended_weekly_hours=commercial.weekly_pace_hours, weekly_burn=0,
+                            timeline_weeks=0, total_hours=0, total_budget=0, milestones=[], prices_hidden=True, prices_typed=True)
 
 
 def _neutral_fallback_draft(qa_records: list[QARecord], cost_model: PricingCostModel, budget: float, payment_terms: str,
@@ -3528,9 +3580,11 @@ def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, r
         billing_rate = _effective_billing_rate(commercial, client, request or ProposalWriterRequest(), proposal)
     if draft.pricing_model is not None:  # its rate is one the checks accepted
         billing_rate = _followed_rate(_stated_rate(request, proposal, billing_rate), draft.pricing_model.billing_rate, billing_rate)
-    pricing_model = _normalize_writer_pricing(draft.pricing_model, billing_rate, request, method, session,
-                                              commercial=commercial)
-    if pricing_model and session is not None:
+    # An engine offer prices its draft itself, and a proposal with one never types its prices (estimates.store).
+    typed = session is not None and types_prices(proposal, session)
+    pricing_model = typed_pricing_model(commercial) if typed else _normalize_writer_pricing(
+        draft.pricing_model, billing_rate, request, method, session, commercial=commercial)
+    if pricing_model and session is not None and not typed:
         pricing_model = _apply_calendar(pricing_model, request, today=today, max_pace=commercial.max_pace_hours)
     payment_terms = _payment_terms_for_request(request, commercial)
     if proposal is not None and session is not None:
@@ -3693,6 +3747,8 @@ def _render_pricing_model_markdown(cost_model: PricingCostModel, payment_terms: 
     validate_monthly_payment_terms(cost_model, cost_model.payment_terms)
     validate_monthly_payment_terms(cost_model, terms_from_pricing_text(payment_terms))
     payment_terms = terms_words_for_plan(payment_terms, cost_model)
+    if cost_model.prices_typed:
+        return "\n\n".join(part for part in (TYPED_PRICES_LINE, payment_terms) if part)
     if cost_model.prices_hidden:
         return _render_hidden_pricing_markdown(cost_model, method)
     lines = [
@@ -3784,6 +3840,19 @@ def _structured_terms_text(terms: PaymentTerms) -> str:
     if advance:  # Q7: the fixed-price deposit is credited across the milestone acceptance invoices
         deposit = deposit.replace("as a project deposit. ", "as a project deposit, credited against the milestone acceptance invoices. ")
     return f"Payment terms: {deposit}Hoyack will invoice on acceptance of each milestone, with payment due {days} days after invoice." + review
+
+
+def _typed_terms_sentence(terms: PaymentTerms, proposal: Proposal, cost_model: PricingCostModel) -> str:
+    """What the workspace's usual terms still mean where the person types the prices: no time is billed and there are no
+    milestones, so only the deposit, in the words and on the items of the quote, and the days to pay."""
+    from app.services.quote import effective_terms
+
+    parts = []
+    if terms.advance_percent and effective_terms(proposal, SimpleNamespace(pricing_model=cost_model)).deposit_basis == "one_time_percent":
+        parts.append(f"Hoyack will invoice {plain_number(terms.advance_percent)}% of any products and one-time fees up front as a deposit.")
+    if terms.net_days:
+        parts.append(f"Invoices are due within {terms.net_days} days.")
+    return in_export_voice(f"Payment terms: {' '.join(parts)}") if parts else ""
 
 
 def _payment_terms_for_request(request: ProposalWriterRequest | None, commercial: CommercialSettings) -> str:
@@ -3948,6 +4017,8 @@ def resolve_payment_terms(request: ProposalWriterRequest, proposal: Proposal, ca
 
     terms = terms_under_price(terms, cost_model)
     text = _structured_payment_terms(terms) if terms else (text or subscription_prompt_sentence(commercial))
+    if source == "method" and terms and cost_model is not None and cost_model.prices_typed:
+        text = _typed_terms_sentence(terms, proposal, cost_model)
     if proposal.upwork_safe:
         # Coerce the resolved text as well: free-text/no-deposit and pre-pricing subscription have no structured terms yet.
         method = effective_pricing_method(request, proposal, campaigns)
@@ -4130,7 +4201,16 @@ def _loads_dict(raw: str | None) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _campaign_context_block(campaigns: list[Campaign], *, rate_approved: bool = False, hidden: bool = False) -> str:
+def _typed_price_rules(rules: str) -> str:
+    """The writing rules of a proposal without prices, for one whose prices the person types: they ask for no hours either."""
+    rules = rules.replace(HIDDEN_PRICES_WRITER_RULE, TYPED_PRICES_WRITER_RULE)
+    no_hours = ("- If a campaign is selected, use its workflow hour", "- The Pricing Model Expert may estimate",
+                "  - Use a Markdown table with columns")
+    return "\n".join(line for line in rules.split("\n") if not line.startswith(no_hours))
+
+
+def _campaign_context_block(campaigns: list[Campaign], *, rate_approved: bool = False, hidden: bool = False,
+                            typed: bool = False) -> str:
     """Render selected campaigns as readable, labeled guidance for the LLM (not raw JSON). With rate_approved (the
     request or the proposal carries an approved billing rate) a campaign's default rate is left out: the approved
     rate, stated once in the context, is then the only rate the writer reads. `hidden` (prices are not shown) also leaves
@@ -4159,7 +4239,7 @@ def _campaign_context_block(campaigns: list[Campaign], *, rate_approved: bool = 
             lines.append(f"Tools / stack: {', '.join(str(tool) for tool in tools)}")
 
         workflow = _loads_dict(campaign.workflow_schema_json)
-        if workflow:
+        if workflow and not typed:
             lines.append("Workflow hour assumptions:")
             lines.extend(f"- {key}: {value}" for key, value in workflow.items())
 
@@ -4168,7 +4248,7 @@ def _campaign_context_block(campaigns: list[Campaign], *, rate_approved: bool = 
             lines.append("Pricing schema:")
             lines.extend(f"- {key}: {value}" for key, value in pricing_schema.items())
 
-        pricing_table = _loads_list(campaign.default_pricing_table_json)
+        pricing_table = [] if typed else _loads_list(campaign.default_pricing_table_json)
         if pricing_table and hidden:
             lines.append("Default milestones (starting point — adapt to scope and constraints):")
             lines.extend(["| Milestone | Scope | Hours | Notes |", "| --- | --- | --- | --- |"])

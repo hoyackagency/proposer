@@ -224,7 +224,7 @@ def sow_term_sentence(term: EngagementTerm | None) -> str | None:
 
 
 def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> dict[str, str]:
-    from app.services.commercial import draft_hides_prices
+    from app.services.commercial import draft_hides_prices, draft_types_prices
     from app.services.engagement import with_plan_pace
 
     schedules = sow_schedules(draft.exhibits)
@@ -237,6 +237,9 @@ def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> di
         f"{subject} are set out in Fees and Payment below. Client responsibilities are set "
         "out in Section 2.4 and in the incorporated proposal."
     )
+    if draft_types_prices(draft):  # no milestones: the items with their prices are in Fees and Payment
+        schedule = ("The scope is set out in the incorporated proposal, and the priced items in Fees and Payment below. "
+                    "Client responsibilities are set out in Section 2.4 and in the incorporated proposal.")
     contract = getattr(draft, "engine_contract", None) or {}
     fees = _without_chart_markers(contract.get("fees") or with_plan_pace(draft.pricing, getattr(draft, "pricing_model", None))).strip()
     if contract.get("schedule"):

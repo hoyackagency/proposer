@@ -1,7 +1,11 @@
 # ruff: noqa: F811 -- pytest fixtures
 """What the live recheck of December 24, 2026 found (17-19-RECHECK.md)."""
-import pytest
+import json
 
+import pytest
+from sqlmodel import select
+
+from app.models import Campaign
 from app.services import settings_store
 from app.services.setup_fill import batch, strangers
 from tests.settings_fixtures import CLIENT_ORG, OLIVE, http, person, signed_in  # noqa: F401
@@ -487,3 +491,33 @@ def test_questions_that_were_skipped_stay_away_with_the_next_read(reader, db_ses
     ("Acme\n12 Dock Road\nPortland, OR 97201", []), ("Acme\n12 Dock Road\n10115 Berlin", []), ("Acme, 12 Dock Road\nNew York, 10001 USA", [])])
 def test_an_address_under_ours_is_somebody_elses_and_our_town_is_not(text, others):
     assert [name for name in strangers.names(text, ["Acme"]) if name != "Local"] == others
+
+
+# ---- a second price list for services that are saved ----
+
+def _saved_service(reader, **fields):
+    made = reader.client.post("/api/v1/offerings", json={"name": "Backup watch", "default_billing_rate": 100, "profile": {"key": "backup_watch"}, **fields})
+    assert made.status_code == 201, made.text
+
+
+def _service(session):
+    session.expire_all()
+    return session.exec(select(Campaign).where(Campaign.name == "Backup watch")).one()
+
+
+def test_replacing_a_saved_service_saves_the_price_its_card_shows(reader, db_session):
+    _saved_service(reader)
+    reader.answers = _services(["Backup watch"])
+    body, found = read(reader, db_session, texts=["Acme price list\nBackup watch | $180 per month"])
+    assert state(found, "services.offerings[0]") == "replaces"
+    accept(reader.client, body, "services.offerings[0]")
+    assert json.loads(_service(db_session).default_pricing_table_json) == [{"milestone": "Backup watch", "estimate": 180, "notes": "$180 per month"}]
+    again = fields(reader.client.get(f"{ROOT}/{body['id']}").json())
+    assert state(again, "services.offerings[0].pricing_table") == "saved"
+
+
+def test_a_new_service_still_asks_for_its_price(reader, db_session):
+    reader.answers = _services(["Backup watch"])
+    body, _ = read(reader, db_session, texts=["Acme price list\nBackup watch | $180 per month\nOur rate is $100 per hour"])
+    accept(reader.client, body, "services.offerings[0]", edits={})
+    assert state(fields(reader.client.get(f"{ROOT}/{body['id']}").json()), "services.offerings[0].pricing_table") == "price"

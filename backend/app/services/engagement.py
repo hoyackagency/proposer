@@ -5,6 +5,7 @@ calendar dates) and the engine offer (real dates). Money is computed here and ne
 """
 from __future__ import annotations
 
+import dataclasses
 import math
 import re
 from dataclasses import dataclass
@@ -374,6 +375,10 @@ def from_offer_view(view: OfferView, terms: PaymentTerms | None) -> EngagementSc
     if raw[last][3] <= 0:
         return None
     fee = fee_cents / 100
+    if view.weeks_only:  # nobody gave a start date: weeks print, by the milestones' own names
+        titles = {m["id"]: m.get("label") or (m["titles"][0] if m.get("titles") else m["id"]) for m in view.milestones}
+        phases = [dataclasses.replace(p, label=titles[p.id], begin_date=None, end_date=None) for p in phases]
+        start, raw = None, [(label, week, None, amount) for label, week, _, amount in raw]
     return EngagementSchedule("engine", start, total_hours, fee, total_hours / weeks, fee / weeks, weeks, phases,
                               _close(raw), terms, target, target_state(view), team=team_text)
 
@@ -596,7 +601,7 @@ def _invoice_money(schedule: EngagementSchedule, value: float) -> str:
 def weeks_shown(schedule: EngagementSchedule) -> int:
     """The weeks as the basis' own Pricing table counts them: part of a week is a week on the model basis."""
     weeks = schedule.timeline_weeks
-    return max(math.ceil(weeks) if schedule.basis == "model" else round(weeks), 1)
+    return max(math.ceil(weeks) if schedule.basis == "model" or schedule.start_date is None else round(weeks), 1)
 
 
 def _summary(schedule: EngagementSchedule) -> str:
@@ -665,6 +670,8 @@ def _when(schedule: EngagementSchedule, invoice: Invoice) -> str:
 
     if schedule.basis == "engine" and invoice.date:
         return day(invoice.date.isoformat())
+    if schedule.basis == "engine" and invoice.week > 0:
+        return f"Week {math.ceil(invoice.week - 1e-9)}"  # as Pricing's key dates count them
     if invoice.label.startswith(("Month ", "Week ")):
         return invoice.label
     return "Kickoff" if invoice.week <= 0 else f"Week {max(math.floor(invoice.week + 0.5), 1)}"  # half-up, not banker's

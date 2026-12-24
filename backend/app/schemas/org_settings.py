@@ -17,7 +17,7 @@ from app.schemas.company_profile import (
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.planning_document import PlanningTemplateDocument
 from app.schemas.quote import QuoteTerms
-from app.schemas.shows import Graph
+from app.schemas.shows import Graph, Note
 from app.services.planning_documents.catalog import BiddingMethodology, DocumentProfile
 from app.services.visuals import prompts
 
@@ -268,6 +268,7 @@ class DocumentDefaults(BaseModel):
     # Added later (settings_store.LATER). The graphs a new proposal starts with; None: nobody chose, as before the list
     # existed. No proposal reads it yet (17-15 step 3).
     graphs: list[Graph] | None = None
+    notes: list[Note] | None = None  # the method notes a new proposal starts with; None: all of them
 
 
 class WorkspacePlanningTemplate(BaseModel):
@@ -316,14 +317,24 @@ class WorkspaceEstimationMethod(BaseModel):
     name: str = ""
 
 
+TYPED_PRICES = "typed"  # EstimationSettings.default: the person types the prices, and the app estimates none
+
+
 class EstimationSettings(BaseModel):
-    """How the workspace estimates (17-14 section 11.1). This release only reads the group: it is not in GROUPS, so no
-    route saves it, and the API does not show it."""
+    """How the workspace estimates (17-14 section 11.1). Its own methods are only read until a release uses them."""
 
     model_config = _STRICT
 
     methods: list[WorkspaceEstimationMethod] = Field(default_factory=list)
-    default: str | None = None  # the key of a method; None: not chosen
+    default: str | None = None  # the key of a method, or TYPED_PRICES; None: not chosen
+
+
+class EstimationChoice(BaseModel):
+    """The part of the group a caller sees and saves: "typed" is "I type the prices", None is not chosen."""
+
+    model_config = _STRICT
+
+    default: Literal["typed"] | None = None
 
 
 class WriterSettings(BaseModel):
@@ -367,14 +378,20 @@ class OrgSettings(BaseModel):
 
 
 class OrgSettingsRead(OrgSettings):
-    """What a reader sees: internal pricing is left out unless the caller may see it, and the ways to estimate until
-    there is something to do with them."""
+    """What a reader sees: internal pricing is left out unless the caller may see it, and of the ways to estimate only
+    the choice this version knows."""
 
     internal_pricing: InternalPricingSettings | None = None
-    estimation: Any = Field(default=None, exclude=True)  # Any: its shape is not in the API schema either
+    estimation: EstimationChoice = Field(default_factory=EstimationChoice)
+
+    @field_validator("estimation", mode="before")
+    @classmethod
+    def _choice_only(cls, value: Any) -> Any:
+        default = value.get("default") if isinstance(value, dict) else getattr(value, "default", None)
+        return {"default": default if default == TYPED_PRICES else None}
 
 
-# The groups a caller may save. `estimation` joins them in the release that saves it.
+# The groups a caller may save.
 GROUPS: dict[str, type[BaseModel]] = {
     "commercial": CommercialSettings,
     "internal_pricing": InternalPricingSettings,
@@ -384,7 +401,11 @@ GROUPS: dict[str, type[BaseModel]] = {
     "document_defaults": DocumentDefaults,
     "visuals": VisualsSettings,
     "planning_templates": PlanningTemplatesSettings,
+    "estimation": EstimationSettings,
 }
+
+# What a caller sends for a group, where that is not the whole group.
+SENT_GROUPS: dict[str, type[BaseModel]] = {**GROUPS, "estimation": EstimationChoice}
 
 # The groups a company profile holds only part of (identity: prepared_by) or none of; from_profile takes the rest
 # from its `base`.

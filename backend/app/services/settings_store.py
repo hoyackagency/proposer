@@ -87,7 +87,7 @@ def _null_rows(session: Session) -> list[OrgSettingsRow]:
 
 
 # The keys added to a group after it was first released, each with the value that says it is not used.
-LATER: dict[str, dict] = {"commercial": {"validity_off": False, "time_zone": None}, "document_defaults": {"graphs": None}}
+LATER: dict[str, dict] = {"commercial": {"validity_off": False, "time_zone": None}, "document_defaults": {"graphs": None, "notes": None}}
 _NO_ESTIMATION = EstimationSettings().model_dump(mode="json")
 
 
@@ -482,6 +482,8 @@ def write_group(session: Session, organization_id: UUID | None, group: str, valu
             if patch:
                 return _merged_group(old, group, lambda _: patch)
             return old.model_copy(update={"visuals": _default_visuals(organization_id)})
+        if group == "estimation":  # a caller sends only the choice: the workspace's own methods stay
+            return old.model_copy(update={group: old.estimation.model_copy(update={"default": replacement.default})})
         if group in LATER:  # an older app does not send the later keys: they stay as they are
             kept = {key: getattr(getattr(old, group), key) for key in LATER[group] if key not in value.model_fields_set}
             return old.model_copy(update={group: replacement.model_copy(update=kept)})

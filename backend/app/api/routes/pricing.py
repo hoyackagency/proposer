@@ -7,6 +7,7 @@ from app.api.deps import SessionDep
 from app.models import PricingModel, Proposal
 from app.schemas.planning import PlanningProposalPricingRequest
 from app.schemas.pricing import LaborValuePricingRequest, PricingRead, TAndMPricingRequest
+from app.services.estimates.store import prices
 from app.services.pricing.planning import PlanningPricingError, PlanningSettingsError
 from app.services.pricing_service import create_labor_value_pricing, create_planning_pricing, create_t_and_m_pricing
 
@@ -73,4 +74,4 @@ def strategic_data_value(proposal_id: UUID, session: SessionDep) -> dict:
 
 @router.get("", response_model=list[PricingRead])
 def list_pricing(proposal_id: UUID, session: SessionDep) -> list[PricingModel]:
-    return list(session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).all())
+    return list(session.exec(prices(select(PricingModel).where(PricingModel.proposal_id == proposal_id))).all())

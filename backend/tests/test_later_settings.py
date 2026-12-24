@@ -7,7 +7,7 @@ from copy import deepcopy
 import pytest
 from pydantic import ValidationError
 
-from app.models import AgentRun, Proposal, SettingsEvent
+from app.models import AgentRun, Proposal
 from app.schemas.defaults_snapshot import DefaultsSnapshot
 from app.schemas.org_settings import DocumentDefaults, EstimationSettings, from_profile, to_profile
 from app.services import defaults_snapshot, write_jobs
@@ -81,19 +81,24 @@ def test_what_this_release_does_not_read_in_the_group_survives_even_when_the_res
     assert row.settings["estimation"] == {"finished_jobs": ESTIMATION["finished_jobs"]}
 
 
-def test_nobody_can_save_or_see_a_way_to_estimate_yet(owner_client, db_session):
-    before = deepcopy(saved_row(db_session, estimation=ESTIMATION).settings)
+def test_only_typing_the_prices_can_be_chosen_and_the_rest_stays_as_it_is(owner_client, db_session):
+    saved_row(db_session, estimation=ESTIMATION)
     refused = owner_client.patch("/api/v1/settings/estimation", json={"methods": []}, headers={"If-Match": "1"})
-    assert refused.status_code == 404 and refused.json()["code"] == "unknown_settings_group"
+    assert refused.status_code == 422
     read = owner_client.get("/api/v1/settings")
-    assert "estimation" not in read.json()["settings"] and NEWER not in read.text
-    assert "Estimation" not in str(sorted(owner_client.get("/openapi.json").json()["components"]["schemas"]))
-    db_session.add(SettingsEvent(organization_id=ACME, version=2, actor_id="x", actor_name="X", settings_group="estimation",
-                                 changes=[{"field": "estimation.methods", "old": [], "new": [METHOD]}]))
-    db_session.commit()
-    assert [event["version"] for event in owner_client.get("/api/v1/settings/history").json()] == [1]
+    assert read.json()["settings"]["estimation"] == {"default": None} and NEWER not in read.text
+
+    saved = owner_client.patch("/api/v1/settings/estimation", json={"default": "typed"}, headers={"If-Match": "1"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["settings"]["estimation"] == {"default": "typed"}
     db_session.expire_all()
-    assert store.ensure_org_row(db_session, ACME).settings == before
+    assert store.ensure_org_row(db_session, ACME).settings["estimation"] == {**ESTIMATION, "default": "typed"}
+
+    cleared = owner_client.patch("/api/v1/settings/estimation", json={"default": None}, headers={"If-Match": "2"})
+    assert cleared.json()["settings"]["estimation"] == {"default": None}
+    db_session.expire_all()
+    left = store.ensure_org_row(db_session, ACME).settings["estimation"]
+    assert left.pop("default", None) is None and left == {k: v for k, v in ESTIMATION.items() if k != "default"}
 
 
 def test_a_new_workspace_never_takes_over_the_installations_ways_to_estimate(db_session):

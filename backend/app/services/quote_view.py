@@ -28,7 +28,7 @@ from app.schemas.quote import (
     check_kind_billing,
 )
 from app.services import catalog, quote
-from app.services.commercial import PriceChoiceLevel, draft_hides_prices, hides_prices_now
+from app.services.commercial import PriceChoiceLevel, draft_hides_prices, draft_types_prices, hides_prices_now
 from app.services.quote import ZERO, QuoteLineView, QuoteTotals
 
 STANDARD_ONLY = "quote lines are available on standard proposals"
@@ -123,7 +123,7 @@ def read_quote(session: Session, proposal: Proposal) -> QuoteRead:
     return QuoteRead(lines=lines, terms=terms, totals=_totals_out(quote.totals(proposal, draft)),
                      presets=list(QUOTE_PRESETS), prices_hidden=draft_hides_prices(draft),
                      hide_source=hide_source(session, proposal, draft),
-                     hours_allowance=_hours_allowance(session, proposal, draft))
+                     hours_allowance=_hours_allowance(session, proposal, draft), prices_typed=draft_types_prices(draft))
 
 
 def review_document(proposal: Proposal, draft) -> dict:

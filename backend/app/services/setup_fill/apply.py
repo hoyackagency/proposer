@@ -9,6 +9,7 @@ from sqlmodel import Session
 from app.core import auth
 from app.models import SetupFill
 from app.schemas.company_profile import MAX_FACT_CHARS, MAX_FACTS, ExperienceEntry
+from app.schemas.org_settings import TYPED_PRICES
 from app.schemas.setup_fill import (
     SETUP_FORMAT,
     SETUP_VERSION,
@@ -241,7 +242,7 @@ def _check_rate(settings, selected):
     to give, the service cannot be created: say so before the review is claimed, while what the owner typed into
     the row is still there to apply. The commercial settings are saved before the services, so a rate accepted in
     this selection counts."""
-    if settings.commercial.default_billing_rate is not None or any(
+    if settings.commercial.default_billing_rate is not None or settings.estimation.default == TYPED_PRICES or any(
             field.path == RATE and value is not None for _, field, value in selected.get("commercial", ())):
         return
     for _, field, value in selected.get("offerings", ()):

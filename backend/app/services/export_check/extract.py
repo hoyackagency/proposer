@@ -11,7 +11,7 @@ from app.services.export_check.model import ExportText, Section
 MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 DOCX_HEADING_RE = re.compile(r"^(?:Heading (\d)|Section Heading)$")
 # Chart markup (WS4) is figure furniture, not authored prose: its labels (prices, dates, percentages) must not reach the checks.
-CHART_MARKER_LINE_RE = re.compile(r"^\s*<!--\s*chart:[a-z]+\s*-->\s*$")
+CHART_MARKER_LINE_RE = re.compile(r"^\s*<!--\s*chart:[a-z_]+\s*-->\s*$")
 CHART_IMAGE_LINE_RE = re.compile(r"^\s*!\[[^\]]*\]\(charts/[^)]*\)\s*$")
 CHART_FIGURE_LINE_RE = re.compile(r"^\s*\*Figure:.*\*\s*$")  # the markdown export's text stand-in for a chart
 

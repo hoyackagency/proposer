@@ -7,6 +7,8 @@ from sqlmodel import select
 
 from app.api.deps import SessionDep
 from app.models import Client, GeneratedDocument, PricingModel, Proposal
+from app.services import quote
+from app.services.estimates.store import MODEL_TYPE, TYPED_PRICE_TYPE, prices
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -23,7 +25,7 @@ def dashboard_summary(session: SessionDep, totals_only: bool = False) -> dict:
     proposals = list(session.exec(select(Proposal).order_by(Proposal.updated_at.desc())).all())
     clients = list(session.exec(select(Client)).all())
     documents = list(session.exec(select(GeneratedDocument)).all())
-    pricing_records = list(session.exec(select(PricingModel).order_by(*_NEWEST_PRICE)).all())
+    pricing_records = list(session.exec(prices(select(PricingModel)).order_by(*_NEWEST_PRICE)).all())
     latest_pricing_by_proposal: dict[str, PricingModel] = {}
     for pricing in pricing_records:
         latest_pricing_by_proposal.setdefault(str(pricing.proposal_id), pricing)
@@ -37,7 +39,7 @@ def dashboard_summary(session: SessionDep, totals_only: bool = False) -> dict:
     for proposal in proposals:
         proposal_id = str(proposal.id)
         pricing = latest_pricing_by_proposal.get(proposal_id)
-        value = float(pricing.total_project_budget) if pricing else 0.0
+        value = _value(proposal, pricing)
         total_value += value
         if value > 0:
             priced_count += 1
@@ -75,7 +77,7 @@ def dashboard_summary(session: SessionDep, totals_only: bool = False) -> dict:
                 "client": client.company_name if client else "Unknown",
                 "status": proposal.status,
                 "pricing_method": proposal.pricing_method,
-                "value": float(pricing.total_project_budget) if pricing else 0.0,
+                "value": _value(proposal, pricing),
                 "updated_at": proposal.updated_at.isoformat(),
                 "campaign_ids": _parse_json_array(proposal.campaign_ids_json),
             }
@@ -91,12 +93,37 @@ def dashboard_summary(session: SessionDep, totals_only: bool = False) -> dict:
     }
 
 
+def _value(proposal: Proposal, pricing: PricingModel | None) -> float:
+    """What a proposal is worth in the lists: its saved price, or its quote items where the person types the prices."""
+    if pricing is None:
+        return 0.0
+    if pricing.model_type == TYPED_PRICE_TYPE:
+        return float(quote.totals(proposal, None).contract_value)
+    return float(pricing.total_project_budget)
+
+
+def _with_typed_prices(session: SessionDep, rows: list, prices) -> list:
+    """The rows of the totals with the quote items of the proposals whose prices are typed: their saved price is 0."""
+    typed = session.exec(select(Proposal).join(prices, and_(prices.c.proposal_id == Proposal.id, prices.c.rank == 1))
+                         .where(prices.c.model_type == TYPED_PRICE_TYPE)).all()
+    worth: dict[str, list[float]] = defaultdict(list)
+    for proposal in typed:
+        value = float(quote.totals(proposal, None).contract_value)
+        if value > 0:
+            worth[proposal.status or "draft"].append(value)
+    if not worth:
+        return rows
+    out = [(label, value + sum(worth[label]), count, priced + len(worth[label])) for label, value, count, priced in rows]
+    return sorted(out, key=lambda row: row[1], reverse=True)
+
+
 def _dashboard_totals(session: SessionDep) -> dict:
     # Keep all four models on the scoped ORM session so the usual organization and membership filters apply.
     prices = select(
         PricingModel.proposal_id, PricingModel.total_project_budget,
+        PricingModel.model_type,
         func.row_number().over(partition_by=PricingModel.proposal_id, order_by=_NEWEST_PRICE).label("rank"),
-    ).subquery()
+    ).where(PricingModel.model_type != MODEL_TYPE).subquery()
     status = func.coalesce(func.nullif(Proposal.status, ""), "draft")
     budget = func.coalesce(prices.c.total_project_budget, 0.0)
     rows = session.exec(
@@ -106,6 +133,7 @@ def _dashboard_totals(session: SessionDep) -> dict:
         .group_by(status)
         .order_by(func.sum(budget).desc(), func.max(Proposal.updated_at).desc())
     ).all()
+    rows = _with_typed_prices(session, rows, prices)
     client_count = session.exec(select(func.count(Client.id))).one()
     document_count, generated_count = session.exec(
         select(func.count(GeneratedDocument.id), func.count(GeneratedDocument.proposal_id.distinct()))

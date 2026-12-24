@@ -14,7 +14,7 @@ from tests.settings_fixtures import http  # noqa: F401
 
 
 def test_every_profile_field_lives_in_exactly_one_group():
-    grouped = [name for group, model in GROUPS.items() if group not in ("commercial", *BASE_GROUPS)
+    grouped = [name for group, model in GROUPS.items() if group not in ("commercial", "estimation", *BASE_GROUPS)
                for name in model.model_fields if name not in NON_PROFILE_FIELDS]
     grouped += ["prepared_by"]  # the one identity field a profile holds; the rest come from from_profile's base
     grouped += PROFILE_COMMERCIAL_FIELDS  # the profile's default_payment_terms is commercial.payment_terms.hourly

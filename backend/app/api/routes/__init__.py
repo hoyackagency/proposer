@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.routes import agent_configs, agents, assets, campaigns, catalog, clients, dashboard, documents, engine_runs, imports, integrations, interviews, llm, model_bindings, msa_templates, offerings, planning_documents, planning_pricing, pricing, proposals, quote, session, transcripts, usage
+from app.api.routes import agent_configs, agents, assets, campaigns, catalog, clients, dashboard, documents, engine_runs, estimates, imports, integrations, interviews, llm, model_bindings, msa_templates, offerings, planning_documents, planning_pricing, pricing, proposals, quote, session, transcripts, usage
 from app.core.auth import Caller
 
 # Every router takes `dependencies=[Caller]` (app/core/auth.py): its routes need a signed-in caller or a machine key
@@ -19,6 +19,7 @@ api_router.include_router(clients.router, dependencies=[Caller])
 api_router.include_router(dashboard.router, dependencies=[Caller])
 api_router.include_router(proposals.router, dependencies=[Caller])
 api_router.include_router(quote.router, dependencies=[Caller])
+api_router.include_router(estimates.router, dependencies=[Caller])
 api_router.include_router(interviews.router, dependencies=[Caller])
 api_router.include_router(transcripts.router, dependencies=[Caller])
 api_router.include_router(agents.router, dependencies=[Caller])
@@ -57,6 +58,10 @@ from app.api.routes import visuals
 api_router.include_router(visuals.router, dependencies=[Caller])
 from app.api.routes import visual_samples
 api_router.include_router(visual_samples.router, dependencies=[Caller])
+
+from app.api.routes import shows
+api_router.include_router(shows.router, dependencies=[Caller])
+api_router.include_router(shows.settings_router, dependencies=[Caller])
 
 from app.api.routes import layout
 api_router.include_router(layout.router, dependencies=[Caller])

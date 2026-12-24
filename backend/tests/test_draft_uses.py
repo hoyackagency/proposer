@@ -14,7 +14,7 @@ from app.schemas.payment_terms import PaymentTerms
 from app.schemas.proposal import DraftUse
 from app.schemas.proposal_writer import ProposalDraft, ProposalDraftUpdate
 from app.services import commercial, defaults_snapshot, draft_uses as service
-from app.services.draft_uses import (BID_PRICES, ITEMS_SHOWN, ITEMS_TERMS, MARKETPLACE_TERMS, NO_BID_TERMS, NO_BLOCK, NO_SIGNER,
+from app.services.draft_uses import (BID_PRICES, ITEMS_SHOWN, ITEMS_TERMS, MARKETPLACE_TERMS, NO_BID_TERMS, NO_BLOCK,
                                      NO_TERMS_SHOWN, NOT_SHOWN, draft_uses)
 from app.services.engine_runs import service as engine_runs
 from app.services.settings_store import get_org_settings, write_group
@@ -354,7 +354,7 @@ def test_the_signer_is_the_one_in_the_draft(job, workspace):  # noqa: F811
     regenerate(s, proposal, "executive_summary")
     assert draft_uses(s, proposal).signed_by == same("Dana Sample") and "-Dana Sample" in exported(s, proposal, out)
     sign(s, None)  # no signer now: an export leaves the block out
-    assert draft_uses(s, proposal).signed_by == same(NO_SIGNER) and "-Dana Sample" not in exported(s, proposal, out)
+    assert draft_uses(s, proposal).signed_by == same(NO_BLOCK) and "-Dana Sample" not in exported(s, proposal, out)
 
 
 def test_a_draft_that_closes_in_its_own_words_is_not_guessed(job, workspace):  # noqa: F811

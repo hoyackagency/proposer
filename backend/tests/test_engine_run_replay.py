@@ -89,6 +89,15 @@ def test_legacy_run_with_matching_constants_reproduces(db):
     assert result.recorded_sha256 == result.replayed_sha256
 
 
+def test_a_run_from_before_the_cone_got_its_second_source_reproduces(db):
+    from app.services.estimation_evidence.replay import SAME_VALUES_SHA256
+
+    session, proposal = db
+    legacy = _legacy(session, service.create_run(session, proposal.id, synthetic_input()), SAME_VALUES_SHA256)
+    assert SAME_VALUES_SHA256 != service.constants_hash()
+    assert replay_run(session, proposal.id, legacy.id).status == "reproduced"
+
+
 def test_legacy_run_with_changed_constants_is_not_replayable(db):
     session, proposal = db
     legacy = _legacy(session, service.create_run(session, proposal.id, synthetic_input()), "0" * 64)

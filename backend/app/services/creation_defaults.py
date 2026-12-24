@@ -12,6 +12,7 @@ from app.core import auth
 from app.models import Proposal
 from app.schemas.campaign import CampaignCreate
 from app.schemas.offering import OfferingCreate
+from app.schemas.org_settings import TYPED_PRICES
 from app.services.planning_documents import templates
 from app.services.settings_store import get_org_settings, organization_for
 
@@ -64,7 +65,10 @@ def campaign_billing_rate(session: Session, payload: CampaignCreate | OfferingCr
     organization_id = organization_for(session, None)
     if organization_id is None or auth.organization_kind(organization_id) not in ("client", "partner"):
         return payload.default_billing_rate
-    rate = get_org_settings(session, organization_id).commercial.default_billing_rate
+    settings = get_org_settings(session, organization_id)
+    rate = settings.commercial.default_billing_rate
+    if rate is None and settings.estimation.default == TYPED_PRICES:
+        return 0  # nobody works out a price from it, and no built-in rate stands in for it
     if rate is None:
         raise MissingCampaignRate("Enter a billing rate or set the default billing rate in workspace settings.")
     return rate

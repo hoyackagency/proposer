@@ -35,6 +35,11 @@ class OfferView(BaseModel):
     simulated: bool = Field(default=False, exclude_if=lambda value: not value)  # the hours come from a settled simulation
     ai_work: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)  # the work it counts on AI for
     firm: bool = Field(default=False, exclude_if=lambda value: not value)  # a client workspace's offer
+    # Set for a proposal with the new graphs (17-15): its plan's start date is the day the plan was made, so weeks print;
+    # and a firm's story points print without the hours behind them.
+    weeks_only: bool = Field(default=False, exclude_if=lambda value: not value)
+    points_only: bool = Field(default=False, exclude_if=lambda value: not value)
+    hidden_notes: list[str] = Field(default=[], exclude_if=lambda value: not value)  # the method notes a person took out
 
 
 class ConflictError(ValueError):
@@ -126,7 +131,13 @@ def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
 
 
 def engine_offer_view(session, proposal) -> OfferView | None:
-    return offer_status(session, proposal)[0]
+    view = offer_status(session, proposal)[0]
+    from app.services.charts import choices
+
+    if view is None or not choices.new_drawings(proposal):
+        return view
+    return view.model_copy(update={"weeks_only": bool(view.delivery_blocks) and not view.target_date, "points_only": view.firm,
+                                    "hidden_notes": choices.hidden_notes(proposal)})
 
 
 NON_ENGINE_GOV_VARIANTS = ("planning_fixed", "thunderstaff_subscription")
@@ -292,11 +303,26 @@ def payment_terms_text(session, proposal, *, today: bool = False) -> str:
 
 def _resolve_charts(session, proposal, draft, view, mask=None):
     from app.services import charts as chart_service
+    from app.services import engagement
+    from app.services.charts import choices, ranges
 
     if not chart_service.wanted(session, proposal, draft):
         return None
-    return chart_service.resolve(view, session.get(EngineRun, UUID(view.run_id)),
-                                 kinds=chart_service.data.engine_kinds_for(view), mask=mask)
+    kinds = choices.engine_kinds(proposal, chart_service.data.engine_kinds_for(view))
+    if view.weeks_only:
+        kinds = tuple("phases" if kind == "timeline" else kind for kind in kinds)
+    schedule = engagement.from_offer_view(view, None) if "phases" in kinds else None
+    return chart_service.resolve(view, session.get(EngineRun, UUID(view.run_id)), schedule=schedule, kinds=kinds, mask=mask,
+                                 cone=lambda: ranges.for_proposal(session, proposal, view, terms=resolved_terms(session, proposal)))
+
+
+def resolved_terms(session, proposal):
+    """The payment terms this proposal prints, for the sentence about a fixed price."""
+    from app.services.company_profile import get_profile
+    from app.services.export_check.facts import resolve_terms
+
+    return resolve_terms(proposal, get_profile(session, proposal.organization_id))
+
 
 
 def engine_cost_model(view: OfferView, scope: dict, pricing_method: str | None = None):
