@@ -115,7 +115,7 @@ def test_picked_skipped_slot_with_newer_candidate_names_it_and_the_panel() -> No
     summary = _tool_json(call(build_server(FixedStateClient(PICKED_SKIPPED_NEWER)), "get_visuals", {"proposal_id": PID}))
     slot = summary["slots"][0]
     assert slot["skipped"] is True and slot["newer_ready_candidates"] == 1
-    assert "Concept 1" in summary["hint"] and "Visuals panel" in summary["hint"]
+    assert "Concept 1" in summary["hint"] and "Cover artwork" in summary["hint"]
 
 
 def test_regenerate_visual_says_the_candidate_count_varies_and_that_it_can_conflict() -> None:
@@ -161,7 +161,7 @@ def test_legacy_slots_do_not_drive_the_hint() -> None:
     assert summary["hint"] == "No visual work is in progress."  # a retired row's newer candidate is not a reason to act
 
 
-CREDITS_MESSAGE = "Comfy Cloud refused the job: subscription or credits required"  # worker.CREDITS_MESSAGE, relayed as request.error
+CREDITS_MESSAGE = "We can't make pictures right now. Try again later."  # worker.CREDITS_MESSAGE, relayed as request.error
 CREDITS_FAILED = {
     "proposal_id": "p1", "include_visuals": True, "applies": True, "review_in_progress": False,
     "request": {"id": "r3", "status": "failed", "slots": ["cover"], "error": CREDITS_MESSAGE, "active": False},
@@ -185,8 +185,8 @@ def test_visual_tools_name_the_credits_hold() -> None:
     described = {name: " ".join(text.split()) for name, text in _descriptions().items()}
     for name in ("generate_visuals", "regenerate_visual"):
         text = described[name]
-        assert "ten minutes after Comfy Cloud refused a job for credits" in text, name
-        assert "Comfy Cloud refused the job: subscription or credits required" in text, name
+        assert "ten minutes after the picture service refused a job for credits" in text, name
+        assert CREDITS_MESSAGE in text and "Comfy" not in text, name
         assert "credits hold" in text and "do not retry in a loop" in text, name
 
 

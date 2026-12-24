@@ -52,15 +52,15 @@ def _judge_sentence(slot: dict) -> str | None:
         return f"The judge picked the {label} (index {verdict.get('index')}): {reason}."
     if status == "picked" and not slot.get("has_pick"):
         return (f"The judge's {label} pick was cleared, so the {label} has no pick. The owner can pick a candidate or "
-                "regenerate in the Visuals panel of the Proposer UI, or name one for pick_cover on the owner's ask.")
+                "regenerate under Cover artwork in the Proposer UI, or name one for pick_cover on the owner's ask.")
     if status == "rejected":
         if budget.get("left", 0) <= 0:
             return (f"The judge rejected every {label} candidate: {reason}.{kept} No retries are left, so the {label} "
-                    "gets no artwork unless the owner picks a candidate or asks for a fresh round in the Visuals panel.")
+                    "gets no artwork unless the owner picks a candidate or asks for a fresh round under Cover artwork.")
         return f"The judge rejected every {label} candidate: {reason}.{kept}{retry}"
     if status == "failed":
         return (f"The judge failed on the {label} ({verdict.get('error')}), so nothing was picked for it.{kept} "
-                "Name a candidate with pick_cover once the owner chooses one, or leave it to the owner in the Visuals panel.")
+                "Name a candidate with pick_cover once the owner chooses one, or leave it to the owner under Cover artwork.")
     return None
 
 
@@ -80,11 +80,11 @@ def _hint(counts: dict, request: dict, slots: list[dict]) -> str:
     waiting = [slot for slot in live if slot["status"] == "choose" and not slot.get("judgement")]
     if waiting:
         sentences.append(f"{len(waiting)} slot(s) are waiting for the owner's pick: the judge has not decided yet. "
-                         "The owner picks in the Visuals panel of the Proposer UI, or tell pick_cover which candidate.")
+                         "The owner picks under Cover artwork in the Proposer UI, or tell pick_cover which candidate.")
     newer = [slot["label"] for slot in live if slot["newer_ready_candidates"]]
     if newer:
-        sentences.append(f"Newer candidates are ready for {', '.join(newer)}. The owner can switch the pick in the "
-                         "Visuals panel of the Proposer UI, or name one for pick_cover; until then the current pick "
+        sentences.append(f"Newer candidates are ready for {', '.join(newer)}. The owner can switch the pick "
+                         "under Cover artwork in the Proposer UI, or name one for pick_cover; until then the current pick "
                          "stays in the documents.")
     if sentences:
         return " ".join(sentences)
@@ -134,8 +134,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         Rows of retired slots that older proposals still hold are listed read-only with legacy true; they are never
         placed. Each slot has status approved, skipped, generating, choose (candidates ready and waiting for the
         owner's pick), failed or empty, plus its scene, picked_by, the judge's verdict (judgement) and the retry budget;
-        hint says what to do next. For new proposals the cover judge picks automatically; the owner can also pick in
-        the Visuals panel of the Proposer UI, and pick_cover records a pick the owner names.
+        hint says what to do next. For new proposals the cover judge picks automatically; the owner can also pick
+        under Cover artwork in the Proposer UI, and pick_cover records a pick the owner names.
         """
         return summary(client.get(f"/proposals/{str(proposal_id)}/visuals"))
 
@@ -143,11 +143,11 @@ def register(mcp: Any, client: ProposerClient) -> None:
     def generate_visuals(proposal_id: UUID) -> dict:
         """Start the cover when it is not approved, skipped or already generating.
 
-        The art-director Hermes profile writes one scene from the draft, then Comfy Cloud renders two candidates
+        The art-director Hermes profile writes one scene from the draft, then the picture service makes two candidates
         (a few minutes). Standard proposals only. Returns 409 while the automatic review runs, while a generation is
-        already in progress, or for ten minutes after Comfy Cloud refused a job for credits (the 409 detail then
-        reads 'Comfy Cloud refused the job: subscription or credits required'): that is the credits hold, so wait about
-        ten minutes and do not retry in a loop. It counts against the cover's retry budget like regenerate_visual: once
+        already in progress, once the proposal is no longer a Draft (a sent proposal keeps what it shows), or for ten
+        minutes after the picture service refused a job for credits (the 409 detail then reads 'We can't make pictures
+        right now. Try again later.'): that is the credits hold, so wait about ten minutes and do not retry in a loop. It counts against the cover's retry budget like regenerate_visual: once
         the budget is used it returns 409 'retry budget used; no artwork' until the owner acts in the UI. Poll get_visuals.
         """
         return summary(client.post(f"/proposals/{str(proposal_id)}/visuals/generate", json={"actor": "agent"}))
@@ -158,11 +158,12 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         slot is cover, the only active slot (retired keys are refused). A scene is
         two to four sentences describing only the picture: no names, brands, text, digits, quotes or people.
-        An existing pick stays in the documents until the owner picks again in the Visuals panel of the Proposer UI or names a candidate for pick_cover.
+        An existing pick stays in the documents until the owner picks again under Cover artwork in the Proposer UI or names a candidate for pick_cover.
         Returns 409 while the slot's earlier candidates are still being generated (each one is a paid job): wait until
-        get_visuals shows them settled, then call again. It also returns 409 for ten minutes after Comfy Cloud refused
-        a job for credits (the 409 detail reads 'Comfy Cloud refused the job: subscription or credits required'): that is
-        the credits hold, so wait about ten minutes and do not retry in a loop.
+        get_visuals shows them settled, then call again. It also returns 409 once the proposal is
+        no longer a Draft, and for ten minutes after the picture service refused a job for credits (the 409 detail reads
+        'We can't make pictures right now. Try again later.'): that is the credits hold, so wait about ten minutes and do
+        not retry in a loop.
         """
         return summary(client.post(f"/proposals/{str(proposal_id)}/visuals/{slot}/regenerate", json=compact(scene=scene, actor="agent")))
 
@@ -172,8 +173,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """Edit the cover's scene or skip the slot. caption is refused (400): no active slot carries one.
 
         Editing does not regenerate; call regenerate_visual for new images. A skipped slot gets no image and no
-        export warning, but a slot with a pick keeps its image even when skipped: the owner clears the pick in the
-        Visuals panel of the Proposer UI (or pick_cover with a null candidate_id) first. skipped=false un-skips the slot.
+        export warning, but a slot with a pick keeps its image even when skipped: the owner clears the pick
+        under Cover artwork in the Proposer UI (or pick_cover with a null candidate_id) first. skipped=false un-skips the slot.
+        Returns 409 once the proposal is no longer a Draft.
         """
         return summary(client.put(f"/proposals/{str(proposal_id)}/visuals/{slot}",
                                    json=compact(scene=scene, caption=caption, skipped=skipped, actor="agent")))
@@ -185,7 +187,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         For new proposals a vision judge already picks automatically, so use this only when the owner names a
         candidate (get_visuals lists candidates with id and preview_url). It is recorded as an agent pick, which the
         judge never replaces. Returns 404 for a candidate that belongs to another proposal or slot and 409 for one
-        that is not ready.
+        that is not ready or when the proposal is no longer a Draft.
         """
         return summary(client.post(f"/proposals/{str(proposal_id)}/visuals/cover/pick",
                                    json={"candidate_id": str(candidate_id) if candidate_id else None, "actor": "agent"}))
@@ -194,9 +196,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
     def retry_cover(proposal_id: UUID, scene: str | None = None) -> dict:
         """Start another round of cover images after the judge rejected a batch. Not part of the automatic flow.
 
-        This starts paid image generation (two Comfy Cloud jobs): call it only when the owner asks for it. It uses the
+        This starts paid image generation (two pictures): call it only when the owner asks for it. It uses the
         scene the judge revised unless you pass scene (two to four sentences, only the picture: no names, brands,
-        text, digits, quotes or people). Returns 409 when there is no scene, a batch is still generating, a review is
+        text, digits, quotes or people). Returns 409 when the proposal is no longer a Draft, there is no scene, a batch is still generating, a review is
         running, an explicit pick exists or the retry budget (get_visuals budget.left) is used. Poll get_visuals.
         """
         return summary(client.post(f"/proposals/{str(proposal_id)}/visuals/cover/retry", json=compact(scene=scene)))

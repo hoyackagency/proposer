@@ -130,12 +130,17 @@ def register(mcp: Any, client: ProposerClient) -> None:
         offering_key: str | None = None,
         review_gate: bool | None = None,
         contract_ids: list[str] | None = None,
+        validity: dict | None = None,
     ) -> dict:
         """Update a proposal. Only provided fields change.
 
         contract_ids replaces the proposal's contracts with these, in order (ids from list_contracts; [] includes
         none); see set_proposal_contracts. msa_template still works: on a proposal with contracts it swaps the MSA
         in the list (none removes it) and keeps the other contracts.
+
+        validity sets the expiration date: {"mode": "default"} (the workspace's setting; the first saved export sets
+        the date), {"mode": "date", "until": "2027-01-22"} (the last valid day) or {"mode": "off"} (no expiration).
+        Set it only when the owner asks. It is refused while a review runs.
 
         offering_key binds the proposal to an offering (planning settings apply only while the proposal still has
         the default ones). review_gate overrides the offering's review gate for this proposal.
@@ -187,6 +192,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
             offering_key=offering_key,
             review_gate=review_gate,
             contract_ids=contract_ids,
+            validity=validity,
         )
         return client.patch(f"/proposals/{proposal_id}", json=body)
 

@@ -20,6 +20,7 @@ from app.core.config import COMFYUI_LOCAL_MODEL, get_settings
 from app.models import Client, Proposal
 from app.models.visual import (CoverJudgeState, ProposalVisualCandidate, ProposalVisualJudgement, ProposalVisualRequest,
                                ProposalVisualSlot)
+from app.services.offers import SENT_LOCK, is_draft
 from app.services.visuals import guard, prompts, slots, storage
 from app.services.visuals.comfy import uses_gemini
 from app.services.visuals.config import VisualConfig, load_config
@@ -46,7 +47,10 @@ def _now() -> datetime:
 # for CREDITS_HOLD after the refusal Generate and Regenerate answer 409 with the same message, so a known-empty account does
 # not spend an art-director call per click. The message lives here because worker.py imports this module, not the reverse.
 # The marker is process memory (the worker runs in the API process); a restart clears it.
-CREDITS_MESSAGE = "Comfy Cloud refused the job: subscription or credits required"
+UNAVAILABLE = "We can't make pictures right now. Try again later."  # names no supplier; the cause goes to the log
+CREDITS_MESSAGE = UNAVAILABLE
+NO_DRAFT = "There is no standard draft to illustrate"
+CHECK_FAILED = "We couldn't pick a cover. Choose one yourself."
 CREDITS_HOLD = timedelta(minutes=10)
 credits_exhausted_since: datetime | None = None
 
@@ -55,6 +59,7 @@ def mark_credits_exhausted() -> None:
     """Record a Comfy credits refusal now; the worker calls it after a 402."""
     global credits_exhausted_since
     credits_exhausted_since = _now()
+    LOG.warning("the picture service refused a job: subscription or credits required; no new pictures for %s", CREDITS_HOLD)
 
 
 def clear_credits_marker() -> None:
@@ -67,6 +72,12 @@ def credits_exhausted() -> bool:
     """Whether Comfy refused a job for credits less than CREDITS_HOLD ago."""
     since = credits_exhausted_since  # read once: the worker may set or clear it meanwhile
     return since is not None and _now() - since < CREDITS_HOLD
+
+
+def shown_error(stored: str | None) -> str | None:
+    """A stored picture error as a person reads it. The rows keep the cause (a supplier's answer, a config error, a time
+    out), which the worker also logs; only a sentence that is already plain is passed on."""
+    return stored if not stored or stored in (SENT_LOCK, NO_DRAFT) else UNAVAILABLE
 
 
 def standard_draft(session, proposal):
@@ -147,7 +158,7 @@ def _candidate_payload(candidate: ProposalVisualCandidate, approved_id) -> dict:
     return {
         "id": str(candidate.id),
         "status": candidate.status,
-        "error": candidate.error,
+        "error": shown_error(candidate.error),
         "created_at": candidate.created_at.isoformat() if candidate.created_at else None,
         "approved": candidate.id == approved_id,
         "batch_id": str(candidate.batch_id) if candidate.batch_id else None,
@@ -160,7 +171,7 @@ def _request_payload(request: ProposalVisualRequest | None) -> dict | None:
     if request is None:
         return None
     return {
-        "id": str(request.id), "status": request.status, "slots": request.slots, "error": request.error,
+        "id": str(request.id), "status": request.status, "slots": request.slots, "error": shown_error(request.error),
         "active": request.status in ACTIVE,
         "created_at": request.created_at.isoformat() if request.created_at else None,
         "finished_at": request.finished_at.isoformat() if request.finished_at else None,
@@ -184,7 +195,7 @@ def _judgement_payload(session, proposal_id, key: str, row: ProposalVisualSlot |
         "reason": judgement.reason,
         "revised_scene": judgement.revised_scene,
         "retry_number": judgement.retry_number,
-        "error": judgement.error,
+        "error": CHECK_FAILED if judgement.error else None,
         "batch_id": str(judgement.batch_id),
         "kept_earlier_pick": bool(kept),
     }
@@ -221,6 +232,7 @@ def state(session, proposal) -> dict:
     return {
         "proposal_id": str(proposal.id),
         "include_visuals": bool(proposal.include_visuals),
+        "locked": None if is_draft(proposal) else SENT_LOCK,  # why nothing here can change; reading stays open
         "standard": draft is not None,
         "applies": draft is not None and bool(proposal.include_visuals),
         "review_in_progress": bool(adversarial.review_in_progress(session, proposal.id)),
@@ -234,14 +246,21 @@ def _config(session) -> VisualConfig:
     try:
         return load_config(session)
     except (ValueError, RuntimeError) as exc:  # RuntimeError: the art profile is not attested
-        raise VisualRejected(str(exc)) from exc
+        LOG.warning("visuals config refused: %s", exc)
+        raise VisualRejected(UNAVAILABLE) from exc
 
 
 def _require_standard(session, proposal):
     draft = standard_draft(session, proposal)
     if draft is None:
-        raise VisualRejected("Visuals need a standard proposal with a draft; write the draft first")
+        raise VisualRejected("Cover artwork needs a standard proposal with a draft. Write the draft first.")
     return draft
+
+
+def _require_draft(proposal) -> None:
+    """What a proposal shows stays as it was sent; every action below refuses first."""
+    if not is_draft(proposal):
+        raise VisualConflict(SENT_LOCK)
 
 
 def _require_no_review(session, proposal) -> None:
@@ -329,18 +348,19 @@ def start_generation(session, proposal, actor: str = "agent") -> ProposalVisualR
 
     if proposal.membership_id is not None:
         raise VisualConflict("Cover generation is unavailable for private drafts")
+    _require_draft(proposal)
     _require_covers(proposal)
     _require_standard(session, proposal)
     _require_no_review(session, proposal)
     lock_proposal_drafts(session, proposal.id)  # simultaneous Generates queue here; the second then sees the first's request
     if active_request(session, proposal.id) is not None:
-        raise VisualConflict("Visuals are already being generated for this proposal")
+        raise VisualConflict("A cover is already being generated for this proposal")
     if credits_exhausted():  # before any config, attestation or scene write: a refused account costs no art-director call
         raise VisualConflict(CREDITS_MESSAGE)
     _config(session)
     wanted = [key for key, status in statuses(session, proposal.id).items() if status not in ("approved", "skipped", "generating")]
     if not wanted:
-        raise VisualRejected("Every slot is approved, skipped or generating")
+        raise VisualRejected("This proposal already has a cover, has none by choice, or is getting one now")
     if actor != "owner" and JUDGE_SLOT in wanted and judge_eligible(session, proposal):
         _require_budget(session, proposal.id, JUDGE_SLOT)
     run = _latest_writer_run(session, proposal.id)
@@ -392,6 +412,7 @@ def regenerate(session, proposal, key: str, scene: str | None = None, actor: str
     """New candidates for a slot. The owner's regenerate starts a new retry budget; an agent's counts against it and is
     refused (409) once 1 + cover_judge_max_retries batches are used."""
     _require_active(key)
+    _require_draft(proposal)
     _require_covers(proposal)
     _require_standard(session, proposal)
     _require_no_review(session, proposal)
@@ -411,7 +432,7 @@ def regenerate(session, proposal, key: str, scene: str | None = None, actor: str
             raise VisualRejected("; ".join(problems))
         row.scene = " ".join(scene.split())
     if not row.scene:
-        raise VisualRejected("Generate visuals first or provide a scene")
+        raise VisualRejected("Say what the cover shows first")
     row.skipped = False
     row.updated_at = _now()
     if actor == "owner":  # only after every check passed: a refused owner action leaves the row alone
@@ -427,6 +448,7 @@ def retry_cover(session, proposal, *, scene: str | None = None) -> list[Proposal
     action in the UI does. Refused (409) with no scene, a batch in flight, a review running, an owner or agent pick,
     a skipped cover or a used budget."""
     key = JUDGE_SLOT
+    _require_draft(proposal)
     _require_covers(proposal)
     _require_standard(session, proposal)
     _require_no_review(session, proposal)
@@ -459,7 +481,10 @@ def retry_cover(session, proposal, *, scene: str | None = None) -> list[Proposal
 
 
 def update_slot(session, proposal, key: str, *, scene=UNSET, caption=UNSET, skipped=UNSET, actor: str = "agent") -> ProposalVisualSlot:
+    """Edit the scene or caption, or skip the slot. The owner's skip is "No cover": it also clears the pick, so the picture
+    leaves the documents (an agent's leaves a pick in place)."""
     slot = _require_active(key)
+    _require_draft(proposal)
     if (scene is not UNSET or caption is not UNSET) and _covered(session, proposal.id, key):
         raise VisualConflict("The art director is writing this slot's scene; wait for it to finish")
     problems: list[str] = []
@@ -478,6 +503,8 @@ def update_slot(session, proposal, key: str, *, scene=UNSET, caption=UNSET, skip
         row.caption = " ".join(caption.split())
     if skipped is not UNSET:
         row.skipped = bool(skipped)
+        if row.skipped and actor == "owner":
+            row.approved_candidate_id = row.picked_by = None
     row.updated_at = _now()
     if actor == "owner":
         row.owner_reset_at = row.updated_at
@@ -494,6 +521,7 @@ def pick(session, proposal, key: str, candidate_id, *, picked_by: str = "agent",
         slots.get(key)  # "Clear pick" stays possible on a retired slot an older proposal still holds a pick in
     else:
         _require_active(key)
+    _require_draft(proposal)
     row = slot_row(session, proposal.id, key)
     if candidate_id is None:
         row.approved_candidate_id = None

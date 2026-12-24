@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import html
 import re
-from datetime import date
 from pathlib import Path
 from uuid import uuid4
 
@@ -16,7 +15,9 @@ from pypdf import PdfReader
 
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument
-from app.services.commercial import stamp_valid_until, unstamped_on_failure
+from app.services.commercial import (earliest_open_day, printed_valid_until, stamp_valid_until, unstamped_on_failure,
+                                     workspace_today)
+from app.services.offers import export_guard
 from app.services.document_profiles import GOV_SECTIONS, GOV_BY_ID
 
 GOV_SECTION_ID_RE = re.compile(r"\b(?:" + "|".join(re.escape(s.id) for s in GOV_SECTIONS if "_" in s.id) + r")\b")
@@ -61,7 +62,7 @@ def _cover(draft, proposal):
     if _incomplete(draft):
         lines.append("DRAFT — information or tailoring remains to be reviewed")
     ctx = draft.bid_context
-    valid_until = getattr(proposal, "valid_until", None)
+    valid_until = printed_valid_until(proposal)
     validity = ("Offer validity", ctx.validity_period) if ctx.validity_period or valid_until is None \
         else ("Valid until", f"{valid_until:%B %-d, %Y}")
     for label, value in [("Reference", ctx.reference), ("Due", ctx.due_date), validity, ("Offeror", ctx.offeror)]:
@@ -228,8 +229,10 @@ def _pdf_toc_pages(path, parts):
 def export(session, proposal, draft, format, *, force=False, output_dir=None, persist=True):
     from app.services.document_service import _render_html_to_pdf
     from app.services.document_storage import artifact_name, claim, discarded_on_failure, proposal_directory
-    if persist:
-        stamp_valid_until(session, proposal, today=date.today())
+    own_validity = bool(draft.bid_context.validity_period)  # printed instead of our date, which is then not set either
+    if persist and not own_validity:
+        export_guard(proposal, open_day=earliest_open_day(session, proposal))
+        stamp_valid_until(session, proposal, today=workspace_today(session, proposal))
     client = session.get(Client, proposal.client_id)
     directory = proposal_directory(Path(output_dir or get_settings().generated_documents_dir).resolve(), proposal)
     directory.mkdir(parents=True, exist_ok=True)
@@ -288,5 +291,6 @@ def export(session, proposal, draft, format, *, force=False, output_dir=None, pe
                                         chart_omissions=(_charts(draft) or {}).get("omitted", []),
                                         msa_placeholders=msa_placeholders,
                                         attachments=draft.contract_attachments if draft.attach_msa else (),
+                                        own_validity=own_validity,
                                         **priced_delivery_block_facts(session, proposal, draft)),
                       force=force, persist=persist, cleanup=cleanup)

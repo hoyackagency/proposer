@@ -25,9 +25,9 @@ def test_registry_ids_and_defaults() -> None:
     assert list(REGISTRY) == ["placeholder", "msa_missing", "msa_placeholder", "upwork_leak", "raw_markdown", "total_mismatch", "quote_total_mismatch",
                               "payment_conflict", "warranty_language", "stray_dollars", "internal_leak", "layout_overflow", "engine_stale", "delivery_block_too_large", "budget_unstated",
                               "hidden_price_stated", "hidden_price_wording", "price_choice_proposal", "price_choice_default", "contract_without_price",
-                              "internal_wording", "engine_run_changed", "chart_missing", "visual_unapproved"]
+                              "internal_wording", "engine_run_changed", "chart_missing", "proposal_expired", "visual_unapproved"]
     warn = {k for k, c in REGISTRY.items() if c.default == "warn"}
-    assert warn == {"budget_unstated", "hidden_price_wording", "price_choice_default", "contract_without_price", "internal_wording", "msa_placeholder", "warranty_language", "stray_dollars", "layout_overflow", "engine_run_changed", "chart_missing", "visual_unapproved"}
+    assert warn == {"budget_unstated", "hidden_price_wording", "price_choice_default", "contract_without_price", "internal_wording", "msa_placeholder", "warranty_language", "stray_dollars", "layout_overflow", "engine_run_changed", "chart_missing", "proposal_expired", "visual_unapproved"}
 
 
 def test_delivery_block_cap_blocks_only_oversized_priced_blocks() -> None:
@@ -291,15 +291,15 @@ def test_gov_facts_skip_payment_and_totals() -> None:
 
 
 def test_visual_unapproved_names_the_ready_count() -> None:
-    """§3.12 OI-ALT: the warn names how many candidates wait; without counts the message is today's."""
+    """§3.12 OI-ALT: the warn names how many pictures wait; with none ready the cover is still being made."""
     text = doc(("Pricing", "x"))
     (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover"], visual_ready={"cover": 2}))
-    assert hit.message == ("Visuals waiting for a pick: Cover: 2 candidates ready, none picked. Pick or skip them in the Visuals "
-                           "panel, or turn visuals off.")
-    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover", "concept_2"], visual_ready={"cover": 1}))
-    assert "Cover: 1 candidate ready, none picked; Concept 2." in hit.message
-    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover", "concept_2"]))
-    assert "Cover, Concept 2" in hit.message
+    assert hit.message == ("No cover is picked: 2 pictures are ready. Pick one or choose no cover under Advanced options, Cover artwork, or turn "
+                           "covers off.")
+    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover"], visual_ready={"cover": 1}))
+    assert hit.message.startswith("No cover is picked: 1 picture is ready.")
+    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover"]))
+    assert hit.message == "The cover picture is still being made, so this file has none."
 
 
 def test_budget_unstated_fires_and_stays_silent() -> None:

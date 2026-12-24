@@ -98,7 +98,7 @@ def starting_values(current):
     found = (
         ("payment", "Payment", " ".join(payment)),
         ("expiration", "Expiration date", (f"{validity} days" if validity else "none")
-         if current.commercial.validity_days == validity else ""),
+         if current.commercial.validity_days == validity and not current.commercial.validity_off else ""),
         ("kind_of_work", "Kind of work", READY_MADE[our_defaults.document_profile].name
          if defaults.document_profile == our_defaults.document_profile else ""),
         ("shown", "Shown on proposals", ", ".join(shown)),

@@ -542,7 +542,7 @@ def test_0016_offerings_up_down(postgres) -> None:
             "SELECT kind, offering_key, planning_json, review_gate_default FROM campaign")).one()
     assert tuple(row) == ("campaign", None, "{}", False)
     inspector = inspect(postgres)
-    for name, later in (("campaign", {"organization_id", "default_contract_ids_json"}), ("proposal", {"quote_terms_json", "organization_id", "membership_id", "defaults_snapshot", "valid_until", "owner_membership_id"})):  # later: added after 0016
+    for name, later in (("campaign", {"organization_id", "default_contract_ids_json"}), ("proposal", {"quote_terms_json", "organization_id", "membership_id", "defaults_snapshot", "valid_until", "validity_mode", "owner_membership_id"})):  # later: added after 0016
         assert {c["name"] for c in inspector.get_columns(name)} == {
             c.name for c in SQLModel.metadata.tables[name].columns} - later
     assert {actions for actions in [_delete_actions(postgres)[n] for n in SET_NULL_FKS_0016]} == {"n"}
@@ -658,7 +658,7 @@ def test_0021_organization_on_root_tables_up_down(postgres) -> None:
     inspector = inspect(postgres)
     for name in ("client", "proposal"):
         assert {c["name"] for c in inspector.get_columns(name)} == {
-            c.name for c in SQLModel.metadata.tables[name].columns} - {"membership_id", "defaults_snapshot", "valid_until", "owner_membership_id"}
+            c.name for c in SQLModel.metadata.tables[name].columns} - {"membership_id", "defaults_snapshot", "valid_until", "validity_mode", "owner_membership_id"}
         assert f"ix_{name}_organization_id" in {index["name"] for index in inspector.get_indexes(name)}
     assert _delete_actions(postgres)[RESTRICT_FK_0021] == "r"
     with postgres.connect() as connection:
@@ -839,9 +839,9 @@ def test_0028_identity_contract_document_settings_up_down(postgres) -> None:
     organization's kind; a client never prints Hoyack)."""
     from app.schemas.org_settings import OrgSettings
     from app.services.org_settings_seed import seed_settings
-    from app.services.settings_store import NEUTRAL_SETTINGS
+    from app.services.settings_store import NEUTRAL_SETTINGS, _without_unused
 
-    final = seed_settings(None).model_dump(mode="json")
+    final = _without_unused(seed_settings(None).model_dump(mode="json"))  # the later settings are not stored at all
     neutral = NEUTRAL_SETTINGS.model_dump(mode="json")
     neutral_identity = {k: v for k, v in neutral["identity"].items() if k != "prepared_by"}
     _alembic(postgres, "upgrade", "0027")
@@ -1111,3 +1111,41 @@ def test_0037_write_job_priority_up_down(postgres) -> None:
         assert connection.execute(text("SELECT count(*) FROM write_job")).scalar() == 1
     _alembic(postgres, "upgrade", "0037")
     assert _revision(postgres) == "0037"
+
+
+def test_0044_validity_mode_up_down(postgres) -> None:
+    """0044 adds proposal.validity_mode (not null, default 'default') and nothing else: every proposal there is keeps its
+    date and all its other values, a row written by the version before it gets the default, and downgrade drops the
+    column and keeps the rows."""
+    _alembic(postgres, "upgrade", "0001")
+    with postgres.begin() as connection:
+        ids = live_shaped_rows(connection)
+    _alembic(postgres, "upgrade", "0043")
+    assert _revision(postgres) == "0043"
+    with postgres.begin() as connection:
+        connection.execute(text("UPDATE proposal SET valid_until = '2026-12-31' WHERE id = :id"), {"id": ids["proposal_a"]})
+
+    def rows():
+        with postgres.connect() as connection:
+            return {row["id"]: dict(row) for row in connection.execute(text("SELECT * FROM proposal")).mappings()}
+
+    before = rows()
+    assert len(before) == 2 and "validity_mode" not in before[ids["proposal_a"]]
+    _alembic(postgres, "upgrade", "0044")
+    assert rows() == {key: {**row, "validity_mode": "default"} for key, row in before.items()}
+    column = next(c for c in inspect(postgres).get_columns("proposal") if c["name"] == "validity_mode")
+    assert column["nullable"] is False and column["default"].startswith("'default'")
+    with postgres.begin() as connection:  # the version before it is still running and names no mode
+        connection.execute(text(
+            "INSERT INTO proposal (id, client_id, title, status, version, prepared_by, input_mode, msa_template, "
+            "campaign_ids_json, pricing_method, upwork_safe, created_at, updated_at) SELECT gen_random_uuid(), client_id, "
+            "'Written meanwhile', 'draft', 1, 'Brandon', 'manual', 'standard', '[]', 'hourly', false, now(), now() "
+            "FROM proposal WHERE id = :id"), {"id": ids["proposal_a"]})
+    assert {row["validity_mode"] for row in rows().values()} == {"default"} and len(rows()) == 3
+    with pytest.raises(IntegrityError), postgres.begin() as connection:
+        connection.execute(text("UPDATE proposal SET validity_mode = NULL"))
+    _alembic(postgres, "downgrade", "0043")
+    after = rows()
+    assert len(after) == 3 and {key: after[key] for key in before} == before
+    _alembic(postgres, "upgrade", "head")
+    assert _revision(postgres) == _head() == "0044"

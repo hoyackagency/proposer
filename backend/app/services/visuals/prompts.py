@@ -50,7 +50,8 @@ COMPOSITION: dict[str, str] = {
 
 NEGATIVES = (
     "Strictly no text, letters, numbers, labels, signage, logos, brand marks, screens with writing, watermarks, or "
-    "symbols that read as characters (such as currency signs). No people, faces, hands or human silhouettes."
+    "symbols that read as characters (such as currency signs). No people, faces, hands or human silhouettes. "
+    "Drawn artwork only: no photograph, nothing photorealistic."
 )
 
 QWEN_NEGATIVES = (
@@ -65,6 +66,11 @@ QWEN_SUFFIX = (
     "Very wide panoramic composition. Full-bleed artwork that runs edge to edge. "
     "Keep the main subject near the vertical centre. Clean unmarked surfaces."
 )
+
+
+def style_of(prompt: str | None) -> str:
+    """The style a prompt from `build` was made with: its first paragraph. "" for no prompt."""
+    return (prompt or "").split("\n\n", 1)[0].strip()
 
 
 def build(slot_key: str, scene: str, style: str, *, qwen: bool = False, scene_direction: str = "") -> str:

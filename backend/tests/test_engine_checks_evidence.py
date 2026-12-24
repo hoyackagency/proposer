@@ -25,7 +25,7 @@ def _stamp(monkeypatch, value: str) -> None:
 
 
 def test_engine_run_changed_is_a_late_warn_check() -> None:
-    assert list(REGISTRY)[-3:] == ["engine_run_changed", "chart_missing", "visual_unapproved"] and REGISTRY["engine_run_changed"].default == "warn"
+    assert list(REGISTRY)[-4:] == ["engine_run_changed", "chart_missing", "proposal_expired", "visual_unapproved"] and REGISTRY["engine_run_changed"].default == "warn"
     text = ExportText(sections=[Section(heading="Pricing", top="Pricing", text="x")])
     assert run_checks(text, ExportFacts(format="md")).findings == []
     report = run_checks(text, ExportFacts(format="md", engine_run_changed=True))

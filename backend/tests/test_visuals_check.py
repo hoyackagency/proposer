@@ -20,10 +20,10 @@ def test_registered_last_as_a_warning() -> None:
     assert list(REGISTRY)[-1] == "visual_unapproved" and REGISTRY["visual_unapproved"].default == "warn"
 
 
-def test_pending_slots_are_named_by_label() -> None:
-    report = run(TEXT, ExportFacts(format="pdf", visual_pending=["cover", "concept_2"]))
+def test_a_cover_still_being_made_is_a_warning() -> None:
+    report = run(TEXT, ExportFacts(format="pdf", visual_pending=["cover"]))
     finding = next(f for f in report.findings if f.id == "visual_unapproved")
-    assert finding.severity == "warn" and "Cover, Concept 2" in finding.message and "Visuals panel" in finding.message
+    assert finding.severity == "warn" and finding.section == "Cover artwork" and "still being made" in finding.message
 
 
 def test_severity_overrides() -> None:
@@ -54,4 +54,4 @@ def test_export_counts_the_ready_candidates(visual_db) -> None:
     add_candidate(s, p.id, "cover")
     record = docs.generate_markdown(s, p.id, force=True, output_dir=visual_db.tmp_path / "count")
     finding = next(f for f in json.loads(record.check_report_json)["findings"] if f["id"] == "visual_unapproved")
-    assert "Cover: 2 candidates ready, none picked" in finding["message"]
+    assert "2 pictures are ready" in finding["message"]

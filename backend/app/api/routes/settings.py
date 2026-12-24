@@ -40,6 +40,7 @@ from app.services.settings_store import (
 )
 from app.services.setup_fill import batch, decide
 from app.services.visuals.prompts import SAMPLE_SCENE
+from app.services.visuals.service import UNAVAILABLE
 from fastapi import (
     APIRouter,
     Body,
@@ -156,23 +157,48 @@ def read_settings(request: Request, response: Response, session: SessionDep,
     return _document(row, principal, request)
 
 
+class SamplesOff(BaseModel):
+    """Why this caller can make no sample picture: the one reason that applies, and the sentence for it."""
+
+    reason: Literal["service", "plan", "owner"]
+    text: str
+
+
+SAMPLES_OFF = {
+    "service": UNAVAILABLE,
+    "plan": "Your plan does not include cover artwork.",
+    "owner": "Only a workspace owner can make a sample.",
+}
+
+
 class VisualPresets(BaseModel):
     signature: VisualsSettings
     neutral: VisualsSettings
     default_preset: Literal["signature", "neutral"]
+    signature_name: str
     sample_scene: str
     samples_enabled: bool
+    samples_off: SamplesOff | None
 
 
 @router.get("/visuals/presets", response_model=VisualPresets)
 def read_visual_presets(response: Response, principal: Principal | None = Caller) -> VisualPresets:
-    """Built-in cover styles and sample availability. Generating a sample separately requires owner access."""
+    """Built-in cover styles and sample availability. `samples_enabled` is the workspace's (the service and the plan);
+    `samples_off` is the caller's: it also covers someone who is not an owner. Only the owner's workspace sees the
+    signature style under the owner's name."""
     response.headers["Cache-Control"] = "private, no-store"
     organization_id = _organization(principal)
+    default_preset = default_visual_preset(organization_id)
+    service_on, covers = get_settings().visuals_worker_enabled, plan_features.allows(organization_id, plan_features.COVERS)
+    owner = principal is None or (principal.via != "api_key" and principal.role == "owner")
+    # The service first: a better plan or another role would not help while it is off.
+    off = "service" if not service_on else "plan" if not covers else "owner" if not owner else None
     return VisualPresets(
         signature=signature_visuals(), neutral=VisualsSettings(),
-        default_preset=default_visual_preset(organization_id), sample_scene=SAMPLE_SCENE,
-        samples_enabled=get_settings().visuals_worker_enabled and plan_features.allows(organization_id, plan_features.COVERS),
+        default_preset=default_preset, sample_scene=SAMPLE_SCENE,
+        signature_name="Hoyack Signature" if default_preset == "signature" else "Signature",
+        samples_enabled=service_on and covers,
+        samples_off=SamplesOff(reason=off, text=SAMPLES_OFF[off]) if off else None,
     )
 
 

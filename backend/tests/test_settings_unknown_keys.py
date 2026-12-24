@@ -262,7 +262,7 @@ def test_a_redraft_takes_todays_defaults_and_keeps_the_rest_of_the_snapshot(db_s
 
     proposal = make_proposal(db_session, ACME)
     defaults_snapshot.stamp_new_proposal(db_session, proposal)
-    # What 17-15 will store: the proposal's own choice of graphs. Without it the proposal reads as an old one.
+    # The proposal's own choice of graphs (17-15). Without it the proposal reads as an old one.
     newer = {**deepcopy(proposal.defaults_snapshot), "shows": {"v": 1, "graphs": [VALUE]}}
     newer["quote_terms"]["price_lock"] = VALUE
     proposal.defaults_snapshot = newer
@@ -277,7 +277,7 @@ def test_a_redraft_takes_todays_defaults_and_keeps_the_rest_of_the_snapshot(db_s
         assert stored.defaults_snapshot == newer
         return
     today = defaults_snapshot.current_defaults(db_session, ACME)
-    assert stored.defaults == today and today.quote_terms.term_months == 24 != newer["quote_terms"]["term_months"]
+    assert stored.defaults.model_copy(update={"shows": None}) == today and today.quote_terms.term_months == 24 != newer["quote_terms"]["term_months"]
     assert stored.defaults_snapshot["shows"] == newer["shows"]
     assert stored.defaults_snapshot["quote_terms"]["price_lock"] == VALUE
 

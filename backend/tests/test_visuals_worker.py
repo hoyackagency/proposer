@@ -440,8 +440,9 @@ def test_an_unexpected_error_after_the_claim_fails_the_request_and_a_new_generat
     assert request.status == "failed" and request.error == "The visuals request failed unexpectedly"
     assert request.finished_at is not None
     assert rows(db.engine, Candidate) == [] and rows(db.engine, service.ProposalVisualSlot) == []  # one transaction: nothing partial
-    [record] = logged_failures(caplog)  # the traceback is logged, and the message names only the request
-    assert record.exc_info[0] is RuntimeError and record.getMessage() == f"visuals request {first.id} failed unexpectedly"
+    [record] = logged_failures(caplog)  # where it failed is logged, with the kind of error and not its words
+    assert record.getMessage() == f"visuals request {first.id} failed unexpectedly (RuntimeError)"
+    assert record.exc_info[0] is RuntimeError and "in _process_request" in caplog.text and "connection lost" not in caplog.text
     db.session.expire_all()
     assert service.active_request(db.session, db.proposal.id) is None
 

@@ -8,12 +8,13 @@ from sqlmodel import Session, select
 
 from app.api.deps import SessionDep
 from app.core.tenancy import organization_of
-from app.models import AgentRun, GeneratedDocument, Proposal, QARecord
+from app.models import GeneratedDocument, Proposal, QARecord
 from app.schemas.defaults_snapshot import SettingsDrift
-from app.schemas.proposal import (ProposalContractsRead, ProposalContractsWrite, ProposalCreate, ProposalImportRequest,
-                                  ProposalRead, ProposalUpdate)
+from app.schemas.proposal import (ProposalContractsRead, ProposalContractsWrite, ProposalCreate,
+                                  ProposalRead, ProposalUpdate, ValidityChoice)
 from app.schemas.qa import QARecordCreate, QARecordRead
-from app.services.commercial import apply_support_default
+from app.services.adversarial.service import delivery_guard
+from app.services.commercial import apply_support_default, earliest_open_day, is_expired
 from app.services.creation_defaults import CREATION_DEFAULT_FIELDS, apply_creation_defaults, sent_fields
 from app.services.company_profile import get_profile
 from app.services.document_storage import files_to_remove, remove
@@ -22,6 +23,7 @@ from app.services.offering_binding import (PLANNING_FIELDS, bind_offering, read_
                                            resolve_offering)
 from app.services import contract_library, defaults_snapshot, proposal_contracts, proposal_sources, quote, quote_view
 from app.services.import_service import strip_nul_bytes
+from app.services.offers import SENT_LOCK, is_draft
 from app.services.planning_documents import templates
 from app.services.proposal_service import proposal_detail
 from app.services.settings_store import organization_for
@@ -84,83 +86,6 @@ def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRea
     return read_with_offering(session, proposal)
 
 
-@router.post("/import", response_model=ProposalRead)
-def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Proposal:
-    """Commit a reviewed ScanReport as a new proposal.
-
-    Narrative sections and QA records are imported. Everything the scanner put
-    in ``reference_only`` -- observed pricing, detected MSA text -- is stored on
-    the draft run for audit and never reaches a client-facing section; a new
-    proposal recomputes its own pricing.
-    """
-    report = payload.report
-    proposal = Proposal(
-        client_id=payload.client_id,
-        title=payload.title or report.get("title") or "Imported Proposal",
-        input_mode="imported",
-        bid_context_json=payload.bid_context.model_dump_json(),
-        gov_attach_msa=payload.gov_attach_msa,
-        notes=payload.notes,
-    )
-    sent = sent_fields(payload, ("proposal_template", "msa_template"))
-    for name in sent:
-        setattr(proposal, name, getattr(payload, name))
-    apply_creation_defaults(session, proposal, sent=sent)
-    contracts = _creation_contracts(session, proposal, sent, None, None)
-    apply_support_default(session, proposal, sent=False)
-    defaults_snapshot.stamp_new_proposal(session, proposal)
-    session.add(proposal)
-    session.flush()
-    proposal_contracts.seed_contracts(session, proposal, contracts)
-    session.commit()
-    session.refresh(proposal)
-
-    for record in report.get("qa_records", []):
-        session.add(
-            QARecord(
-                proposal_id=proposal.id,
-                section=record.get("section", "imported"),
-                question_key=record.get("question_key", "imported"),
-                question=record.get("question", "Imported section"),
-                answer=record.get("answer", ""),
-            )
-        )
-
-    sections = report.get("sections", {})
-    draft = {
-        "overview_objectives": sections.get("overview_objectives", ""),
-        "issues_you_face": sections.get("issues_you_face", ""),
-        "solutions_that_define_success": sections.get("solutions_that_define_success", ""),
-        "scope_limitations": report.get("scope_limitations", []),
-        "pricing": "",
-        "executive_summary": sections.get("executive_summary", ""),
-        "adversarial_estimate_notes": [],
-        "research_plan": [],
-        "pricing_model": None,
-    }
-    session.add(
-        AgentRun(
-            proposal_id=proposal.id,
-            agent_name="proposal_writer",
-            input_json=json.dumps(
-                {
-                    "source": "import",
-                    "filename": payload.filename,
-                    "reference_only": report.get("reference_only", {}),
-                    "flagged_figures": report.get("flagged_figures", []),
-                    "unmapped": report.get("unmapped", []),
-                }
-            ),
-            output_json=json.dumps(draft),
-            model_used="imported",
-            status="completed",
-        )
-    )
-    session.commit()
-    session.refresh(proposal)
-    return proposal
-
-
 @router.get("", response_model=list[ProposalRead])
 def list_proposals(
     session: SessionDep,
@@ -193,7 +118,8 @@ def get_proposal(proposal_id: UUID, session: SessionDep) -> dict:
         raise HTTPException(status_code=404, detail="Proposal not found")
     detail = proposal_detail(session, proposal)
     extra = read_with_offering(session, proposal)
-    return {**detail, "offering_key": extra.offering_key, "effective_review_gate": extra.effective_review_gate}
+    return {**detail, "offering_key": extra.offering_key, "effective_review_gate": extra.effective_review_gate,
+            "planned_valid_until": extra.planned_valid_until, "expired": extra.expired}
 
 
 @router.get("/{proposal_id}/settings-drift", response_model=SettingsDrift)
@@ -243,6 +169,37 @@ def put_proposal_contracts(proposal_id: UUID, payload: ProposalContractsWrite,
     return proposal_contracts.read(session, proposal)
 
 
+SHOWN_FIELDS = ("include_charts", "include_glance", "include_visuals")
+
+
+def _refuse_sent_change(proposal: Proposal, data: dict) -> None:
+    """409 for a changed switch on a proposal that was sent. The same value passes (an older app may send them all), and
+    so does a change that comes with the move back to Draft."""
+    if is_draft(proposal) or data.get("status") == "draft":
+        return
+    if any(name in data and data[name] != getattr(proposal, name) for name in SHOWN_FIELDS):
+        raise HTTPException(409, SENT_LOCK)
+
+
+def _validity_columns(session, proposal: Proposal, choice: ValidityChoice, *, upwork_safe: bool) -> dict:
+    """The columns a changed validity sets; {} when it is the one the proposal has. Going back to the default clears
+    the date, and so does the default chosen again once its date has passed: the next saved export sets a new one.
+    `upwork_safe` is the mark as this request leaves it."""
+    over = choice.mode == "default" and is_expired(proposal, open_day=earliest_open_day(session, proposal))
+    if choice.mode == proposal.validity_mode and not over and (choice.mode != "date" or choice.until == proposal.valid_until):
+        return {}
+    try:
+        delivery_guard(session, proposal.id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if choice.mode == "date":
+        if upwork_safe or proposal.membership_id is not None:
+            raise HTTPException(422, "A marketplace proposal does not state an expiration date.")
+        if choice.until < earliest_open_day(session, proposal):
+            raise HTTPException(422, "Choose today or a later date.")
+    return {"validity_mode": choice.mode, "valid_until": choice.until}
+
+
 @router.patch("/{proposal_id}", response_model=ProposalRead)
 def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: SessionDep) -> ProposalRead:
     proposal = session.get(Proposal, proposal_id)
@@ -257,6 +214,11 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
                      "include_visuals": False, "proposal_template": "default"}
         if any(key in data and data[key] != value for key, value in invariant.items()):
             raise HTTPException(422, "Private drafts use the marketplace proposal template")
+    data.pop("validity", None)
+    if payload.validity is not None:
+        mark = data.get("upwork_safe")
+        data.update(_validity_columns(session, proposal, payload.validity,
+                                      upwork_safe=proposal.upwork_safe if mark is None else mark))
     offering_key = data.pop("offering_key", None)
     if offering_key is not None:
         _resolve_offering_or_422(session, offering_key)
@@ -267,6 +229,7 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     for key in non_nullable:
         if key in data and data[key] is None:
             raise HTTPException(status_code=422, detail=f"{key} cannot be null")
+    _refuse_sent_change(proposal, data)
     if "document_profile" in data and data["document_profile"] != proposal.document_profile:
         _validate_document_profile(session, proposal.organization_id, data["document_profile"])
     if "bid_context" in data:

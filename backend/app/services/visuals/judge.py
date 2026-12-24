@@ -97,23 +97,21 @@ def judge(proposal_context: dict, scene: str, images: list[bytes], cfg: VisualCo
     return verdict
 
 
-def proposal_context(session, proposal) -> dict:
-    """What the judge is told about the proposal: title, project, client, executive summary and style label."""
+def proposal_context(session, proposal, *, prompt: str | None = None) -> dict:
+    """What the judge is told about the proposal: title, project, client, executive summary and the style in the firm's
+    words. `prompt` is the one the candidates were made with, so the style is the one that was used even when the
+    workspace changed it since; without it the style is today's."""
     from app.models import Client
-    from app.services.visuals import service
-    from app.services.visuals.config import load_config
+    from app.services.settings_store import get_org_settings
+    from app.services.visuals import prompts, service
 
     client = session.get(Client, proposal.client_id)
     draft = service.standard_draft(session, proposal)
-    try:
-        style = load_config(session, proposal.organization_id).style
-    except (ValueError, RuntimeError):
-        style = VisualConfig().style
     return {
         "title": proposal.title,
         "project_name": proposal.project_name,
         "company_name": getattr(client, "company_name", None),
         "industry": getattr(client, "industry", None),
         "executive_summary": _cap(getattr(draft, "executive_summary", None), SUMMARY_CAP),
-        "style": style.replace("_", " "),
+        "style": prompts.style_of(prompt) or get_org_settings(session, proposal).visuals.style_prompt,
     }

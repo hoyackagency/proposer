@@ -89,7 +89,7 @@ def check_scene(text: str | None, client, *, workspace=None) -> list[str]:
         problems.append("the scene contains a web address or email")
     for term in name_terms(client, workspace):
         if _mentions(value, term):
-            problems.append(f"the scene names {term!r}")
+            problems.append(f"Leave {term} out of the scene: a cover names no client and no company")
     return problems
 
 

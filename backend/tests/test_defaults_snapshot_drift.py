@@ -113,7 +113,7 @@ def test_unknown_proposal_is_404(http):
 
 
 def test_every_snapshot_leaf_has_a_label():
-    assert set(DRIFT_LABELS) == snapshot_leaf_paths(DefaultsSnapshot) - {"format", "settings_version"}
+    assert set(DRIFT_LABELS) == snapshot_leaf_paths(DefaultsSnapshot) - {"format", "settings_version", "shows"}  # shows: the proposal's own
     assert list(DRIFT_LABELS)[0] == "payment_terms"
 
 

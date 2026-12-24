@@ -55,16 +55,6 @@ def test_member_owns_the_proposal_they_create(signed_in, db_session, member_memb
     assert _owner(db_session, response.json()["id"]) == membership
 
 
-def test_import_sets_the_owner(signed_in, db_session, member_membership):
-    membership, install = member_membership
-    client = signed_in(person("member"))
-    install()
-    response = client.post("/api/v1/proposals/import", json={
-        "client_id": str(_client_of(db_session)), "report": {"title": "Scanned"}, "msa_template": "none"})
-    assert response.status_code == 200, response.text
-    assert _owner(db_session, response.json()["id"]) == membership
-
-
 def test_org_key_proposal_owned_by_key_creator(signed_in, db_session, monkeypatch):
     creator = uuid4()
     monkeypatch.setattr(api_credentials, "creator_of", lambda session, bearer: creator)
