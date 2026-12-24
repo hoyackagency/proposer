@@ -11,13 +11,14 @@ from app.core.tenancy import organization_of
 from app.models import GeneratedDocument, Proposal, QARecord
 from app.schemas.defaults_snapshot import SettingsDrift
 from app.schemas.proposal import (ProposalContractsRead, ProposalContractsWrite, ProposalCreate,
-                                  ProposalRead, ProposalUpdate, ValidityChoice)
+                                  ProposalPageRead, ProposalRead, ProposalUpdate, ValidityChoice)
 from app.schemas.qa import QARecordCreate, QARecordRead
 from app.services.adversarial.service import delivery_guard
 from app.services.commercial import apply_support_default, earliest_open_day, is_expired
 from app.services.creation_defaults import CREATION_DEFAULT_FIELDS, apply_creation_defaults, sent_fields
 from app.services.company_profile import get_profile
 from app.services.document_storage import files_to_remove, remove
+from app.services.draft_uses import draft_uses
 from app.services.msa_template_service import resolve_msa_path
 from app.services.offering_binding import (PLANNING_FIELDS, bind_offering, read_many_with_offering, read_with_offering,
                                            resolve_offering)
@@ -111,7 +112,7 @@ def list_proposals(
     return read_many_with_offering(session, list(session.exec(statement).all()))
 
 
-@router.get("/{proposal_id}")
+@router.get("/{proposal_id}", response_model=ProposalPageRead)
 def get_proposal(proposal_id: UUID, session: SessionDep) -> dict:
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
@@ -119,7 +120,8 @@ def get_proposal(proposal_id: UUID, session: SessionDep) -> dict:
     detail = proposal_detail(session, proposal)
     extra = read_with_offering(session, proposal)
     return {**detail, "offering_key": extra.offering_key, "effective_review_gate": extra.effective_review_gate,
-            "planned_valid_until": extra.planned_valid_until, "expired": extra.expired}
+            "planned_valid_until": extra.planned_valid_until, "expired": extra.expired,
+            "draft_uses": draft_uses(session, proposal)}
 
 
 @router.get("/{proposal_id}/settings-drift", response_model=SettingsDrift)
