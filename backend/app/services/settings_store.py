@@ -437,6 +437,17 @@ def _merged_group(old: OrgSettings, group: str, update: Callable[[BaseModel], di
     return old.model_copy(update={group: replacement})
 
 
+def _kept_kind(session: Session, organization_id: UUID | None, group: str, settings: BaseModel | dict) -> list[dict]:
+    """The change to record for a save that changes nothing: a kind of work that is asked again, and was saved as it is."""
+    if group != "document_defaults":
+        return []
+    from app.services.industries import renamed
+
+    said = settings.get("document_profile") if isinstance(settings, dict) else settings.document_profile
+    asked = said == renamed.SPLIT and renamed.asked_again(session, organization_id, get_org_settings(session, organization_id))
+    return renamed.same_again() if asked else []
+
+
 def merge_group(session: Session, organization_id: UUID, group: str,
                 update: Callable[[BaseModel], dict], *, actor: Actor) -> OrgSettingsRow:
     """Apply a reviewed partial update to the locked group in one version and event.
@@ -444,10 +455,17 @@ def merge_group(session: Session, organization_id: UUID, group: str,
     The callback reads a detached copy, so it can compare the latest values with the reviewed
     snapshot without mutating the audit baseline. Lists replace whole fields. Missing leaves survive.
     """
-    def change(old: OrgSettings) -> OrgSettings:
-        return _merged_group(old, group, update)
+    kept: list[dict] = []
 
-    return _write(session, organization_id, change, group, expected_version=None, actor=actor)
+    def change(old: OrgSettings) -> OrgSettings:
+        def patch(current: BaseModel) -> dict:
+            said = update(current)
+            kept.extend(_kept_kind(session, organization_id, group, said))
+            return said
+
+        return _merged_group(old, group, patch)
+
+    return _write(session, organization_id, change, group, expected_version=None, actor=actor, unchanged=kept)
 
 
 def write_group(session: Session, organization_id: UUID | None, group: str, value: BaseModel, *,
@@ -470,7 +488,8 @@ def write_group(session: Session, organization_id: UUID | None, group: str, valu
         updated = carry_identity_history(old.identity, replacement) if group == "identity" else replacement
         return old.model_copy(update={group: updated})
 
-    return _write(session, organization_id, change, group, expected_version=expected_version, actor=actor)
+    return _write(session, organization_id, change, group, expected_version=expected_version, actor=actor,
+                  unchanged=_kept_kind(session, organization_id, group, replacement))
 
 
 def write_profile(session: Session, organization_id: UUID | None, profile: CompanyProfile, *,

@@ -11,6 +11,7 @@ from app.core import auth
 from app.models import Campaign, ContractTemplate, SetupFill
 from app.schemas.contract import CONTRACT_KINDS, TITLE_MAX_CHARS
 from app.schemas.setup_fill import SETUP_FORMAT, SETUP_VERSION
+from app.services.industries import renamed
 from app.services.industries.resolve import industry_of
 from app.services.planning_documents.templates import READY_MADE
 from app.services.settings_store import NEUTRAL_SETTINGS, get_org_settings
@@ -147,9 +148,13 @@ def status(session, organization_id, can_set_up=True):
         steps.append(Step(id=key, title=QUESTIONS[key][0], complete=not missing, missing=missing, note=note))
     pending = next((step.id for step in steps if not step.complete), None)
     ours = starting_values(current)
+    notes = [STARTING_NOTE] if ours else []
+    if renamed.asked_again(session, organization_id, current):
+        # It is no missing answer: a finished setup stays finished.
+        notes.append(renamed.NOTE)
+        ours.append(StartingValue(id="kind_of_work", label="Kind of work", value=renamed.QUESTION))
     return SetupStatus(steps=steps, next=pending if can_set_up else None, complete=pending is None, can_set_up=can_set_up,
-                       message=None if can_set_up else OWNER_ONLY, starting_note=STARTING_NOTE if ours else None,
-                       starting_values=ours)
+                       message=None if can_set_up else OWNER_ONLY, starting_note=" ".join(notes) or None, starting_values=ours)
 
 
 def next_question(session, organization_id, progress, passed_over=()):
