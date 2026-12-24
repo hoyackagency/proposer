@@ -369,7 +369,7 @@ UPTIME_RE = re.compile(rf"(?i){_HIGH_PERCENT}\s+(?:(?:[\w-]+\s+){{0,2}}?(?:uptim
 NO_IMPACT_RE = re.compile(r"(?i)\bzero[- ](?:[\w-]+\s+){0,2}?(?:impact|downtime|disruptions?|interruptions?|outages?)\b"
                           r"|\bno\s+(?:[\w-]+\s+)?(?:downtime|disruptions?|interruptions?|outages?)\b"
                           r"|\bwithout\s+(?:any\s+)?(?:downtime|disruptions?|interruptions?|outages?|interrupting|disrupting)\b"
-                          r"|\bdowntime-free\b|\bnever\s+(?:be|go|goes|is)\s+(?:offline|down)\b|\bnothing\s+(?:will\s+be|is|gets)\s+lost\b"
+                          r"|\bdowntime-free\b|\bnever\s+(?:be|go|goes|is)\s+(?:offline|down)\b|\bnothing\s+will\s+be\s+lost\b"
                           r"|\b(?:zero|no)\s+(?:data\s+loss|loss\s+of\s+(?:data|service|e?mail))\b"
                           r"|\bno\s+impact\s+(?:on|to)\b(?!\s+(?:(?:the|your|our|my)\s+)?(?:total\s+)?"
                           r"(?:pric|cost|fee|budget|scope|timeline|estimate|hours))")

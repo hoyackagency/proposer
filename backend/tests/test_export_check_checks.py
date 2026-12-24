@@ -216,6 +216,7 @@ def test_uptime_figures_and_zero_impact_are_promises(text) -> None:
     "Your goal is zero downtime.", "You asked for 99.9% uptime.", "You reported no outages last year.",
     "Your current provider promised 99.9% uptime and missed it.", "The uptime was 99.9% last year.",
     "Hosting uptime of 99.9% is excluded.", "We answer 95% of the time by email.", "Lost data is not in scope.",
+    "Each failed row waits for a person to handle, so nothing is lost.",
 ])
 def test_other_words_about_impact_and_uptime_pass(text) -> None:
     assert ids(run(doc(("Solutions That Define Success", text)), ExportFacts(format="pdf"))) == []
