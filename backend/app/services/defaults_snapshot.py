@@ -7,6 +7,9 @@ settings were read at.
 The readers below give the payment, quote and MSA resolvers their bottom layer from the stored snapshot. A proposal
 with no snapshot (created before the deploy and not yet backfilled) resolves exactly as today, with a warning.
 
+Defaults a newer version of the app stamped stay stored (app.services.unknown_settings): a read leaves them out and a
+redraft keeps them.
+
 A redraft (`write_jobs.call_writer`, never planning documents, a section regeneration, a draft edit or the adversarial
 revision) refreshes the snapshot to today's defaults before the writer runs, and puts the previous one back when the
 writer raises or saves no draft (`UNDRAFTED_STATUSES`), so a failed redraft leaves the existing
@@ -29,7 +32,7 @@ from app.schemas.defaults_snapshot import DRIFT_LABELS, DefaultsSnapshot, MsaFie
 from app.schemas.org_settings import ContractSettings
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.quote import QuoteTerms
-from app.services import msa_fields, settings_store
+from app.services import msa_fields, settings_store, unknown_settings
 from app.services.company_profile import get_profile
 from app.services.org_settings_seed import seed_contract
 
@@ -110,13 +113,14 @@ def drift(session: Session, proposal: Proposal) -> SettingsDrift:
 
 def refresh_for_redraft(session: Session, proposal_id: UUID) -> dict | None:
     """Set the proposal's snapshot to the defaults that apply today, before a redraft, and commit; returns the previous
-    snapshot (None when there was none) for `restore_snapshot`. A missing proposal is left to the writer to report."""
+    snapshot (None when there was none) for `restore_snapshot`. What the previous one holds that this version does not
+    know (a newer version's choices for this proposal) stays. A missing proposal is left to the writer to report."""
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         return None
     previous = proposal.defaults_snapshot
-    proposal.defaults_snapshot = current_defaults(
-        session, settings_store.organization_for(session, proposal)).model_dump(mode="json")
+    today = current_defaults(session, settings_store.organization_for(session, proposal)).model_dump(mode="json")
+    proposal.defaults_snapshot = unknown_settings.keep(DefaultsSnapshot, previous, today)
     session.add(proposal)
     session.commit()
     return previous

@@ -84,6 +84,8 @@ def _split(annotation, value, path: str, unknown: list[str]):
             part[key] = _split(children[key], item, where, unknown)
         else:
             unknown.append(where)
+    if value and not part and not _is_model(arm) and type(None) in _arms(annotation):
+        return None  # a map of which this version knows no entry reads as one nobody filled in
     return part
 
 
@@ -126,7 +128,13 @@ def _partners(item_type, stored: list, document: list, *, edited: bool) -> list:
 
 def keep(annotation, stored, document, *, edited: bool = True):
     """`document` (JSON values of what this version knows) with every key of `stored` that this version does not know
-    put back where it was. A key inside an object or a list entry that is no longer there goes with it."""
+    put back where it was. A key inside an object or a list entry that is no longer there goes with it. A map (the
+    labor rates by role) is no such object: None for one says that no entry this version knows is left in it."""
+    if document is None:
+        arm = _arm(annotation, stored)
+        if arm is None or _is_model(arm) or isinstance(stored, list):
+            return None
+        return {key: item for key, item in stored.items() if key not in _children(arm, stored)} or None
     arm = _arm(annotation, document)
     if arm is None or _arm(annotation, stored) != arm:
         return document
