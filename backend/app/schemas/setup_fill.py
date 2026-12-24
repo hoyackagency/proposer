@@ -13,6 +13,10 @@ from app.schemas.quote import QuoteTerms
 
 SETUP_FORMAT = "northstar-setup"
 SETUP_VERSION = 1
+# The kinds of work that setup offers (kinds.OFFERED), for a reader and for a person's own AI.
+KINDS_OF_WORK = ("software_development, msp (managed IT services), mssp (managed security services, cybersecurity), it_integration "
+                 "(IT consulting and systems integration), cloud_devops, ai_automation, data_engineering, erp_crm, consulting "
+                 "(business consulting) or agency (creative or marketing). For any other kind, its name in a few words.")
 
 
 class Draft(BaseModel):
@@ -41,9 +45,7 @@ DefaultsDraft = _partial("DefaultsDraft", org.DocumentDefaults,
                          "proposal_template document_profile bidding_methodology pricing_method include_charts "
                          "include_glance include_visuals",
                          # Free words, because a source names a kind of work in its own. kinds.py knows which one it is.
-                         document_profile=Annotated[str, Field(max_length=80, description=(
-                             "The main kind of work: msp (managed IT services), mssp (managed security services), agency or "
-                             "software_development. For any other kind, its name in a few words."))])
+                         document_profile=Annotated[str, Field(max_length=80, description="The main kind of work: " + KINDS_OF_WORK)])
 TermsDraft = _partial("TermsDraft", org.MethodPaymentTerms, "hourly fixed_price subscription",
                       hourly=_partial("HourlyDraft", org.HourlyTerms, "advance_percent net_days"),
                       fixed_price=_partial("FixedPriceDraft", org.FixedPriceTerms, "deposit_percent net_days"),
