@@ -1,19 +1,24 @@
 # ruff: noqa: F811 -- pytest fixtures
 """One question for whose the files are, and nothing of a file before its yes (17-23-RECHECK2.md, T1 to T7)."""
+import io
 import json
 import time
 from itertools import permutations
 
 import pytest
+from PIL import Image
 from sqlmodel import select
 
+from app.core.config import get_settings
 from app.models import Campaign
 from app.services import settings_store
-from app.services.setup_fill import heading, price_lines, strangers
+from app.services.setup_fill import fetch, heading, price_lines, strangers
 from tests.settings_fixtures import CLIENT_ORG, OLIVE, http, person, signed_in  # noqa: F401
 from tests.test_setup_fill_autofill import member  # noqa: F401
-from tests.test_setup_fill_batch import LEGAL, ROOT, accept, fields, finish, reader, save, send, state  # noqa: F401
+from tests.test_setup_fill_batch import LEGAL, ROOT, accept, fields, finish, reader, save, send, state, stored  # noqa: F401
 from tests.test_setup_fill_extractor import quote
+from tests.test_setup_fill_fetch import mock
+from tests.test_setup_fill_website import page
 from tests.test_setup_fill_worker import enabled  # noqa: F401
 
 BUSINESS, STREET, SIGNER = "business.identity.prepared_by", "business.identity.address_lines", "account.person.full_name"
@@ -306,8 +311,8 @@ def test_what_our_leaflet_says_of_a_service_that_another_source_names_too_comes_
     assert not any(field["note"] for field in fields(found).values()) and services(db_session) == (BARE if listed == "text" else {})
     if listed == "text":  # it is ours: only the leaflet is asked about
         steps = " ".join(step for step in steps.split() if step[1] == "2")
-    if not steps:
-        return
+    else:  # the short line of a price list says its prices
+        assert "Managed help desk: $60" in next(one["says"] for one in found["sources"] if one["id"] == number[1])
     found = answer(reader, body, " ".join(f"{step[0]}{number[int(step[1])]}" for step in steps.split()))
     last = {step[1]: step[0] for step in steps.split()}
     wanted = FULL if last["2"] == "y" else BARE
@@ -315,6 +320,31 @@ def test_what_our_leaflet_says_of_a_service_that_another_source_names_too_comes_
     assert not any(field["hold"] == "replaces" for field in fields(found).values())
     # A promise in a list still needs a yes of its own.
     assert [field["proposed"] for path, field in fields(found).items() if state(fields(found), path) == "commitment"] == (["a call back within the hour"] if last["2"] == "y" else [])
+
+
+@pytest.mark.parametrize("ours_first", [True, False])
+def test_the_logo_of_our_own_site_is_kept_beside_that_of_another(reader, db_session, monkeypatch, ours_first):
+    def png(color):
+        drawn, out = Image.new("RGBA", (300, 100), color), io.BytesIO()
+        drawn.save(out, "PNG")
+        return out.getvalue()
+
+    def web(request):
+        ours = "ours" in request.headers["host"]
+        if request.url.path == "/logo.png":
+            return fetch.httpx.Response(200, content=png("#0000CC" if ours else "#CC0000"), headers={"content-type": "image/png"})
+        name = "Acme" if ours else "Larkfield Tills"
+        return page(f'<title>{name}</title><header><img class="logo" alt="{name} logo" src="/logo.png"></header><p>{name} wires offices.</p>') \
+            if request.url.path == "/" else fetch.httpx.Response(404)
+
+    monkeypatch.setattr(get_settings(), "setup_fill_website_enabled", True)
+    monkeypatch.setattr(fetch, "resolve_host", lambda _host: ["93.184.216.34"])
+    mock(monkeypatch, web)
+    urls = ["https://ours.example/", "https://stranger.example/"]
+    body = finish(reader.client, db_session, send(reader.client, urls=urls if ours_first else urls[::-1]))
+    with Image.open(io.BytesIO(stored(db_session, body).attachment)) as logo:
+        assert logo.convert("RGB").getpixel((logo.width // 2, logo.height // 2)) == (0, 0, 204)
+    assert asking(review(reader, body)) == [f"source:{2 if ours_first else 1}"]
 
 
 # ---- nothing of a file before its yes ----

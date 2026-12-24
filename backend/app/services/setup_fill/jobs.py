@@ -105,7 +105,8 @@ def _words(value):
     if isinstance(value, dict):
         value = value.get("name") or value.get("title")
     elif isinstance(value, list):
-        value = ", ".join(one for one in value if isinstance(one, str))
+        value = ", ".join(one if isinstance(one, str) else f"{one['milestone']}: ${one['estimate']:,.2f}".removesuffix(".00")
+                          for one in value if isinstance(one, str) or one.get("milestone") and one.get("estimate"))
     return " ".join(value.split()) if isinstance(value, str) else ""
 
 
@@ -121,10 +122,11 @@ def _proof(review, stored):
     fields = [field for section in review.sections for field in section.fields]
     for source in review.sources:
         if source.asks:
-            said = [_words(one["value"]) or field.label for field in fields for one in (
+            parts = [(_words(one["value"]), field.label) for field in fields for one in (
                 stored.get("aside", {}).get(field.path, {}).get("options") or [side.model_dump() for side in field.options]
                 or [{"value": field.proposed, "source_ids": field.source_ids}]) if source.id in one["source_ids"]]
-            source.says = [text if len(text) <= _SAYS else text[:_SAYS].rsplit(" ", 1)[0] + "\u2026" for text in dict.fromkeys(said) if text][:3]
+            said = [text for text, _ in parts if text] or [label for _, label in parts]
+            source.says = [text if len(text) <= _SAYS else text[:_SAYS].rsplit(" ", 1)[0] + "\u2026" for text in dict.fromkeys(said)][:3]
     for field in fields:
         for one in (field, *field.options):
             one.source_ids = [key for key in one.source_ids if key not in out] or one.source_ids

@@ -23,7 +23,7 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
 - work: only while the read runs, removed with the source text (jobs._finish).
   {"windows": [{"page": bool, "parts": [[source id, start, end]]}], "done": [[window, group]] read so far, "found": the
   Findings so far, "known": {"business", "people", "email", "address"}, "site": {source id: {"originals": the colors
-  as the site gives them}}, "logo": the first site's, "spent": seconds of reading so far, "started": how much was
+  as the site gives them}}, "logo": of one site, "spent": seconds of reading so far, "started": how much was
   done when the worker last began, "last": True when it may only finish with what is there}.
 """
 import base64
@@ -219,18 +219,21 @@ def start(session, principal, membership_id, *, files, texts, urls, scope) -> Se
                       chars=sum(len(one.text) for one in taken), scope=scope, status="queued" if windows else "running",
                       source_text=json.dumps([{"id": one.read.id, "kind": one.read.kind, "text": one.text}
                                               for one in taken if one.model]) if windows else None)
-    logo = next((one for one in taken if one.logo), None)
+    known = _known(session, principal)
+    about = {str(one.read.id): {"domain": one.domain, "structured": one.structured, "business": one.names,
+                                "digest": one.digest, "warnings": one.warnings} for one in taken}
+    # One logo is kept: that of a site known to be ours, or else the first.
+    whose = screen.Whose(business=tuple(known["business"]), email=known["email"], about=about)
+    logo = min((one for one in taken if one.logo), key=lambda one: not whose.ours(one.read), default=None)
     if logo:
         row.attachment = base64.b64decode(logo.logo["png"], validate=True)
         row.attachment_type = "image/png"
     row.warnings = list(dict.fromkeys(warning for one in taken for warning in one.warnings))
     row.result_json = {
         "sources": [one.read.model_dump(mode="json") for one in taken], "sections": [], "reads": reads,
-        "about": {str(one.read.id): {"domain": one.domain, "structured": one.structured, "business": one.names,
-                                         "digest": one.digest, "warnings": one.warnings}
-                  for one in taken},
+        "about": about,
         "work": {"windows": windows, "done": [], "found": [item.model_dump(mode="json") for one in taken for item in one.found],
-                 "known": _known(session, principal), "site": {str(one.read.id): one.site for one in taken if one.site},
+                 "known": known, "site": {str(one.read.id): one.site for one in taken if one.site},
                  "logo": logo and {"from": logo.read.id, **{key: logo.logo.get(key) for key in ("preview", "light", "source")}},
                  "spent": 0}}
     if not windows:
