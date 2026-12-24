@@ -1,0 +1,117 @@
+"""An estimate made with a method on a proposal: its price reaches the draft, and stays there (17-14 steps 2 to 4)."""
+import pytest
+
+from app.schemas.estimates import MethodEstimateWrite, PriceChoice
+from app.services.estimates import choice, methods, store
+from tests.settings_fixtures import http, owner_client, signed_in  # noqa: F401
+from tests.test_prices_hidden_writer import regenerate, workspace, write, writer  # noqa: F401
+from tests.test_typed_prices import hourly, job, types  # noqa: F401
+
+
+def body(points=(5, 15, 10), ai=None, show=False, each="4", **more):
+    kinds = ("Design", "Build", "Testing")
+    return MethodEstimateWrite.model_validate({
+        "method": {"key": "story_points", "name": "Story points", "based_on": "story_points", "ai": ai,
+                   "lines": [{"key": "point", "name": "Hours per point", "value": each}], **more},
+        "items": [{"key": f"T{n}", "name": kind, "line": "point", "quantity": p, "kind": kind}
+                  for n, (kind, p) in enumerate(zip(kinds, points), 1)], "show_comparison": show})
+
+
+def draft_of(session, proposal):
+    from app.services.document_service import latest_proposal_draft
+
+    return latest_proposal_draft(session, proposal.id)
+
+
+def test_a_used_estimate_is_the_price_and_a_changed_point_moves_it(hourly):  # noqa: F811
+    session, proposal = hourly
+    methods.use(session, proposal, body())
+    model = draft_of(session, proposal).pricing_model
+    assert (model.total_hours, model.billing_rate, model.total_budget) == (120, 150, 18000)
+    assert [m.milestone for m in model.milestones] == ["Design", "Build", "Testing"]
+    methods.use(session, proposal, body(points=(8, 15, 10)))
+    model = draft_of(session, proposal).pricing_model
+    assert (model.total_hours, model.total_budget) == (132, 19800) and sum(m.estimate for m in model.milestones) == 19800
+    assert store.newest_price(session, proposal.id).total_project_budget == 19800
+    assert "18,000" not in draft_of(session, proposal).pricing
+
+
+def test_a_new_write_and_regenerated_pricing_keep_the_estimate(hourly):  # noqa: F811
+    session, proposal = hourly
+    methods.use(session, proposal, body())
+    write(session, proposal)
+    assert draft_of(session, proposal).pricing_model.total_budget == 18000
+    regenerate(session, proposal, "pricing")
+    assert draft_of(session, proposal).pricing_model.total_budget == 18000
+
+
+def test_ai_lowers_an_hourly_price_and_shows_both_only_when_ticked(hourly):  # noqa: F811
+    session, proposal = hourly
+    ai = {"times": 3, "kinds": ["Design", "Build"]}
+    methods.use(session, proposal, body(ai=ai))
+    draft = draft_of(session, proposal)
+    assert (draft.pricing_model.total_hours, draft.pricing_model.total_budget) == (66.7, 10005)
+    assert "Without AI" not in draft.pricing
+    methods.use(session, proposal, body(ai=ai, show=True))
+    text = draft_of(session, proposal).pricing
+    assert "| Hours | 120.0 | 66.7 |" in text and "| Price | $18,000.00 | $10,005.00 |" in text
+    assert "saving" not in text.lower() and "discount" not in text.lower()
+
+
+def test_a_fixed_price_stays_when_ai_is_faster(hourly):  # noqa: F811
+    session, proposal = hourly
+    methods.use(session, proposal, body(ai={"times": 3, "kinds": ["Design", "Build"]}))
+    model = methods.pricing_model(session, proposal, "fixed_price")
+    assert (model.total_hours, model.total_budget) == (66.7, 18000)
+
+
+def test_hidden_prices_keep_the_hours_and_a_new_rate_waits_for_pricing(hourly):  # noqa: F811
+    session, proposal = hourly
+    methods.use(session, proposal, body())
+    choice.choose(session, proposal, PriceChoice(way="hourly", rate=200))
+    assert draft_of(session, proposal).pricing_model.total_budget == 18000
+    regenerate(session, proposal, "pricing")
+    assert draft_of(session, proposal).pricing_model.total_budget == 24000
+    choice.choose(session, proposal, PriceChoice(way="hidden"))
+    regenerate(session, proposal, "pricing")
+    model = draft_of(session, proposal).pricing_model
+    assert (model.total_hours, model.total_budget, model.prices_hidden) == (120, 0, True)
+
+
+def test_typed_prices_and_stopping_leave_the_estimate(hourly):  # noqa: F811
+    session, proposal = hourly
+    methods.use(session, proposal, body())
+    methods.stop(session, proposal)
+    assert methods.used(session, proposal) is None
+    methods.use(session, proposal, body())
+    choice.choose(session, proposal, PriceChoice(way="typed"))
+    assert methods.used(session, proposal) is None and draft_of(session, proposal).pricing_model.total_hours == 0
+
+
+def test_missing_numbers_and_priced_sizes_are_refused(hourly):  # noqa: F811
+    session, proposal = hourly
+    with pytest.raises(choice.Refused, match="1 number is missing: Hours per point"):
+        methods.use(session, proposal, body(each=None))
+    with pytest.raises(choice.Refused, match="price of their own"):
+        methods.use(session, proposal, body(gives="price"))
+    assert store.newest(session, proposal.id) == {}
+
+
+def test_a_workspace_saves_its_own_method_as_the_next_version(owner_client):  # noqa: F811
+    ready = owner_client.get("/api/v1/settings/estimation/ready").json()
+    assert [m["key"] for m in ready] == ["story_points", "tshirt", "stages", "counted", "fixed_time"]
+    assert float(ready[0]["lines"][0]["value"]) == 4 and all(m["ai"] is None for m in ready)
+
+    def save(method, default):
+        read = owner_client.get("/api/v1/settings").json()
+        return owner_client.patch("/api/v1/settings/estimation", json={"default": default, "methods": [method]},
+                                  headers={"If-Match": str(read["version"])})
+
+    mine = {**ready[0], "source": "judgment"}
+    assert save(mine, "story_points").status_code == 200
+    mine["lines"][0]["value"] = "6"
+    assert save(mine, "story_points").status_code == 200
+    kept = owner_client.get("/api/v1/settings").json()["settings"]["estimation"]
+    assert kept["default"] == "story_points" and kept["methods"][0]["version"] == 2
+    assert float(kept["methods"][0]["lines"][0]["value"]) == 6
+    assert save(mine, "nothing").status_code == 422

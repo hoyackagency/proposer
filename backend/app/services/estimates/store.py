@@ -22,7 +22,7 @@ from app.schemas.org_settings import TYPED_PRICES
 MODEL_TYPE = "method_estimate"
 TYPED_PRICE_TYPE = "typed_prices"  # the saved price of a draft whose prices are typed: its own total is 0
 
-Mode = Literal["typed", "suggested"]
+Mode = Literal["typed", "suggested", "method"]
 ModeLevel = Literal["proposal", "workspace"]
 
 
@@ -45,11 +45,13 @@ def newest(session: Session, proposal_id) -> dict:
     return stored if isinstance(stored, dict) else {}
 
 
-def add(session: Session, proposal: Proposal, *, mode: Mode | None, ranges: dict | None) -> PricingModel:
+def add(session: Session, proposal: Proposal, *, mode: Mode | None, ranges: dict | None, parts: list | None = None,
+        show_comparison: bool = False) -> PricingModel:
     """A new answer; the caller commits. `mode` None: nobody chose, and the proposal goes on following its workspace."""
     now = datetime.now(timezone.utc)
     row = PricingModel(proposal_id=proposal.id, model_type=MODEL_TYPE, hourly_rate=0, deposit_percentage=0,
-                       value_inputs_json=json.dumps({"v": 1, "mode": mode, "ranges": ranges}), created_at=now, updated_at=now)
+                       value_inputs_json=json.dumps(
+                           {"v": 1, "mode": mode, "ranges": ranges} | ({"parts": parts, "show_comparison": show_comparison} if parts else {})), created_at=now, updated_at=now)
     session.add(row)
     return row
 

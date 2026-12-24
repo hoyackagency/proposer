@@ -89,8 +89,8 @@ def calculate(method: EstimationMethod, items: list[EstimateItem], rate: Decimal
         total = _round(entered * grown, CENT)
         return Result(Side(_spread({k: v * grown for k, v in raw.items()}, total, CENT), None, total, None), None, entered)
 
-    def side(hours: dict[str, Decimal], extra: Decimal = Decimal(0)) -> Side:
-        total = _round((sum(hours.values(), Decimal(0)) + extra) * grown, TENTH)
+    def side(hours: dict[str, Decimal]) -> Side:
+        total = _round(sum(hours.values(), Decimal(0)) * grown, TENTH)
         spread = _spread({k: v * grown for k, v in hours.items()}, total, TENTH)
         return Side(spread, total, _round(total * rate, CENT) if rate else None, _round(total / method.hours_per_week, TENTH))
 
@@ -101,4 +101,6 @@ def calculate(method: EstimationMethod, items: list[EstimateItem], rate: Decimal
         return Result(side(raw), None, entered)
     kinds = {item.key: item.kind for item in items}
     faster = {key: hours / ai.times if kinds[key] in ai.kinds else hours for key, hours in raw.items()}
-    return Result(side(raw), side(faster, ai.check_hours), entered)
+    if ai.check_hours:
+        faster["ai_check"] = ai.check_hours  # its own row, counted only with AI
+    return Result(side(raw), side(faster), entered)

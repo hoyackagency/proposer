@@ -11,6 +11,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstr
 
 from app.offer_templates.contracts import ExactDecimal
 from app.offer_templates.contracts import CATEGORY_PATTERN
+from app.schemas.estimation_method import EstimationMethod
 from app.schemas.company_profile import (
     CompanyProfile, ExperienceEntry, clean_facts, known_checks, non_negative_rates, strip_policies, unique_ids,
 )
@@ -307,34 +308,35 @@ class PlanningTemplatesSettings(BaseModel):
         return value
 
 
-class WorkspaceEstimationMethod(BaseModel):
-    """One of the workspace's own ways to estimate. Its lines and numbers come with the release that uses them; until
-    then they stay stored and are not read (app.services.unknown_settings)."""
-
-    model_config = _STRICT
-
-    key: str
-    name: str = ""
-
-
 TYPED_PRICES = "typed"  # EstimationSettings.default: the person types the prices, and the app estimates none
 
 
 class EstimationSettings(BaseModel):
-    """How the workspace estimates (17-14 section 11.1). Its own methods are only read until a release uses them."""
+    """How the workspace estimates (17-14 section 11.1): its own methods, and the one it uses unless a proposal says otherwise."""
 
     model_config = _STRICT
 
-    methods: list[WorkspaceEstimationMethod] = Field(default_factory=list)
+    methods: list[EstimationMethod] = Field(default_factory=list)
     default: str | None = None  # the key of a method, or TYPED_PRICES; None: not chosen
 
 
 class EstimationChoice(BaseModel):
-    """The part of the group a caller sees and saves: "typed" is "I type the prices", None is not chosen."""
+    """What a caller sees and saves: `default` "typed" is "I type the prices", a method's key is that method, None is not
+    chosen. `methods` left out keeps the ones there are, as an older app sends only the choice."""
 
     model_config = _STRICT
 
-    default: Literal["typed"] | None = None
+    default: str | None = None
+    methods: list[EstimationMethod] | None = Field(default=None, max_length=30)
+
+    @model_validator(mode="after")
+    def _known(self) -> "EstimationChoice":
+        if self.methods is not None:
+            if len({method.key for method in self.methods}) != len(self.methods):
+                raise ValueError("Give each method its own key.")
+            if self.default not in (None, TYPED_PRICES) and self.default not in {m.key for m in self.methods if not m.archived}:
+                raise ValueError("Choose a method you have, or choose to type the prices.")
+        return self
 
 
 class WriterSettings(BaseModel):
@@ -387,8 +389,10 @@ class OrgSettingsRead(OrgSettings):
     @field_validator("estimation", mode="before")
     @classmethod
     def _choice_only(cls, value: Any) -> Any:
-        default = value.get("default") if isinstance(value, dict) else getattr(value, "default", None)
-        return {"default": default if default == TYPED_PRICES else None}
+        value = value if isinstance(value, dict) else value.model_dump()
+        methods, default = value.get("methods") or [], value.get("default")
+        keys = {method["key"] if isinstance(method, dict) else method.key for method in methods}
+        return {"default": default if default == TYPED_PRICES or default in keys else None, "methods": methods}
 
 
 # The groups a caller may save.

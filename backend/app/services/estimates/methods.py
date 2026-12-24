@@ -1,0 +1,249 @@
+"""An estimate made with a method on one proposal: what it starts from, what it comes to, and its price in the draft.
+
+A used estimate is a new "method_estimate" row that holds a full copy of the method, the items and the rate, so an
+edited method or a changed rate never moves a price by itself. Every later write of the draft takes its hours and price
+from that row (pricing_model); the writer's own figures are dropped."""
+
+from decimal import Decimal
+
+from sqlmodel import Session
+
+from app.models import Proposal
+from app.schemas.estimation_method import EstimateItem, EstimationMethod, MethodLine
+from app.schemas.estimates import EstimateFigures, MethodEstimateRead, MethodEstimateWrite
+from app.services.estimates import store
+from app.services.estimates.calc import Missing, Result, calculate
+
+HOURLY = "t_and_m"
+CHECK_ROW = "Checking the AI's work"
+NO_RATE = "Enter an hourly rate first, or choose to hide prices."
+PRICED_SIZES = "Sizes with a price of their own cannot fill the hours table. Add them as prices instead."
+
+
+def _line(key: str, name: str, value=None, **more) -> MethodLine:
+    return MethodLine(key=key, name=name, value=value, **more)
+
+
+# Only the 4 hours a point comes filled in (17-14 section 6); every other number is the firm's to type.
+READY: list[EstimationMethod] = [
+    EstimationMethod(key="story_points", name="Story points", based_on="story_points", source="starting",
+                     lines=[_line("point", "Hours per point", 4)],
+                     explanation="We size each piece of work in points and multiply by our hours per point."),
+    EstimationMethod(key="tshirt", name="T-shirt sizes", based_on="tshirt",
+                     lines=[_line("s", "S"), _line("m", "M"), _line("l", "L"),
+                            _line("pm", "Project management", rule="of_rest")],
+                     explanation="We give each deliverable a size, and each size has its hours."),
+    EstimationMethod(key="stages", name="Hours by stage", based_on="stages",
+                     lines=[_line(key, name) for key, name in (("discover", "Discover"), ("design", "Design"), ("build", "Build"),
+                                                                ("test", "Test"), ("launch", "Launch"))],
+                     explanation="We estimate the hours of each stage."),
+    EstimationMethod(key="counted", name="Counted work", based_on="counted", lines=[_line("each", "Hours for each one")],
+                     explanation="We count the things to be done and multiply by the hours each one takes."),
+    EstimationMethod(key="fixed_time", name="Fixed time", based_on="fixed_time", lines=[_line("week", "Hours in a week")],
+                     explanation="We set aside a fixed amount of time."),
+]
+
+
+def _parts(stored: dict) -> tuple[EstimationMethod, list[EstimateItem], Decimal | None] | None:
+    if stored.get("mode") != "method" or not stored.get("parts"):
+        return None
+    part = stored["parts"][0]
+    rate = part.get("rate")
+    return (EstimationMethod.model_validate(part["method"]), [EstimateItem.model_validate(i) for i in part["items"]],
+            None if rate is None else Decimal(rate))
+
+
+def used(session: Session | None, proposal: Proposal | None):
+    """The estimate this proposal's price comes from, or None."""
+    return None if session is None or proposal is None else _parts(store.newest(session, proposal.id))
+
+
+def _plan(session: Session, proposal: Proposal):
+    """The proposal's plan with its tasks: (document, content), or (None, None)."""
+    from app.services.planning_documents import service as planning
+
+    for document in planning.list_documents(session, proposal.id):
+        version = planning._current_version(document)
+        content = version.content if version is not None else None
+        if isinstance(content, dict) and isinstance(content.get("tasks"), list) and content["tasks"]:
+            return document, content
+    return None, None
+
+
+def plan_items(content: dict | None) -> list[EstimateItem]:
+    blocks = {task: block["title"] for block in (content or {}).get("delivery_blocks") or [] for task in block["task_ids"]}
+    return [EstimateItem(key=task["id"], name=task["title"][:200], line="point", quantity=Decimal(str(task["story_points"])),
+                         kind=task["primary_role"][:200], group=(blocks.get(task["id"]) or task["title"])[:200])
+            for task in (content or {}).get("tasks") or []]
+
+
+def _live_rate(session: Session, proposal: Proposal) -> Decimal | None:
+    from app.services.commercial import level_rates
+
+    rate = next((rate for rate in level_rates(session, proposal).values() if rate is not None), None)
+    return None if rate is None else Decimal(str(rate))
+
+
+def _side(side) -> EstimateFigures | None:
+    return None if side is None else EstimateFigures(hours=side.hours, price=side.price, weeks=side.weeks, items=side.items)
+
+
+def preview(method: EstimationMethod, items: list[EstimateItem], rate: Decimal | None) -> MethodEstimateRead:
+    """What the numbers come to; saves nothing. Missing numbers are named."""
+    try:
+        result = calculate(method, items, rate)
+    except Missing as exc:
+        return MethodEstimateRead(method=method, items=items, rate=rate, missing=exc.names)
+    return MethodEstimateRead(method=method, items=items, rate=rate, without_ai=_side(result.without_ai), with_ai=_side(result.with_ai))
+
+
+def read(session: Session, proposal: Proposal) -> MethodEstimateRead | None:
+    """The used estimate, or for a planned proposal its tasks and points at the firm's hours a point; else None."""
+    from app.services.settings_store import get_org_settings
+
+    stored = store.newest(session, proposal.id)
+    live = _live_rate(session, proposal)
+    if (found := _parts(stored)) is not None:
+        return preview(*found).model_copy(update={"used": True, "live_rate": live, "show_comparison": bool(stored.get("show_comparison"))})
+    _, content = _plan(session, proposal)
+    if content is None:
+        return None
+    own = [m for m in get_org_settings(session, proposal).estimation.methods if m.based_on == "story_points" and not m.archived]
+    base = own[0] if own else READY[0]
+    return preview(_with_run_allowance(session, proposal, base), plan_items(content), live).model_copy(
+        update={"live_rate": live, "from_plan": True})
+
+
+def _with_run_allowance(session: Session, proposal: Proposal, method: EstimationMethod) -> EstimationMethod:
+    """A price that came from a run keeps the allowance of that run, so changing a point moves only that point."""
+    from app.services.engine_pricing import engine_offer_view
+    from app.services.estimates import figures
+
+    view = engine_offer_view(session, proposal) if proposal.engine_offer_json else None
+    if view is None:
+        return method
+    work = figures._engine_work(view)
+    percent = (work.priced / work.expected - 1) * 100 if work.expected else Decimal(0)
+    return method.model_copy(update={"allowance_percent": max(percent, Decimal(0)).quantize(Decimal("0.01"))})
+
+
+def _offer(result: Result, pricing_method: str):
+    """(hours side, price side). On a fixed price working faster with AI does not lower the price."""
+    hours = result.offer
+    return hours, (result.without_ai or hours) if pricing_method != HOURLY else hours
+
+
+def pricing_model(session: Session, proposal: Proposal, pricing_method: str):
+    """The used estimate as the draft's cost model, every field set; None when the proposal uses no method."""
+    from app.schemas.proposal_writer import PricingCostModel
+
+    found = used(session, proposal)
+    if found is None:
+        return None
+    method, items, rate = found
+    hours, priced = _offer(calculate(method, items, rate), pricing_method)
+    groups: dict[str, list[EstimateItem]] = {}
+    for item in items:
+        groups.setdefault(item.group or item.name, []).append(item)
+    if "ai_check" in hours.items:
+        groups[CHECK_ROW] = []
+    rate = rate or Decimal(0)
+
+    def total(side, name, members) -> Decimal:
+        keys = [item.key for item in members] or ["ai_check"]
+        return sum((side.items.get(key, Decimal(0)) for key in keys), Decimal(0))
+
+    milestones = [{"milestone": name, "scope": ", ".join(item.name for item in members) or name, "hours": float(total(hours, name, members)),
+                   "estimate": float(total(priced, name, members) * rate)} for name, members in groups.items()]
+    return PricingCostModel(
+        billing_rate=float(rate), recommended_weekly_hours=float(method.hours_per_week),
+        weekly_burn=float(method.hours_per_week * rate), timeline_weeks=max(1, int(-(-hours.hours // method.hours_per_week))),
+        total_hours=float(hours.hours), total_budget=float(priced.price or 0), milestones=milestones, prices_hidden=not rate)
+
+
+def comparison(session: Session, proposal: Proposal, pricing_method: str) -> str:
+    """The job without and with AI, when a person ticked it. Two totals; never called a saving or a discount."""
+    found = used(session, proposal)
+    if found is None or not store.newest(session, proposal.id).get("show_comparison"):
+        return ""
+    method, items, rate = found
+    result = calculate(method, items, rate)
+    if result.without_ai is None or result.with_ai is None:
+        return ""
+    before, after = result.without_ai, result.with_ai
+    rows = [("Hours", f"{before.hours:,.1f}", f"{after.hours:,.1f}"), ("Time", f"{before.weeks} weeks", f"{after.weeks} weeks")]
+    if rate:
+        after_price = _offer(result, pricing_method)[1].price
+        rows.append(("Price", f"${before.price:,.2f}", f"${after_price:,.2f}"))
+    table = "\n".join(f"| {name} | {a} | {b} |" for name, a, b in rows)
+    kinds = ", ".join(method.ai.kinds)
+    return ("\n\n### Without and with AI\n\n| | Without AI | With AI (this proposal) |\n|---|---:|---:|\n" + table
+            + f"\n\nThe speed-up is our own figure, applied to: {kinds}.")
+
+
+def use(session: Session, proposal: Proposal, payload: MethodEstimateWrite) -> None:
+    """Saves the estimate and puts its hours and price into the newest draft. No model is asked."""
+    from app.services import proposal_writer_service as writer
+    from app.services.engine_runs.service import clear_offer
+    from app.services.estimates.choice import GOV, PLANNING, Refused, _latest
+
+    if proposal.proposal_template == "gov":
+        raise Refused(GOV)
+    run, draft = _latest(session, proposal)
+    if writer.is_planning_run(run):
+        raise Refused(PLANNING)
+    if payload.method.gives == "price":
+        raise Refused(PRICED_SIZES)
+    rate = _live_rate(session, proposal)
+    if rate is None:
+        raise Refused(NO_RATE)
+    try:
+        calculate(payload.method, payload.items, rate)
+    except ValueError as exc:
+        raise Refused(str(exc)) from exc
+    _save_points(session, proposal, payload)
+    if proposal.engine_offer_json:
+        clear_offer(session, proposal.id)
+        session.refresh(proposal)
+    part = {"key": "project", "method": payload.method.model_dump(mode="json"),
+            "items": [item.model_dump(mode="json") for item in payload.items], "rate": str(rate)}
+    store.add(session, proposal, mode="method", ranges=store.newest(session, proposal.id).get("ranges"), parts=[part],
+              show_comparison=payload.show_comparison)
+    if run is not None and draft is not None:
+        writer.use_priced_by_code(session, proposal, run, writer._writer_request_from_run(run))  # commits all of it
+    else:
+        session.commit()
+
+
+def _save_points(session: Session, proposal: Proposal, payload: MethodEstimateWrite) -> None:
+    """The plan's documents show the same points as the price: a changed plan is saved as its next version."""
+    from app.services.estimates.choice import Refused
+    from app.services.planning_documents import service as planning
+    from app.services.planning_documents.repair import _derive_block_totals
+    from app.services.planning_documents.schemas import JiraPlan
+
+    document, content = _plan(session, proposal)
+    points = {item.key: item.quantity for item in payload.items}
+    if content is None or payload.method.based_on != "story_points" or set(points) != {task["id"] for task in content["tasks"]}:
+        return
+    each = payload.method.lines[0].value
+    changed = False
+    for task in content["tasks"]:
+        if Decimal(str(task["story_points"])) != points[task["id"]] or Decimal(str(task["hours_per_story_point"])) != each:
+            task["story_points"], task["hours_per_story_point"] = format(points[task["id"]], "f"), format(each, "f")
+            changed = True
+    if not changed:
+        return
+    _derive_block_totals(content)
+    try:
+        JiraPlan.model_validate(content)
+    except ValueError as exc:
+        raise Refused("The plan cannot take these points. Every task needs more than 0 points.") from exc
+    planning.edit_document(session, proposal.id, document.id, content)
+    planning.review_document(session, proposal.id, document.id)
+
+
+def stop(session: Session, proposal: Proposal) -> None:
+    """Back to the hours Northstar suggests; the draft follows with the next Regenerate Pricing."""
+    store.add(session, proposal, mode="suggested", ranges=None)
+    session.commit()

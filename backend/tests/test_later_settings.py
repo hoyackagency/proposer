@@ -15,7 +15,7 @@ from app.services import settings_store as store
 from tests.settings_fixtures import ACME, GLOBEX, OLIVE, http, make_proposal, owner_client, signed_in  # noqa: F401
 
 NEWER = "a-value-from-a-newer-version"
-METHOD = {"key": "ws_pages", "name": "Pages", "lines": [{"key": "page", "hours": NEWER}], "v": 3}
+METHOD = {"key": "ws_pages", "name": "Pages", "lines": [{"key": "page", "name": "Page", "hours": NEWER}], "v": 3}
 ESTIMATION = {"methods": [METHOD], "default": "ws_pages", "finished_jobs": [{"name": NEWER, "hours": 40}]}
 SHOWS = {"v": 1, "drawings": "new", "graphs": ["cone", "payments"], "cover": {"look": "Quiet paper"}}
 URL = "/api/v1/settings/document_defaults"
@@ -81,24 +81,23 @@ def test_what_this_release_does_not_read_in_the_group_survives_even_when_the_res
     assert row.settings["estimation"] == {"finished_jobs": ESTIMATION["finished_jobs"]}
 
 
-def test_only_typing_the_prices_can_be_chosen_and_the_rest_stays_as_it_is(owner_client, db_session):
+def test_a_choice_sent_alone_keeps_the_methods_and_an_unknown_method_is_refused(owner_client, db_session):
     saved_row(db_session, estimation=ESTIMATION)
-    refused = owner_client.patch("/api/v1/settings/estimation", json={"methods": []}, headers={"If-Match": "1"})
-    assert refused.status_code == 422
-    read = owner_client.get("/api/v1/settings")
-    assert read.json()["settings"]["estimation"] == {"default": None} and NEWER not in read.text
 
-    saved = owner_client.patch("/api/v1/settings/estimation", json={"default": "typed"}, headers={"If-Match": "1"})
-    assert saved.status_code == 200, saved.text
-    assert saved.json()["settings"]["estimation"] == {"default": "typed"}
-    db_session.expire_all()
-    assert store.ensure_org_row(db_session, ACME).settings["estimation"] == {**ESTIMATION, "default": "typed"}
+    def patch(version, **body):
+        return owner_client.patch("/api/v1/settings/estimation", json=body, headers={"If-Match": str(version)})
 
-    cleared = owner_client.patch("/api/v1/settings/estimation", json={"default": None}, headers={"If-Match": "2"})
-    assert cleared.json()["settings"]["estimation"] == {"default": None}
+    assert patch(1, methods=[], default="ws_pages").status_code == 422
+    read = owner_client.get("/api/v1/settings").json()["settings"]["estimation"]
+    assert read["default"] == "ws_pages" and [method["key"] for method in read["methods"]] == ["ws_pages"]
+
+    for version, default in ((1, "typed"), (2, None)):  # as an older app sends it
+        saved = patch(version, default=default)
+        assert saved.status_code == 200, saved.text
+        estimation = saved.json()["settings"]["estimation"]
+        assert estimation["default"] == default and [method["key"] for method in estimation["methods"]] == ["ws_pages"]
     db_session.expire_all()
-    left = store.ensure_org_row(db_session, ACME).settings["estimation"]
-    assert left.pop("default", None) is None and left == {k: v for k, v in ESTIMATION.items() if k != "default"}
+    assert store.ensure_org_row(db_session, ACME).settings["estimation"]["finished_jobs"] == ESTIMATION["finished_jobs"]
 
 
 def test_a_new_workspace_never_takes_over_the_installations_ways_to_estimate(db_session):
