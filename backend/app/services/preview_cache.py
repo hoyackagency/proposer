@@ -19,7 +19,8 @@ Rows (their columns hashed, so a change is seen whether or not a column like upd
   9. ``proposal_visual_slot``, ``proposal_visual_candidate`` and ``proposal_visual_request`` rows of the proposal, every
      column (approvals, picks, skips, captions, statuses).
   10. ``org_settings``: the proposal's organization's row and the null (seed) row, every column (identity, signature,
-     logos, document and contract defaults, commercial terms, validity: every settings group).
+     logos, document and contract defaults, commercial terms, validity: every settings group), and the name the cover
+     prints: the workspace's own, from ``core.organizations``, until somebody types one.
   11. ``contract_template``: the ordered proposal_contract rows and their library entries, or the legacy MSA.
 Files (size and modification time; the render may fetch them from the bucket, so they are read again after a render):
   12. the identity's light and dark logo, the client's logo, and every MSA template file in the organization's template
@@ -117,6 +118,7 @@ def _code_version() -> list:
 
 def _database_part(session: Session, proposal: Proposal) -> list:
     """Sources 1 to 11 of the module docstring, read through the caller's (tenancy-scoped) session."""
+    from app.services.company_profile import prepared_by
     from app.services.proposal_writer_service import _latest_writer_run
 
     pid = proposal.id
@@ -142,6 +144,7 @@ def _database_part(session: Session, proposal: Proposal) -> list:
         ["proposal_visual_request", _rows(session, ProposalVisualRequest, ProposalVisualRequest.proposal_id == pid,
                                           order_by=(ProposalVisualRequest.id,))],
         ["org_settings", _rows(session, OrgSettingsRow, settings_rows, order_by=(OrgSettingsRow.id,))],
+        ["prepared_by", prepared_by(proposal)],
         ["contract_template", _contract_rows(session, proposal)],
     ]
 

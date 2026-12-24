@@ -19,7 +19,7 @@ from app.core import auth, db, plan_features
 from app.core.config import get_settings
 from app.models import Proposal, VisualSample
 from app.services.visuals import comfy, prompts, samples, service, worker
-from tests.settings_fixtures import GLOBEX, bound_key, http, person, signed_in  # noqa: F401
+from tests.settings_fixtures import CLIENT_ORG, GLOBEX, bound_key, http, person, signed_in  # noqa: F401
 from tests.visual_fixtures import gradient_png
 
 BASE = "/api/v1/settings"
@@ -120,6 +120,18 @@ def test_plan_roles_and_input_checks(signed_in, monkeypatch):
     assert submit(owner).status_code == denial.status_code
     with Session(db.engine) as session:
         assert not session.exec(select(VisualSample)).all()
+
+
+def test_a_scene_may_not_name_the_workspace_whose_name_the_cover_prints(signed_in, monkeypatch):
+    from app.services import company_profile
+
+    monkeypatch.setattr(company_profile, "workspace_name", {CLIENT_ORG: "Northwind Security"}.get)
+    monkeypatch.setattr(auth, "resolve_membership", lambda session, organization_id, person_id:
+                        SimpleNamespace(id=person_id, role="owner"))
+    owner = signed_in(person("owner", CLIENT_ORG))
+    scene = BODY["scene"]
+    assert submit(owner, scene=scene + " Northwind Security stands behind it.").status_code == 422
+    assert submit(owner, scene=scene + " A proposal team stands behind it.").status_code == 200
 
 
 def test_abandoned_submit_is_never_requeued(http):

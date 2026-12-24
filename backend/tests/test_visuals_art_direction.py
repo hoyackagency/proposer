@@ -134,6 +134,23 @@ def test_the_guard_reads_the_workspace_identity_through_the_clients_session(visu
     assert identity.prepared_by in terms and identity.legal_name in terms and "Hoyack" in terms
 
 
+def test_the_guard_refuses_the_workspaces_name_where_it_stands_in_for_a_typed_one(visual_db, monkeypatch) -> None:
+    """The cover prints the workspace's name for the neutral "Proposal team", which itself is still no name."""
+    from app.models import Client
+    from app.services import company_profile
+    from app.services.visuals import guard
+    from tests.settings_fixtures import CLIENT_ORG
+
+    s = visual_db.session
+    monkeypatch.setattr(company_profile, "workspace_name", {CLIENT_ORG: "Northwind Security"}.get, raising=False)
+    client = Client(company_name="Riverside Clinic", organization_id=CLIENT_ORG)
+    s.add(client)
+    s.commit()
+    base = "A quiet commercial corridor at dusk where a proposal team walks along a gently curving road"
+    assert guard.check_scene(base + ".", client) == []
+    assert guard.check_scene(base + " past Northwind Security.", client) == ["the scene names 'Northwind Security'"]
+
+
 def test_direction_stays_in_quoted_user_context_through_retries():
     import json
 

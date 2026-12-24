@@ -106,7 +106,11 @@ class Proposal(SQLModel, table=True):
     @property
     def defaults(self) -> "DefaultsSnapshot | None":
         from app.schemas.defaults_snapshot import DefaultsSnapshot
-        return DefaultsSnapshot.model_validate(self.defaults_snapshot) if self.defaults_snapshot is not None else None
+        from app.services.unknown_settings import known
+        if self.defaults_snapshot is None:
+            return None
+        # A snapshot stamped by a newer version of the app may hold defaults this one does not know: they stay stored.
+        return DefaultsSnapshot.model_validate(known(DefaultsSnapshot, self.defaults_snapshot)[0])
 
     @property
     def msa_fields(self) -> dict:

@@ -24,20 +24,21 @@ def _domain_stem(website: str | None) -> str | None:
 
 
 def _workspace_identity(client):
-    """The identity settings of the client's workspace, read through the client's session; None for a client in no
-    session (or none)."""
+    """The identity settings of the client's workspace, with the name its documents print, read through the client's
+    session; None for a client in no session (or none)."""
     from sqlalchemy import inspect
 
     session = getattr(inspect(client, raiseerr=False), "session", None) if client is not None else None
     if session is None:
         return None
-    from app.services.settings_store import get_org_settings
-    return get_org_settings(session, getattr(client, "organization_id", None)).identity
+    from app.services.company_profile import printed_identity
+    return printed_identity(session, getattr(client, "organization_id", None))
 
 
 def workspace_terms(identity) -> list[str]:
     """The workspace's own names a scene must not contain: its legal name and its prepared_by (the neutral default
-    "Proposal team" is not a name)."""
+    "Proposal team" is not a name). `identity` holds the printed prepared_by (company_profile.printed_identity), so a
+    workspace whose own name prints in place of the neutral default is covered by that name."""
     from app.services.profile_defaults import NEUTRAL_PROFILE
 
     terms = []
