@@ -35,7 +35,9 @@ class Batch:
         self.client, self.session, self.owner, self.id = client, session, owner, None
 
     def add(self, values, *, sources=None, about=None, near=None, logo=None):
-        """values: {path: value or (value, {field: ...})}. One pasted source unless said otherwise."""
+        """values: {path: value or (value, {field: ...})}. One pasted source unless said otherwise, and no source is
+        written to anybody."""
+        about = {key: {"written_to": {}, **item} for key, item in (about or {}).items()}
         sections = {}
         for path, value in values.items():
             value, more = value if isinstance(value, tuple) else (value, {})
@@ -49,7 +51,7 @@ class Batch:
                         status="completed", source_kind="paste", source_sha256="0" * 64, source_chars=1, scope=["master"],
                         warnings=[], created_at=now, updated_at=now, finished_at=now, attachment=logo,
                         attachment_type="image/png" if logo else None, result_json={
-                            "sections": list(sections.values()), "about": about or {}, "near": near or {}, "reads": 1,
+                            "sections": list(sections.values()), "about": about, "near": near or {}, "reads": 1,
                             "sources": sources or [{"id": 1, "kind": "paste", "name": "Pasted text 1", "state": "read", "ours": True}]})
         self.session.add(row)
         self.session.commit()
@@ -972,6 +974,15 @@ def test_a_file_that_gives_the_saved_legal_name_as_it_is_is_ours(batch, given):
     batch.write("identity", legal_name="Harbor Lane Technology LLC")
     batch.add({F % 0: "We work."}, sources=FILE, about={"1": {"business": [given]}}).save()
     assert batch.state(F % 0) == "saved"
+
+
+@pytest.mark.parametrize("written, wanted", [({"Harbor Lane": True, "Birch IT": False}, "whose"), (None, "whose"),
+                                             ({"Harbor Lane": False, "Birch IT": True}, "saved")])
+def test_a_file_that_is_written_to_a_name_confirmed_later_is_not_ours(batch, written, wanted):
+    batch.add({F % 0: "We work."}, sources=FILE, about={"1": {"business": ["Harbor Lane LLC"], "written_to": written}})
+    batch.write("identity", legal_name="Harbor Lane LLC")
+    batch.save()
+    assert batch.state(F % 0) == wanted
 
 
 def test_a_yes_to_one_file_makes_the_next_one_with_that_name_ours(batch):

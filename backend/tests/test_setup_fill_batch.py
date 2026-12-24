@@ -976,6 +976,48 @@ def test_our_short_address_does_not_vouch_for_a_strangers_long_one(reader, db_se
         assert [side["value"] for side in found[STREET]["options"]] == [street, long]
 
 
+@pytest.mark.parametrize("text", [
+    "To: Harbor Lane LLC\nWe need a website.", "To the Harbor Lane team,\nAlder Row needs a website.",
+    "Dear friends at Harbor Lane,\nAlder Row needs a website. Harbor Lane is well known.", "For the attention of Harbor Lane. Harbor Lane did well.",
+    "To Harbor Lane,\nAlder Row needs a website. We hope Harbor Lane can start in May.",
+    "From: Alder Row To: Harbor Lane Subject: a website. Harbor Lane may answer by mail.",
+    "Quote prepared for the Harbor Lane team by Alder Row. Harbor Lane pays in 30 days.", "Client: Harbor Lane LLC\nHarbor Lane pays in 30 days."])
+def test_one_place_that_writes_to_us_is_enough(text):
+    assert batch._written_to(["Harbor Lane LLC", "Birch IT"], text) == {"Harbor Lane LLC": True, "Birch IT": False}
+
+
+@pytest.mark.parametrize("text", [
+    "Harbor Lane LLC\n12 Quay Street\nWe build websites.", "Welcome to Harbor Lane.\nHarbor Lane builds websites.",
+    "Their old shop was slow, so they came\nto Harbor Lane for help. Harbor Lane rebuilt it.", "Hello from Harbor Lane. We build websites.",
+    "A quote from Harbor Lane\nTo: Alder Row Pharmacy\nHarbor Lane will build a website.",
+    "Quote prepared by Harbor Lane for Alder Row. Why people come back to Harbor Lane: we answer."])
+def test_our_own_paper_is_not_written_to_us(text):
+    assert batch._written_to(["Harbor Lane"], text) == {"Harbor Lane": False}
+
+
+@pytest.mark.parametrize("name, text", [("M\u00fcller Bau", "To Mueller Bau"), ("Mueller Bau", "Dear M\u00fcller Bau"), ("M\u00fcller Bau", "Dear Muller Bau")])
+def test_a_name_with_an_umlaut_is_found_in_either_spelling(name, text):
+    assert batch._written_to([name], text + "\nWe need a website.") == {name: True}
+
+
+def test_a_name_that_opens_with_a_word_between_is_found():
+    assert batch._written_to(["All Staff Co", "The Team Works"], "To All Staff Co\nFor: The Team Works") == {
+        "All Staff Co": True, "The Team Works": True}
+
+
+def test_a_letter_to_a_name_confirmed_later_is_not_ours(reader, db_session):
+    """When the letter is read, nobody knows yet that Harbor Lane is this workspace."""
+    fact, name = "We repair tills for care homes", "Harbor Lane IT Services Inc."
+    text = f"To the {name} team. {fact}. We hope {name} can help."
+    reader.answers = {"business": {"legal_name": [quote(name, name)]}, "facts": {"facts": [quote(fact, fact)]}}
+    body = finish(reader.client, db_session, send(reader.client, ("letter.txt", text.encode())))
+    settings_store.merge_group(db_session, CLIENT_ORG, "identity", lambda _: {"legal_name": name}, actor=OLIVE)
+    db_session.commit()
+    found = save(reader.client, body)
+    db_session.expire_all()
+    assert settings_store.get_org_settings(db_session, CLIENT_ORG).writer.facts == [] and state(found, "facts.facts[0]") == "whose"
+
+
 @pytest.mark.parametrize("opening", ["Request to Acme from Finch Holdings", "Dear Acme, we are Finch Holdings", "Prepared for: ACME LLC",
                                      "Finch Holdings asks Acme for a quote. Acme may answer until Friday. We hope Acme can help"])
 def test_a_file_that_is_only_addressed_to_us_is_not_ours(reader, db_session, opening):

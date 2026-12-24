@@ -63,7 +63,7 @@ def source(key=1, kind="file", **values):
 
 def test_whose_a_source_is():
     def ours(kind="file", about=None, email="jane@acme.test", yes=(), no=(), **values):
-        return screen.Whose(business=("Acme",), email=email, about={"1": about or {}}, yes=frozenset(yes),
+        return screen.Whose(business=("Acme",), email=email, about={"1": {"written_to": {}, **(about or {})}}, yes=frozenset(yes),
                             no=frozenset(no)).ours(source(kind=kind, **values))
 
     assert ours("paste") and ours(ours=True)
@@ -74,6 +74,9 @@ def test_whose_a_source_is():
     assert not ours("url", {"domain": "notacme.test"}) and not ours("url", {"domain": "gmail.com"}, "a@gmail.com")
     assert ours("url", {"business": ["Acme"]}) and not ours("url", {"mentions": ["Acme"]})  # a site that only names us
     assert ours(yes=[1]) and not ours("paste", no=[1])
+    # Written to us, or read before that was looked at: a person says whose it is.
+    assert not ours(about={"business": ["Acme"], "written_to": {"Acme LLC": True}}) and not ours(about={"business": ["Acme"], "written_to": None})
+    assert ours(about={"business": ["Acme"], "written_to": {"Birch IT": True}}) and ours("url", {"business": ["Acme"], "written_to": None})
     assert not ours(about={"structured": True, "business": ["Acme"]}) and ours(about={"structured": True}, yes=[1])
 
 
