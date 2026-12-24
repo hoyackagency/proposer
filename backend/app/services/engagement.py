@@ -575,7 +575,7 @@ def _invoice_money(schedule: EngagementSchedule, value: float) -> str:
     return _whole_money(value)
 
 
-def _weeks_shown(schedule: EngagementSchedule) -> int:
+def weeks_shown(schedule: EngagementSchedule) -> int:
     """The weeks as the basis' own Pricing table counts them: part of a week is a week on the model basis."""
     weeks = schedule.timeline_weeks
     return max(math.ceil(weeks) if schedule.basis == "model" else round(weeks), 1)
@@ -586,7 +586,7 @@ def _summary(schedule: EngagementSchedule) -> str:
 
     count = len(schedule.phases)
     noun = "milestone" if count == 1 else "milestones"
-    weeks = _weeks_shown(schedule)
+    weeks = weeks_shown(schedule)
     # The weekly figure prints only on the model basis, where Pricing states it; engine Pricing states the team's pace.
     weekly = (f" at roughly {pricing_hours(schedule, schedule.weekly_hours)} hours a week"
               if schedule.basis == "model" and _finite_positive(schedule.weekly_hours) else "")
@@ -608,7 +608,7 @@ def glance_tiles(schedule: EngagementSchedule) -> list[tuple[str, str]]:
     it), duration, pace, milestones."""
     from app.services.engine_pricing_render import day
 
-    weeks = _weeks_shown(schedule)
+    weeks = weeks_shown(schedule)
     tiles: list[tuple[str, str]] = [] if schedule.prices_hidden else [("Total price", _price(schedule, schedule.total_price))]
     tiles.append(("Duration", f"{weeks} {'week' if weeks == 1 else 'weeks'}"))
     if schedule.basis == "engine":
