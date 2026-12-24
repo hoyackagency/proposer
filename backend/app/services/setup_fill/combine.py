@@ -26,6 +26,7 @@ _SERVICES, _PROJECTS, _CONTRACTS = "services.offerings", "experience.past_perfor
 _LISTS = frozenset(ITEMS)
 _TEXT = {_SERVICES: "description", _PROJECTS: "summary", _CONTRACTS: "body_markdown"}  # tells two items of one name apart
 _FOR = {_SERVICES: "target_client_profile", _PROJECTS: "client_name"}  # two that differ are never one item
+_WHOLE = ("business.identity.address_lines", "account.person.full_name")  # a part of one is no second one
 _DISPUTED = ("default_pricing_method", "default_billing_rate", "pricing_table")
 _AUDIENCE = 40  # characters. A longer description of the audience does not fit in a name.
 _NAME = 120
@@ -92,6 +93,9 @@ def _alike(path, findings):
     groups = {}
     for finding in findings:
         groups.setdefault(_form(path, finding.value), []).append(finding)
+    for part in sorted(groups, key=len) if path in _WHOLE else ():
+        if whole := next((form for form in groups if form != part and _within(part, form)), None):
+            groups[whole] = [_best(groups[whole]).model_copy(update={"source_ids": _sources([*groups[whole], *groups.pop(part)])})]
     return [_joined(group) for group in groups.values()]
 
 

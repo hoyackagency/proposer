@@ -49,6 +49,14 @@ def test_different_values_are_a_conflict_with_every_side():
         ("Birch IT Ltd", [1, 3], "quote 1"), ("Pinemill LLC", [2], "quote 2")]
 
 
+@pytest.mark.parametrize(("path", "part", "whole"), [
+    ("business.identity.address_lines", ["Salem, OR"], ["One Elm St", "Salem, OR 97301"]),
+    ("account.person.full_name", "Jane", "Jane Reed")])
+def test_a_part_of_an_address_or_a_name_is_no_second_one(path, part, whole):
+    result, = combine([found(path, part), found(path, whole, 2, confidence="medium")])
+    assert (result.value, result.source_ids, result.hold, result.options) == (whole, [1, 2], None, [])
+
+
 @pytest.mark.parametrize("path", [NAME, LEGAL])
 def test_names_that_differ_by_a_legal_ending_are_one_company(path):
     result = {item.path: item for item in combine([found(path, "Acme"), found(path, "Acme LLC", 2)])}

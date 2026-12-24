@@ -13,6 +13,7 @@ from app.services.setup_fill.visible import plain, visible
 COMPANY = "business.identity."
 PERSON = "account.person."
 BUSINESS_NAMES = ("prepared_by", "legal_name")
+NAMES_OF_BUSINESS = tuple(COMPANY + key for key in BUSINESS_NAMES)
 # A mailbox here says nothing about who owns the site of the same name.
 MAIL_HOSTS = frozenset(("gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com",
                          "me.com", "aol.com", "proton.me", "protonmail.com", "gmx.com", "gmx.de", "web.de", "mail.com",
@@ -425,7 +426,7 @@ class Whose:
     def company(self, item, sources) -> bool:
         """Whether a company detail is about the business: in one of its sources, it stands beside a known name of the
         business wherever it stands, and never beside the name of another one. It could be either's then."""
-        if item.path in [COMPANY + key for key in BUSINESS_NAMES] and self.business_is(item.proposed or ""):
+        if item.path in NAMES_OF_BUSINESS and self.business_is(item.proposed or ""):
             return any(source.id not in self.no for source in sources)
         for source in sources:
             if source.id in self.no:
@@ -435,7 +436,7 @@ class Whose:
             if source.kind == "url":
                 if any(map(self.business_is, self._about(source).get("business", ()))):
                     return True
-            elif item.path not in [COMPANY + key for key in BUSINESS_NAMES]:  # another name beside ours is not ours
+            elif item.path not in NAMES_OF_BUSINESS:  # another name beside ours is not ours
                 places = self._places(item.path, source)
                 if places and all(names and all(map(self.business_is, names)) for names in places):
                     return True

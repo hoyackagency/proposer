@@ -3,9 +3,9 @@ import json
 import re
 from dataclasses import replace
 from functools import lru_cache
-from typing import Generic, Literal, TypeVar, get_args
+from typing import Annotated, Generic, Literal, TypeVar, get_args
 
-from pydantic import Field, create_model, model_validator
+from pydantic import BeforeValidator, Field, create_model, model_validator
 
 from app.core.config import get_settings
 from app.schemas import setup_fill as schema
@@ -83,7 +83,20 @@ class Charge(schema.Draft):
 
 _SOLD = (list[Charge] | None, Field(default=None, max_length=5, description="Every way it is charged, when there are several."))
 BatchOffering = create_model("BatchOffering", __base__=schema.OfferingDraft, sold_as=_SOLD)
+# For a batch only: one call can hold several sources, so these are lists. With room for one answer, the assistant would
+# choose between two that differ, or leave both out, and nobody would be asked.
+_EVERY = {"business.identity": ("prepared_by", "legal_name", "address_lines"), "account.person": ("full_name", "title", "email")}
+_AS_LIST = BeforeValidator(lambda value: [value] if isinstance(value, dict) else value)
 _BATCH_RULES = {
+    "business.identity": (
+        "List every business name, legal name and address that the source gives for the business it is about, each as an "
+        "entry of its own with its own quote. When two of them differ, list both and never choose between them. One "
+        "address with all its lines is one entry. Leave out the names and addresses of clients, suppliers and other "
+        "companies that are only mentioned. "),
+    "account.person": (
+        "List the name, job title and email address of every person that the source gives as the one who signs for the "
+        "business, each as an entry of its own with its own quote. When two of them differ, list both and never choose "
+        "between them. "),
     "services.offerings": (
         "Keep every service the source names separate, even if two look alike. When the source says that one service is "
         "charged in several ways, such as by the hour or on a monthly plan, list each way in sold_as with its own quote "
@@ -118,7 +131,8 @@ def extraction_model(group, batch=False):
                     continue  # comes with the kind of work, never from a source
                 # Draft fields are optional. Omission expresses an unknown answer.
                 value_type = get_args(field.annotation)[0]
-                quoted[name] = (Quote[value_type] | None, None)
+                quoted[name] = ((Annotated[list[Quote[value_type]] | None, _AS_LIST], Field(default=None, max_length=20))
+                                if batch and name in _EVERY.get(section_id, ()) else (Quote[value_type] | None, None))
             if batch and section_id == "proposal.defaults":
                 quoted["sold_as"] = _SOLD
             model = create_model(section.key.title() + "Answers", __base__=schema.Draft, **quoted)
@@ -265,7 +279,8 @@ def read_window(group, parts, profile, timeout) -> list[schema.Finding]:
                     for way in answer or ():
                         add(f"{key}.sold_as", [way.model_dump()], Quote[str](value="-", confidence="high", evidence=way.evidence))
                 elif answer is not None:
-                    add(f"{key}.{name}", answer.model_dump(mode="json", exclude_none=True)["value"], answer)
+                    for one in answer if isinstance(answer, list) else (answer,):
+                        add(f"{key}.{name}", one.model_dump(mode="json", exclude_none=True)["value"], one)
         elif key in _LISTS:
             for answer in part:
                 value, note = answer.model_dump(mode="json", exclude_none=True)["value"], None

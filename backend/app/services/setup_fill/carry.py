@@ -114,7 +114,9 @@ class _Carried:
             return False  # its picture is gone
         if other is None:
             return True
-        if self.logo == "same" if path == LOGO else combine._form(path, field.get("proposed")) == combine._form(path, other.get("proposed")):
+        # An answer that was one of the sides already is not asked again. One that nobody has seen yet is.
+        known = _sides(field) if field["origin"] == other["origin"] else {_form(path, field.get("proposed"))}
+        if self.logo == "same" if path == LOGO else _sides(other) <= known:
             self.repeated[path] = path
             return True
         return False
@@ -147,7 +149,10 @@ class _Carried:
         there = self.path(field["path"])
         repeats = [other for section in self.new["sections"] for other in section["fields"]
                    if self.repeated.get(other["path"]) == field["path"]]
-        return {**field, "path": there, "options": self.options(field.get("options", ())),
+        options = self.options(field.get("options", ()))
+        for side in (side for other in repeats for side in _given(other)):
+            _add_side(field["path"], options, side, new=False)
+        return {**field, "path": there, "options": options,
                 "source_ids": sorted({*self.sources(field["source_ids"]), *(key for other in repeats for key in other["source_ids"])}),
                 "similar": [path for other in field.get("similar", ()) if (path := self.path(other))]}
 
@@ -158,14 +163,36 @@ class _Carried:
         return made
 
 
+def _form(path, value):
+    return combine._form(path, value)
+
+
+def _given(field):
+    """The sides of a dispute, or the one value there is."""
+    return field.get("options") or [{"value": field.get("proposed"), "source_ids": field["source_ids"], "evidence": field.get("evidence")}]
+
+
+def _sides(field):
+    return {_form(field["path"], value) for value in (field.get("proposed"), *(side["value"] for side in _given(field)))}
+
+
+def _add_side(path, sides, side, *, new=True):
+    """Add one side to the others. One that is there already gets its sources."""
+    for at, there in enumerate(sides):
+        if _form(path, there["value"]) == _form(path, side["value"]):
+            sides[at] = {**there, "source_ids": sorted({*there["source_ids"], *side["source_ids"]})}
+            return
+    if new:
+        sides.append(side)
+
+
 def _disputed(field, other):
     """Two values for one place, and no answer yet: the owner chooses."""
     if field["origin"] != other["origin"]:
         return field if field["origin"] == "stated" else other
     sides = []
-    for one in (field, other):
-        given = one["options"] or [{"value": one["proposed"], "source_ids": one["source_ids"], "evidence": one.get("evidence")}]
-        sides += [side for side in given if side["value"] not in [there["value"] for there in sides]]
+    for side in (*_given(field), *_given(other)):
+        _add_side(field["path"], sides, side)
     return {**field, "options": sides, "source_ids": sorted({*field["source_ids"], *other["source_ids"]}),
             "hold": "guess" if field["origin"] == "guess" else "conflict"}
 

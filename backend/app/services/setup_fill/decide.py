@@ -204,6 +204,9 @@ class _Work:
         settings = self.settings()
         version = settings_store.current_version(self.writes, self.org)
         services = self.services()
+        # Sources that disagree about what was saved already. One that is saved later, by hand, is the answer to that.
+        self.disputed = {field.path for _, field in self.fields()
+                         if field.options and field.hold == "conflict" and field.status == "same"}
         contracts = self.writes.exec(select(ContractTemplate).where(
             ContractTemplate.organization_id == self.org, ContractTemplate.archived_at.is_(None))).all()
         for section, field in self.fields():
@@ -404,7 +407,7 @@ class _Work:
         if path == RATE and field.proposed is None:
             return "rate_needed"  # no source gave one: the card asks for it
         if field.status == "same":
-            return None
+            return "conflict" if path in self.disputed else None
         if self.approved.get(path) == "new_item" and field.status in ("duplicate", "differs"):
             return "replaces"  # it was new when the owner said yes. One of that name was added since.
         if path in self.problems and path not in self.approved:
@@ -999,7 +1002,9 @@ class _Work:
         source = self.sources.get(int(path[7:]))
         if source is None:
             raise HTTPException(422, CHOOSE)
-        names = self.about.get(str(source.id), {}).get("business", [])
+        # Of two that it gives for one place, only the owner knows which is theirs. The one they choose is saved.
+        disputed = [side.value for _, field in self.fields() if field.path in screen.NAMES_OF_BUSINESS for side in field.options]
+        names = [name for name in self.about.get(str(source.id), {}).get("business", []) if name not in disputed]
         self.decide(path, "saved", names=names)
         source.ours = True
         self._settle()

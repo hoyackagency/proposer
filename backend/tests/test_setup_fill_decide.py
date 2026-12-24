@@ -944,3 +944,11 @@ def test_a_price_that_only_an_unclear_source_gives_waits_for_that_source(batch):
     assert batch.services()["Backups"].default_billing_rate == 50 and batch.state(S % 0 + ".default_billing_rate") == "whose"
     batch.accept("source:2")
     assert batch.state(S % 0 + ".default_billing_rate") == "price"
+
+
+def test_a_yes_to_a_file_that_names_two_companies_makes_neither_of_them_ours(batch):
+    sides = {"options": [{"value": value, "source_ids": [1]} for value in ("Harbor Lane LLC", "Birch IT")], "hold": "conflict"}
+    batch.add({LEGAL: ("Harbor Lane LLC", sides), F % 0: "We work.", F % 1: ("We bake.", {"source_ids": [2]})}, sources=_named(1, 2),
+              about={"1": {"business": ["Harbor Lane LLC", "Birch IT"]}, "2": {"business": ["Birch IT"]}}).save()
+    batch.accept("source:1")
+    assert [batch.state(path) for path in (LEGAL, F % 0, F % 1)] == ["conflict", "saved", "whose"]

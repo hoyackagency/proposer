@@ -805,3 +805,71 @@ def test_names_without_latin_letters_do_not_replace_each_other(reader, db_sessio
     rows = db_session.exec(select(Campaign).where(Campaign.kind == "offering")).all()
     assert {row.name for row in rows} == set(names) and len({row.offering_key for row in rows}) == 2
     assert set(past(db_session)) == set(titles)
+
+
+# ---- two texts of one call that disagree ----
+
+ONE = "Acme LLC, One Elm St, Salem, OR 97301. Signed by Jane Reed, Director."
+TWO = "Acme Holdings Inc, Two Oak St, Boise, ID 83702. Signed by Bob Stone, Owner."
+STREET, SIGNER_NAME = "business.identity.address_lines", "account.person.full_name"
+
+
+def _both(text):
+    """What the assistant finds in each text that is in the call."""
+    here = [name for name in (ONE, TWO) if name in text]
+    said = {ONE: ("Acme LLC", ["One Elm St", "Salem, OR 97301"], "Jane Reed", "Director"),
+            TWO: ("Acme Holdings Inc", ["Two Oak St", "Boise, ID 83702"], "Bob Stone", "Owner")}
+    return [said[one] for one in here]
+
+
+def _two_firms(reader):
+    reader.answers = {
+        "business": lambda text: {"legal_name": [quote(name, name) for name, *_ in _both(text)],
+                                  "address_lines": [quote(lines, ", ".join(lines)) for _, lines, *_ in _both(text)]},
+        "account": lambda text: {"full_name": [quote(name, name) for *_, name, _ in _both(text)],
+                                 "title": [quote(title, title) for *_, title in _both(text)]}}
+
+
+@pytest.mark.parametrize("files", [False, True])
+def test_two_texts_that_disagree_ask_which_is_right(reader, db_session, files):
+    _two_firms(reader)
+    sent = send(reader.client, ("one.txt", ONE.encode()), ("two.txt", TWO.encode())) if files else send(reader.client, texts=[ONE, TWO])
+    found = save(reader.client, finish(reader.client, db_session, sent))
+    assert len([name for name, _, _ in reader.calls if name == "business"]) == 1  # both were in one call
+    for path, sides in ((LEGAL, ["Acme LLC", "Acme Holdings Inc"]), (SIGNER_NAME, ["Jane Reed", "Bob Stone"]),
+                        (STREET, [["One Elm St", "Salem, OR 97301"], ["Two Oak St", "Boise, ID 83702"]]),
+                        ("account.person.title", ["Director", "Owner"])):
+        assert state(found, path) == "conflict", path
+        assert [(side["value"], side["source_ids"]) for side in found[path]["options"]] == [(sides[0], [1]), (sides[1], [2])]
+    db_session.expire_all()
+    identity = settings_store.get_org_settings(db_session, CLIENT_ORG).identity
+    assert not identity.address_lines and identity.signature is None
+
+
+def test_a_new_answer_beside_the_saved_one_is_asked_and_only_once(reader, db_session):
+    _two_firms(reader)
+    first = save(reader.client, finish(reader.client, db_session, send(reader.client, texts=[ONE])))
+    assert state(first, LEGAL) == "saved"
+    body = finish(reader.client, db_session, send(reader.client, texts=[ONE + " ", TWO]))
+    found = save(reader.client, body)
+    assert state(found, LEGAL) == "conflict" and [side["value"] for side in found[LEGAL]["options"]] == ["Acme LLC", "Acme Holdings Inc"]
+
+    def legal():
+        db_session.expire_all()
+        return settings_store.get_org_settings(db_session, CLIENT_ORG).identity.legal_name
+
+    assert legal() == "Acme LLC"  # what is saved stays until a yes
+    accept(reader.client, body, LEGAL, edits={LEGAL: "Acme Holdings Inc"})
+    assert legal() == "Acme Holdings Inc"
+    again = save(reader.client, finish(reader.client, db_session, send(reader.client, texts=[ONE + " ", TWO])))
+    assert state(again, LEGAL) == "saved" and legal() == "Acme Holdings Inc"
+
+
+def test_a_choice_typed_in_settings_answers_the_question_too(reader, db_session):
+    _two_firms(reader)
+    body = finish(reader.client, db_session, send(reader.client, texts=[ONE, TWO]))
+    assert state(save(reader.client, body), LEGAL) == "conflict"
+    settings_store.merge_group(db_session, CLIENT_ORG, "identity", lambda _: {"legal_name": "Acme LLC"}, actor=OLIVE)
+    db_session.commit()
+    for _ in range(2):
+        assert state(save(reader.client, body), LEGAL) is None
