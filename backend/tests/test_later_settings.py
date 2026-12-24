@@ -87,6 +87,7 @@ def test_nobody_can_save_or_see_a_way_to_estimate_yet(owner_client, db_session):
     assert refused.status_code == 404 and refused.json()["code"] == "unknown_settings_group"
     read = owner_client.get("/api/v1/settings")
     assert "estimation" not in read.json()["settings"] and NEWER not in read.text
+    assert "Estimation" not in str(sorted(owner_client.get("/openapi.json").json()["components"]["schemas"]))
     db_session.add(SettingsEvent(organization_id=ACME, version=2, actor_id="x", actor_name="X", settings_group="estimation",
                                  changes=[{"field": "estimation.methods", "old": [], "new": [METHOD]}]))
     db_session.commit()

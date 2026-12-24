@@ -363,7 +363,7 @@ class OrgSettingsRead(OrgSettings):
     there is something to do with them."""
 
     internal_pricing: InternalPricingSettings | None = None
-    estimation: EstimationSettings = Field(default_factory=EstimationSettings, exclude=True)
+    estimation: Any = Field(default=None, exclude=True)  # Any: its shape is not in the API schema either
 
 
 # The groups a caller may save. `estimation` joins them in the release that saves it.
