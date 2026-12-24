@@ -3,7 +3,9 @@
 generate the proposal's planning documents -> (review gate: stop, drafts wait for a human) -> review them as the agent in
 catalog order (each becomes a proposal source) -> for story points: an engine run from the reviewed Jira plan, adopted,
 with the engine's recommended row set as the offer (no capacity target: the cheapest priced, selectable row, reason
-"no_target_cheapest_row"). Other methodologies stop after review ("fallback"). Only background writes run the chain.
+"no_target_cheapest_row"). Other methodologies stop after review ("fallback"), and so does a write whose billing rate is
+0 ("prices_hidden"): an offer the app set would put prices in a proposal the owner wants without them. Only background
+writes run the chain.
 
 The chain never raises and never blocks the bid: every step runs in a session of its own (rolled back on failure), the
 time budget is checked between steps and, while generating, before each next document kind, and the outcome is a
@@ -26,10 +28,11 @@ from pydantic import BaseModel
 from sqlmodel import Session, select
 
 from app.core.tenancy import campaign_for_proposal
-from app.models import AgentRun, EngineRun, PlanningDocument, PlanningDocumentVersion, Proposal, QARecord
+from app.models import AgentRun, Client, EngineRun, PlanningDocument, PlanningDocumentVersion, Proposal, QARecord
 from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.schemas.planning_document import PlanningGenerateRequest
 from app.services import offerings
+from app.services.commercial import BillingRateMissing, billing_rate_for
 from app.services.defaults_snapshot import settings_version_entry
 from app.services.engine_runs.pipeline import lowest_fee_row
 from app.services.hermes_client import redact
@@ -176,12 +179,14 @@ def _error(exc: BaseException) -> str:
 
 def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: float,
                        now: Callable[[], float] = time.monotonic,
-                       definition: DefinitionInput | None = None) -> ChainResult:
+                       definition: DefinitionInput | None = None,
+                       billing_rate_override: float | None = None) -> ChainResult:
     """Run the chain for ``proposal_id``; never raises. ``session`` only supplies the database: every step opens a
     session of its own, so a failed step can't leave the caller's session in a failed transaction.
 
     ``definition`` is a brief write's snapshot (the person's selected sources and interview answers): generation reads
-    it instead of freezing the saved free-text notes (input_definition)."""
+    it instead of freezing the saved free-text notes (input_definition). ``billing_rate_override`` is the rate sent with
+    the write, which comes before the proposal's, the client's and the workspace's."""
     bind = session.get_bind()
     started = now()
     state: dict = {"documents": [], "reviewed": [], "skipped": [], "engine_run_id": None}
@@ -266,6 +271,16 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
             return result("fallback", f"methodology {methodology} has no automatic engine run")
         if "jira_plan" not in versions:
             raise _StepFailed("engine_run: no Jira plan was generated")
+
+        def prices_hidden(own: Session) -> bool:
+            proposal = own.get(Proposal, proposal_id)
+            try:
+                return billing_rate_for(own, own.get(Client, proposal.client_id), proposal, billing_rate_override) == 0
+            except BillingRateMissing:
+                return False  # the writer refuses the write itself
+
+        if step("price_choice", prices_hidden):
+            return result("fallback", "prices_hidden")
         plan = versions["jira_plan"]
 
         def engine_run(own: Session):
