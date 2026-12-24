@@ -19,6 +19,10 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
   fields of business.identity and account.person, one entry for each place where the value stands in a source. A labeled
   sender or a mail domain that is not known to be the business's counts as the name of another business.
 - clients: names of clients that were left out of the findings. No other text may hold them unasked.
+- said: {path of a service or project: {"by": what each source says of it, "whole": all of it together}}, so that a no to a
+  source takes out its words and no others. decide.py adds "less" while words are out, "made" and "instead" (the questions
+  about details that came or went with an answer) and "hand" (details with a yes of a person that wait for their item).
+- off: {service key: undo} of the services that this read made and took back with their source.
 - moved: on an earlier read, the id of the one that carries it on (carry.py). It takes no more decisions.
 - work: only while the read runs, removed with the source text (jobs._finish).
   {"windows": [{"page": bool, "parts": [[source id, start, end]]}], "done": [[window, group]] read so far, "found": the

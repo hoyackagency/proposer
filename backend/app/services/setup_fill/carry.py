@@ -251,8 +251,7 @@ def merge(new: dict, old: dict, logo=None) -> dict:
         for field in section["fields"]:
             if twin := it.namesakes.get(field["path"]):
                 field["similar"] = list(dict.fromkeys([*field.get("similar", ()), twin]))
-                if it.decided.get(next(path for path, there in it.paths.items() if there == twin), {}).get("state") is None:
-                    held.setdefault(field["path"], "same_name")
+                held.setdefault(field["path"], "same_name")
     for section in old["sections"]:
         there = sections.setdefault(section["id"], {**section, "fields": []})
         by_path = {field["path"]: at for at, field in enumerate(there["fields"])}
@@ -309,4 +308,4 @@ def merge(new: dict, old: dict, logo=None) -> dict:
         "names": {**{path: name for path, name in it.names.items() if path not in it.repeated}, **it.by_path(it.old_names)},
         "aside": it.by_path(old.get("aside"), lambda one: {**one, "options": it.options(one["options"]),
                                                           "source_ids": it.sources(one["source_ids"])}),
-        "said": it.said(), "confirmed_contract_defaults": old.get("confirmed_contract_defaults", False)}
+        "said": it.said(), "off": {**(new.get("off") or {}), **(old.get("off") or {})}, "confirmed_contract_defaults": old.get("confirmed_contract_defaults", False)}
