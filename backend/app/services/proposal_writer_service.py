@@ -3390,10 +3390,11 @@ def _calendar_rows(cost_model: PricingCostModel) -> list[str]:
 
 
 def _render_pricing_model_markdown(cost_model: PricingCostModel, payment_terms: str, *, method: str = "t_and_m") -> str:
-    from app.services.engagement import terms_from_pricing_text, validate_monthly_payment_terms
+    from app.services.engagement import terms_from_pricing_text, terms_words_for_plan, validate_monthly_payment_terms
 
     validate_monthly_payment_terms(cost_model, cost_model.payment_terms)
     validate_monthly_payment_terms(cost_model, terms_from_pricing_text(payment_terms))
+    payment_terms = terms_words_for_plan(payment_terms, cost_model)
     if cost_model.prices_hidden:
         return _render_hidden_pricing_markdown(cost_model, method)
     lines = [

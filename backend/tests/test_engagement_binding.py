@@ -290,6 +290,20 @@ def test_model_caption_from_stored_terms_is_rendered(standard_bound) -> None:
     assert d.engagement["terms_text"] == _structured_payment_terms(TERMS)
 
 
+@pytest.mark.parametrize("rewritten", [True, False])
+def test_the_glance_of_a_short_plan_says_what_its_pricing_says(standard_bound, rewritten) -> None:
+    """Three weeks: a deposit and one final invoice. A draft written before the short wording keeps its own words."""
+    s, proposal, _ = standard_bound
+    short = MODEL.model_copy(update={"timeline_weeks": 3})
+    words = _structured_payment_terms(TERMS)
+    pricing = _render_pricing_model_markdown(short if rewritten else MODEL, words)
+    draft = STANDARD.model_copy(update={"pricing": pricing, "pricing_model": short})
+    d = bind(s, proposal, draft, charts=False)
+    assert [i.label for i in d.engagement["schedule"].invoices] == ["Deposit", "Final"]
+    assert d.engagement["terms_text"] in pricing
+    assert ("invoice monthly" in d.engagement["terms_text"]) is not rewritten
+
+
 def test_unparsed_pricing_terms_give_no_caption(standard_bound) -> None:
     s, proposal, _ = standard_bound
     proposal.payment_terms_json = None
