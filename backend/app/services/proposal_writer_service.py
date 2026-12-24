@@ -49,7 +49,7 @@ from app.services.variants import registry as variant_registry
 from app.services import exhibits as exhibits_service
 from app.services import greeting
 from app.services import quote as quote_service
-from app.services.price_text import name_without_price, without_prices
+from app.services.price_text import name_without_price, without_prices, without_stale_prices
 from app.services.support_pricing import support_line
 from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks, private_runtime, runtime_resolver
 from app.services.commercial import (
@@ -2442,8 +2442,10 @@ def _priced_cost_model(raw: str, checks: PricingChecks | None = None) -> tuple[P
     data.pop("prices_hidden", None)  # the owner's choice, never the model's
     if checks is not None and checks.hidden:
         data = _hidden_figures(data)
-    elif checks is not None and checks.method == "fixed_price":
-        data = _figures_from_milestone_hours(data, checks)
+    elif checks is not None:
+        data = without_reply_prices(data, checks.billing_rate or checks.fallback_rate, checks.target_budget)
+        if checks.method == "fixed_price":
+            data = _figures_from_milestone_hours(data, checks)
     problems = _unpriced_figures(data, checks)
     if checks is not None and checks.method == "fixed_price" and _no_priced_data(data):
         problems = [*problems, NO_PRICED_WORK_PROBLEM]
@@ -2483,6 +2485,42 @@ def _hidden_figures(data: dict) -> dict:
     hours = [max(_number(m.get("hours")) or 0, 0) for m in fixed["milestones"]]
     if any(hours):
         fixed["total_hours"] = round(sum(hours), 2)
+    return fixed
+
+
+def without_reply_prices(data: dict, rate: float | None, budget: float | None = None) -> dict:
+    """A reply that prices the work at another rate than `rate`, the one the draft uses, without what its texts say of that
+    price. The figures are worked out again, but its sentences would still tell the client the old ones."""
+    hours, total = _number(data.get("total_hours")) or 0, _number(data.get("total_budget")) or 0
+    named = _number(data.get("billing_rate")) or (total / hours if hours > 0 else 0)
+    if not rate or named <= 0 or abs(named - rate) < .005:
+        return data
+    milestones = data.get("milestones") if isinstance(data.get("milestones"), list) else []
+    figures = [named, named * hours, total, total - (budget or total), *(_number(data.get(key)) or 0 for key in ("weekly_burn", "monthly_fee")),
+               *(_number(m.get("estimate")) or 0 for m in milestones if isinstance(m, dict))]
+    figures = [figure for figure in figures if figure > 0]
+
+    def cleaned(item, **rules):
+        """The item with each named text cleaned; a reply with another shape is left to the checks that follow."""
+        return {**item, **{key: rule(item[key]) for key, rule in rules.items() if isinstance(item.get(key), str)}} if isinstance(item, dict) else item
+
+    def text(value: str) -> str:
+        return without_stale_prices(value, figures)
+
+    def milestone(item, number: int):
+        name = name_without_price(str(item.get("milestone") or ""), f"Milestone {number}") if isinstance(item, dict) else ""
+        fixed = cleaned(item, milestone=lambda _: name, scope=lambda value: text(value) or name, notes=text)
+        if isinstance(fixed, dict) and isinstance(fixed.get("tasks"), list):
+            fixed["tasks"] = [cleaned(task, task=lambda value, at=at: name_without_price(value, f"Task {at}"), notes=text)
+                              for at, task in enumerate(fixed["tasks"], 1)]
+        return fixed
+
+    fixed = cleaned(data, budget_gap_reason=text, constraint_rationale=text)
+    if milestones:
+        fixed["milestones"] = [milestone(item, number) for number, item in enumerate(milestones, 1)]
+    if isinstance(data.get("deferred_items"), list):
+        fixed["deferred_items"] = [left for item in data["deferred_items"]
+                                   if (left := name_without_price(item, "") if isinstance(item, str) else item)]
     return fixed
 
 

@@ -1,12 +1,14 @@
 """Amounts and free-of-charge wording in the text of a proposal that does not show its prices.
 
-Pure text rules, used only when prices are hidden: the writer cleans what prints in or beside Pricing with them, the
-export checks report what is left, and the review refuses to add either. Priced drafts keep exhibits.CURRENCY_RE.
+Pure text rules for hidden prices: the writer cleans what prints in or beside Pricing with them, the export checks
+report what is left, and the review refuses to add either. Priced drafts keep exhibits.CURRENCY_RE; for them only
+without_stale_prices is used, on what the AI wrote about a price the draft does not use.
 
 An amount is the client's own (a threshold, a volume of orders, their budget) only when the words beside it say so.
 Every other amount may be our price.
 """
 import re
+from collections.abc import Collection
 
 _UNITS = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen"
 _TENS = "twenty thirty forty fifty sixty seventy eighty ninety"
@@ -213,6 +215,28 @@ def without_prices(text: str, *, keep_something: bool = False) -> str:
         return text
     kept = [cut for sentence in _SENTENCE_END_RE.split(text) if (cut := _cut_sentence(sentence).strip())]
     return " ".join(kept) if kept or not keep_something else text
+
+
+def _states_one_of(text: str, figures: Collection[float]) -> bool:
+    """Whether one of our amounts in the text is one of `figures`, give or take the rounding of "$18k"."""
+    said = [float(number.replace(",", "")) * (1000 if thousands else 1)
+            for start, end in our_amounts(text)
+            for number, thousands in re.findall(rf"({_DIGITS})\s?(k\b|thousand\b)?", text[start:end], re.IGNORECASE)]
+    return any(abs(value - figure) <= 0.02 * figure for value in said for figure in figures)
+
+
+def without_stale_prices(text: str, figures: Collection[float]) -> str:
+    """Text written for a price that no longer holds, without what it says of that price: `figures` are its rate, totals
+    and estimates. A sentence that still states one of them goes whole, and so does the stump of a cut one ("Estimate
+    assumes."). Other amounts stay, such as a cost the client pays to someone else."""
+    sentences = [sentence.strip() for sentence in _SENTENCE_END_RE.split(text)]
+    kept = []
+    for sentence in sentences:
+        cut = _cut_sentence(sentence).strip()
+        stump = cut != sentence and cut.endswith((".", "!", "?", ";")) and len(cut.split()) < 4
+        if cut and not stump and not _states_one_of(cut, figures):
+            kept.append(cut)
+    return text if kept == [sentence for sentence in sentences if sentence] else re.sub(r";$", ".", " ".join(kept))
 
 
 def name_without_price(name: str, fallback: str) -> str:

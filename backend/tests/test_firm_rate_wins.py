@@ -134,3 +134,52 @@ def test_any_other_rewritten_section_keeps_the_saved_price_too(writer, workspace
     workspace(100)
     pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="overview_objectives"))
     assert newest_price(session, proposal) == (125, 120, 15000)
+
+
+# What the AI says of the price at its own rate
+
+OWN_WORDS = "At $125 an hour the work costs $15,000, which is $5,000 above your budget."
+
+
+def reply_with_its_own_prices(**over) -> str:
+    work = milestones(80, 40)
+    work[0] |= {"milestone": "Map the intake ($10,000)", "scope": "Two sites. 80 hours at $125 an hour, $10,000.", "notes": "The $10,000 covers both sites.",
+                "tasks": [{"task": "Interviews, $125 an hour", "hours": 80, "notes": "Billed at $125 an hour. On site."}]}
+    work[1] |= {"notes": "Hosting costs about $200 a month, paid by you."}
+    for milestone in work:
+        milestone["estimate"] = milestone["hours"] * 125
+    return reply_at_125(**{"milestones": work, "budget_gap_reason": OWN_WORDS, "deferred_items": ["Patient portal, about $3,900"],
+                           "constraint_rationale": "Priced at $125 an hour. Three clinics.", **over})
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_what_the_ai_says_of_its_own_price_never_reaches_the_client(writer, workspace, monkeypatch, method):  # noqa: F811
+    """Not even when the AI is asked again for the reason and says the same."""
+    session, proposal, _, replies = writer
+    replies.append(reply_with_its_own_prices())
+    monkeypatch.setattr(pws.llm_tasks, "follow_up", lambda *a, **k: replies[-1])
+    workspace(100)
+    draft = write(session, proposal, pricing_method=method, target_budget=10000)
+    said = draft.model_dump_json()
+    assert not [amount for amount in ("$125", "$15,000", "$10,000 covers", "$5,000", "$3,900") if amount in said]
+    first, second = draft.pricing_model.milestones
+    assert (first.milestone, first.scope, first.notes) == ("Map the intake", "Two sites.", "")
+    assert (first.tasks[0].task, first.tasks[0].notes) == ("Interviews", "On site.")
+    assert second.notes == "Hosting costs about $200 a month, paid by you."
+    assert (draft.pricing_model.deferred_items, draft.pricing_model.constraint_rationale) == (["Patient portal"], "Three clinics.")
+    assert "This price is $2,000 (20%) above your stated budget of $10,000." in draft.executive_summary
+
+
+@pytest.mark.parametrize("reason, left", [(OWN_WORDS, ""), ("It covers three clinics at $125 an hour.", "It covers three clinics.")])
+def test_a_budget_reason_that_was_only_a_price_is_asked_for_again(reason, left):
+    checks = pws._pricing_checks(ProposalWriterRequest(target_budget=10000), None, billing_rate=100, default_pace=15)
+    model, _, problems = pws._priced_cost_model(reply_at_125(budget_gap_reason=reason), checks)
+    assert model.budget_gap_reason == left
+    assert any(problem.startswith(pws.BUDGET_GAP_PROBLEM) for problem in problems) is (not left)
+
+
+@pytest.mark.parametrize("firm_rate", [125, None])
+def test_a_reply_at_the_firms_rate_keeps_its_words(firm_rate):
+    checks = pws._pricing_checks(ProposalWriterRequest(target_budget=10000), None, billing_rate=firm_rate, default_pace=15)
+    model, _, _ = pws._priced_cost_model(reply_with_its_own_prices(), checks)
+    assert (model.budget_gap_reason, model.milestones[0].milestone) == (OWN_WORDS, "Map the intake ($10,000)")

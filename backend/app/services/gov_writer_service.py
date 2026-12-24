@@ -298,6 +298,14 @@ class BidNeedsPrice(ValueError):
         super().__init__("This bid needs a price schedule. Enter a rate on the proposal, or give each price item an amount.")
 
 
+def _at_firm_rate(cost: PricingCostModel, rate: float, default_pace: float) -> PricingCostModel | None:
+    """The estimate's hours priced at the firm's rate, without what its texts say of the price at the AI's own."""
+    from app.services import proposal_writer_service as pws
+
+    cost = PricingCostModel.model_validate(pws.without_reply_prices(cost.model_dump(exclude_unset=True), rate))
+    return pws._normalize_pricing_model(cost.model_copy(update={"billing_rate": rate}), rate, default_pace=default_pace)
+
+
 def _price(session, proposal, client, qa, campaigns, pricing, request, evidence):
     """Resolve existing calculators before composing a Gov narrative."""
     from app.services import proposal_writer_service as pws
@@ -378,9 +386,7 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
                 PricingCostModel, request, role="pricing", session=session,
                 reasoning_effort=get_settings().pricing_reasoning_effort or None,
             )
-        cost.billing_rate = rate
-        cost = pws._normalize_pricing_model(cost, rate,
-                                            default_pace=get_org_settings(session, proposal).commercial.weekly_pace_hours)
+        cost = _at_firm_rate(cost, rate, get_org_settings(session, proposal).commercial.weekly_pace_hours)
         if not cost or cost.total_hours <= 0 or any(m.hours < 0 for m in cost.milestones):
             raise ValueError("A positive, valid scope estimate is required")
         record = pws._save_ai_cost_model(session, proposal.id, cost)

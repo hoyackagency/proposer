@@ -2,6 +2,7 @@
 import json
 import logging
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from docx import Document
@@ -893,3 +894,29 @@ def test_gov_attach_without_selection_fails_clearly(session):
     session.commit()
     with pytest.raises(ValueError, match="Include at least one contract on this bid before attaching contracts"):
         generate(session, proposal)
+
+
+# The firm's rate prices a bid, never a rate the AI wrote
+
+def _ai_estimate(rate=150, **over):
+    """120 hours as the AI prices them at `rate`, with its own price in the notes."""
+    return PricingCostModel.model_validate({"billing_rate": rate, "recommended_weekly_hours": 15, "weekly_burn": 15 * rate, "timeline_weeks": 8, "total_hours": 120, "total_budget": 120 * rate, "milestones": [
+        {"milestone": "Build", "scope": "Read the attachments.", "hours": 80, "estimate": 80 * rate, "notes": f"One mailbox. 80 hours at ${rate} an hour."},
+        {"milestone": "Train", "scope": "One session.", "hours": 40, "estimate": 40 * rate, "notes": f"The ${40 * rate:,} covers the guide."}], **over})
+
+
+def _bid(session, rate, **request):
+    proposal = session.exec(select(Proposal)).one()
+    client = session.get(Client, proposal.client_id)
+    client.billing_rate = rate
+    session.commit()
+    newest = session.exec(select(PricingModel).order_by(PricingModel.created_at.desc())).first()
+    price, snapshot, source, _ = gov._price(session, proposal, client, [], [], newest, ProposalWriterRequest(**request), {})
+    return price, snapshot, session.get(PricingModel, UUID(source))
+
+
+def test_a_fresh_bid_estimate_keeps_no_price_the_ai_wrote(session, monkeypatch):
+    seed(session)
+    monkeypatch.setattr(gov, "_call_json", lambda *a, **k: _ai_estimate())
+    price, _, _ = _bid(session, 100, billing_rate_override=100)
+    assert [(r["Amount"], r["Assumptions"]) for r in price.table.rows] == [("$8,000.00", "One mailbox."), ("$4,000.00", "")]
