@@ -853,12 +853,16 @@ def test_a_no_to_a_source_takes_back_what_was_saved_from_it_without_a_yes(batch)
     assert now.writer.past_performance == [] and now.visuals.style_prompt != "Calm." and not batch.services()["Audits"].is_active
     gone = (F % 0, S % 0, P % 0, "proposal.visual_style")
     assert {batch.state(path) for path in gone} == {"skipped"} and {batch.field(path)["hold"] for path in gone} == {"whose"}
-    assert batch.field(S % 0 + ".default_billing_rate")["decision"]["state"] != "saved"
+    assert batch.field(S % 0 + ".default_billing_rate") is None  # it comes after a yes to its service
     batch.accept("source:1")  # changed their mind
     now = batch.settings()
-    assert "We work in Salem." in now.writer.facts and len(now.writer.past_performance) == 1 and now.visuals.style_prompt == "Calm."
+    assert "We work in Salem." in now.writer.facts and now.visuals.style_prompt == "Calm."
+    # A service or a project is never saved by itself again. It is one question, with all that the file says.
+    assert now.writer.past_performance == [] and not batch.services()["Audits"].is_active
+    assert batch.state(S % 0) == batch.state(P % 0) == "unsure" and batch.field(S % 0)["proposed"]["deliverables"] == ["Report"]
+    batch.accept(S % 0, P % 0)
     row = batch.services()["Audits"]
-    assert row.is_active and row.default_billing_rate == 90 and {batch.state(path) for path in gone} == {"saved"}
+    assert len(batch.settings().writer.past_performance) == 1 and row.is_active and row.default_billing_rate == 90
     assert batch.state(S % 0 + ".default_billing_rate") == "price"
 
 
@@ -940,6 +944,8 @@ def test_price_lists_that_name_nobody_become_one_choice_or_move_to_the_next(batc
     assert batch.state(S % 0) == "whose" and [side["value"] for side in batch.field(rate)["options"]] == [110, 130]
     batch.post("skip", paths=["source:2"])
     batch.accept("source:3")
+    assert batch.state(S % 0) == "unsure"  # after a no to a file that names it, only a yes to it saves it
+    batch.accept(S % 0)
     assert batch.state(S % 0) == "saved" and batch.state(rate) == "price" and batch.field(rate)["proposed"] == 130
 
 

@@ -18,7 +18,11 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
 - near: {path: [{"source_id", "value", "names": [names of businesses, or of people, within 500 characters]}]} for the
   fields of business.identity and account.person, one entry for each place where the value stands in a source. A labeled
   sender or a mail domain that is not known to be the business's counts as the name of another business.
-- clients: names of clients that were left out of the findings. No other text may hold them unasked.
+- clients: every name of a client that a source gave, whatever was answered to it. No other text may hold them unasked.
+- said: {path of a service or project: {"by": what each source says of it, "whole": all of it together, "made": the paths of
+  the details that were taken out of it}}. Not there when it is not known, or in a read from before (decide.py).
+- again: {path of a service or project one of whose files got a no: {"off": [key, columns] of its service that was switched off, "later": its
+  details that are asked after a yes to it}}. Only a yes of a person saves it (decide.py).
 - moved: on an earlier read, the id of the one that carries it on (carry.py). It takes no more decisions.
 - work: only while the read runs, removed with the source text (jobs._finish).
   {"windows": [{"page": bool, "parts": [[source id, start, end]]}], "done": [[window, group]] read so far, "found": the
@@ -573,13 +577,16 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
             warnings.append(warning)
     if _refused(session, row, lock=True) != refused:  # answered in the meantime. From here on, an answer waits.
         return _finish(session, row, texts)
-    sections = _review(combined, malformed, row.scope, settings, services, contracts, warnings, work["site"])
+    said = {}
+    sections = _review(combined, malformed, row.scope, settings, services, contracts, warnings, work["site"], said)
     if work["logo"] and work["logo"]["from"] in refused:
         row.attachment = row.attachment_type = None  # it must not take the place of the picture of the earlier read
     elif work["logo"]:
         _add_logo(sections, work["logo"], settings, version)
     row.result_json = {**stored, "sources": [one.model_dump(mode="json") for one in every], "about": about,
-                       "near": _near(found, known, plain, about), "clients": sorted(clients)}
+                       "near": _near(found, known, plain, about), "said": said, "clients": sorted(clients.union(
+                           name for one in found if one.path == screen.PROJECTS and isinstance(one.value, dict)
+                           and isinstance(name := one.value.get("client_name"), str)))}
     jobs.complete(session, row, sections, list(dict.fromkeys(warnings)))
     _carry_on(session, row)
 
@@ -894,9 +901,9 @@ def _unusable(section, key, value, settings):
     return issues and targets.together(issues.problems)
 
 
-def _review(combined, malformed, scope, settings, services, contracts, warnings, site):
+def _review(combined, malformed, scope, settings, services, contracts, warnings, site, said):
     """The combined findings as the sections of a review, through the same checks as a pasted answer. `malformed` ones
-    are only shown, with the reason why they cannot be used."""
+    are only shown, with the reason why they cannot be used. `said` is given what each source says of an item."""
     document, by_path, places, refused = {"format": SETUP_FORMAT, "version": SETUP_VERSION}, {}, {}, []
     for at, one in enumerate(combined):
         if not _in_scope(one, scope):
@@ -966,6 +973,10 @@ def _review(combined, malformed, scope, settings, services, contracts, warnings,
             field.similar = [places[other] for other in one.similar if other in places]
             field.note = " ".join(dict.fromkeys(filter(None, (field.note, one.note)))) or None
             field.default_accept = field.default_accept and one.origin == "stated"
+            if section.id in (screen.SERVICES, screen.PROJECTS) and one.origin == "stated" and (
+                    one.said or len(one.source_ids) == 1 and not one.options) and (field.status != "invalid" or field.missing_fields):
+                whole = {"value": field.proposed, "source_ids": one.source_ids, "evidence": one.evidence, "confidence": one.confidence}
+                said[field.path] = {"by": one.said or [whole], "whole": whole, "made": []}
             if field.path == _COMPANY + "colors":
                 field.original = next((site[str(key)]["originals"] for key in one.source_ids if str(key) in site), None)
     return sections

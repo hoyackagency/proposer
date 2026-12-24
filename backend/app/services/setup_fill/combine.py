@@ -296,7 +296,18 @@ def _merge(path, items, ours, dropped):
                 options.extend(Option(value={detail: part}, source_ids=_sources(who), evidence=who[0].evidence)
                                for part, who in sides.values())
     return base.model_copy(update={"value": value, "source_ids": sources, "confidence": confidence, "note": note, "evidence": evidence,
-                                   "options": options, "hold": "conflict" if options else None})
+                                   "options": options, "hold": "conflict" if options else None,
+                                   "said": [item.model_dump(mode="json", include={"value", "source_ids", "evidence", "confidence"}) for item in items]})
+
+
+def again(path, said, ours, clients):
+    """One item from what is left of `said` after a no to some of its sources. `clients` were named by any of them: a text
+    that holds such a name still says so."""
+    item = _merge(path, [Finding(path=path, **one) for one in said], ours, set())
+    for name in clients if path == _PROJECTS else ():
+        if not item.value.get("client_name"):
+            item.value = restrict(item.value, name)
+    return item
 
 
 def _clusters(path, items):
@@ -322,7 +333,7 @@ def _apart(path, items, taken):
         forms = {normalize(name) for name in names}
         if (all(audience and len(audience) <= _AUDIENCE for audience in audiences) and len(forms) == len(items)
                 and not forms & taken and all(len(name) <= _NAME for name in names)):
-            return [item.model_copy(update={"value": {**item.value, "name": name}})
+            return [item.model_copy(update={"value": {**item.value, "name": name}, "said": []})
                     for item, name in zip(items, names, strict=True)]
     return [items[0], *(item.model_copy(update={"hold": "same_name"}) for item in items[1:])]
 
@@ -339,7 +350,7 @@ def _split(item, taken):
         options = [Option(value={"default_pricing_method": way["value"]}, source_ids=item.source_ids,
                           evidence=way["evidence"]) for way in ways]
         rest = {key: part for key, part in item.value.items() if key != "sold_as"}
-        return [item.model_copy(update={"value": rest, "options": [*item.options, *options], "hold": item.hold or "conflict"})]
+        return [item.model_copy(update={"value": rest, "options": [*item.options, *options], "hold": item.hold or "conflict", "said": []})]
     kinds = [way["value"] for way in ways]
     rate_at = kinds.index("t_and_m") if "t_and_m" in kinds else 0
     table_at = kinds.index("fixed_price") if "fixed_price" in kinds else 0
@@ -354,7 +365,7 @@ def _split(item, taken):
                 options.extend(option for option in item.options if detail in option.value)
         hold = item.hold if item.hold != "conflict" else None
         result.append(item.model_copy(update={"value": one, "evidence": way["evidence"] or item.evidence, "options": options,
-                                              "hold": hold or ("conflict" if options else None)}))
+                                              "hold": hold or ("conflict" if options else None), "said": []}))
     return result
 
 

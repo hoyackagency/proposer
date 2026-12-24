@@ -216,6 +216,11 @@ def test_four_papers_of_a_new_firm_in_every_order(reader, db_session, order):
     assert [path for path, field in fields(found).items() if not field["decision"] and field["hold"]] == []
 
 
+def asked_anew(found):
+    """The services that a no to one of their files took out. Each is one question."""
+    return [path for path, field in fields(found).items() if state(fields(found), path) == "unsure" and path.endswith("]") and path.startswith("services.")]
+
+
 def test_the_prices_of_our_list_stay_when_the_other_file_is_refused(reader, db_session):
     new_firm(reader, db_session)
     body, _ = read(reader, db_session, *FOUR)
@@ -223,6 +228,9 @@ def test_the_prices_of_our_list_stay_when_the_other_file_is_refused(reader, db_s
     accept(reader.client, body, "source:2")
     found = review(reader, body)
     question, = found["price_questions"]
+    accept(reader.client, body, *question["lists"][0]["paths"])
+    accept(reader.client, body, *asked_anew(review(reader, body)))  # the refused file names these too
+    question, = review(reader, body)["price_questions"]  # and the price of each comes with its service
     accept(reader.client, body, *question["lists"][0]["paths"])
     assert saved_prices(db_session) == {name: [price] for name, price in WANTED.items()}
     assert "source:1" not in asking(review(reader, body))
@@ -267,6 +275,11 @@ def test_the_same_price_in_two_files_is_not_lost_with_one_of_them(reader, db_ses
         path = "source:" + answer[1]
         accept(reader.client, body, path) if answer[0] == "y" else skip(reader, body, paths=[path])
         for question in review(reader, body)["price_questions"]:
+            accept(reader.client, body, *question["lists"][0]["paths"], edits=question["lists"][0]["edits"])
+    if "n" in answers:
+        assert len(again := asked_anew(review(reader, body))) == 3
+        accept(reader.client, body, *again)
+        for question in review(reader, body)["price_questions"]:  # what is not answered yet comes with its service
             accept(reader.client, body, *question["lists"][0]["paths"], edits=question["lists"][0]["edits"])
     assert saved_prices(db_session) == {name: [price] for name, price in WANTED.items()}
 
@@ -316,10 +329,17 @@ def test_what_our_leaflet_says_of_a_service_that_another_source_names_too_comes_
     found = answer(reader, body, " ".join(f"{step[0]}{number[int(step[1])]}" for step in steps.split()))
     last = {step[1]: step[0] for step in steps.split()}
     wanted = FULL if last["2"] == "y" else BARE
+    if "n" in steps:  # it is one question then, and shows all that its yes saves, a promise too
+        assert not any(row.is_active for row in db_session.exec(select(Campaign).where(Campaign.kind == "offering")))
+        again = asked_anew(found)
+        assert len(again) == 2 and not any(field["hold"] and not field["decision"] for path, field in fields(found).items() if path not in again)
+        accept(reader.client, body, *again)
+        found = review(reader, body)
+        wanted = BARE if last["2"] == "n" else {**FULL, "Managed help desk": (FULL["Managed help desk"][0], ["a monthly report", "a call back within the hour"])}
     assert services(db_session) == wanted and all(row.is_active for row in db_session.exec(select(Campaign).where(Campaign.kind == "offering")))
     assert not any(field["hold"] == "replaces" for field in fields(found).values())
     # A promise in a list still needs a yes of its own.
-    assert [field["proposed"] for path, field in fields(found).items() if state(fields(found), path) == "commitment"] == (["a call back within the hour"] if last["2"] == "y" else [])
+    assert [field["proposed"] for path, field in fields(found).items() if state(fields(found), path) == "commitment"] == (["a call back within the hour"] if "n" not in steps else [])
 
 
 @pytest.mark.parametrize("ours_first", [True, False])
