@@ -15,12 +15,13 @@ from app.schemas.planning import PlanningProposalPricingRequest, PlanningScopeIn
 from app.schemas.pricing import TAndMPricingRequest
 from app.schemas.proposal import ProposalCreate
 from app.schemas.proposal_writer import ProposalDraft, ProposalDraftUpdate, ProposalSectionRegenerateRequest, ProposalWriterRequest
-from app.services import commercial, gov_writer_service as gov, planning_writer_service as planning
+from app.services import commercial, gov_writer_service as gov, planning_writer_service as planning, write_jobs
 from app.services.commercial import HIDDEN_PRICES_WRITER_RULE, PRICES_NOT_SHOWN, draft_hides_prices
 from app.services.document_profiles import parse_draft
 from app.services.engagement import from_pricing_model
 from app.services.pricing.planning import PlanningPricesHidden
 from app.services.pricing_service import create_planning_pricing, create_t_and_m_pricing
+from app.services.quote_view import hide_source
 from tests.settings_fixtures import ACME, HOYACK_SETTINGS, http, make_proposal, owner_client, signed_in  # noqa: F401
 from tests.test_exhibits_writer import FAKE_LLM, FIXED_SETTINGS, seed, writer_draft
 from tests.test_fixed_price_pricing import milestones, reply_json, run_validated
@@ -187,7 +188,11 @@ def test_stored_monthly_terms_neither_block_the_write_nor_print(writer):
     draft = write(session, proposal, pricing_method="subscription")
     assert_hidden(draft)
     assert draft.pricing_model.payment_terms.monthly_amount == 500  # they return with the price
-    assert from_pricing_model(draft.pricing_model, draft.pricing_model.payment_terms) is None
+    schedule = from_pricing_model(draft.pricing_model, draft.pricing_model.payment_terms)
+    # Hours and weeks for the glance page and the timeline, and no money.
+    assert schedule.prices_hidden and schedule.total_hours == 40 and len(schedule.phases) == 2
+    assert schedule.invoices == [] and schedule.billing_rate is None
+    assert schedule.total_price == schedule.weekly_burn == 0 and {p.price for p in schedule.phases} == {0}
 
 
 def test_a_monthly_cap_asked_for_saves_and_loads(writer):
@@ -297,3 +302,70 @@ def test_a_bid_at_zero_asks_for_a_rate_or_amounts_and_keeps_typed_amounts(writer
     section, snapshot, _, _ = bid(session, proposal)
     assert "Total: $2,000.00" in section.content
     assert [m["hours"] for m in snapshot["cost_model"]["milestones"]] == [0, 6] and "prices_hidden" not in snapshot["cost_model"]
+
+
+@pytest.mark.parametrize("amount", ["$3,600", "3,600 US dollars", "six thousand dollars", "€3,600", "CAD 3,600", "3,600 euros", "3.6k"])
+def test_names_scope_notes_and_deferred_items_lose_a_price_in_any_wording(writer, amount):
+    session, proposal, _, replies = writer
+    work = milestones(24, 16)
+    work[0] |= {"milestone": f"Discovery ({amount})", "scope": f"Migrate the database (about {amount}), then train staff.",
+                "notes": "Two sites. Billed at 150/hour.",
+                "tasks": [{"task": f"Load the data, {amount}", "hours": 24, "notes": f"One run. It costs {amount}."}]}
+    work[1] |= {"milestone": amount, "scope": "Route invoices over $5,000 to the finance lead for approval."}
+    replies.append(priced_reply(milestones=work, deferred_items=[f"Mobile app, about {amount} more", "Second site"]))
+    draft = write(session, proposal)
+    first, second = draft.pricing_model.milestones
+    assert (first.milestone, first.scope, first.notes) == ("Discovery", "Migrate the database, then train staff.", "Two sites.")
+    assert (first.tasks[0].task, first.tasks[0].notes) == ("Load the data", "One run.")
+    assert (second.milestone, second.scope) == ("Milestone 2", "Route invoices over $5,000 to the finance lead for approval.")
+    assert draft.pricing_model.deferred_items == ["Mobile app", "Second site"]
+    assert amount not in draft.pricing
+
+
+def test_a_service_at_zero_states_no_rate_to_the_writer():
+    services = [Campaign(name="Free", default_billing_rate=0), Campaign(name="Paid", default_billing_rate=175)]
+    free, paid = (pws._campaign_context_block([service]) for service in services)
+    assert "$0" not in free and "175" in paid
+
+
+def test_a_rate_sent_over_a_zero_holds_until_a_level_rate_changes(writer, workspace):
+    session, proposal, _, _ = writer
+    assert not draft_hides_prices(write(session, proposal, billing_rate_override=150))
+    assert hide_source(session, proposal) is None  # the owner chose this price while the workspace rate was already 0
+    assert not draft_hides_prices(regenerate(session, proposal, "executive_summary"))
+    assert not draft_hides_prices(regenerate(session, proposal, "pricing"))
+    assert hide_source(session, proposal) is None
+    proposal.billing_rate_override = 0
+    session.commit()
+    assert hide_source(session, proposal) == "proposal"
+    assert_hidden(regenerate(session, proposal, "pricing"))
+
+
+def test_a_queued_write_keeps_the_rates_of_the_moment_it_was_sent(writer, workspace):
+    session, proposal, _, _ = writer
+    sent = {"notes": "Client wants intake automation.", "billing_rate_override": 0}
+    payload = json.loads(write_jobs.enqueue(session, proposal.id, "write_proposal", sent).payload_json)
+    assert payload[pws.RATE_AT_WRITE] is None
+    proposal.billing_rate_override = 175  # changed while the write waited, so this newer choice wins over the 0
+    session.commit()
+    run = write_jobs.run_write(session, proposal.id, "write_proposal", payload, reservation=None)
+    assert json.loads(run.input_json)[pws.RATE_AT_WRITE] is None
+    assert not draft_hides_prices(regenerate(session, proposal, "pricing"))
+
+
+def test_a_rate_changed_during_the_write_is_newer_than_the_write(writer, workspace, monkeypatch):
+    session, proposal, _, _ = writer
+    run_sequence = pws.llm_tasks.run_sequence
+
+    def changed(*args, **kwargs):
+        proposal.billing_rate_override = 175
+        session.add(proposal)
+        session.commit()
+        return run_sequence(*args, **kwargs)
+
+    monkeypatch.setattr(pws.llm_tasks, "run_sequence", changed)
+    write(session, proposal, billing_rate_override=0)
+    monkeypatch.setattr(pws.llm_tasks, "run_sequence", run_sequence)
+    stored = json.loads(pws._latest_writer_run(session, proposal.id).input_json)
+    assert stored[pws.RATE_AT_WRITE] is None
+    assert not draft_hides_prices(regenerate(session, proposal, "pricing"))

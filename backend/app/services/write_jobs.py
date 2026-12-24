@@ -157,7 +157,7 @@ def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayloa
             chain = ChainResult(status="skipped", reason="private_membership")
         elif background:
             _refuse_retired_variant(session, proposal, writer_request)
-            chain = _planning_chain(session, proposal_id, definition=definition)
+            chain = _planning_chain(session, proposal_id, writer_request, definition=definition)
             definition = _post_chain_brief_definition(session, proposal_id, chain, definition)
         else:
             chain = ChainResult(status="skipped", reason="sync_request")
@@ -169,7 +169,7 @@ def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayloa
             chain = ChainResult(status="skipped", reason="private_membership")
         elif background:
             _refuse_retired_variant(session, proposal, writer_request)
-            chain = _planning_chain(session, proposal_id)
+            chain = _planning_chain(session, proposal_id, writer_request)
             definition = _post_chain_definition(session, proposal_id, chain)
         else:
             chain = ChainResult(status="skipped", reason="sync_request")
@@ -186,15 +186,17 @@ def _refuse_retired_variant(session: Session, proposal: Proposal | None, writer_
     registry.refuse_retired_variant(proposal_writer_service._proposal_campaigns(proposal))
 
 
-def _planning_chain(session: Session, proposal_id: UUID, definition: DefinitionInput | None = None):
+def _planning_chain(session: Session, proposal_id: UUID, writer_request: ProposalWriterRequest,
+                    definition: DefinitionInput | None = None):
     """The offering's unattended planning chain, after the notes are saved (and after the retired-variant refusal).
     It never raises; the writer's session is reloaded afterwards so the writer sees what the chain committed.
-    ``definition`` (a brief write's snapshot) is what the chain generates from instead of the saved notes."""
+    ``definition`` (a brief write's snapshot) is what the chain generates from instead of the saved notes. The write's
+    own billing rate goes along: at a rate of 0 the chain sets no price."""
     from app.core.config import get_settings
     from app.services.offering_planning_chain import run_planning_chain
 
     chain = run_planning_chain(session, proposal_id, budget_seconds=get_settings().offering_planning_budget_seconds,
-                               definition=definition)
+                               definition=definition, billing_rate_override=writer_request.billing_rate_override)
     session.expire_all()
     LOGGER.info("write_from_input.planning_chain proposal_id=%s status=%s", proposal_id, chain.status)
     return chain
@@ -246,11 +248,11 @@ def _with_offering_structure(session: Session, proposal_id: UUID, request):
 
 def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writer=None,
                 on_run_created: Callable[[AgentRun], None] | None = None, reservation: UUID | None = None,
-                requeue_on_interrupt: bool = False) -> AgentRun:
+                requeue_on_interrupt: bool = False, at_write: dict | None = None) -> AgentRun:
     """Run the writer on a prepared request. ``writer`` is the route's own name for it, so a patch there applies.
     ``on_run_created`` (background writes only) gets the writer's running run as soon as it is saved. ``reservation``
     (synchronous writes only, ``reserve``) is released when the generation is recorded; the caller releases it
-    otherwise.
+    otherwise. ``at_write`` is what ``enqueue`` kept of the rates when the write was sent.
 
     A proposal redraft (any request but planning documents) first refreshes the proposal's defaults snapshot to today's
     defaults; the previous snapshot goes back when the writer raises or its run is not a draft (spec 7.5)."""
@@ -275,6 +277,8 @@ def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writ
         kwargs["on_run_created"] = on_run_created
     if requeue_on_interrupt and redraft:  # a background job's first attempt (execute); never a synchronous write
         kwargs["requeue_on_interrupt"] = True
+    if at_write and redraft:
+        kwargs["at_write"] = at_write
     previous = defaults_snapshot.refresh_for_redraft(session, proposal_id) if redraft else None
     try:
         run = writer(session, proposal_id, request, **kwargs)
@@ -339,7 +343,8 @@ def run_write(session: Session, proposal_id: UUID, kind: str, payload: WritePayl
     the writer raise proposal_writer_service.TransportRequeue for a call cut in transit instead of falling back."""
     return call_writer(session, proposal_id, prepare(session, proposal_id, kind, payload, background=background),
                        writer=writer, on_run_created=on_run_created, reservation=reservation,
-                       requeue_on_interrupt=requeue_on_interrupt)
+                       requeue_on_interrupt=requeue_on_interrupt,
+                       at_write=proposal_writer_service.kept_rates_at_write(payload) if isinstance(payload, dict) else None)
 
 
 def upsert_input_record(session: Session, proposal_id: UUID, input_text: str) -> QARecord:
@@ -468,12 +473,17 @@ def enqueue(
     counting the writes already queued or running.
 
     The job is stamped with the plan's queue terms (generation_usage.queue_terms): its priority and how many generations
-    of its workspace may run at once. Both come from the workspace's plan, so nothing in ``payload`` can set them."""
+    of its workspace may run at once. Both come from the workspace's plan, so nothing in ``payload`` can set them.
+
+    A write sent with a billing rate also keeps the rates as they are now (proposal_writer_service.rates_at_write): the
+    owner may change them before the job runs."""
     if kind not in WRITE_KINDS:
         raise ValueError(f"unknown write kind {kind!r}")
     generation_usage.check(session, proposal_id, kind)
     if job_active(session, proposal_id) or writer_running(session, proposal_id):
         raise WriteBusy()
+    if payload.get("billing_rate_override") is not None and (proposal := session.get(Proposal, proposal_id)) is not None:
+        payload = {**payload, **proposal_writer_service.rates_at_write(session, proposal, payload["billing_rate_override"])}
     priority, org_concurrency = generation_usage.queue_terms(session, proposal_id)  # from the plan, never the request
     job = WriteJob(proposal_id=proposal_id, kind=kind, payload_json=json.dumps(payload), status="queued",
                    membership_id=session.info.get("membership_id"), priority=priority, org_concurrency=org_concurrency)

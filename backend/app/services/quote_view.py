@@ -59,7 +59,8 @@ def bound_latest_draft(session: Session, proposal: Proposal):
 def hide_source(session: Session, proposal: Proposal, draft=None) -> PriceChoiceLevel | None:
     """Where the rate of 0 that hides this proposal's prices is set now, or None when they show. A usable engine offer
     and a planning engagement's fee keep their price whatever the rate is. A hidden draft's own write counts as the
-    proposal: its 0 holds until the proposal's rate is changed."""
+    proposal: its 0 holds until the proposal's rate is changed. A rate above 0 sent with the write shows its prices
+    until one of the rates that hid them is changed."""
     from app.services import proposal_writer_service as writer
     from app.services.engine_pricing import engine_offer_view
 
@@ -67,7 +68,8 @@ def hide_source(session: Session, proposal: Proposal, draft=None) -> PriceChoice
     latest = writer._latest_writer_run(session, proposal.id)
     if source is None and draft_hides_prices(draft) and writer.write_hides_prices(proposal, latest):
         source = "proposal"
-    if source is None or writer.is_planning_run(latest) or engine_offer_view(session, proposal) is not None:
+    if (source is None or writer.is_planning_run(latest) or writer.write_shows_prices(session, proposal, latest)
+            or engine_offer_view(session, proposal) is not None):
         return None
     return source
 
@@ -116,14 +118,16 @@ def read_quote(session: Session, proposal: Proposal) -> QuoteRead:
 def review_document(proposal: Proposal, draft) -> dict:
     """The quote as the review packet's calculator document: lines (labor then stored), terms and totals, no unit_cost.
 
-    `draft` must be bound (bound_latest_draft, or the bound draft build_packet already holds).
+    `draft` must be bound (bound_latest_draft, or the bound draft build_packet already holds). When the draft does not
+    show its prices, the totals leave the labor amounts out: a reviewer would read their 0 as free work.
     """
     terms = quote.effective_terms(proposal, draft)
     views = quote.labor_lines(draft) + quote.stored_lines(proposal, terms)
+    unshown = {"labor_total", "labor_deposit"} if draft_hides_prices(draft) else None
     return {
         "lines": [_line_out(v, None).model_dump(mode="json", exclude={"unit_cost"}) for v in views],
         "terms": terms.model_dump(mode="json"),
-        "totals": _totals_out(quote.totals(proposal, draft)).model_dump(mode="json"),
+        "totals": _totals_out(quote.totals(proposal, draft)).model_dump(mode="json", exclude=unshown),
     }
 
 

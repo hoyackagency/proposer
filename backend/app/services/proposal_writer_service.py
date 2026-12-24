@@ -37,6 +37,7 @@ from app.schemas.proposal_writer import (
     PLANNING_ENGAGEMENT_KINDS,
     PlanningDraft,
     PricingCostModel,
+    PricingMilestoneEstimate,
     ProposalDraft,
     ProposalDraftUpdate,
     ProposalSectionRegenerateRequest,
@@ -48,11 +49,12 @@ from app.services.variants import registry as variant_registry
 from app.services import exhibits as exhibits_service
 from app.services import greeting
 from app.services import quote as quote_service
+from app.services.price_text import name_without_price, without_prices
 from app.services.support_pricing import support_line
 from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks, private_runtime, runtime_resolver
 from app.services.commercial import (
     HIDDEN_PRICES_WRITER_RULE, PRICES_NOT_SHOWN, BillingRateMissing, draft_hides_prices, hides_prices_now,
-    hourly_terms_sentence, org_default_terms, plain_number, resolve_billing_rate, subscription_prompt_sentence,
+    hourly_terms_sentence, level_rates, org_default_terms, plain_number, resolve_billing_rate, subscription_prompt_sentence,
 )
 from app.services.settings_store import get_org_settings
 from app.services.identity import (
@@ -516,11 +518,6 @@ def faster_option(cost_model: PricingCostModel, *, start: date, target_date: dat
     milestones = cost_model.milestones
     if not milestones or pace <= 0:
         return None
-    if cost_model.prices_hidden:
-        # A schedule needs a total above 0. Only its weeks are read here, so the hours stand in for the money.
-        cost_model = cost_model.model_copy(update={
-            "total_budget": cost_model.total_hours,
-            "milestones": [m.model_copy(update={"estimate": m.hours}) for m in milestones]})
     schedule = engagement.from_pricing_model(cost_model, None)
     if schedule is None:
         return None
@@ -664,19 +661,34 @@ def _planning_review(draft: ProposalDraft, extra_fields: dict | None,
 # Beside a rate of 0 sent with a write: the proposal's own rate at that time (null: none). The 0 holds for Pricing
 # regenerations until the owner changes the proposal's rate. A run without the key is older than the meaning of 0.
 RATE_AT_WRITE = "proposal_rate_at_write"
+# Beside a rate above 0 sent with a write while a rate of 0 hid prices: every level's rate at that time. The sent rate
+# holds against that 0 until one of them changes. Any other write has no such key.
+LEVEL_RATES_AT_WRITE = "level_rates_at_write"
 
 
-def _sent_zero_field(request: ProposalWriterRequest, proposal: Proposal) -> dict:
-    return {RATE_AT_WRITE: proposal.billing_rate_override} if request.billing_rate_override == 0 else {}
-
-
-def _hidden_rate_field(request: ProposalWriterRequest, source: AgentRun) -> dict:
-    """A rate of 0 sent with the write itself, for the run derived from it: without it the next Pricing regeneration
-    would show the prices again. A rate above 0 sent with one write is not carried, as before."""
-    data = _loads_dict(source.input_json)
-    if request.billing_rate_override != 0 or RATE_AT_WRITE not in data:
+def rates_at_write(session: Session, proposal: Proposal, sent: float | None) -> dict:
+    """What to keep beside the rate `sent` with a write, read when the owner sends it: a queued write stores this with
+    its job, since the rates can change before the job runs."""
+    if sent is None:
         return {}
-    return {"billing_rate_override": 0, RATE_AT_WRITE: data[RATE_AT_WRITE]}
+    if sent == 0:
+        return {RATE_AT_WRITE: proposal.billing_rate_override}
+    return {LEVEL_RATES_AT_WRITE: level_rates(session, proposal)} if hides_prices_now(session, proposal) else {}
+
+
+def kept_rates_at_write(stored: dict) -> dict:
+    """The part of a stored job payload or run input that rates_at_write wrote."""
+    return {key: stored[key] for key in (RATE_AT_WRITE, LEVEL_RATES_AT_WRITE) if key in stored}
+
+
+def _sent_rate_fields(request: ProposalWriterRequest, source: AgentRun) -> dict:
+    """A rate that settled the prices of the write itself, for the run derived from it: without it the next Pricing
+    regeneration would change the choice. Any other rate above 0 sent with one write is not carried, as before."""
+    rate = request.billing_rate_override
+    if rate is None:
+        return {}
+    data, key = _loads_dict(source.input_json), RATE_AT_WRITE if rate == 0 else LEVEL_RATES_AT_WRITE
+    return {"billing_rate_override": rate, key: data[key]} if key in data else {}
 
 
 def write_hides_prices(proposal: Proposal, run: AgentRun | None) -> bool:
@@ -687,20 +699,28 @@ def write_hides_prices(proposal: Proposal, run: AgentRun | None) -> bool:
             and data[RATE_AT_WRITE] == proposal.billing_rate_override)
 
 
+def write_shows_prices(session: Session, proposal: Proposal, run: AgentRun | None) -> bool:
+    """Whether a rate above 0 sent with the write behind this run still shows its prices against a rate of 0 set before
+    it: every level's rate is the same as it was then."""
+    data = _loads_dict(run.input_json) if run is not None else {}
+    return LEVEL_RATES_AT_WRITE in data and data[LEVEL_RATES_AT_WRITE] == level_rates(session, proposal)
+
+
 def _follow_live_choice(session: Session, proposal: Proposal, latest_run: AgentRun,
                         request: ProposalWriterRequest) -> ProposalWriterRequest:
     """Regenerating Pricing follows the rates as they are now. A 0 sent with the write gives way once the proposal's
-    own rate has changed; a rate above 0 sent with the write gives way once a rate of 0 hides prices."""
+    own rate has changed; a rate above 0 sent with the write gives way once a rate of 0, set after it, hides prices."""
     sent = request.billing_rate_override
     if sent == 0:
         keep = write_hides_prices(proposal, latest_run)
     else:
-        keep = sent is None or hides_prices_now(session, proposal) is None
+        keep = (sent is None or hides_prices_now(session, proposal) is None
+                or write_shows_prices(session, proposal, latest_run))
     return request if keep else request.model_copy(update={"billing_rate_override": None})
 
 
 def _inherited_request_fields(latest_run: AgentRun) -> dict:
-    """Carry planning identity, a choice not to show prices and explicit client facts through edits and regeneration."""
+    """Carry planning identity, a sent choice to show prices or not and explicit client facts through edits and regeneration."""
     request = _writer_request_from_run(latest_run)
     planning = {}
     if _is_planning_request(request):
@@ -714,7 +734,7 @@ def _inherited_request_fields(latest_run: AgentRun) -> dict:
             "hermes_profile": request.hermes_profile,
             "research_mode": request.research_mode,
         }
-    return {**planning, **_hidden_rate_field(request, latest_run),
+    return {**planning, **_sent_rate_fields(request, latest_run),
             **({"target_budget": request.target_budget} if request.target_budget is not None else {}),
             **_rc3_request_fields(request)}
 
@@ -748,6 +768,7 @@ def run_proposal_writer(
     definition: DefinitionInput | None = None,
     on_run_created: Callable[[AgentRun], None] | None = None,
     requeue_on_interrupt: bool = False,
+    at_write: dict | None = None,
 ) -> AgentRun:
     """Write a draft. With ``definition`` (an immutable snapshot of this proposal) the writer reads the snapshot
     text in place of the mutable meeting_notes row, and the run records and links the snapshot (guide §7).
@@ -758,7 +779,9 @@ def run_proposal_writer(
 
     ``on_run_created`` is called with the running run as soon as it is committed, before any model call: a background
     write records the run id on its job there, so a restart can fail exactly that run. If the callback raises, the run
-    is marked failed and the error propagates; the writer never runs a run nobody can recover."""
+    is marked failed and the error propagates; the writer never runs a run nobody can recover.
+
+    ``at_write`` is rates_at_write as a queued write stored it when it was sent; None reads the rates now."""
     started = time.perf_counter()
     request = request or ProposalWriterRequest()
     proposal = session.get(Proposal, proposal_id)
@@ -796,8 +819,10 @@ def run_proposal_writer(
         # fallback draft or job output is saved. The Gov writer resolves its own when it prices.
         billing_rate = _effective_billing_rate(get_org_settings(session, proposal).commercial, client, request, proposal)
     snapshot_id = definition.snapshot_id if definition is not None else None
+    if at_write is None:
+        at_write = rates_at_write(session, proposal, request.billing_rate_override)
     run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request,
-                                     definition_snapshot_id=snapshot_id)
+                                     definition_snapshot_id=snapshot_id, at_write=at_write)
     if on_run_created is not None:
         try:
             on_run_created(run)
@@ -860,12 +885,14 @@ def _link_definition_snapshot(session: Session, snapshot_id: UUID, run: AgentRun
 
 
 def with_definition_snapshot(run: AgentRun, payload: dict) -> dict:
-    """The payload a writer records as run.input_json, keeping the definition_snapshot_id the run was created with.
+    """The payload a writer records as run.input_json, keeping the definition_snapshot_id and the rates at the time of
+    the write (rates_at_write) the run was created with.
 
     Gov and Planning rebuild their input at completion; the completion commit is where the review outbox
     reads it, so the snapshot id must already be there (_record_definition_snapshot_safely stays as a backstop)."""
-    snapshot_id = _loads_dict(run.input_json).get("definition_snapshot_id")
-    return {**payload, "definition_snapshot_id": snapshot_id} if snapshot_id else payload
+    created = _loads_dict(run.input_json)
+    snapshot_id = created.get("definition_snapshot_id")
+    return {**payload, **kept_rates_at_write(created), **({"definition_snapshot_id": snapshot_id} if snapshot_id else {})}
 
 
 def _record_definition_snapshot(session: Session, run: AgentRun, snapshot_id: UUID) -> None:
@@ -1068,6 +1095,7 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         session.add(proposal)
 
     run.input_json = json.dumps(_writer_run_input_payload(request, proposal, cost_model_record, llm_config, status,
+                                                          at_write=kept_rates_at_write(_loads_dict(run.input_json)),
                                                           definition_snapshot_id=definition_snapshot_id,
                                                           offering_key=_proposal_offering_key(session, proposal)))
     run.output_json = draft.model_dump_json()
@@ -1103,6 +1131,7 @@ def _create_running_writer_run(
     pricing: PricingModel | None,
     request: ProposalWriterRequest,
     *,
+    at_write: dict | None = None,
     definition_snapshot_id: UUID | None = None,
 ) -> AgentRun:
     payload = {
@@ -1123,7 +1152,7 @@ def _create_running_writer_run(
         "research_mode": request.research_mode,
         "pricing_method": request.pricing_method,
         "billing_rate_override": request.billing_rate_override,
-        **_sent_zero_field(request, proposal),
+        **(at_write or {}),
         **({"definition_snapshot_id": str(definition_snapshot_id)} if definition_snapshot_id else {}),
     }
     payload.update(_planning_request_fields(request))
@@ -1155,6 +1184,7 @@ def _writer_run_input_payload(
     llm_config: dict[str, object] | None,
     status: str,
     *,
+    at_write: dict | None = None,
     definition_snapshot_id: UUID | None = None,
     offering_key: str | None = None,
 ) -> dict:
@@ -1172,7 +1202,7 @@ def _writer_run_input_payload(
         "research_mode": request.research_mode,
         "pricing_method": request.pricing_method,
         "billing_rate_override": request.billing_rate_override,
-        **_sent_zero_field(request, proposal),
+        **(at_write or {}),
         **({"definition_snapshot_id": str(definition_snapshot_id)} if definition_snapshot_id else {}),
     }
     payload.update(_planning_request_fields(request))
@@ -1322,7 +1352,7 @@ def update_latest_proposal_draft(
 
         refuse_pricing_edit(session, session.get(Proposal, proposal_id), draft)
     if update.exhibits is not None:
-        exhibits_service.require_valid_exhibits(update.exhibits)
+        exhibits_service.require_valid_exhibits(update.exhibits, hidden=draft_hides_prices(draft))
     for key, value in update_data.items():
         if (key in EDITABLE_DRAFT_FIELDS or key in ("exhibits", "relevant_experience", "milestone_scope")) and value is not None:
             data[key] = value
@@ -1630,7 +1660,7 @@ def _regenerate_pricing_section(
             "regenerated_from_run_id": str(latest_run.id),
             "section_key": "pricing",
             "instruction": instruction,
-            **_hidden_rate_field(writer_request, latest_run),
+            **_sent_rate_fields(writer_request, latest_run),
             **({"target_budget": writer_request.target_budget} if writer_request.target_budget is not None else {}),
             **_rc3_request_fields(writer_request),
             "pricing_model_id": str(cost_model_record.id) if cost_model_record else None,
@@ -3057,12 +3087,17 @@ def _normalize_writer_pricing(cost_model, fallback_rate, request, method, sessio
                                     default_pace=default_pace)
 
 
-def _without_amounts(text: str) -> str:
-    """Text that prints in or beside a Pricing table that shows no price, without its sentences that state an amount."""
-    if not exhibits_service.CURRENCY_RE.search(text):
-        return text
-    sentences = re.split(r"(?<=[.!?;])\s+|\n+", text)
-    return " ".join(s for s in sentences if not exhibits_service.CURRENCY_RE.search(s)).strip()
+def _without_milestone_prices(milestone: PricingMilestoneEstimate, number: int) -> PricingMilestoneEstimate:
+    """A milestone of a cost model that hides its prices, without what its texts say of the price. A scope that says
+    nothing else stays as written: the export check asks the owner about it, and an empty cell would ask nobody."""
+    return milestone.model_copy(update={
+        "milestone": name_without_price(milestone.milestone, f"Milestone {number}"),
+        "scope": without_prices(milestone.scope, keep_something=True),
+        "notes": milestone.notes and without_prices(milestone.notes),
+        "tasks": [task.model_copy(update={"task": name_without_price(task.task, f"Task {position}"),
+                                          "notes": task.notes and without_prices(task.notes)})
+                  for position, task in enumerate(milestone.tasks, 1)],
+    })
 
 
 def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate: float | None, *, pace: float | None = None,
@@ -3076,28 +3111,29 @@ def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate:
         return None
     hidden = cost_model.prices_hidden if fallback_rate is None else fallback_rate == 0
     rate = 0.0 if hidden else cost_model.billing_rate or fallback_rate
-    shown = _without_amounts if hidden else (lambda text: text)
     weekly_hours = pace if pace is not None else (cost_model.recommended_weekly_hours or default_pace)
     milestones = []
-    for milestone in cost_model.milestones:
+    for number, milestone in enumerate(cost_model.milestones, 1):
+        if hidden:
+            milestone = _without_milestone_prices(milestone, number)
         hours = round(milestone.hours or sum(task.hours for task in milestone.tasks), 2)
         estimate = round(hours * rate, 2)
         tasks = []
         task_total = sum(task.hours for task in milestone.tasks)
         for task in milestone.tasks:
             task_hours = round(task.hours, 2)
-            tasks.append({"task": task.task, "hours": task_hours, "notes": shown(task.notes) if task.notes else task.notes})
+            tasks.append({"task": task.task, "hours": task_hours, "notes": task.notes})
         if tasks and task_total and abs(task_total - hours) > 0.25:
             tasks.append({"task": "Milestone estimate adjustment", "hours": round(hours - task_total, 2), "notes": "Balances task estimate to milestone total."})
         milestones.append(
             {
                 **milestone.model_dump(),
                 "milestone": milestone.milestone,
-                "scope": shown(milestone.scope),
+                "scope": milestone.scope,
                 "tasks": tasks,
                 "hours": hours,
                 "estimate": estimate,
-                "notes": shown(milestone.notes) if milestone.notes else milestone.notes,
+                "notes": milestone.notes,
             }
         )
     total_hours = round(sum(item["hours"] for item in milestones), 2)
@@ -3120,7 +3156,8 @@ def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate:
         "monthly_fee": monthly_fee,
         "milestones": milestones,
         "prices_hidden": hidden,
-        **({"monthly_fee": None, "budget_gap_reason": ""} if hidden else {}),
+        **({"monthly_fee": None, "budget_gap_reason": "",
+            "deferred_items": [item for item in map(without_prices, cost_model.deferred_items) if item]} if hidden else {}),
     })
 
     if pace is not None and planned_weeks_valid(normalized):
@@ -3641,8 +3678,8 @@ def _campaign_context_block(campaigns: list[Campaign], *, rate_approved: bool = 
             lines.append("Default milestones (starting point — adapt to scope and constraints):")
             lines.extend(["| Milestone | Scope | Hours | Notes |", "| --- | --- | --- | --- |"])
             lines.extend(
-                f"| {row.get('milestone', '')} | {_without_amounts(str(row.get('scope') or ''))} | {row.get('hours', '')} | "
-                f"{_without_amounts(str(row.get('notes') or ''))} |" for row in pricing_table if isinstance(row, dict))
+                f"| {name_without_price(str(row.get('milestone') or ''), 'Milestone')} | {without_prices(str(row.get('scope') or ''))} | "
+                f"{row.get('hours', '')} | {without_prices(str(row.get('notes') or ''))} |" for row in pricing_table if isinstance(row, dict))
         elif pricing_table:
             lines.append("Default pricing table (starting point — adapt to scope and constraints):")
             lines.append("| Milestone | Scope | Hours | Estimate | Notes |")
@@ -3666,7 +3703,8 @@ def _campaign_context_block(campaigns: list[Campaign], *, rate_approved: bool = 
             lines.extend(f"- {item}" for item in exclusions)
 
         method_line = f"Default pricing method: {campaign.default_pricing_method}"
-        lines.append(f"{method_line}." if rate_approved or hidden
+        # A service made in a workspace that hides prices has a rate of 0, which is no price to write with.
+        lines.append(f"{method_line}." if rate_approved or hidden or not campaign.default_billing_rate
                      else f"{method_line}; default billing rate: ${campaign.default_billing_rate:,.2f}/hour.")
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)

@@ -73,6 +73,16 @@ def billing_rate_for(session: Session, client: Client | None, proposal: Proposal
     return resolve_billing_rate(get_org_settings(session, proposal).commercial, client, proposal, override)
 
 
+def level_rates(session: Session, proposal: Proposal) -> dict[PriceChoiceLevel, float | None]:
+    """The rate at each level a proposal takes one from, first to last; None where the level has none."""
+    client = session.get(Client, proposal.client_id)
+    return {
+        "proposal": proposal.billing_rate_override,
+        "client": client.billing_rate if client is not None else None,
+        "workspace": get_org_settings(session, proposal).commercial.default_billing_rate,
+    }
+
+
 def hides_prices_now(session: Session, proposal: Proposal) -> PriceChoiceLevel | None:
     """The live choice: the level whose rate of 0 hides prices, or None when prices show or no level has a rate.
 
@@ -80,13 +90,7 @@ def hides_prices_now(session: Session, proposal: Proposal) -> PriceChoiceLevel |
     now, so it is for work with no draft and for comparing a draft with the settings; a written draft keeps its own
     choice (draft_hides_prices). It knows nothing of a rate sent with one write, or of an adopted engine offer, whose
     price is never hidden: the caller checks for that offer first."""
-    client = session.get(Client, proposal.client_id)
-    levels: tuple[tuple[PriceChoiceLevel, float | None], ...] = (
-        ("proposal", proposal.billing_rate_override),
-        ("client", client.billing_rate if client is not None else None),
-        ("workspace", get_org_settings(session, proposal).commercial.default_billing_rate),
-    )
-    for level, rate in levels:
+    for level, rate in level_rates(session, proposal).items():
         if rate is not None:
             return level if rate == 0 else None
     return None

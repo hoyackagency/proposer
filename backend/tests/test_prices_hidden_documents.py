@@ -11,16 +11,18 @@ from docx import Document
 import app.services.document_service as docs
 from app.models import AgentRun, Client, PricingModel, Proposal
 from app.schemas.payment_terms import PaymentTerms
+from app.schemas.proposal_writer import Exhibit
 from app.schemas.quote import QuoteTerms
 from app.services import commercial, quote
 from app.services.commercial import PRICES_NOT_SHOWN, SUPPORT_PRICE_NOT_SHOWN
 from app.services.company_profile import get_profile
+from app.services.exhibits import apply_exhibits, validate_exhibit
 from app.services.export_check import extract
 from app.services.export_check.facts import standard_facts
 from app.services.export_check.model import ExportBlocked, ExportFacts, ExportText, Section
 from app.services.export_check.runner import run
 from app.services.quote import ITEMS_ONLY
-from app.services.quote_view import hide_source, read_quote
+from app.services.quote_view import hide_source, read_quote, review_document
 from tests.quote_fixtures import bind_schedule, draft_with, mixed_quote, pricing_model, quote_line
 from tests.settings_fixtures import ACME, HOYACK_SETTINGS, make_proposal
 from tests.test_engine_pricing_standard import fee, offered  # noqa: F401
@@ -265,7 +267,8 @@ def severities(text: ExportText, facts: ExportFacts) -> dict[str, str]:
     return {f.id: f.severity for f in run(text, facts).findings}
 
 
-@pytest.mark.parametrize("amount", ["The work costs $5,000.", "The work costs 5,000 dollars.", "| Total | USD 5,000 |"])
+@pytest.mark.parametrize("amount", ["The work costs $5,000.", "The work costs 5,000 dollars.", "| Total | USD 5,000 |",
+                                    "The work costs six thousand dollars.", "Discovery is €3,600.", "Billed at 150/hour.", "Fixed fee: 3,600"])
 def test_an_amount_in_pricing_blocks_only_when_hidden(amount):
     text = doc(("Pricing", f"{PRICES_NOT_SHOWN}\n\n{amount}\n\n{QUOTE_TABLE}"))
     report = run(text, HIDDEN)
@@ -276,7 +279,8 @@ def test_an_amount_in_pricing_blocks_only_when_hidden(amount):
     assert severities(doc(("Pricing", f"{PRICES_NOT_SHOWN}\n\n{ITEMS_ONLY}\n\n{QUOTE_TABLE}\n\n120 hours over 12 weeks.")), HIDDEN) == {}
 
 
-@pytest.mark.parametrize("words", ["free of charge", "at no charge", "at no cost", "at no additional cost", "Complimentary"])
+@pytest.mark.parametrize("words", ["free of charge", "at no charge", "at no cost", "at no additional cost", "Complimentary", "free",
+                                   "pro bono", "at zero cost", "without charge"])
 def test_free_wording_warns_only_when_hidden(words):
     text = doc(("Overview & Objectives", f"The workshop is {words}."), ("Pricing", QUOTE_TABLE))
     report = run(text, HIDDEN)
@@ -362,3 +366,55 @@ def test_the_hidden_checks_read_the_exported_text(plain):
 def test_extracted_markdown_keeps_pricing_as_the_top_section():
     text = extract.from_markdown("# Pricing\n\n## Detail\n\nThe work costs $5,000.\n")
     assert severities(text, HIDDEN) == {"hidden_price_stated": "block"}
+
+
+@pytest.mark.parametrize("price", ["USD 6,000", "6,000 dollars", "six thousand dollars", "€6,000", "150 per hour", "$6,000"])
+@pytest.mark.parametrize("heading", ["Executive Summary", "Investment", "Schedule", "Fees"])
+def test_a_price_beside_hidden_prices_warns_in_any_wording_and_under_any_heading(price, heading):
+    text = doc((heading, f"Our price is {price}."), ("Pricing", PRICES_NOT_SHOWN))
+    assert severities(text, HIDDEN) == {"stray_dollars": "warn"}
+
+
+def test_only_words_that_name_the_budget_excuse_its_amount():
+    facts = ExportFacts(format="md", prices_hidden=True, client_budget=55000)
+    assert severities(doc(("Executive Summary", "Our price is $55,000."), ("Pricing", "p")), facts) == {"stray_dollars": "warn"}
+    assert severities(doc(("Investment", "We planned around the $55,000 budget."), ("Pricing", "p")), facts) == {}
+
+
+def test_the_summary_leaves_out_totals_of_zero_beside_hidden_prices():
+    proposal, draft = mixed_quote()
+    free = [line for line in items(proposal) if not line.unit_price]
+    proposal.quote_lines = free
+    text = quote.quote_markdown(proposal, hidden_draft())
+    assert "| Kickoff workshop | 1 | $0.00 | $0.00 |" in text and "Quote Summary" not in text
+    assert "Quote Summary" in quote.quote_markdown(proposal, draft)
+
+
+def table(**over) -> Exhibit:
+    return Exhibit(**{"title": "Staffing plan", "intro": "Who works on what.", "placement": "solutions_that_define_success",
+                      "columns": ["Role", "Hours"], "rows": [["Engineer", "40"]], "source": "writer", **over})
+
+
+@pytest.mark.parametrize("over", [
+    {"columns": ["Role", "Rate per hour", "Total"], "rows": [["Engineer", "150", "6,000"]]}, {"intro": "All-in price: 6k"},
+    {"columns": ["Role", "Fee (EUR)"], "rows": [["Engineer", "6,000"]]}, {"rows": [["Engineer", "€6,000"]]}])
+def test_a_table_with_prices_is_dropped_only_when_prices_are_hidden(over):
+    priced = table(**over)
+    assert validate_exhibit(priced) == [] and validate_exhibit(priced, hidden=True)
+    draft = hidden_draft().model_copy(update={"exhibits": [priced, table(title="Team")]})
+    kept = apply_exhibits(draft, True)
+    assert "Staffing plan" not in [e.title for e in kept.exhibits] and "Team" in [e.title for e in kept.exhibits]
+    assert any('"Staffing plan" was dropped' in note for note in kept.adversarial_estimate_notes)
+
+
+@pytest.mark.parametrize("over", [
+    {}, {"columns": ["Phase", "Hours", "Total"], "rows": [["Build", "40", "40"]]}, {"columns": ["Service", "Error rate"], "rows": [["API", "2"]]},
+    {"title": "Hosting estimate (third-party, provisional)", "columns": ["Item", "Cost"], "rows": [["Database", "$40 a month"]]}])
+def test_a_table_of_hours_or_third_party_costs_stays(over):
+    assert validate_exhibit(table(**over), hidden=True) == []
+
+
+def test_the_review_packet_leaves_out_the_labor_totals_of_a_hidden_draft():
+    proposal, draft = mixed_quote()
+    hidden, shown = (review_document(proposal, d)["totals"] for d in (hidden_draft(), draft))
+    assert set(shown) - set(hidden) == {"labor_total", "labor_deposit"} and "due_at_signing" in hidden

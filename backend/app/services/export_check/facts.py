@@ -72,8 +72,10 @@ def price_choice_facts(proposal, pricing, draft) -> dict:
     if draft is not None and (getattr(draft, "engine_run_id", None) or pricing_total(pricing, draft) is None):
         return {}
     session = library_session(proposal)
-    if draft is not None and session is not None and pws.is_planning_run(pws._latest_writer_run(session, proposal.id)):
-        return {"price_choice": hides_prices_now(session, proposal), "planning_fee": True}
+    latest = pws._latest_writer_run(session, proposal.id) if draft is not None and session is not None else None
+    if pws.is_planning_run(latest):
+        sent = pws.write_shows_prices(session, proposal, latest)  # a rate sent with the write itself priced it
+        return {"price_choice": None if sent else hides_prices_now(session, proposal), "planning_fee": True}
     source = hide_source(session, proposal) if session is not None else None
     return {"prices_hidden": source is not None} if draft is None else {"price_choice": source}
 
