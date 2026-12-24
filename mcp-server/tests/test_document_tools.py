@@ -30,6 +30,12 @@ def test_generate_document_passes_force() -> None:
     ]
 
 
+def test_generate_document_can_leave_the_cover_out() -> None:
+    fake = FakeClient()
+    call(build_server(fake), "generate_document", {"proposal_id": "p1", "format": "pdf", "without_cover": True})
+    assert fake.calls == [("POST", "/proposals/p1/documents/pdf", {"without_cover": "true"}, None)]
+
+
 def test_check_document_proxies_the_dry_run() -> None:
     fake = FakeClient()
     call(build_server(fake), "check_document", {"proposal_id": "p1", "format": "docx"})

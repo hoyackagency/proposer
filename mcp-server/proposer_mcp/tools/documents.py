@@ -14,7 +14,7 @@ _FORMATS = {"docx", "markdown", "pdf"}
 
 def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
-    def generate_document(proposal_id: str, format: str = "docx", force: bool = False) -> dict:
+    def generate_document(proposal_id: str, format: str = "docx", force: bool = False, without_cover: bool = False) -> dict:
         """Generate a deliverable from the current draft. format is docx, markdown, or pdf.
 
         Every export runs the export check (placeholders, missing MSA fields, Upwork-safe leaks, raw markdown,
@@ -25,13 +25,16 @@ def register(mcp: Any, client: ProposerClient) -> None:
         For a PDF, check_report.layout is the layout report: every page's fill, the repairs made, the pages left
         under 75% with the reason, and the client-facing wording the layout pass placed (tightened sections,
         fillers, pull lines, action titles). Show the placed wording to the owner before sending.
-        Fails with 409 only while the one-time automatic review of the latest draft is in progress: poll
-        get_review_status until terminal is true and retry.
+        Fails with 409 while the one-time automatic review of the latest draft is in progress: poll
+        get_review_status until terminal is true and retry. Where covers are made automatically, a PDF or Word file also
+        fails with 409 while the cover picture is not ready (code cover_not_ready): wait for it, or pass
+        without_cover=true when the owner is fine with a file that has no cover picture.
         """
         fmt = format.lower().strip()
         if fmt not in _FORMATS:
             raise ToolError(f"format must be one of {sorted(_FORMATS)}, got {format!r}")
-        return client.post(f"/proposals/{proposal_id}/documents/{fmt}", params={"force": "true"} if force else None)
+        flags = {name: "true" for name, on in (("force", force), ("without_cover", without_cover)) if on}
+        return client.post(f"/proposals/{proposal_id}/documents/{fmt}", params=flags or None)
 
     @mcp.tool()
     def check_document(proposal_id: str, format: str = "pdf") -> dict:
