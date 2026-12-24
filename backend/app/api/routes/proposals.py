@@ -11,9 +11,10 @@ from app.core.tenancy import organization_of
 from app.models import AgentRun, GeneratedDocument, Proposal, QARecord
 from app.schemas.defaults_snapshot import SettingsDrift
 from app.schemas.proposal import (ProposalContractsRead, ProposalContractsWrite, ProposalCreate, ProposalImportRequest,
-                                  ProposalRead, ProposalUpdate)
+                                  ProposalRead, ProposalUpdate, ValidityChoice)
 from app.schemas.qa import QARecordCreate, QARecordRead
-from app.services.commercial import apply_support_default
+from app.services.adversarial.service import delivery_guard
+from app.services.commercial import apply_support_default, is_marketplace, workspace_today
 from app.services.creation_defaults import CREATION_DEFAULT_FIELDS, apply_creation_defaults, sent_fields
 from app.services.company_profile import get_profile
 from app.services.document_storage import files_to_remove, remove
@@ -193,7 +194,8 @@ def get_proposal(proposal_id: UUID, session: SessionDep) -> dict:
         raise HTTPException(status_code=404, detail="Proposal not found")
     detail = proposal_detail(session, proposal)
     extra = read_with_offering(session, proposal)
-    return {**detail, "offering_key": extra.offering_key, "effective_review_gate": extra.effective_review_gate}
+    return {**detail, "offering_key": extra.offering_key, "effective_review_gate": extra.effective_review_gate,
+            "planned_valid_until": extra.planned_valid_until, "expired": extra.expired}
 
 
 @router.get("/{proposal_id}/settings-drift", response_model=SettingsDrift)
@@ -243,6 +245,23 @@ def put_proposal_contracts(proposal_id: UUID, payload: ProposalContractsWrite,
     return proposal_contracts.read(session, proposal)
 
 
+def _validity_columns(session, proposal: Proposal, choice: ValidityChoice) -> dict:
+    """The columns a changed validity sets; {} when it is the one the proposal has. Going back to the default clears
+    the date: the next saved export sets a new one."""
+    if choice.mode == proposal.validity_mode and (choice.mode != "date" or choice.until == proposal.valid_until):
+        return {}
+    try:
+        delivery_guard(session, proposal.id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if choice.mode == "date":
+        if is_marketplace(proposal):
+            raise HTTPException(422, "A marketplace proposal does not state an expiration date.")
+        if choice.until < workspace_today(session, proposal):
+            raise HTTPException(422, "Choose today or a later date.")
+    return {"validity_mode": choice.mode, "valid_until": choice.until}
+
+
 @router.patch("/{proposal_id}", response_model=ProposalRead)
 def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: SessionDep) -> ProposalRead:
     proposal = session.get(Proposal, proposal_id)
@@ -257,6 +276,9 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
                      "include_visuals": False, "proposal_template": "default"}
         if any(key in data and data[key] != value for key, value in invariant.items()):
             raise HTTPException(422, "Private drafts use the marketplace proposal template")
+    data.pop("validity", None)
+    if payload.validity is not None:
+        data.update(_validity_columns(session, proposal, payload.validity))
     offering_key = data.pop("offering_key", None)
     if offering_key is not None:
         _resolve_offering_or_422(session, offering_key)

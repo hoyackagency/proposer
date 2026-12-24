@@ -137,10 +137,14 @@ def read_with_offering(session: Session, proposal: Proposal,
                        offerings_by_id: Mapping[UUID, Campaign] | None = None):
     """ProposalRead with the offering key and effective review gate filled in."""
     from app.schemas.proposal import ProposalRead
+    from app.services.commercial import is_expired, planned_valid_until, workspace_today
 
     read = ProposalRead.model_validate(proposal)
     campaign = _offering(session, proposal, offerings_by_id)
+    today = workspace_today(session, proposal)
     return read.model_copy(update={
+        "planned_valid_until": planned_valid_until(session, proposal, today=today),
+        "expired": is_expired(proposal, today=today),
         "offering_key": campaign.offering_key if campaign else None,
         "effective_review_gate": effective_review_gate(session, proposal, offerings_by_id),
     })

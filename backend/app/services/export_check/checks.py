@@ -62,6 +62,13 @@ def check_msa_placeholder(text: ExportText, facts: ExportFacts) -> list[Hit]:
             for key in facts.msa_placeholders]
 
 
+def check_proposal_expired(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    if facts.expired_on is None:
+        return []
+    day = f"{facts.expired_on:%B %-d, %Y}"
+    return [Hit("Proposal", f"This proposal expired on {day}. Choose a new date or remove it before you send.", day)]
+
+
 def check_upwork_leak(text: ExportText, facts: ExportFacts) -> list[Hit]:
     if not facts.upwork_safe:
         return []
@@ -652,5 +659,6 @@ REGISTRY: dict[str, Check] = {
     "internal_wording": Check(check_internal_wording, "warn", "Internal working notes in client text: bid-team notes, intake deferrals, record ids or section ids"),
     "engine_run_changed": Check(check_engine_run_changed, "warn", "The draft was written for an earlier engine run than the current offer"),
     "chart_missing": Check(check_chart_missing, "warn", "A chart was left out of the document"),
+    "proposal_expired": Check(check_proposal_expired, "warn", "The expiration date the workspace gave the proposal has passed"),
     "visual_unapproved": Check(check_visual_unapproved, "warn", "Generated visuals that are still waiting for the owner's pick"),
 }

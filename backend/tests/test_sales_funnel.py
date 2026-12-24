@@ -18,6 +18,7 @@ from app.models import (Campaign, CatalogItem, Client, GeneratedDocument, Offeri
                         SalesFunnelHandoff, WriteJob)
 from app.services import sales_funnel
 from app.services.export_check.model import CheckReport, ExportBlocked
+from app.services.offers import OfferRefused
 from tests.settings_fixtures import OWNERS, PEOPLE
 
 SECRET = "sales-funnel-test-secret"
@@ -424,7 +425,8 @@ def test_status_moves_from_generating_to_ready_and_serves_the_document(
     assert downloaded.content == markdown.read_bytes()
 
 
-def test_a_block_a_person_can_clear_keeps_the_room_waiting(api, engine, monkeypatch):
+@pytest.mark.parametrize("block", [ExportBlocked(CheckReport(format="md")), OfferRefused("proposal_expired", "x")])
+def test_a_block_a_person_can_clear_keeps_the_room_waiting(api, engine, monkeypatch, block):
     created = receive(api, brief()).json()
     with Session(engine) as session:
         job = session.get(WriteJob, uuid.UUID(created["writeJobId"]))
@@ -433,7 +435,7 @@ def test_a_block_a_person_can_clear_keeps_the_room_waiting(api, engine, monkeypa
         session.commit()
 
     def blocked(session, proposal_id):
-        raise ExportBlocked(CheckReport(format="md"))
+        raise block
 
     monkeypatch.setattr(sales_funnel, "generate_markdown", blocked)
     answer = status(api, created["handoffId"]).json()

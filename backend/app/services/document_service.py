@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Callable, Literal
 from uuid import UUID, uuid4
-from datetime import date, datetime
+from datetime import datetime
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -36,7 +36,9 @@ from app.services import engagement, greeting
 from app.services.engagement import GLANCE_HEADING, OUT_OF_SCOPE_POINTER, glance_markdown
 from app.services import exhibits as exhibits_service
 from app.services.commercial import (PRICES_NOT_SHOWN, SUPPORT_PRICE_NOT_SHOWN, draft_hides_prices, estimate_hides_prices,
-                                     stamp_valid_until, unstamped_on_failure, validity_sentence)
+                                     stamp_valid_until, unstamped_on_failure, validity_sentence, workspace_now,
+                                     workspace_today)
+from app.services.offers import export_guard
 from app.services.company_profile import get_profile, prepared_by
 from app.services.export_check import extract
 from app.services.engine_pricing import bind_standard, draft_run_mismatch, stale_reason
@@ -272,6 +274,13 @@ def _gov_export_context(session: Session, proposal_id: UUID):
     return None
 
 
+def _date_export(session: Session, proposal: Proposal) -> None:
+    """Before a saved export is written: refuse a chosen date that has passed, then stamp the workspace's default."""
+    today = workspace_today(session, proposal)
+    export_guard(proposal, today=today)
+    stamp_valid_until(session, proposal, today=today)
+
+
 @with_export_identity
 @proposal_contracts.with_render_contracts
 @unstamped_on_failure
@@ -285,7 +294,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
     if proposal is None:
         raise ValueError("Proposal not found")
     if persist:
-        stamp_valid_until(session, proposal, today=date.today())
+        _date_export(session, proposal)
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
@@ -527,7 +536,7 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
     if proposal is None:
         raise ValueError("Proposal not found")
     if persist:
-        stamp_valid_until(session, proposal, today=date.today())
+        _date_export(session, proposal)
     directory = proposal_directory(Path(output_dir or get_settings().generated_documents_dir), proposal)
     document_id = uuid4()
     proposal, client, pricing, draft, path, visuals = _write_markdown_file(session, proposal_id, directory, document_id, chart_links=True)
@@ -555,7 +564,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
     if proposal is None:
         raise ValueError("Proposal not found")
     if persist:
-        stamp_valid_until(session, proposal, today=date.today())
+        _date_export(session, proposal)
     directory = proposal_directory(Path(output_dir or get_settings().generated_documents_dir), proposal)
     directory.mkdir(parents=True, exist_ok=True)
     document_id = uuid4()
@@ -791,7 +800,7 @@ def _render_markdown(
     # glance_always prints the glance page whatever include_glance says (the review packet, so the switch is review-neutral).
     # prepared_at pins the cover and version-history date (the review packet uses the draft's
     # creation time so its content hash never changes when the calendar day changes).
-    stamp = prepared_at or datetime.now()
+    stamp = prepared_at or workspace_now(proposal)
     author = prepared_by(proposal)
     client_name = client.company_name if client else "Client"
     identity = current_identity()
@@ -2561,7 +2570,7 @@ def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None, co
                               client_logo=export_logo(client_logo) if client_logo and client_logo.exists() else None,
                               lines=[f"Prepared by: {prepared_by(proposal)}",
                                      *cover_lines(identity, upwork_safe=proposal.upwork_safe)], url_line=url,
-                              date_line=f"Prepared {datetime.now().strftime('%B %-d, %Y')}",
+                              date_line=f"Prepared {workspace_now(proposal).strftime('%B %-d, %Y')}",
                               attention=client.contact_name if client else None)
     docx_theme.add_cover_foot(doc, left=url, right=f"Confidential · Prepared for {client_name}")
     doc.add_page_break()
@@ -2589,7 +2598,7 @@ def _add_version_history(doc: Document, proposal: Proposal) -> None:
     for cell, value in zip(table.rows[0].cells, ["Date", "Version", "Author", "Description"], strict=True):
         cell.text = value
     row = table.add_row().cells
-    row[0].text = datetime.now().strftime("%-m/%-d/%Y")
+    row[0].text = workspace_now(proposal).strftime("%-m/%-d/%Y")
     row[1].text = proposal.version
     row[2].text = prepared_by(proposal)
     row[3].text = "Initial Draft"

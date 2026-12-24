@@ -3,6 +3,7 @@
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, ClassVar, Literal
+from zoneinfo import available_timezones
 from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, field_validator, model_validator
@@ -74,9 +75,14 @@ class CommercialSettings(BaseModel):
     short_bid_budget_max: float = Field(ge=0)
     quote_defaults: QuoteTerms
     validity_days: int | None = Field(ge=1, le=365)
+    # Added later (settings_store.LATER_COMMERCIAL): left out of the stored document while at their default.
+    validity_off: bool = False  # no expiration date by default; the days above are kept for when it is on again
+    time_zone: str | None = None  # an IANA name; decides which day is today. None: the server's day
 
     @model_validator(mode="after")
     def _pace_within_maximum(self) -> "CommercialSettings":
+        if self.time_zone is not None and self.time_zone not in available_timezones():
+            raise ValueError("Choose a time zone from the list")
         if self.weekly_pace_hours > self.max_pace_hours:
             raise ValueError("weekly_pace_hours must not be above max_pace_hours")
         return self

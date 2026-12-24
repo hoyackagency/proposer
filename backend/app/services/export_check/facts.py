@@ -4,6 +4,7 @@
 from app.schemas.company_profile import CompanyProfile
 from app.schemas.payment_terms import PaymentTerms, upwork_terms
 from app.schemas.proposal_writer import ProposalDraft
+from app.services.commercial import expired_default_date
 from app.services.defaults_snapshot import snapshot_payment_terms
 from app.services.export_check.model import ExportFacts
 
@@ -163,6 +164,7 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
         msa_missing, msa_placeholders = _msa_gaps(proposal, client, draft)
     return ExportFacts(
         format=fmt,
+        expired_on=expired_default_date(proposal),
         client_budget=model.client_budget if model else None,
         client_monthly_budget=model.client_monthly_budget if model else None,
         budget_over=pws.budget_over(model, model.pricing_method or "") if model else False,
@@ -190,7 +192,9 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
 def gov_facts(proposal, client, fmt: str, pricing_total: float | None = None, engine_stale: str | None = None,
               payment_terms: PaymentTerms | None = None, engine_run_changed: bool = False, chart_omissions=(),
               msa_placeholders=(), attachments=(), delivery_block_cap_hours=None, delivery_blocks=()) -> ExportFacts:
-    return ExportFacts(format=fmt, upwork_safe=bool(proposal.upwork_safe), is_gov=True, pricing_total=pricing_total,
+    return ExportFacts(format=fmt, upwork_safe=bool(proposal.upwork_safe), is_gov=True,
+                       expired_on=None if (getattr(proposal, "bid_context", None) or {}).get("validity_period") else expired_default_date(proposal),
+                       pricing_total=pricing_total,
                        payment_terms=payment_terms, advance_wording_wide=payment_terms is not None, client_address=client.address if client else None,
                        engine_stale=engine_stale, engine_run_changed=engine_run_changed, chart_omissions=list(chart_omissions),
                        contract_titles=[f"Contract Attachment: {item.title}" for item in attachments],

@@ -124,6 +124,8 @@ class Proposal(SQLModel, table=True):
     support_annual_percent: float | None = None
     # The last day the proposal is valid; None: it states no validity.
     valid_until: date | None = None
+    # How that day is set: "default" (the first saved export, by the workspace's days), "date" (a person), "off" (never).
+    validity_mode: str = Field(default="default", sa_column_kwargs={"server_default": "default"})
     # Structured PaymentTerms JSON; None keeps parsing the constraint text.
     payment_terms_json: str | None = Field(default=None, sa_type=Text)
     engine_offer_json: str | None = Field(default=None, sa_type=Text)

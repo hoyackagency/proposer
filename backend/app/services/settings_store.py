@@ -85,8 +85,21 @@ def _null_rows(session: Session) -> list[OrgSettingsRow]:
                              .order_by(OrgSettingsRow.updated_at, OrgSettingsRow.id)).all())
 
 
+LATER_COMMERCIAL = {"validity_off": False, "time_zone": None}
+
+
+def _without_unused(document: dict) -> dict:
+    """The document without the later commercial keys that are at their default, so an older version can read it."""
+    group = document.get("commercial")
+    if group is None:
+        return document
+    return {**document, "commercial": {key: value for key, value in group.items()
+                                       if key not in LATER_COMMERCIAL or value != LATER_COMMERCIAL[key]}}
+
+
 def _created(session: Session, organization_id, settings: dict) -> OrgSettingsRow:
     """A new row at version 1 and its "created" event by the system; the caller commits."""
+    settings = _without_unused(settings)
     row = OrgSettingsRow(organization_id=organization_id, settings=settings, version=1, updated_by=SYSTEM_ACTOR_ID)
     session.add(row)
     session.add(SettingsEvent(organization_id=organization_id, version=1, actor_id=SYSTEM_ACTOR_ID,
@@ -346,7 +359,7 @@ def _write(session: Session, organization_id: UUID | None, change: Callable[[Org
     if not changes:
         session.rollback()
         return row
-    document = new.model_dump(mode="json")
+    document = _without_unused(new.model_dump(mode="json"))
     # A change to a different group must not silently migrate a legacy cover preference.
     if settings_group != "visuals" and old.visuals == new.visuals:
         if "visuals" in row.settings:
@@ -437,6 +450,9 @@ def write_group(session: Session, organization_id: UUID | None, group: str, valu
             if patch:
                 return _merged_group(old, group, lambda _: patch)
             return old.model_copy(update={"visuals": _default_visuals(organization_id)})
+        if group == "commercial":  # an older app does not send the later keys: they stay as they are
+            kept = {key: getattr(old.commercial, key) for key in LATER_COMMERCIAL if key not in value.model_fields_set}
+            return old.model_copy(update={group: replacement.model_copy(update=kept)})
         updated = carry_identity_history(old.identity, replacement) if group == "identity" else replacement
         return old.model_copy(update={group: updated})
 

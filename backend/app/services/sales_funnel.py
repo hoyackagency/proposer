@@ -27,6 +27,7 @@ from app.services.preview_cache import preview_html
 from app.services import file_store
 from app.services.document_storage import resolve
 from app.services.export_check.model import ExportBlocked
+from app.services.offers import OfferRefused
 
 LOGGER = logging.getLogger(__name__)
 MAX_HANDOFF_BYTES = 300 * 1024
@@ -363,7 +364,7 @@ def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
             )
             .order_by(GeneratedDocument.created_at)
         ).all()
-    except ExportBlocked:
+    except (ExportBlocked, OfferRefused):
         # A person can clear this in the app. "failed" would make the room stop asking for good, so it keeps waiting.
         LOGGER.warning("sales_funnel.export_waits proposal_id=%s", proposal.id)
         return {**base, "status": "generating", "error": None}

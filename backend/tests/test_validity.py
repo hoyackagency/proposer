@@ -3,19 +3,25 @@ once, at its first persisted export, and its pricing ends on the sentence that s
 that is not persisted, a later export and a later change of the setting leave the stamp as it is (Unified Settings
 step 5, Review Focus 5)."""
 
+import json
 import shutil
 import tempfile
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
+from sqlmodel import select
 
 import app.services.document_service as docs_module
 import app.services.gov_document_service as gov_docs
 from app.core.config import get_settings
 from app.models import Client, Proposal
-from app.services import document_storage
+from app.models.org_settings import OrgSettingsRow
+from app.schemas.org_settings import CommercialSettings
+from app.services import commercial, document_storage
 from app.services.commercial import stamp_valid_until, validity_sentence
+from app.services.offers import OfferRefused
+from app.services.settings_store import Actor, get_org_settings, write_group
 from tests.settings_fixtures import seed_hoyack_settings, with_commercial
 from tests.test_gov import generate, seed, session  # noqa: F401  (session is a fixture)
 from tests.test_msa_2026 import api, bound  # noqa: F401  (fixtures)
@@ -30,8 +36,7 @@ def frozen(monkeypatch, day: date) -> None:
         def today(cls):
             return day
 
-    monkeypatch.setattr(docs_module, "date", Today)
-    monkeypatch.setattr(gov_docs, "date", Today)
+    monkeypatch.setattr(commercial, "date", Today)
 
 
 @pytest.fixture
@@ -242,3 +247,114 @@ def test_a_blocked_gov_export_does_not_stamp(session, monkeypatch) -> None:
         docs_module.generate_markdown(s, proposal.id)
     s.expire_all()
     assert s.get(Proposal, proposal.id).valid_until is None
+
+# --- Three modes (17-11 release 1) -------------------------------------------------------------------------------
+
+
+def choose(http, proposal, **validity):
+    return http.patch(f"/api/v1/proposals/{proposal.id}", json={"validity": validity})
+
+
+def test_a_chosen_date_is_printed_kept_and_refused_once_it_passed(out, monkeypatch) -> None:
+    http, s, proposal = out
+    with_commercial(s, validity_days=30)
+    answer = choose(http, proposal, mode="date", until="2026-12-10")
+    assert answer.status_code == 200, answer.text
+    assert (answer.json()["validity_mode"], answer.json()["valid_until"], answer.json()["expired"]) == (
+        "date", "2026-12-10", False)
+    s.expire_all()
+    assert "valid until December 10, 2026" in docs_module.render_preview_html(s, proposal.id)
+    frozen(monkeypatch, date(2026, 12, 10))
+    docs_module.generate_markdown(s, proposal.id, force=True)  # the last day counts whole
+    frozen(monkeypatch, date(2026, 12, 11))
+    with pytest.raises(OfferRefused, match="This proposal expired on December 10, 2026. Choose a new date or remove it."):
+        docs_module.generate_markdown(s, proposal.id, force=True)
+    s.expire_all()
+    assert (proposal.valid_until, proposal.validity_mode) == (date(2026, 12, 10), "date")  # never cleared
+    assert http.post(f"/api/v1/proposals/{proposal.id}/documents/markdown?force=true").status_code == 409
+
+
+def test_no_expiration_is_never_stamped_and_the_default_starts_again(out) -> None:
+    http, s, proposal = out
+    with_commercial(s, validity_days=30)
+    assert choose(http, proposal, mode="off").json()["planned_valid_until"] is None
+    s.expire_all()
+    docs_module.generate_markdown(s, proposal.id, force=True)
+    assert proposal.valid_until is None and "valid until" not in markdown_of(s, proposal)
+    assert choose(http, proposal, mode="default").json()["planned_valid_until"] == "2026-12-31"
+    with_commercial(s, validity_off=True)  # the switch keeps the days
+    assert get_org_settings(s, proposal).commercial.validity_days == 30
+    assert http.get(f"/api/v1/proposals/{proposal.id}").json()["planned_valid_until"] is None
+
+
+def test_a_date_waits_for_the_review_and_needs_a_day_to_come(out, monkeypatch) -> None:
+    http, _s, proposal = out
+    assert choose(http, proposal, mode="date").status_code == 422
+    assert choose(http, proposal, mode="date", until="2026-11-30").json()["detail"] == "Choose today or a later date."
+
+    def reviewing(session, proposal_id):
+        raise ValueError("review in progress")
+
+    monkeypatch.setattr("app.api.routes.proposals.delivery_guard", reviewing)
+    assert choose(http, proposal, mode="off").status_code == 409
+
+
+def test_a_marketplace_proposal_states_no_date(out) -> None:
+    http, s, proposal = out
+    with_commercial(s, validity_days=30)
+    proposal.upwork_safe = True
+    s.add(proposal)
+    s.commit()
+    assert choose(http, proposal, mode="date", until="2026-12-10").status_code == 422
+    assert stamp_valid_until(s, proposal, today=date(2026, 12, 1)) is None
+    proposal.valid_until = date(2026, 12, 10)  # stamped before the mark was set
+    assert validity_sentence(proposal) is None
+
+
+def test_a_passed_default_date_warns_and_still_exports(out, monkeypatch) -> None:
+    http, s, proposal = out
+    with_commercial(s, validity_days=30)
+    docs_module.generate_markdown(s, proposal.id, force=True)
+    frozen(monkeypatch, date(2027, 1, 5))
+    record = docs_module.generate_markdown(s, proposal.id, force=True)
+    findings = [f for f in json.loads(record.check_report_json)["findings"] if f["id"] == "proposal_expired"]
+    assert [f["severity"] for f in findings] == ["warn"]
+    assert http.get(f"/api/v1/proposals/{proposal.id}").json()["expired"] is True
+
+
+def test_the_contract_states_the_date(out) -> None:
+    _http, s, proposal = out
+    from app.schemas.proposal_writer import ProposalDraft
+    from app.services.msa_fields import _sow_values
+    draft = ProposalDraft(overview_objectives="", issues_you_face="", solutions_that_define_success="", pricing="",
+                          executive_summary="", scope_limitations=[], adversarial_estimate_notes=[])
+    assert not any("valid until" in text for text in _sow_values(proposal, draft, {}).values())
+    proposal.valid_until = date(2026, 12, 31)
+    assert _sow_values(proposal, draft, {})["sow_fees_rates_and_payment_terms"].endswith(SENTENCE)
+
+
+def test_the_workspace_zone_decides_the_day_and_defaults_are_not_stored(out, monkeypatch) -> None:
+    _http, s, proposal = out
+    stored = s.exec(select(OrgSettingsRow)).first().settings["commercial"]
+    assert not {"validity_off", "time_zone"} & set(stored)
+    with_commercial(s, time_zone="America/Chicago")
+
+    class Evening(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 2, 3, 0, tzinfo=timezone.utc).astimezone(tz)
+
+    monkeypatch.setattr(commercial, "datetime", Evening)
+    assert commercial.workspace_today(s, proposal) == date(2026, 12, 1)
+
+
+def test_an_older_app_that_saves_the_group_keeps_the_new_settings(out) -> None:
+    _http, s, proposal = out
+    with_commercial(s, validity_off=True)
+    current = get_org_settings(s, proposal).commercial.model_dump(mode="json")
+    older = CommercialSettings.model_validate({key: value for key, value in current.items()
+                                               if key not in ("validity_off", "time_zone")} | {"validity_days": 14})
+    write_group(s, proposal.organization_id, "commercial", older, expected_version=None,
+                actor=Actor("sam", "Sam"))
+    after = get_org_settings(s, proposal).commercial
+    assert (after.validity_off, after.validity_days) == (True, 14)

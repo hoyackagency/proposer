@@ -10,7 +10,8 @@ from app.models import VisualSample
 
 def test_visual_sample_migration_and_only_head():
     scripts = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "alembic"))
-    assert scripts.get_heads() == ["0043"]
+    assert scripts.get_heads() == ["0044"]
+    assert scripts.get_revision("0044").down_revision == "0043"
     revision = scripts.get_revision("0043")
     assert revision.down_revision == "0042"
     with sa.create_engine("sqlite://").begin() as connection, Operations.context(MigrationContext.configure(connection)):

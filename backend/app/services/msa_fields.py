@@ -6,6 +6,7 @@ from app.core.config import get_settings
 from app.models import Client, Proposal
 from app.schemas.defaults_snapshot import MsaFieldDefaults
 from app.schemas.proposal_writer import EngagementTerm, Exhibit, ProposalDraft
+from app.services.commercial import validity_sentence
 from app.services.quote import quote_markdown
 
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_\\]+)\s*\}\}")
@@ -244,6 +245,8 @@ def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> di
         fees = f"{fees}\n\n{block}"
     if proposal.upwork_safe:
         fees = f"{fees}\n\n{UPWORK_PAYMENT_CLAUSE}"
+    if sentence := validity_sentence(proposal):
+        fees = f"{fees}\n\n{sentence}"
     additional = ""
     if draft.scope_limitations and not proposal.hide_scope_limitations:
         additional = "Exclusions and conditions:\n\n" + "\n".join(f"- {_scalar(item)}" for item in draft.scope_limitations)

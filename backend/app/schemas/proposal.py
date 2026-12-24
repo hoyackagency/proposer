@@ -6,7 +6,7 @@ from app.schemas.payment_terms import PaymentTerms
 from app.services.planning_documents.catalog import BiddingMethodology, DocumentKind, DocumentProfile
 
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class ExperienceSelection(BaseModel):
@@ -53,7 +53,23 @@ class ProposalCreate(BaseModel):
         "default contracts, else the workspace's 'include on new proposals' contracts."))
 
 
+class ValidityChoice(BaseModel):
+    """How long the proposal is valid: the workspace default, a last day a person chose, or no expiration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["default", "date", "off"]
+    until: date | None = None
+
+    @model_validator(mode="after")
+    def _a_day_only_for_a_chosen_date(self) -> "ValidityChoice":
+        if (self.mode == "date") != (self.until is not None):
+            raise ValueError("Choose a date" if self.mode == "date" else "A date goes only with a date you choose")
+        return self
+
+
 class ProposalUpdate(BaseModel):
+    validity: ValidityChoice | None = None
     title: str | None = None
     project_name: str | None = None
     status: str | None = None
@@ -147,7 +163,11 @@ class ProposalRead(BaseModel):
     offering_key: str | None = None
     review_gate: bool | None = None
     effective_review_gate: bool = False
-    valid_until: date | None = None  # stamped at the first persisted export when the organization sets a validity period
+    # Stamped at the first persisted export when the organization sets a validity period, or the day a person chose.
+    valid_until: date | None = None
+    validity_mode: str = "default"  # default | date | off
+    planned_valid_until: date | None = None  # what the files state if it is exported today; None: no expiration
+    expired: bool = False
     created_at: datetime
     updated_at: datetime
 
