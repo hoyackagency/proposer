@@ -239,7 +239,7 @@ def _counted(view: QuoteLineView) -> bool:
     return not view.optional and view.billing != "usage"
 
 
-def _less(amount: Decimal, percent: Decimal | None) -> Decimal:
+def less(amount: Decimal, percent: Decimal | None) -> Decimal:
     return amount if percent is None else _cents(amount * (100 - percent) / 100)
 
 
@@ -252,7 +252,7 @@ def _priced(views: list[QuoteLineView], *, offer: bool, percent: Decimal | None)
         if is_free(view) and (offer or not view.offer.show_value):
             view = replace(view, amount=ZERO, contract_value=ZERO)
         elif offer and percent is not None and view.offer is None and view.billing == "one_time" and _counted(view):
-            amount = _less(view.amount, percent)
+            amount = less(view.amount, percent)
             view = replace(view, amount=amount, contract_value=amount)
         out.append(view)
     return out
@@ -283,7 +283,7 @@ def totals(proposal, draft, *, offer: bool = False) -> QuoteTotals:
     terms = effective_terms(proposal, draft)
     model = draft.pricing_model if draft is not None else None
     percent = discount_percent(proposal, draft) if offer else None
-    labor_total = _less(_cents(_dec(model.total_budget)) if model is not None else ZERO, percent)
+    labor_total = less(_cents(_dec(model.total_budget)) if model is not None else ZERO, percent)
     stored = _priced(stored_lines(proposal, terms), offer=offer, percent=percent)
     counted = [v for v in stored if not v.optional and v.billing != "usage"]
     one_time = [v for v in counted if v.billing == "one_time"]
@@ -298,7 +298,7 @@ def totals(proposal, draft, *, offer: bool = False) -> QuoteTotals:
     term_months = max((v.term_months for v in recurring), default=terms.term_months)
 
     advance = _advance_percent(proposal, draft)
-    labor_deposit = _less(_labor_deposit(draft), percent)
+    labor_deposit = less(_labor_deposit(draft), percent)
     lines_deposit = _lines_deposit(terms, advance, [v for v in one_time if v.deposit_included],
                                    [v for v in recurring if v.deposit_included])
     return QuoteTotals(
