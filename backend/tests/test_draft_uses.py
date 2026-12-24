@@ -64,7 +64,7 @@ def sign(s, name: str | None, organization_id=None) -> None:
     ("fixed_price", "A fixed price of $6,000, at $150 an hour", "| Fixed price | $6,000 |", "A fixed price at $175 an hour",
      "A fixed price of $7,000, at $175 an hour", "20% deposit, then 30 days (fixed price)."),
     ("subscription", "$500 a month for 12 months, at $150 an hour", "| Monthly fee | $500/month for 12 months |",
-     "A monthly fee at $175 an hour", "$500 a month for 14 months, at $175 an hour", "$500 a month for 12 months. Due in 15 days."),
+     "A monthly fee at $175 an hour", "$583 a month for 12 months, at $175 an hour", "$500 a month for 12 months. Due in 15 days."),
 ])
 def test_a_draft_keeps_its_price_and_a_new_rate_says_so(job, workspace, writer, method, words, row, later, again, terms):  # noqa: F811
     s, proposal, out = job
@@ -84,7 +84,7 @@ def test_a_draft_keeps_its_price_and_a_new_rate_says_so(job, workspace, writer, 
     writer[3].append(reply_at(175))
     regenerate(s, proposal, "pricing")
     uses = draft_uses(s, proposal)
-    assert (uses.prices, uses.payment) == (same(again), same(terms.replace("12 months", "14 months")))
+    assert (uses.prices, uses.payment) == (same(again), same(terms.replace("$500", "$583.33")))  # the plan is kept: $7,000 over the same 12 months
     text = exported(s, proposal, out)
     assert "$175/hr" in text and "$150/hr" not in text and row not in text
 
