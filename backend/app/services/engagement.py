@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import re
+from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -340,27 +341,48 @@ def from_pricing_model(model: PricingCostModel, terms: PaymentTerms | None) -> E
                               phase_basis="planned" if planned else "derived", bands=_bands(model, weeks), prices_hidden=hidden)
 
 
+def _months_after(start: date, months: int) -> date:
+    """The same day of a later month, or that month's last day; a weekend moves to Monday."""
+    years, month = divmod(start.month - 1 + months, 12)
+    year, month = start.year + years, month + 1
+    day = date(year, month, min(start.day, monthrange(year, month)[1]))
+    return day + timedelta(days=7 - day.weekday() if day.weekday() > 4 else 0)
+
+
 def dated(schedule: EngagementSchedule, start: date) -> EngagementSchedule:
-    """The writer's schedule from the day a person typed: each week becomes the working day it falls on."""
+    """The writer's schedule from the day a person typed: each week becomes the working day it falls on, and a monthly
+    invoice falls on the same day of each month."""
     def day_of(week: float) -> date:
         return calendar_end(start, Decimal(str(round(week, 6)))) if week > 0 else start
+
+    def invoiced(invoice: Invoice) -> date:
+        if not invoice.label.startswith("Month "):
+            return day_of(invoice.week)
+        number = int(invoice.label.removeprefix("Month "))
+        if schedule.terms is not None and schedule.terms.type == "monthly_fee":  # at the start of each month
+            return _months_after(start, number - 1)
+        return min(_months_after(start, number), day_of(schedule.timeline_weeks))  # never after the final invoice
 
     return dataclasses.replace(
         schedule, start_date=start,
         phases=[dataclasses.replace(p, begin_date=day_of(p.begin), end_date=day_of(p.end)) for p in schedule.phases],
-        invoices=[dataclasses.replace(i, date=day_of(i.week)) for i in schedule.invoices])
+        invoices=[dataclasses.replace(i, date=invoiced(i)) for i in schedule.invoices])
 
 
 _TIMELINE_ROW = re.compile(r"^\| Estimated timeline \|.*$", re.M)
 _ASSUMED_START_ROW = re.compile(r"^\| Assumed start \|.*\n?", re.M)
+_FASTER_ROW = re.compile(r"^\| Faster option \|.*\n?", re.M)
 
 
-def with_dates(pricing: str, schedule: EngagementSchedule) -> str:
-    """The writer's Pricing with the typed start date and the day the work should end, under its timeline row."""
+def with_dates(pricing: str, schedule: EngagementSchedule, written_for: date | None = None) -> str:
+    """The writer's Pricing with the typed start date and the day the work should end, under its timeline row. A faster
+    option worked out from another start (`written_for`) is left out: its date is no longer true."""
     from app.services.engine_pricing_render import day
 
     if schedule.basis != "model" or schedule.start_date is None or not schedule.phases:
         return pricing
+    if written_for != schedule.start_date:
+        pricing = _FASTER_ROW.sub("", pricing)
     rows = (f"| Start | {day(schedule.start_date.isoformat())} |\n"
             f"| Estimated completion | {day(max(p.end_date for p in schedule.phases).isoformat())} |")
     return _TIMELINE_ROW.sub(lambda found: f"{found[0]}\n{rows}", _ASSUMED_START_ROW.sub("", pricing), count=1)

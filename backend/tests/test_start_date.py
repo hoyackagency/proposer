@@ -6,6 +6,7 @@ import pytest
 
 import app.services.document_service as docs
 from app.schemas.estimates import PriceChoice
+from app.schemas.payment_terms import PaymentTerms
 from app.schemas.quote import LineOffer
 from app.services import engagement, engagement_binding, shows
 from app.services.engagement import GLANCE_HEADING
@@ -64,6 +65,39 @@ def test_the_writers_plan_gets_dates_and_keeps_its_money() -> None:
     assert engagement.with_dates(text, weeks) == text
     assert engagement.with_dates(text, dated) == ("| Estimated timeline | 3 weeks |\n| Start | January 4, 2027 |\n"
                                                   "| Estimated completion | January 22, 2027 |\n| Pace | 10 |")
+
+
+def test_a_monthly_invoice_falls_on_the_same_day_of_each_month() -> None:
+    def dates(terms, start, **over):
+        schedule = engagement.dated(engagement.from_pricing_model(plan(**over), terms), start)
+        assert [i.date for i in schedule.invoices] == sorted(i.date for i in schedule.invoices)
+        return [f"{i.date:%b %-d}" for i in schedule.invoices]
+
+    half_year = dict(hours=(30, 30), ends=(13, 26))
+    fee = PaymentTerms(type="monthly_fee", monthly_amount=1000, term_months=6, advance_percent=0)
+    assert dates(fee, date(2027, 1, 4), **half_year) == ["Jan 4", "Feb 4", "Mar 4", "Apr 5", "May 4", "Jun 4"]  # April 4 is a Sunday
+    assert dates(fee, date(2026, 12, 31), **half_year) == ["Dec 31", "Feb 1", "Mar 1", "Mar 31", "Apr 30", "May 31"]
+    deposit = PaymentTerms(type="deposit_monthly", advance_percent=20)
+    assert dates(deposit, date(2027, 1, 4), **half_year) == ["Jan 4", "Feb 4", "Mar 4", "Apr 5", "May 4", "Jun 4", "Jul 2"]
+    # Nine weeks end on Friday September 3, before the second month does: that invoice does not come after the final one.
+    assert dates(deposit, date(2027, 7, 5), hours=(30, 30), ends=(4, 9)) == ["Jul 5", "Aug 5", "Sep 3", "Sep 3"]
+
+
+def test_a_faster_option_from_another_start_is_left_out(writer, workspace) -> None:  # noqa: F811
+    session, proposal, *_ = writer
+    workspace(150)
+    start = a_monday()
+
+    def pricing():
+        return engagement_binding.bind(session, proposal, docs.latest_proposal_draft(session, proposal.id), charts=False).pricing
+
+    choice.save_start_date(session, proposal, start)
+    write(session, proposal, pricing_method="t_and_m", weekly_hours=10, target_date=start + timedelta(days=18))
+    show(session, proposal, ["timeline"])
+    assert f"| Start | {day(start.isoformat())} |" in pricing() and "| Faster option |" in pricing()  # worked out from this day
+    later = start + timedelta(days=56)
+    choice.save_start_date(session, proposal, later)
+    assert f"| Start | {day(later.isoformat())} |" in pricing() and "| Faster option |" not in pricing()
 
 
 def test_the_start_date_stays_with_every_other_answer(job, types) -> None:  # noqa: F811

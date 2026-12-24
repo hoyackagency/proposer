@@ -102,7 +102,7 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
         basis, schedule = "model", engagement.from_pricing_model(model, terms)
         if schedule is not None and start is not None:
             schedule = engagement.dated(schedule, start)
-            draft = draft.model_copy(update={"pricing": engagement.with_dates(draft.pricing, schedule)})
+            draft = draft.model_copy(update={"pricing": engagement.with_dates(draft.pricing, schedule, draft.pricing_model.start_date)})
     else:
         basis, schedule = "model", None
     if schedule is None and draft_types_prices(draft):
