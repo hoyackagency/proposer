@@ -17,7 +17,7 @@ from app.schemas.pricing import TAndMPricingRequest
 from app.services import catalog, settings_store
 from app.services.adversarial.packet import build_packet
 from app.services.commercial import PRICES_NOT_SHOWN, TYPED_PRICES_LINE, BillingRateMissing, draft_hides_prices, draft_types_prices
-from app.services.estimates import choice, figures, store
+from app.services.estimates import choice, figures, listed, store
 from app.services.export_check.model import ExportBlocked
 from app.services.pricing_service import create_t_and_m_pricing
 from app.services.quote import ITEMS_ONLY
@@ -328,6 +328,15 @@ def test_a_services_listed_prices_become_quote_items_where_prices_are_typed(job,
     types(False)
     other = make_proposal(session, proposal.organization_id)
     assert catalog.apply_offering_items(session, other, offering) == []  # by the hour they go on guiding the writer
+
+
+@pytest.mark.parametrize("notes, billing", [
+    ("Fixed price $4,000, delivered in 2 months", None), ("Two visits in the first month", None), ("$900 per year, billed monthly", None),
+    ("$2,500, includes 1 year of email support", None), ("$1,200 every 6 months", None), ("$1,200, monthly report included", None),
+    ("$500 setup, $50 per month", None), ("$25/user/month", "monthly"), ("$99, billed monthly", "monthly"), ("Monthly fee: $99", "monthly"),
+    ("per month", "monthly"), ("$300 a quarter", "quarterly"), ("$900 yearly", "annual"), ("$4,000 flat", "one_time")])
+def test_a_price_is_due_each_month_only_where_the_words_of_the_price_say_so(notes, billing):
+    assert listed._billing(notes) == billing
 
 
 def test_setup_asks_for_no_rate_where_prices_are_typed(owner_client, db_session, monkeypatch):  # noqa: F811
