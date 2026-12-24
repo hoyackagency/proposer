@@ -255,10 +255,13 @@ def pace_rows(hours: float, burn: float) -> tuple[str, str]:
 
 
 def with_plan_pace(pricing: str, model: PricingCostModel | None) -> str:
-    """Stored Pricing text with the pace row an earlier version printed from the limit. Only that exact row changes; a
-    row somebody edited stays."""
+    """Stored Pricing text, or the letter, with the pace row and the monthly budget sentence an earlier version printed
+    from the limit. Only those exact words change; what somebody edited stays."""
     if model is None or not pricing:
         return pricing
+    from app.services.proposal_writer_service import with_plan_budget
+
+    pricing = with_plan_budget(pricing, model)
     old = pace_rows(model.recommended_weekly_hours, model.weekly_burn)
     new = pace_rows(plan_pace(model), plan_burn(model))
     swap = dict(zip(old, new))

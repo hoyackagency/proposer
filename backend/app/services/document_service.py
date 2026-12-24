@@ -421,7 +421,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
 
         heading("Executive Summary", "Executive Summary" not in compact_headings)
         if draft:
-            _add_multiline_text(doc, _upwork_safe_text(draft.executive_summary, proposal, client), figures=figures("Executive Summary"))
+            _add_multiline_text(doc, _upwork_safe_text(_letter(draft), proposal, client), figures=figures("Executive Summary"))
         else:
             _add_deterministic_executive_summary(doc, client, qa, proposal)
 
@@ -904,7 +904,7 @@ def _render_markdown(
 
     lines.extend(["", "# Executive Summary", ""])
     if draft:
-        lines.append(_upwork_safe_text(draft.executive_summary, proposal, client))
+        lines.append(_upwork_safe_text(_letter(draft), proposal, client))
     else:
         lines.append(_upwork_safe_text(_deterministic_executive_summary_markdown(client, qa, proposal), proposal, client))
 
@@ -990,7 +990,7 @@ def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing
         *([(EXPERIENCE_SECTION_HEADING, _experience_markdown(draft))] if _experience_markdown(draft) else []),
         (SCOPE_SECTION_HEADING, scope_text),
         ("Pricing", pricing_text),
-        ("Executive Summary", draft.executive_summary if draft else ""),
+        ("Executive Summary", _letter(draft) if draft else ""),
     ]
     body_exhibits = _body_exhibits(proposal, draft)
     if body_exhibits:
@@ -2260,6 +2260,11 @@ def _experience_markdown(draft) -> str:
     """Relevant Experience bullets, written from the company library snapshot (never by the model)."""
     entries = getattr(draft, "relevant_experience", None) or []
     return "\n".join(f"- **{entry.title}**: {entry.text}" for entry in entries)
+
+
+def _letter(draft: ProposalDraft) -> str:
+    """The Executive Summary. An older draft's sentence about the monthly budget names the figure Pricing names."""
+    return engagement.with_plan_pace(draft.executive_summary, getattr(draft, "pricing_model", None))
 
 
 def _pricing_text(proposal: Proposal | None, draft: ProposalDraft) -> str:

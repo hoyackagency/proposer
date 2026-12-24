@@ -113,3 +113,64 @@ def test_a_contracts_fees_name_the_plan_pace():
     stored = draft(pricing_model=plan(), pricing="| Total estimated budget | $3,000 |\n| Recommended weekly burn | 15 hrs/week ($1,500/week) |")
     fees = msa_field_values(proposal(), client(), stored)["sow_fees_rates_and_payment_terms"]
     assert fees.startswith("| Total estimated budget | $3,000 |\n| Recommended weekly burn | 10 hrs/week ($1,000/week) |")
+
+
+def budgeted(monthly, reason="The records import is protected scope.", **more):
+    return plan(client_monthly_budget=monthly, budget_gap_reason=reason, pricing_method="t_and_m", **more)
+
+
+def test_the_monthly_budget_is_compared_with_the_pace_the_plan_names():
+    long = budgeted(5000, hours=(60,), ends=(10,))
+    assert "| Recommended weekly burn | 6 hrs/week ($600/week) |" in pws._summary_rows(long, "t_and_m")
+    assert pws.budget_statement(long, "t_and_m") == "" and not pws.budget_over(long, "t_and_m")
+    assert pws.budget_statement(long, "t_and_m", within=True) == (
+        "This monthly burn ($2,600) is within your stated monthly budget of $5,000.")
+    over = budgeted(2000, hours=(60,), ends=(10,))
+    assert pws.budget_statement(over, "t_and_m") == (
+        "This monthly burn ($2,600) is above your stated monthly budget of $2,000. The records import is protected scope.")
+
+
+def test_a_month_never_costs_more_than_the_whole_plan():
+    assert pws.monthly_figure(plan(), "t_and_m") == 3000  # not 4,334 for three weeks of $1,000
+    assert not pws.budget_over(budgeted(3500), "t_and_m")
+
+
+def test_no_reason_is_asked_for_a_gap_that_does_not_exist():
+    model = plan((60,), (10,))
+    data = {**model.model_dump(mode="json"), "budget_gap_reason": ""}
+    checks = pws.PricingChecks(target_budget=None, target_monthly_budget=5000, pace=15, start_date=None, blackouts=(), method="t_and_m",
+                               billing_rate=100)
+    assert not [one for one in pws._unpriced_figures(data, checks=checks) if pws.BUDGET_GAP_PROBLEM in one]
+    checks = pws.PricingChecks(target_budget=None, target_monthly_budget=2000, pace=15, start_date=None, blackouts=(), method="t_and_m",
+                               billing_rate=100)
+    assert [one for one in pws._unpriced_figures(data, checks=checks) if pws.BUDGET_GAP_PROBLEM in one]
+
+
+def test_an_old_draft_prints_the_budget_sentence_of_the_plan_pace():
+    model = budgeted(5000, hours=(60,), ends=(10,))
+    old = "This monthly burn ($6,500) is above your stated monthly budget of $5,000."
+    new = "This monthly burn ($2,600) is within your stated monthly budget of $5,000."
+    assert engagement.with_plan_pace(f"Thank you.\n\n{old} {model.budget_gap_reason}\n\nDana", model) == f"Thank you.\n\n{new}\n\nDana"
+    still = model.model_copy(update={"client_monthly_budget": 2000})
+    assert engagement.with_plan_pace(f"{old.replace('5,000', '2,000')} {model.budget_gap_reason}", still) == (
+        f"This monthly burn ($2,600) is above your stated monthly budget of $2,000. {model.budget_gap_reason}")
+    edited = "This monthly burn ($6,500) is a bit above your budget."
+    assert engagement.with_plan_pace(edited, model) == edited
+
+
+def test_a_rewrite_leaves_one_budget_sentence():
+    from tests.test_budget_statement import draft
+
+    model = budgeted(2000, hours=(60,), ends=(10,))
+    stored = draft(model, "Thank you, Pat. This monthly burn ($6,500) is above your stated monthly budget of $2,000.")
+    summary = pws.ensure_budget_statement(stored).executive_summary
+    assert summary.count("stated monthly budget") == 1 and "($2,600)" in summary
+
+
+def test_the_letter_of_an_old_draft_and_its_pricing_name_one_figure():
+    from tests.test_budget_statement import draft
+
+    model = budgeted(5000, hours=(60,), ends=(10,))
+    stored = draft(model, "Thank you, Pat. This monthly burn ($6,500) is above your stated monthly budget of $5,000.")
+    assert "This monthly burn ($2,600) is within your stated monthly budget of $5,000." in document_service._letter(stored)
+    assert "$6,500" not in document_service._letter(stored)

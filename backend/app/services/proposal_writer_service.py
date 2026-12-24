@@ -2697,7 +2697,7 @@ def _unpriced_figures(data: dict, checks: PricingChecks | None = None) -> list[s
     if checks and (priced := _priced_reply(data, checks, pace=checks.pace)) is not None:
         # The client's budget is compared with the price the draft will show: the hours at the firm's rate.
         total = priced.total_budget
-        monthly = {"subscription": priced.monthly_fee, "t_and_m": math.ceil(priced.weekly_burn * 52 / 12)}.get(checks.method)
+        monthly = monthly_figure(priced, checks.method)
         over = ((checks.target_budget and total > checks.target_budget)
                 or (checks.target_monthly_budget and monthly is not None and monthly > checks.target_monthly_budget))
         if over and not str(data.get("budget_gap_reason") or "").strip():
@@ -3148,8 +3148,11 @@ def _strengthen_executive_summary(
 def monthly_figure(cost_model: PricingCostModel, method: str) -> float | None:
     if method == "subscription":
         return cost_model.monthly_fee
-    if method == "t_and_m":
-        return math.ceil(cost_model.weekly_burn * 52 / 12)
+    if method == "t_and_m":  # at the pace Pricing names, and never more than the whole plan costs
+        from app.services.engagement import plan_burn
+
+        month = math.ceil(plan_burn(cost_model) * 52 / 12)
+        return min(month, math.ceil(cost_model.total_budget)) if cost_model.total_budget > 0 else month
     return None
 
 
@@ -3188,6 +3191,22 @@ def budget_statement(cost_model: PricingCostModel, method: str, *, within: bool 
     text = " ".join(sentence for _, sentence, _ in parts)
     reason = cost_model.budget_gap_reason.strip()
     return text + (f" {reason}" if reason and any(over for _, _, over in parts) else "")
+
+
+def with_plan_budget(text: str, m: PricingCostModel) -> str:
+    """Stored text with the sentence an earlier version wrote about the monthly budget from the most hours of a week.
+    Only that exact sentence changes, and its reason goes when no budget is exceeded."""
+    method = m.pricing_method or ""
+    if not text or not m.client_monthly_budget or method != "t_and_m" or m.prices_hidden:
+        return text
+    old, budget = f"${math.ceil(m.weekly_burn * 52 / 12):,.0f}", f"${m.client_monthly_budget:,.0f}"
+    new, reason = _budget_sentences(m, method, within=True)[-1][1], m.budget_gap_reason.strip()
+    for template in (MONTHLY_OVER, MONTHLY_WITHIN):
+        said = template.format(noun="burn", amount=old, budget=budget)
+        if reason and said != new and not budget_over(m, method):
+            text = text.replace(f"{said} {reason}", new)
+        text = text.replace(said, new)
+    return text
 
 
 def ensure_budget_statement(draft: ProposalDraft, *, previous: PricingCostModel | None = None,
