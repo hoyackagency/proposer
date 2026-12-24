@@ -10,12 +10,13 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import Literal, NamedTuple
 
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.proposal_writer import DateRange, PricingCostModel
 from app.services.engine_pricing import OfferView
-from app.services.engine_runs.calendar import working_weeks
+from app.services.engine_runs.calendar import end_date as calendar_end, working_weeks
 from app.services.engine_pricing_render import MARKER_RE as CHART_MARKER_RE, target_state, team
 from app.services.visuals import placement as visual_placement
 
@@ -339,6 +340,32 @@ def from_pricing_model(model: PricingCostModel, terms: PaymentTerms | None) -> E
                               phase_basis="planned" if planned else "derived", bands=_bands(model, weeks), prices_hidden=hidden)
 
 
+def dated(schedule: EngagementSchedule, start: date) -> EngagementSchedule:
+    """The writer's schedule from the day a person typed: each week becomes the working day it falls on."""
+    def day_of(week: float) -> date:
+        return calendar_end(start, Decimal(str(round(week, 6)))) if week > 0 else start
+
+    return dataclasses.replace(
+        schedule, start_date=start,
+        phases=[dataclasses.replace(p, begin_date=day_of(p.begin), end_date=day_of(p.end)) for p in schedule.phases],
+        invoices=[dataclasses.replace(i, date=day_of(i.week)) for i in schedule.invoices])
+
+
+_TIMELINE_ROW = re.compile(r"^\| Estimated timeline \|.*$", re.M)
+_ASSUMED_START_ROW = re.compile(r"^\| Assumed start \|.*\n?", re.M)
+
+
+def with_dates(pricing: str, schedule: EngagementSchedule) -> str:
+    """The writer's Pricing with the typed start date and the day the work should end, under its timeline row."""
+    from app.services.engine_pricing_render import day
+
+    if schedule.basis != "model" or schedule.start_date is None or not schedule.phases:
+        return pricing
+    rows = (f"| Start | {day(schedule.start_date.isoformat())} |\n"
+            f"| Estimated completion | {day(max(p.end_date for p in schedule.phases).isoformat())} |")
+    return _TIMELINE_ROW.sub(lambda found: f"{found[0]}\n{rows}", _ASSUMED_START_ROW.sub("", pricing), count=1)
+
+
 def _weeks_between(start: date, when: date) -> float:
     return (when - start).days / 7
 
@@ -623,8 +650,8 @@ def _summary(schedule: EngagementSchedule) -> str:
     price = "" if schedule.prices_hidden else f", for {_price(schedule, schedule.total_price)}"
     line = (f"{count} {noun}, about {pricing_hours(schedule, schedule.total_hours)} hours over {weeks} {'week' if weeks == 1 else 'weeks'}"
             f"{weekly}{price}.")
-    if schedule.basis == "engine" and schedule.phases and schedule.phases[-1].end_date:
-        line += f" Estimated completion {day(schedule.phases[-1].end_date.isoformat())}"
+    if schedule.phases and schedule.phases[-1].end_date:
+        line += f" Estimated completion {day(max(p.end_date for p in schedule.phases).isoformat())}"
         if schedule.target_date and schedule.target_state:
             line += f"; the target date {day(schedule.target_date.isoformat())} is {schedule.target_state}"
         line += "."
@@ -649,7 +676,8 @@ def glance_tiles(schedule: EngagementSchedule) -> list[tuple[str, str]]:
     else:
         if _finite_positive(schedule.weekly_hours):
             tiles.append(("Pace", f"{schedule.weekly_hours:g} hrs/week"))
-        tiles.append(("Milestones", str(len(schedule.phases))))
+        done = max((p.end_date for p in schedule.phases if p.end_date), default=None)
+        tiles.append(("Milestones", str(len(schedule.phases))) if done is None else ("Estimated completion", day(done.isoformat())))
     return tiles
 
 
@@ -675,7 +703,7 @@ def _scope_table(schedule: EngagementSchedule, draft, cell_limit: int) -> str:
 def _when(schedule: EngagementSchedule, invoice: Invoice) -> str:
     from app.services.engine_pricing_render import day
 
-    if schedule.basis == "engine" and invoice.date:
+    if invoice.date:
         return day(invoice.date.isoformat())
     if schedule.basis == "engine" and invoice.week > 0:
         return f"Week {math.ceil(invoice.week - 1e-9)}"  # as Pricing's key dates count them
@@ -740,7 +768,7 @@ def _assumption_bullets(schedule: EngagementSchedule, draft) -> list[str]:
     return bullets
 
 
-def _out_of_scope(draft, limit: int | None) -> str:
+def out_of_scope(draft, limit: int | None) -> str:
     """The exclusions list: up to `limit` bullets (six when None), each clipped to 160 characters, with the pointer when cut."""
     items = [" ".join(str(s).split()) for s in (getattr(draft, "scope_limitations", None) or []) if str(s).strip()]
     if not items:
@@ -777,7 +805,7 @@ def _compose(schedule, draft, level, *, terms_text, scope_hidden, chart) -> str:
     if bullets:
         parts.append("\n".join(["**Assumptions**", ""] + [f"- {b}" for b in bullets]))
     if not scope_hidden:
-        out = _out_of_scope(draft, out_limit)
+        out = out_of_scope(draft, out_limit)
         if out:
             parts.append(out)
     return "\n\n".join(parts)

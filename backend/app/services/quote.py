@@ -578,6 +578,31 @@ def accepted_sentence(proposal) -> str | None:
     return f"Accepted {day_text(acceptance.accepted_on)} at the {acceptance.price} price."
 
 
+GLANCE_ITEMS = 12  # more would push the totals off the page
+_PERIODS = {"monthly": " a month", "quarterly": " a quarter", "semiannual": " every 6 months", "annual": " a year"}
+
+
+def glance(proposal, draft) -> str | None:
+    """The at-a-glance page where a person typed the prices: what the client gets and its price, then the totals as Pricing
+    prints them. None without a priced item. Options are not listed: the totals do not count them."""
+    views = [v for v in stored_lines(proposal, effective_terms(proposal, draft)) if not v.optional] if has_quote(proposal) else []
+    if not views:
+        return None
+
+    def price(v: QuoteLineView) -> str:
+        if is_free(v):
+            return FREE
+        return _unit_price(v) if v.billing == "usage" else _money(v.amount) + _PERIODS.get(v.billing, "")
+
+    parts = [_table(["What you get", "Price"], ["---", "---:"], [[_item_cell(v), price(v)] for v in views[:GLANCE_ITEMS]])]
+    if more := len(views) - GLANCE_ITEMS if len(views) > GLANCE_ITEMS else 0:
+        parts.append(f"{more} more {'item is' if more == 1 else 'items are'} listed in Pricing.")
+    printed = summary(proposal, draft)
+    if printed.rows:
+        parts.append(_table(printed.header, ["---", *["---:"] * (len(printed.header) - 1)], printed.rows))
+    return "\n\n".join(parts)
+
+
 def quote_markdown(proposal, draft) -> str:
     """The client-facing quote block (tables, summary, term and deposit sentences); empty when there are no lines and no
     discount.

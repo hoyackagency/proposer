@@ -11,6 +11,7 @@ from app.models import Client, Proposal
 from app.schemas.gov import GovProposalDraft
 from app.schemas.shows import Graph, Note
 from app.services.charts import choices, data, ranges, uncertainty
+from app.services.commercial import draft_types_prices
 from app.services.offers import SENT_LOCK, is_draft
 
 State = Literal["ready", "if_room", "preparing", "no_data", "add_first", "left_out_wording", "off_hidden_prices"]
@@ -19,6 +20,7 @@ NOT_WRITTEN = "We can tell once the proposal is written."
 MARKETPLACE = "Left out to follow the marketplace's rules."
 WORDING = "Left out because its wording does not pass the export checks."
 NO_HOURS = "This needs hours. You set the prices yourself in this proposal."
+NO_PRICES = "This page lists your prices. Add one first."
 TYPED = {"results": "Nothing in this proposal fits a results graph.", "risks": "Nothing in this proposal fits a risk map.",
          "gates": "Nothing in this proposal fits a phases graph."}
 
@@ -90,10 +92,11 @@ def read(session: Session, proposal: Proposal) -> ShowsRead:
     draft = docs.latest_proposal_draft(session, proposal.id)
     gov = isinstance(draft, GovProposalDraft) or proposal.proposal_template == "gov"
     view = engine_offer_view(session, proposal)
-    schedule = None
+    schedule, listed = None, False
     if draft is not None and not gov:
         bound = engagement_binding.bind(session, proposal, bind_standard(session, proposal, draft), charts=False)
         schedule = (getattr(bound, "engagement", None) or {}).get("schedule")
+        listed = "typed" in (getattr(bound, "engagement", None) or {})
     hidden = bool(schedule is not None and schedule.prices_hidden)
     glance_on, chosen = bool(proposal.include_glance), choices.graphs_of(proposal)
     older = not choices.new_drawings(proposal)
@@ -204,8 +207,8 @@ def read(session: Session, proposal: Proposal) -> ShowsRead:
         glance_reason = NOT_WRITTEN
     elif getattr(draft, "short_bid", False):
         glance_reason = "Short bids don't use the at-a-glance page."
-    elif schedule is None:
-        glance_reason = NO_HOURS
+    elif schedule is None and not listed:
+        glance_reason = NO_PRICES if draft_types_prices(draft) and not older else NO_HOURS
     return ShowsRead(
         editable=editable, locked_reason=None if editable else SENT_LOCK, older=older, glance=glance_on, glance_reason=glance_reason,
         visuals=bool(proposal.include_visuals), chosen=names, graphs=out,

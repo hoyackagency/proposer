@@ -63,7 +63,7 @@ from app.services.commercial import (
     hourly_terms_sentence, level_rates, org_default_terms, plain_number, resolve_billing_rate, subscription_prompt_sentence,
 )
 from app.services.estimates import methods as estimate_methods
-from app.services.estimates.store import TYPED_PRICE_TYPE, newest_price, types_prices
+from app.services.estimates.store import TYPED_PRICE_TYPE, newest_price, start_date, types_prices
 from app.services.settings_store import get_org_settings
 from app.services.identity import (
     current_identity, executive_signature_re, in_export_voice, render_signature, render_upwork_signature, vendor_name,
@@ -599,9 +599,9 @@ def faster_option(cost_model: PricingCostModel, *, start: date, target_date: dat
 
 
 def _apply_calendar(cost_model: PricingCostModel, request: ProposalWriterRequest | None, *, today: date,
-                    max_pace: float) -> PricingCostModel:
+                    max_pace: float, typed_start: date | None = None) -> PricingCostModel:
     dates = cost_model.client_dates or ClientDates()
-    start = (request.start_date if request else None) or dates.start_date
+    start = typed_start or (request.start_date if request else None) or dates.start_date
     target = (request.target_date if request else None) or dates.target_date
     milestone = (request.target_milestone if request else None) or dates.target_milestone
     blackouts = (request.blackouts if request else []) or dates.blackouts
@@ -1871,7 +1871,8 @@ def _regenerate_pricing_section(
     term = getattr(current.pricing_model, "engagement_term", None)
 
     def on_calendar(model: PricingCostModel) -> PricingCostModel:
-        return _apply_calendar(model.model_copy(update={"engagement_term": term}), writer_request, today=today, max_pace=commercial.max_pace_hours)
+        return _apply_calendar(model.model_copy(update={"engagement_term": term}), writer_request, today=today, max_pace=commercial.max_pace_hours,
+                               typed_start=start_date(session, proposal))
 
     kept, model_used = None, "deterministic-plan-kept"
     due = _plan_still_due(session, latest_run)
@@ -3598,7 +3599,8 @@ def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, r
     pricing_model = typed_pricing_model(commercial) if typed else estimated or _normalize_writer_pricing(
         draft.pricing_model, billing_rate, request, method, session, commercial=commercial)
     if pricing_model and session is not None and not typed and estimated is None:
-        pricing_model = _apply_calendar(pricing_model, request, today=today, max_pace=commercial.max_pace_hours)
+        pricing_model = _apply_calendar(pricing_model, request, today=today, max_pace=commercial.max_pace_hours,
+                                        typed_start=start_date(session, proposal))
     payment_terms = _payment_terms_for_request(request, commercial)
     if proposal is not None and session is not None:
         request = request or ProposalWriterRequest()

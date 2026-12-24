@@ -1,6 +1,7 @@
 """Reads and saves how a proposal's prices are made, and its low and high (app.services.estimates.store holds the rows)."""
 
 import json
+from datetime import date, timedelta
 from uuid import UUID
 
 from sqlmodel import Session
@@ -10,6 +11,7 @@ from app.schemas.estimates import (
     EstimateRead, HoursPartRead, HoursRangeRead, HoursRangeUpdate, HoursRowRead, PriceChoice,
 )
 from app.services.estimates import figures, store
+from app.services.offers import SENT_LOCK, is_draft
 
 BUSY = "This proposal is being written or reviewed. Change its prices when that is done."
 GOV = "Formal bids price each item you list. Estimating methods are not used here."
@@ -59,6 +61,37 @@ def _range_read(session: Session, proposal: Proposal) -> HoursRangeRead | None:
                           kind=stored["kind"] if stored else None, rows=rows)
 
 
+def start_refused(session: Session, proposal: Proposal) -> str | None:
+    """Why no start date can be typed on this proposal, or None. An estimate with a date of its own keeps it."""
+    from app.services.engine_pricing import offer_status, plan_dated
+    from app.services.proposal_writer_service import is_planning_run
+
+    if not is_draft(proposal):
+        return SENT_LOCK
+    view = offer_status(session, proposal)[0]
+    if view is not None:
+        return None if plan_dated(view) else "This estimate already has a start date of its own."
+    if proposal.proposal_template == "gov":
+        return "A formal bid without an automatic price takes its dates from the request."
+    return PLANNING if is_planning_run(_latest(session, proposal)[0]) else None
+
+
+def save_start_date(session: Session, proposal: Proposal, day: date | None) -> EstimateRead:
+    """Every page and graph reads the day when it is made, so nothing has to be written again."""
+    from app.services.commercial import workspace_today
+
+    if reason := start_refused(session, proposal):
+        raise Refused(reason)
+    today = workspace_today(session, proposal)
+    if day is not None and not today <= day <= today + timedelta(days=5 * 366):
+        raise Refused("Choose today or a later day, within five years.")
+    if day != store.start_date(session, proposal):
+        store.set_start_date(session, proposal, day)
+        session.commit()
+        session.refresh(proposal)
+    return read(session, proposal)
+
+
 def read(session: Session, proposal: Proposal) -> EstimateRead:
     from app.services.commercial import draft_hides_prices, draft_types_prices, level_rates
 
@@ -75,7 +108,8 @@ def read(session: Session, proposal: Proposal) -> EstimateRead:
                               and draft_hides_prices(draft) != (way == "hidden")))
     return EstimateRead(way=way, level=level, rate=rate or None, workspace_way=_workspace_way(session, proposal),
                         own=stored.get("mode") in ("typed", "suggested") or proposal.billing_rate_override is not None, typed_refused=typed_refused(session, proposal),
-                        regenerate=bool(differs), hours=_range_read(session, proposal))
+                        regenerate=bool(differs), hours=_range_read(session, proposal),
+                        start_date=store.start_date(session, proposal), start_refused=start_refused(session, proposal))
 
 
 def _workspace_way(session: Session, proposal: Proposal) -> str | None:

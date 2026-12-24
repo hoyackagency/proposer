@@ -1,0 +1,115 @@
+"""17-15 step 4: a typed start date prints real dates; without one weeks stay. A simple glance page for typed prices."""
+from datetime import date, timedelta
+
+import pytest
+
+import app.services.document_service as docs
+from app.schemas.estimates import PriceChoice
+from app.services import engagement, shows
+from app.services.engagement import GLANCE_HEADING
+from app.services.engine_pricing import engine_offer_view
+from app.services.engine_pricing_render import day, key_dates
+from app.services.engine_runs.calendar import end_date, working_weeks
+from app.services.estimates import choice, store
+from tests.settings_fixtures import ACME, http, make_proposal, owner_client, signed_in  # noqa: F401
+from tests.test_charts_binding import fake_render  # noqa: F401
+from tests.test_engine_pricing_standard import offered  # noqa: F401
+from tests.test_msa_2026 import api, bound  # noqa: F401
+from tests.test_plan_pace import plan
+from tests.test_prices_hidden_documents import items
+from tests.test_prices_hidden_writer import workspace, write, writer  # noqa: F401
+from tests.test_shows import show
+from tests.test_story_point_offer import adopt_story_run
+from tests.test_typed_prices import job, types  # noqa: F401
+
+
+def a_monday() -> date:
+    today = date.today() + timedelta(days=30)
+    return today + timedelta(days=(7 - today.weekday()) % 7)
+
+
+def test_a_plan_prints_weeks_until_a_person_types_a_start(offered, fake_render) -> None:  # noqa: F811
+    session, proposal, *_ = offered
+    adopt_story_run(session, proposal)
+    show(session, proposal, ["timeline"])
+    before = engine_offer_view(session, proposal)
+    assert before.weeks_only and "Week" in key_dates(before) and day(before.start_date) not in key_dates(before)
+
+    start = a_monday()
+    read = choice.save_start_date(session, proposal, start)
+    assert (read.start_date, read.start_refused) == (start, None)
+    after = engine_offer_view(session, proposal)
+    assert not after.weeks_only and after.start_date == start.isoformat()
+    for old, new in zip([before.row, *before.milestone_dates], [after.row, *after.milestone_dates]):
+        assert working_weeks(date.fromisoformat(before.start_date), date.fromisoformat(old["end_date"])) \
+            == working_weeks(start, date.fromisoformat(new["end_date"]))  # the same work, from another day
+    assert after.row["fee"] == before.row["fee"] and after.hours == before.hours
+    html = docs.render_preview_html(session, proposal.id)
+    assert day(start.isoformat()) in html and day(after.row["end_date"]) in html
+
+    choice.save_start_date(session, proposal, None)
+    assert engine_offer_view(session, proposal) == before
+
+
+def test_the_writers_plan_gets_dates_and_keeps_its_money() -> None:
+    model, start = plan(), date(2027, 1, 4)
+    weeks = engagement.from_pricing_model(model, None)
+    dated = engagement.dated(weeks, start)
+    assert [p.end_date for p in dated.phases] == [date(2027, 1, 8), date(2027, 1, 22)]
+    assert (dated.total_price, dated.timeline_weeks) == (weeks.total_price, weeks.timeline_weeks)
+    text = "| Estimated timeline | 3 weeks |\n| Assumed start | Mon Jan 11 (to be confirmed) |\n| Pace | 10 |"
+    assert engagement.with_dates(text, weeks) == text
+    assert engagement.with_dates(text, dated) == ("| Estimated timeline | 3 weeks |\n| Start | January 4, 2027 |\n"
+                                                  "| Estimated completion | January 22, 2027 |\n| Pace | 10 |")
+
+
+def test_the_start_date_stays_with_every_other_answer(job, types) -> None:  # noqa: F811
+    session, proposal, *_ = job
+    start = a_monday()
+    choice.save_start_date(session, proposal, start)
+    assert store.types_prices(proposal, session)  # it follows its workspace, as before
+    choice.choose(session, proposal, PriceChoice(way="hourly", rate=120))
+    assert store.start_date(session, proposal) == start
+
+
+def test_a_past_day_and_a_sent_proposal_are_refused(job) -> None:  # noqa: F811
+    session, proposal, *_ = job
+    with pytest.raises(choice.Refused, match="Choose today or a later day"):
+        choice.save_start_date(session, proposal, date.today() - timedelta(days=7))
+    proposal.status = "sent"
+    session.add(proposal); session.commit()
+    with pytest.raises(choice.Refused):
+        choice.save_start_date(session, proposal, a_monday())
+
+
+def test_typed_prices_get_a_simple_glance_page(job) -> None:  # noqa: F811
+    session, proposal, _, _out = job
+    proposal.include_glance = True
+    session.commit()
+    write(session, proposal)
+    show(session, proposal, [])
+    assert shows.read(session, proposal).glance_reason == shows.NO_PRICES
+    assert docs.render_preview_html(session, proposal.id).count(GLANCE_HEADING) == 0
+    session.add_all(items(proposal))  # $500 a month, a free workshop, a $1,000 firewall
+    session.commit()
+    session.refresh(proposal)
+    choice.save_start_date(session, proposal, a_monday())
+    assert shows.read(session, proposal).glance_reason is None
+    draft = docs.latest_proposal_draft(session, proposal.id)
+    from app.services import engagement_binding
+    page = docs._glance_body(proposal, engagement_binding.bind(session, proposal, draft, charts=False))
+    assert "$500.00 a month" in page and "$1,000.00" in page and "| Due at signing | $200.00 |" in page  # 20% of the firewall, as in Pricing
+    assert f"Work starts on {day(a_monday().isoformat())}." in page and "$150" not in page
+    assert docs.render_preview_html(session, proposal.id).count(GLANCE_HEADING) >= 2  # the contents list and the page
+    proposal.include_glance = False
+    session.commit()
+    assert docs.render_preview_html(session, proposal.id).count(GLANCE_HEADING) == 0
+
+
+def test_the_route(owner_client, db_session) -> None:  # noqa: F811
+    proposal = make_proposal(db_session, ACME)
+    url = f"/api/v1/proposals/{proposal.id}/estimate"
+    saved = owner_client.put(f"{url}/start", json={"start_date": a_monday().isoformat()})
+    assert saved.status_code == 200 and saved.json()["start_date"] == a_monday().isoformat(), saved.text
+    assert owner_client.put(f"{url}/start", json={"start_date": None}).json()["start_date"] is None
+    assert owner_client.put(f"{url}/start", json={"start_date": "2020-01-01"}).status_code == 422
