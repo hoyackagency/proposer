@@ -283,7 +283,9 @@ def test_a_chosen_date_is_printed_kept_and_refused_once_it_passed(out, monkeypat
         docs_module.generate_markdown(s, proposal.id, force=True)
     s.expire_all()
     assert (proposal.valid_until, proposal.validity_mode) == (date(2026, 12, 10), "date")  # never cleared
-    assert http.post(f"/api/v1/proposals/{proposal.id}/documents/markdown?force=true").status_code == 409
+    refused = http.post(f"/api/v1/proposals/{proposal.id}/documents/markdown?force=true")
+    assert refused.status_code == 409 and refused.json() == {
+        "detail": "This proposal expired on December 10, 2026. Choose a new date or remove it.", "code": "proposal_expired"}
 
 
 def test_no_expiration_is_never_stamped_and_the_default_starts_again(out) -> None:
@@ -618,3 +620,19 @@ def test_a_bid_is_never_dated_after_its_own_last_valid_day(session, monkeypatch)
     proposal.valid_until = date(2026, 12, 10)
     with_commercial(s, time_zone="America/Chicago")
     assert dated(draft).startswith("Date: 2026-12-11 |")
+
+
+@pytest.mark.parametrize("off", [{"validity_days": None}, {"validity_days": 14, "validity_off": True}])
+def test_a_passed_date_starts_again_from_today_with_the_days_setting_off(out, monkeypatch, off) -> None:
+    """The page sends the day itself (30 days from today): that needs no days in the settings."""
+    http, s, proposal = out
+    with_commercial(s, **off)
+    choose(http, proposal, mode="date", until="2026-12-10")
+    frozen(monkeypatch, date(2026, 12, 20))
+    url = f"/api/v1/proposals/{proposal.id}/documents/markdown?force=true"
+    assert http.post(url).json()["code"] == "proposal_expired"
+    answer = choose(http, proposal, mode="date", until="2027-01-19")
+    assert answer.status_code == 200 and (answer.json()["valid_until"], answer.json()["expired"]) == ("2027-01-19", False)
+    assert http.post(url).status_code == 200
+    s.expire_all()
+    assert "valid until January 19, 2027" in markdown_of(s, proposal)

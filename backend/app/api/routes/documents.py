@@ -56,7 +56,9 @@ def _export(proposal_id: UUID, session, kind: str, force: bool, without_cover: b
     except FileExistsError as exc:
         LOGGER.error("documents.export format=%s proposal=%s %s", kind, proposal_id, exc)
         raise HTTPException(status_code=500, detail="artifact name collision") from exc
-    except (DraftUnavailable, OfferRefused) as exc:
+    except OfferRefused as refused:  # with its code (`proposal_expired`), so a page can offer the way out beside the sentence
+        return JSONResponse(status_code=409, content={"detail": str(refused), "code": refused.code})
+    except DraftUnavailable as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
