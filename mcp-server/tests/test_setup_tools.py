@@ -22,6 +22,11 @@ def test_interview_tool_calls():
                             ("GET", "/setup/prompts", {"scope": "step:account"}, None)]
 
 
+def test_the_example_is_said_to_be_made_up():
+    tools = {tool.name: tool for tool in asyncio.run(build_server(FakeClient()).list_tools())}
+    assert "The example is made up. Say so when you show it" in tools["next_setup_question"].description
+
+
 def test_all_expands_reviewed_paths_and_explicit_list_is_unchanged():
     client = FakeClient()
     server = build_server(client)

@@ -27,10 +27,10 @@ shared:
     coverage_hours:  {label: Hours of cover, unit: hour per week, ask: "How many hours a week must be covered? Around the clock is 168. Add the days and the time zone."}
     log_sources:     {label: Log sources, unit: source, ask: "How many systems will send logs, and which ones?"}
     log_volume:      {label: Log volume, unit: GB per day, ask: "How much log data is there per day? Use a measured figure if there is one."}
-    alert_volume:    {label: Alerts today, unit: alert per month, ask: "How many alerts are there in a usual month today, and who counted them?"}
+    internet_addresses: {label: Internet addresses, unit: address, ask: "How many of the client's internet addresses should be tested?"}
     integrations:    {label: Systems to connect, unit: system, ask: "How many other systems must this connect to, and which ones?"}
     environments:    {label: Environments, unit: environment, ask: "How many separate environments are there, for example test and live?"}
-    applications:    {label: Applications, unit: application, ask: "How many applications are being moved or run, and which ones?"}
+    applications:    {label: Applications, unit: application, ask: "How many applications are in scope, and which ones?"}
     data_sources:    {label: Data sources, unit: source, ask: "How many places does the data come from, and which ones?"}
     data_size:       {label: Amount of data, unit: GB, ask: "How much data is there? Use a measured figure if there is one."}
     records:         {label: Records to move, unit: record, ask: "How many records must be moved, and of which kinds?"}
@@ -51,7 +51,7 @@ shared:
     client_duties:  "Does the text say what the client must provide, and by when?"
     cover_staffed:  "If cover outside office hours is offered, does the text say how it is staffed?"
     data_move:      "If data is moved, does the text say who prepares it, who checks it and who approves it?"
-    running_costs:  "Does the text say who pays licences, provider charges and usage charges, and whether the fee includes them?"
+    running_costs:  "Does the text say who pays licenses, provider charges and usage charges, and whether the fee includes them?"
     proof:          "Does the text say how the result is tested and what counts as accepted?"
     way_back:       "If a live system is changed, does the text say how the change is made and how to go back?"
   facts:                         # what a firm with monthly services is asked once, in Business facts. Release 3
@@ -92,8 +92,8 @@ industries:
       later and what is left out. Say how the client will try each main task and what counts as accepted; if the facts do not
       say, say it still has to be agreed. If existing code will be changed, say who holds it and what access is needed. Say who
       pays for hosting and outside services. Name technologies only when the client or the service names them; otherwise describe
-      what the software must do. Say who will own the code only when the facts state it. Never say that the software will be free
-      of faults, or that it meets a law or a standard, unless the facts say so.
+      what the software must do. Say who will own the code, and how long faults are fixed at no extra charge, only when the facts
+      state it. Never say that the software will be free of faults, or that it meets a law or a standard, unless the facts say so.
     questions:
       - key: existing_code
         needed: true
@@ -106,6 +106,7 @@ industries:
           - {key: unknown, label: "It exists, and nobody is sure who holds the code"}
       - {key: hosting, needed: false, ask: "Where will it run, and who pays for that?"}
       - {key: sensitive_data, needed: false, ask: "Will it hold personal, health or payment data, and which kinds?"}
+      - {key: code_owner, needed: false, ask: "Who will own the code once it is paid for?"}   # LAWYER: ownership passes only by a written contract
     drivers:
       - {key: user_types, needed: true}
       - {key: features, needed: true}
@@ -115,6 +116,7 @@ industries:
     checks: [proof, running_costs, data_move]
     own_checks:
       - "Does the text say what is in the first version and what comes later?"
+      - "Does the text say how long faults found after handover are fixed at no extra charge, or that this still has to be agreed?"
     setup:
       services: "Web and mobile applications for small companies, at $150 per hour."
       experience: "We replaced a clinic's paper booking forms with an online one its staff now use every day."
@@ -147,7 +149,7 @@ industries:
         suggested_method: counted
         documents: [brd]
         deliverables: ["Faults looked into and fixed", "Security and software updates, tested before they go live", "Small changes within the agreed monthly limit", "Short monthly report of what was done"]
-        exclusions: ["New features beyond the agreed limit", "Cover outside office hours unless listed", "Hosting and licence charges", "Repairs after changes made by others"]
+        exclusions: ["New features beyond the agreed limit", "Cover outside office hours unless listed", "Hosting and license charges", "Repairs after changes made by others"]
         items:
           - {name: Monthly application support, billing: monthly}
 
@@ -178,7 +180,7 @@ industries:
   #   - https://www.scnsoft.com/software-development/time-and-material-vs-fixed-price
   #   - https://www.diffwise.app/blog/fixed-price-vs-time-and-materials-software-contracts
   #     Used for: a fixed price suits small, settled work; hourly suits work that will change.
-  # Needs a lawyer before any contract text is written: who owns the code and when, open-source licences, faults found after
+  # Needs a lawyer before any contract text is written: who owns the code and when, open-source licenses, faults found after
   # handover, and duties for personal, health, payment or children's data.
 
   # -------- Managed IT services (MSP)
@@ -187,10 +189,10 @@ industries:
     technical: true
     suggested_method: counted
     note: >-
-      Say which people, devices, locations and systems are covered, during which hours, and how a person asks for help. Say what
-      the monthly fee includes and what costs extra, such as on-site work, new equipment, projects and work outside the agreed
-      hours. Keep one-time projects apart from the monthly service. Explain how the change from today's provider or staff
-      happens: who hands over access, records and licences, and what is checked before the service starts. Say what the client
+      Say which people, devices, locations and systems are covered. If there is a monthly service, say during which hours, how a
+      person asks for help, what the monthly fee includes and what costs extra. If the client leaves another provider, say who
+      hands over access, records and licenses. For a one-time project, say what is reviewed, moved or set up, what the client
+      receives and how it is checked, and do not describe a monthly service. Say what the client
       must provide and decide. Give support hours, response times, tools and staff numbers only when the facts state them;
       otherwise say what still has to be agreed. Never promise that systems will always work, that lost data can always be
       recovered or that security problems will not happen.
@@ -220,34 +222,35 @@ industries:
     checks: [who_acts, client_duties, cover_staffed, way_back]
     own_checks:
       - "If there is a monthly fee, does the text say what it covers and which work costs extra, such as on-site visits, projects and new equipment?"
+      - "If email is moved, does the text say whether calendars and contacts move too?"
     facts: [support_hours, response_targets, escalation]   # LAWYER: a response target in a proposal can become a promise
     setup:
       services: "Monthly IT support for small offices, charged per person. Projects and extra work at $150 per hour."
       experience: "We took over IT for an accounting firm with two offices and moved its email and files to a new system."
-      facts: "We answer on weekdays from 8 to 6, Eastern time. New equipment is always quoted separately."
+      facts: "We answer on weekdays from 8 to 6, Eastern time. New equipment is quoted separately."
     starters:
       - name: IT assessment
         description: "A review of the client's computers, network, accounts and backups, with a list of what to fix first."
         charge: fixed
         suggested_method: stages
-        documents: [assessment_scope, delivery_plan]
-        deliverables: ["List of devices, accounts, software and licences", "Findings on age, support, security and backups", "Recommendations in order of importance", "A meeting to go through the results"]
+        documents: [assessment_scope, raci]
+        deliverables: ["List of devices, accounts, software and licenses", "Findings on age, support, security and backups", "Recommendations in order of importance", "A meeting to go through the results"]
         exclusions: ["Fixing what is found", "Systems and locations that are not on the agreed list", "Security testing that tries to break in"]
       - name: IT onboarding
         description: "The change from today's provider or staff to our support: access, records, tools and a first check of the agreed devices."
         charge: fixed
         suggested_method: stages
         documents: [raci, delivery_plan]
-        # LAWYER: who owns the accounts, licences and records, and what the former provider must hand over
-        deliverables: ["Access, passwords and records handed over", "Former provider's access removed", "Support tools set up on the agreed devices", "Backups checked with a test restore", "Staff told how to ask for help"]
-        exclusions: ["Replacing old or unsupported equipment", "Fixing problems found along the way unless listed", "Fees charged by the former provider"]
+        # LAWYER: who owns the accounts, licenses and records, and what the former provider must hand over
+        deliverables: ["Access, passwords and records collected from the former provider, with a list of what is missing", "Former provider's access removed", "Support tools set up on the agreed devices", "Backups checked with a test restore", "Staff told how to ask for help"]
+        exclusions: ["Replacing old or unsupported equipment", "Fixing problems found along the way unless listed", "Fees charged by the former provider", "Delays or missing records at the former provider"]
       - name: Email and file move
         description: "A move of the client's email and shared files to a new system, tested with a small group before everyone moves."
         charge: fixed
         suggested_method: stages
-        documents: [raci, delivery_plan]
-        deliverables: ["List of mailboxes, shared folders and access rights", "Test move with a small group", "Move of the agreed email and files", "Check with the client that everything arrived", "Help for staff right after the move"]
-        exclusions: ["Licence fees for the new system", "Calendars, contacts and archives unless listed", "Sorting or cleaning up old files", "Keeping the old system after the agreed date"]
+        documents: [raci]
+        deliverables: ["List of mailboxes, shared folders and access rights", "Test move with a small group", "Move of the agreed email, calendars, contacts and files", "Check with the client that everything arrived", "Help for staff right after the move"]
+        exclusions: ["License fees for the new system", "Old archives unless listed", "Sorting or cleaning up old files", "Keeping the old system after the agreed date"]
       - name: Managed IT support
         description: "Day-to-day care of the agreed people, devices and locations: help desk, updates and backup checks."
         charge: monthly
@@ -296,10 +299,10 @@ industries:
     technical: true
     suggested_method: counted
     note: >-
-      Say what is watched or tested, during which hours, and whether the firm's own staff or a partner does it. Say who acts when
-      something is found, what needs the client's approval first, how and when the client is told, and what the client must
-      provide. For a test, say what may be tested and that the client agrees in writing first. Say plainly what is not included,
-      such as rebuilding systems after an incident. Give hours of cover, response times, tools, staff numbers and certifications
+      Say what is reviewed, tested, improved or watched. If systems are watched, say during which hours, by whom, who acts when
+      something is found, and how and when the client is told. For a test, say what may be tested and that the client agrees in
+      writing first. Say what the client must provide and what needs the client's approval first. Say plainly what is not
+      included, such as rebuilding systems after an incident. Give hours of cover, response times, tools, staff numbers and certifications
       only when the facts state them; otherwise say what still has to be agreed. Never promise that attacks will be prevented,
       that every threat will be found, that an audit will be passed or that a law is met.
     questions:
@@ -319,39 +322,39 @@ industries:
       - {key: coverage_hours, needed: true, only_if: {who_monitors: [own, partner, both]}}
       - {key: log_sources, needed: true, only_if: {who_monitors: [own, both]}}
       - {key: log_volume, needed: false, only_if: {who_monitors: [own, both]}}
-      - {key: alert_volume, needed: false, only_if: {who_monitors: [own, both]}}
-      - {key: sites, needed: false}
+      - {key: applications, needed: false}         # for a test or a review
+      - {key: internet_addresses, needed: false}   # for a test from outside
     checks: [who_acts, client_duties, cover_staffed]
     own_checks:
       - "Does any sentence promise that attacks will be prevented, that every threat will be found, that an audit will be passed or that a law is met?"
-      - "Does the text say how and when the client is told about an incident?"
+      - "If systems are watched, does the text say how and when the client is told about an incident?"
       - "If a partner does the monitoring, does the text say so, and say who answers to the client?"
     facts: [support_hours, response_targets, escalation]   # LAWYER: a response target in a proposal can become a promise
     setup:
       services: "Security assessments and monthly monitoring. Project work at $150 per hour."
       experience: "We helped a small lender close the gaps found in its yearly audit."
-      facts: "Our analysts are our own staff. We never ask for passwords by email."
+      facts: "Our analysts are our own staff and work in shifts."
     starters:
       - name: Security assessment
         description: "A review of the client's security, with findings in order of importance and what to do about each."
         charge: fixed
         suggested_method: stages
-        documents: [assessment_scope, raci, delivery_plan]
+        documents: [assessment_scope, raci]
         # LAWYER: written permission to test, also from hosting and cloud providers where they require it
-        deliverables: ["Agreed scope, test rules and the client's written permission", "Findings with evidence", "Recommendations in order of importance", "A meeting to go through the results"]
-        exclusions: ["Fixing the findings", "Testing systems that are not on the agreed list", "A second test after the fixes unless listed"]
+        deliverables: ["Agreed scope and test rules, with the client's written permission before any test", "Weak points found, with evidence and how serious each one is", "Recommendations in order of importance", "A meeting to go through the results"]
+        exclusions: ["Fixing the findings", "Testing systems that are not on the agreed list", "A second test after the fixes unless listed", "Permission from hosting or cloud providers, which the client asks for"]
       - name: Security improvement project
         description: "Agreed fixes to accounts, devices, email and backups, done in stages and checked with the client."
         charge: fixed
         suggested_method: stages
-        documents: [assessment_scope, raci, delivery_plan]
+        documents: [assessment_scope, raci]
         deliverables: ["Agreed list of fixes", "Changes made and tested", "A short record of what changed", "Handover to the client's staff"]
-        exclusions: ["New hardware and licences unless listed", "Monitoring after the project ends"]
+        exclusions: ["New hardware and licenses unless listed", "Monitoring after the project ends"]
       - name: Compliance gap review
         description: "A comparison of today's security with the standard the client names, and a plan to close the gaps."
         charge: fixed
         suggested_method: stages
-        documents: [assessment_scope, compliance_mapping, delivery_plan]
+        documents: [assessment_scope, compliance_mapping]
         deliverables: ["List of requirements and where the client stands", "Evidence that is still missing", "Plan to close the gaps"]
         exclusions: ["The audit itself", "Legal advice", "Closing the gaps"]   # LAWYER: what a law requires of the client
       - name: Managed detection and response
@@ -359,7 +362,7 @@ industries:
         charge: monthly
         documents: [service_catalog, raci, delivery_plan]
         deliverables: ["Connection of the agreed systems", "A first period to learn what is normal for the client", "Monitoring during the agreed hours", "Investigation and notice of incidents", "Monthly report"]
-        exclusions: ["Rebuilding systems after an incident", "Licence fees for security tools unless listed", "Systems that are not connected to the service", "Keeping logs beyond the agreed amount or time"]
+        exclusions: ["Rebuilding systems after an incident", "License fees for security tools unless listed", "Systems that are not connected to the service", "Keeping logs beyond the agreed amount or time"]
         items:
           - {name: Monthly monitoring, billing: monthly, per: endpoints}
           - {name: Onboarding, billing: one_time}
@@ -426,7 +429,7 @@ industries:
       how often, who looks after each side, who notices when something does not get through and who puts it right. Say how the
       change is tested before real use, how the live systems are changed, how long anything may be unavailable and how to go
       back if the change fails. Say what access, test copies and decisions the client must provide, and what other suppliers
-      must do. Keep equipment, licences and other suppliers' charges apart from the firm's fee. Name products, quantities and
+      must do. Keep equipment, licenses and other suppliers' charges apart from the firm's fee. Name products, quantities and
       downtime only when the facts state them; otherwise say what still has to be agreed. Never promise that nothing will be
       interrupted.
     questions:
@@ -454,11 +457,11 @@ industries:
         documents: [brd, raci, delivery_plan]
         # LAWYER: who owns the connections that are built, personal data that passes through them, liability for downtime or lost data
         deliverables: ["Agreed list of systems and what passes between them", "Connections built and tested", "Change-over plan with a way back", "Connections in real use", "Notes on how it works, for the client's staff"]
-        exclusions: ["Changes to systems that are not on the agreed list", "Licences and other suppliers' charges", "Correcting errors in the client's existing data"]
+        exclusions: ["Changes to systems that are not on the agreed list", "Licenses and other suppliers' charges", "Correcting errors in the client's existing data"]
       - name: Technical assessment
         description: "A review of the agreed systems and how they are connected, with the problems found and what to do first."
         charge: fixed
-        documents: [assessment_scope, delivery_plan]
+        documents: [assessment_scope]
         deliverables: ["List of the systems reviewed and how they are connected", "Problems found and what each one affects", "Recommended changes in order of importance", "A meeting to go through the results"]
         exclusions: ["Making the recommended changes", "Systems that are not on the agreed list", "Security testing"]
       - name: Equipment and network refresh
@@ -466,14 +469,14 @@ industries:
         charge: fixed
         documents: [assessment_scope, raci, delivery_plan]
         deliverables: ["List of equipment to be replaced", "Change-over plan for each location", "New equipment set up and tested", "Updated record of equipment and settings"]
-        exclusions: ["The price of equipment and licences unless listed", "Building and cabling work unless listed", "Wiping and disposal of old equipment unless listed"]   # LAWYER: who answers for data left on old equipment
+        exclusions: ["The price of equipment and licenses unless listed", "Building and cabling work unless listed", "Wiping and disposal of old equipment unless listed"]   # LAWYER: who answers for data left on old equipment
       - name: Project support
         description: "Hands-on help with the client's own systems project, charged for the hours worked."
         charge: hourly
         suggested_method: fixed_time
         documents: [raci, delivery_plan]
         deliverables: ["Agreed list of tasks, kept up to date", "Regular record of hours and work done", "Handover notes for finished work"]
-        exclusions: ["Hours above the agreed limit without the client's approval", "Managing other suppliers unless agreed", "Parts of the project done by others"]
+        exclusions: ["More hours than estimated, without the client's approval", "Managing other suppliers unless agreed", "Parts of the project done by others"]
 
   # Sources, all opened on 23 December 2026
   #   - title: "Managing the Security of Information Exchanges (SP 800-47 Rev. 1)"
@@ -528,6 +531,7 @@ industries:
       - {key: cloud_account, needed: true, ask: "Which cloud provider is used or wanted, and who holds and pays for the account?"}   # LAWYER: who owns the account and what happens to it at the end
       - {key: allowed_downtime, needed: false, ask: "How long may a system be unavailable during the change, and when?"}   # same words as in IT integration
       - {key: release_today, needed: false, ask: "How does a new version of the software go live today, and how often?"}
+      - {key: launch_help, needed: false, ask: "How many weeks of help after launch are included?"}   # same words as in ERP and CRM
     drivers:
       - {key: applications, needed: true}
       - {key: environments, needed: true}
@@ -537,31 +541,32 @@ industries:
     checks: [running_costs, way_back, cover_staffed, proof]
     own_checks:
       - "Does any sentence promise uptime or savings that the facts do not support?"
+      - "If help after launch is included, does the text say for how many weeks?"
     facts: [support_hours, response_targets, escalation]   # LAWYER: a response or uptime target in a proposal can become a promise
     setup:
       services: "Cloud moves, automatic software releases and monthly cloud operations. Project work at $150 per hour."
       experience: "We moved a booking company's website and database to the cloud over a weekend and trained its staff."
-      facts: "The client holds the cloud account and pays the provider directly. We never promise savings."
+      facts: "The client holds the cloud account and pays the provider directly. Savings are shown as estimates."
     starters:
       - name: Cloud migration
         description: "A move of the agreed applications and their data to the cloud, in groups, each with a test and a way back."
         charge: fixed
         suggested_method: stages
         documents: [assessment_scope, delivery_plan, risk_register]
-        deliverables: ["List of applications, data and what depends on what", "Plan with the order, dates and allowed downtime", "Test before each move, with written steps for going back", "Move of the agreed applications and data", "Check with the client that everything works", "Support for an agreed period after the move"]
-        exclusions: ["The cloud provider's charges", "Rewriting applications", "Applications that are not on the agreed list", "Running the systems after the agreed period"]
+        deliverables: ["List of applications, data and what depends on what", "Plan with the order, dates and allowed downtime", "Test before each move, with written steps for going back", "Move of the agreed applications and data", "Check with the client that everything works", "Help after the move, for the number of weeks stated in the proposal"]
+        exclusions: ["The cloud provider's charges", "Rewriting applications", "Applications that are not on the agreed list", "Running the systems after those weeks"]
       - name: Release pipeline setup
         description: "An automatic way to build, test and release new versions of the client's software, with a way to go back."
         charge: fixed
         suggested_method: stages
-        documents: [nfr, delivery_plan]
+        documents: [nfr]
         deliverables: ["Review of how releases happen today", "Automatic build and test steps", "Release to the agreed environments, with approval where wanted", "Tested steps for going back to the last version", "Written instructions and a handover session"]
-        exclusions: ["Changing the application's own code", "Writing new tests unless listed", "Licence and usage fees for the tools"]
+        exclusions: ["Changing the application's own code", "Writing new tests unless listed", "License and usage fees for the tools"]
       - name: Cloud setup review
         description: "A review of the client's cloud account for security, reliability and cost, with a list of what to improve first."
         charge: fixed
         suggested_method: stages
-        documents: [assessment_scope, delivery_plan]
+        documents: [assessment_scope]
         deliverables: ["List of what runs in the account", "Findings on access, backups, reliability and cost", "Improvements in order of importance", "A meeting to go through the results"]
         exclusions: ["Making the improvements", "Review of the application's own code", "Accounts that are not on the agreed list"]
       - name: Cloud operations
@@ -649,6 +654,13 @@ industries:
           - {key: limited, label: "Yes, but not personal or confidential data"}
           - {key: not_allowed, label: "No"}
           - {key: undecided, label: "Not decided yet"}
+      - key: data_reuse            # LAWYER: the AI service's own terms, and what the client may allow for other people's data
+        needed: false
+        ask: "May the AI service keep the client's data or learn from it?"
+        choices:
+          - {key: allowed, label: "Yes"}
+          - {key: not_allowed, label: "No"}
+          - {key: undecided, label: "Not decided yet"}
       - {key: good_enough, needed: false, ask: "What test result would make the client say that it works?"}
     drivers:
       - {key: tasks, needed: true}
@@ -660,10 +672,11 @@ industries:
     own_checks:
       - "Is every accuracy, time or savings figure backed by a test or a named source?"
       - "Does the text say who checks the results and what happens when one is wrong?"
+      - "Does the text say which data goes to an outside AI service, or that this still has to be agreed?"
     setup:
       services: "Automations that read forms and sort requests, at $150 per hour."
       experience: "We automated the first reading of supplier invoices for a wholesaler. Its staff now check only the unclear ones."
-      facts: "We always start with a trial on real examples. A person approves every message before it goes out."
+      facts: "A trial on real examples comes before a full build."
     starters:
       - name: Trial on real examples
         description: "A short test of one task on the client's own examples, so the client can decide with results in hand."
@@ -678,7 +691,7 @@ industries:
         suggested_method: story_points
         documents: [brd, nfr, jira_plan]
         deliverables: ["Agreed rules for what it decides and what goes to a person", "Working automation connected to the agreed systems", "Test results on the client's examples", "A way to correct results and to switch it off", "A short guide and training for the people who check it"]
-        exclusions: ["AI usage and licence charges unless listed", "Tasks and systems that are not on the agreed list", "Correcting errors in the client's existing data", "Monitoring after handover unless listed"]
+        exclusions: ["AI usage and license charges unless listed", "Tasks and systems that are not on the agreed list", "Correcting errors in the client's existing data", "Monitoring after handover unless listed"]
       - name: Review of tasks to automate
         description: "A look at the client's repeated tasks, with advice on which to automate first, which to leave alone and why."
         charge: fixed
@@ -687,12 +700,12 @@ industries:
         deliverables: ["List of tasks and how often each is done", "What could go wrong with each, and who would check it", "The order to try them in, with reasons", "A suggested first trial"]
         exclusions: ["Building or testing an automation", "Legal or privacy advice", "Savings figures the client's records cannot support"]
       - name: Automation monitoring
-        description: "Regular checks that the client's automations still give right results, with fixes and small changes each month."
+        description: "Regular checks of what the client's automations produce, with fixes and small changes each month."
         charge: monthly
         suggested_method: counted
         documents: [nfr]
         deliverables: ["Regular checks on a sample of results", "Notice to the client when results get worse", "Fixes and small changes within the agreed limit", "Monthly report of volumes, errors and usage charges"]
-        exclusions: ["AI usage and licence charges unless listed", "Automating new tasks", "Checking every single result", "Rework when a connected system is replaced"]
+        exclusions: ["AI usage and license charges unless listed", "Automating new tasks", "Checking every single result", "Rework when a connected system is replaced"]
         items:
           - {name: Monthly automation monitoring, billing: monthly, per: tasks}
 
@@ -728,7 +741,7 @@ industries:
       who may see which data, personal data included. Say how the figures are compared with the source, who notices an error and
       who corrects it. When two sources differ, say which one wins or who decides. Say how fresh the data will be only when the
       facts state it. Where the facts do not settle one of these points, say it still has to be agreed. Keep charges for storage,
-      computing and reporting licences apart from the firm's fee. Never say that the figures will be free of errors: say how
+      computing and reporting licenses apart from the firm's fee. Never say that the figures will be free of errors: say how
       problems in the source data are found, reported and decided with the client.
     questions:
       - key: freshness
@@ -747,43 +760,42 @@ industries:
       - {key: reports, needed: true}
       - {key: data_size, needed: false}
       - {key: records, needed: false}
-      - {key: integrations, needed: false}
     checks: [data_move, proof, running_costs]
     own_checks:
       - "Does the text say how fresh the data will be, or that this is still to be agreed, and how errors are noticed?"
     setup:
       services: "Data platforms and reports for growing companies, at $150 per hour."
       experience: "We brought sales figures from three systems into one report for a retailer, so its managers use the same numbers."
-      facts: "We compare totals with the source before anyone uses a report. We never change data in a client's own systems."
+      facts: "We compare totals with the source. We read from a client's systems and do not write to them."
     starters:
       - name: Data platform build
         description: "One place for the client's data, filled from the agreed sources and checked, so reports start from the same figures."
         charge: usual
         suggested_method: story_points
         documents: [brd, database, jira_plan]
-        deliverables: ["List of sources, who looks after each and what the data means", "Data brought in from the agreed sources", "Checks that catch missing, late or wrong data", "Access set by who may see what", "Handover that shows where each figure comes from"]
-        exclusions: ["Correcting data inside the source systems", "Storage, computing and licence charges unless listed", "Sources and reports that are not on the agreed list", "Support after handover unless listed"]
+        deliverables: ["List of sources, who looks after each and what the data means", "Data brought in from the agreed sources", "Checks for missing, late or wrong data", "Access set by who may see what", "Handover that shows where each figure comes from"]
+        exclusions: ["Correcting data inside the source systems", "Storage, computing and license charges unless listed", "Sources and reports that are not on the agreed list", "Support after handover unless listed"]
       - name: Move data to a new platform
         description: "The client's data moved from its current home to a new one, with both sides compared before the change is final."
         charge: fixed
         suggested_method: stages
         documents: [database, delivery_plan, risk_register]
         deliverables: ["List of what moves and what does not", "A trial move, with the differences listed", "The final move, with counts and totals compared", "A plan for the change and the way back"]
-        exclusions: ["Licences for the old or the new platform", "Correcting old records beyond the agreed rules", "Rebuilding reports unless listed", "Switching off the old platform"]
+        exclusions: ["Licenses for the old or the new platform", "Correcting old records beyond the agreed rules", "Rebuilding reports unless listed", "Switching off the old platform"]
       - name: Reports and dashboards
         description: "The reports the client asks for, built from agreed sources, with the meaning of each figure written down."
         charge: fixed
         suggested_method: stages
-        documents: [brd, delivery_plan]
+        documents: [brd]
         deliverables: ["The question each report must answer", "A sketch of each report before it is built", "Finished reports, checked against figures the client trusts", "Written meaning of each figure", "A short session for the people who use them"]
-        exclusions: ["Reporting licences unless listed", "Correcting data in the source systems", "Reports that are not on the agreed list", "Bringing in new data sources"]
+        exclusions: ["Reporting licenses unless listed", "Correcting data in the source systems", "Reports that are not on the agreed list", "Bringing in new data sources"]
       - name: Data support
         description: "Care of the agreed data sources and reports: failed updates fixed, and the client told when data is late or wrong."
         charge: monthly
         suggested_method: counted
         documents: [nfr]
         deliverables: ["Checks that data arrived and looks right", "Failed updates looked into and fixed", "Notice to the client when data is late or wrong", "Small changes within the agreed limit", "Short monthly report"]
-        exclusions: ["New sources and new reports", "Correcting data in the source systems", "Storage, computing and licence charges", "Cover outside office hours unless listed"]
+        exclusions: ["New sources and new reports", "Correcting data in the source systems", "Storage, computing and license charges", "Cover outside office hours unless listed"]
         items:
           - {name: Monthly data support, billing: monthly, per: data_sources}
 
@@ -807,7 +819,7 @@ industries:
   #   Search extract only, commercial blogs:
   #   - https://upbusinessco.com/blogs/data-analytics-consulting/
   #   - https://ozaintel.ai/cost-of-hiring-data-analytics-consultant/
-  #     Used for: the number of sources and the rules behind the figures drive the work; licences are apart from the fee.
+  #     Used for: the number of sources and the rules behind the figures drive the work; licenses are apart from the fee.
   # Needs a lawyer before any contract text is written: handling personal, health or payment data for a client, where that data
   # may be kept, how long it is kept, and who answers for a decision made on a wrong figure.
 
@@ -821,20 +833,14 @@ industries:
       serve that work. Say which parts of the product are used as they are, which are changed and who approves a change. Say
       which data is moved, who cleans, loads and approves it, and whether there are trial runs. Say who is trained and by whom,
       who tests and accepts the system, who decides to go live, and how and when the old system stops. Say what help is given
-      after launch. Keep licences and the product maker's charges apart from the firm's fee. Name the product, edition,
+      after launch. Keep licenses and the product maker's charges apart from the firm's fee. Name the product, edition,
       quantities and dates only when the facts state them; otherwise say what still has to be agreed. Never promise savings or
       that nothing will be interrupted.
     questions:
-      - {key: product, needed: true, ask: "Which product and edition will be used, and has the client already bought it?"}
+      - {key: product, needed: true, ask: "Which product and edition will be used, and who buys the licenses?"}   # LAWYER: whose name the licenses are in, and the terms for selling them on
       - {key: replaces, needed: true, ask: "Which system does it replace, if any, and when must the old one stop?"}   # LAWYER: the end date in the old system's contract, and how long old records must be kept
-      - key: licences            # LAWYER: whose name the licences are in, and the terms for selling them on
-        needed: false
-        ask: "Who buys the licences for the product?"
-        choices:
-          - {key: client, label: "The client buys them"}
-          - {key: firm, label: "We buy them and charge the client"}
-          - {key: owned, label: "The client already has them"}
       - {key: training, needed: false, ask: "Who must be trained, and who will train them?"}
+      - {key: launch_help, needed: false, ask: "How many weeks of help after launch are included?"}   # same words as in Cloud and DevOps
     drivers:
       - {key: modules, needed: true}
       - {key: users, needed: true}
@@ -845,24 +851,25 @@ industries:
     checks: [data_move, client_duties, running_costs, proof]
     own_checks:
       - "Does the text say which parts of the product are used as they are, which are changed and who approves a change?"
+      - "If help after launch is included, does the text say for how many weeks?"
     setup:
       services: "Setting up ERP and CRM systems, moving data and training staff. Project work at $150 per hour."
       experience: "We moved a building supplier from spreadsheets to one system for sales, stock and accounts."
-      facts: "Clients buy their licences directly from the maker. We train key staff, who then train the others."
+      facts: "Clients buy their licenses directly from the maker. We train key staff, who then train the others."
     starters:
       - name: ERP or CRM design
         description: "How the client's work will run in the new system, agreed process by process before anything is set up."
         charge: fixed
         documents: [brd, frd, delivery_plan]
         deliverables: ["Each process in scope, as it is today and as it will be", "List of what is used as it is and what must be changed", "Plan for data, connections and training", "Rollout plan with stages and approvals"]
-        exclusions: ["Setting up the system", "Licences", "Choosing between products unless agreed"]
+        exclusions: ["Setting up the system", "Licenses", "Choosing between products unless agreed"]
       - name: ERP or CRM setup and launch
         description: "The agreed parts of the system are set up, tested with the client's staff and brought into daily use."
         charge: usual
         documents: [frd, raci, delivery_plan]
         # LAWYER: what counts as accepted, when payment falls due, who owns changes made to the product
-        deliverables: ["System set up for the agreed processes", "Agreed data loaded, for the client to check", "Help while the client's staff test the system", "Training for the agreed people", "Launch plan and change from the old system", "Help for an agreed time after launch"]
-        exclusions: ["Licences and the product maker's charges", "Cleaning up the client's old data", "Changes to the product that are not on the agreed list", "Connections to other systems unless listed"]
+        deliverables: ["System set up for the agreed processes", "Agreed data loaded, for the client to check", "Help while the client's staff test the system", "Training for the agreed people", "Launch plan and change from the old system", "Help after launch, for the number of weeks stated in the proposal"]
+        exclusions: ["Licenses and the product maker's charges", "Cleaning up the client's old data", "Changes to the product that are not on the agreed list", "Connections to other systems unless listed"]
       - name: Business data move
         description: "The agreed records are moved from the old system to the new one, with a trial first and a check by the client."
         charge: fixed
@@ -876,7 +883,7 @@ industries:
         suggested_method: counted
         documents: [governance]
         deliverables: ["Answers to users' questions", "Small changes within the agreed limit", "Checks after the maker updates the product", "Regular meeting to agree what comes next"]
-        exclusions: ["Setting up new parts of the system", "Licences and the product maker's charges", "Training for new staff unless agreed", "Problems in other suppliers' systems"]
+        exclusions: ["Setting up new parts of the system", "Licenses and the product maker's charges", "Training for new staff unless agreed", "Problems in other suppliers' systems"]
         items:
           - {name: Monthly system support, billing: monthly, per: users}
 
@@ -942,9 +949,9 @@ industries:
     questions:
       - {key: decision, needed: true, ask: "What decision or problem should this work help with, and who decides?"}
       - {key: already_tried, needed: false, ask: "What has already been tried or studied, and what came of it?"}
-      - {key: client_time, needed: false, ask: "How much time can the client's own people give to this work?"}
+      - {key: client_time, needed: true, ask: "How much time can the client's own people give to this work?"}
     drivers:
-      - {key: interviews, needed: true}
+      - {key: interviews, needed: false}
       - {key: workshops, needed: false}
       - {key: sites, needed: false}
     checks: [client_duties]
@@ -976,7 +983,7 @@ industries:
         suggested_method: fixed_time
         documents: [raci, delivery_plan, governance]
         deliverables: ["Plan with owners and dates", "Regular progress meetings", "List of risks, decisions and open points", "Working documents and know-how passed on to the client's team"]
-        exclusions: ["Decisions that belong to the client", "Managing the client's staff", "Hours above the agreed limit without the client's approval"]
+        exclusions: ["Decisions that belong to the client", "Managing the client's staff", "More hours than estimated, without the client's approval"]
       - name: Advisory retainer
         description: "Regular access to advice for a flat monthly fee, within agreed limits on time and topics."
         charge: monthly

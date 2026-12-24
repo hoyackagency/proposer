@@ -9,6 +9,7 @@ import yaml
 
 from app.services.industries import content
 from app.services.planning_documents.templates import READY_MADE
+from app.services.setup_fill.diff import own_yes
 
 DATA = yaml.safe_load(content.CONTENT_FILE.read_text(encoding="utf-8"))
 
@@ -54,6 +55,26 @@ def test_nobody_is_told_to_enter_a_zero():
     texts = [text for industry in content.INDUSTRIES.values()
              for text in (industry.setup.services, industry.setup.facts, industry.choose_when)]
     assert not [text for text in texts if re.search(r"(?<![\d.,])0(?![\d.,])", text)]
+
+
+def test_an_example_fact_is_no_promise_that_waits_for_a_yes_of_its_own():
+    for key, industry in content.INDUSTRIES.items():
+        for fact in re.split(r"(?<=[.])\s", industry.setup.facts):
+            assert not own_yes("facts.facts", "facts.facts[0]", fact), (key, fact)
+
+
+def test_a_one_time_job_lists_no_paper_for_monthly_clients_and_no_fixed_stages():
+    for key, industry in content.INDUSTRIES.items():
+        plan = next(doc for doc in READY_MADE[key].documents if doc.kind == "delivery_plan") if key != "software_development" else None
+        if key in ("msp", "mssp"):
+            assert [s.name for s in industry.starters if "delivery_plan" in s.documents and s.charge != "monthly"] == (
+                ["IT onboarding"] if key == "msp" else [])
+        elif plan and key != "consulting":
+            assert plan.guidance.startswith("Use only the stages that are part of this job")
+
+
+def test_american_spelling():
+    assert not re.search("licence|organis|colour|programme", json.dumps(DATA, default=str), re.IGNORECASE)
 
 
 def first(data):

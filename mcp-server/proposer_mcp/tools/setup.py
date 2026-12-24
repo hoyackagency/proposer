@@ -30,6 +30,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
     def next_setup_question(passed_over: list[str] | None = None) -> dict:
         """Get the next setup question and example. Ask one question at a time.
 
+        The example is made up. Say so when you show it, and never pass its names, prices or projects on as the person's
+        answer.
+
         The person may skip any question. Pass the section of every question they skipped in this conversation in
         passed_over, for example ["services", "contracts"], and it does not come back. When only skipped questions are
         left there is no question, and message says so.

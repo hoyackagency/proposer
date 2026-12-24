@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from sqlmodel import select
 
+from app.core import auth
 from app.models import Campaign, ContractTemplate, SetupFill
 from app.schemas.contract import CONTRACT_KINDS, TITLE_MAX_CHARS
 from app.schemas.setup_fill import SETUP_FORMAT, SETUP_VERSION
@@ -167,12 +168,13 @@ def next_question(session, organization_id, progress, passed_over=()):
         return Question(complete=False, passed_over=passed,
                         message=f"Only what you passed over is left: {left}. You can answer it any time.")
     _, question, example = QUESTIONS[step.id]
-    if step.id in ("services", "experience", "facts"):
+    if step.id in ("services", "experience", "facts") and not auth.is_internal(organization_id):
         # The question is the same for everyone; the example is from the kind of work that the workspace chose.
         settings = get_org_settings(session, organization_id)
         if industry := industry_of(settings, settings.document_defaults.document_profile):
             example = getattr(industry.setup, step.id)
-    return Question(complete=False, section=step.id, question=question, example=example, passed_over=passed)
+    return Question(complete=False, section=step.id, question=question, example=f"Made-up example: {example}",
+                    passed_over=passed)
 
 
 def _contract_reply(text):

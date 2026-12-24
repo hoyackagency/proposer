@@ -24,7 +24,7 @@ def writer_note(session: Session, proposal: Proposal, *, fixed_price: bool) -> s
     quantities = ", ".join(item.label[0].lower() + item.label[1:] for item in open_items if item.label)
     questions = " ".join(f'"{item.ask}"' for item in open_items if not item.label)
     if open_items:
-        missing = [f"Not stated by the client: {quantities}."] if quantities else []
+        missing = [f"Numbers not known yet: {quantities}."] if quantities else []
         if questions:
             missing.append(f"Not answered: {questions}")
         missing.append("If the text relies on one of these, state it as our assumption and say it must be confirmed.")
