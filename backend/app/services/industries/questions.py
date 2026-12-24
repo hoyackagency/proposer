@@ -83,7 +83,7 @@ def readable(session: Session, proposal_id: UUID, records: list[QARecord]) -> li
 
 
 def save(session: Session, proposal: Proposal, industry: Industry | None, key: str, answer: str,
-         does_not_apply: bool) -> None:
+         does_not_apply: bool, *, commit: bool = True) -> None:
     """Replace the answer. An empty one takes it back, also when the proposal no longer asks the question.
     LookupError: there is no such question here, and no answer to take back. The table has no rule
     against two rows for one key, so the caller holds the proposal and any second row goes here."""
@@ -103,4 +103,5 @@ def save(session: Session, proposal: Proposal, industry: Industry | None, key: s
                                             question=item.ask, answer=text)
         row.question, row.answer = item.ask, text
         session.add(row)
-    session.commit()
+    if commit:
+        session.commit()

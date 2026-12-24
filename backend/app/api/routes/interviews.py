@@ -5,7 +5,7 @@ from sqlmodel import select
 
 from app.api.deps import SessionDep
 from app.models import Proposal, QARecord
-from app.schemas.industry import KindOfWorkRead, TradeAnswer, TradeChoiceRead, TradeQuestionRead, TradeQuestionsRead
+from app.schemas.industry import KindOfWorkRead, TradeAnswer, TradeAnswers, TradeChoiceRead, TradeQuestionRead, TradeQuestionsRead
 from app.schemas.qa import InterviewAnswer, QARecordRead
 from app.services.adversarial.service import review_in_progress
 from app.services.import_service import strip_nul_bytes
@@ -83,19 +83,33 @@ def read_trade_questions(proposal_id: UUID, session: SessionDep) -> TradeQuestio
     return _trade_read(session, proposal, kind_of_work(session, proposal))
 
 
-@router.put("/trade/{key}", response_model=TradeQuestionsRead)
-def answer_trade_question(proposal_id: UUID, key: str, payload: TradeAnswer, session: SessionDep) -> TradeQuestionsRead:
-    """Save one answer in place of the one before. The questions come back, because an answer can bring up others."""
-    proposal = session.get(Proposal, proposal_id, with_for_update=True)  # one answer at a time: no second row for a key
+def _answer(session, proposal_id: UUID, answers: dict[str, TradeAnswer]) -> TradeQuestionsRead:
+    proposal = session.get(Proposal, proposal_id, with_for_update=True)  # one save at a time: no second row for a key
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     if review_in_progress(session, proposal_id):  # the review reads the answers, as it reads the quote
         raise HTTPException(status_code=409, detail=REVIEW_IN_PROGRESS)
     kind = kind_of_work(session, proposal)
     try:
-        trade.save(session, proposal, kind.industry, key, payload.answer, payload.does_not_apply)
+        for key, given in answers.items():
+            trade.save(session, proposal, kind.industry, key, given.answer, given.does_not_apply, commit=False)
     except LookupError as exc:
+        session.rollback()
         raise HTTPException(status_code=404, detail="This proposal does not ask that question.") from exc
     except ValueError as exc:
+        session.rollback()
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    session.commit()
     return _trade_read(session, proposal, kind)
+
+
+@router.put("/trade", response_model=TradeQuestionsRead)
+def answer_trade_questions(proposal_id: UUID, payload: TradeAnswers, session: SessionDep) -> TradeQuestionsRead:
+    """Save several answers at once: all of them, or none when one is refused."""
+    return _answer(session, proposal_id, payload.answers)
+
+
+@router.put("/trade/{key}", response_model=TradeQuestionsRead)
+def answer_trade_question(proposal_id: UUID, key: str, payload: TradeAnswer, session: SessionDep) -> TradeQuestionsRead:
+    """Save one answer in place of the one before. The questions come back, because an answer can bring up others."""
+    return _answer(session, proposal_id, {key: payload})

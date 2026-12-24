@@ -326,3 +326,15 @@ def test_half_an_emoji_is_left_out_and_does_not_break_the_save(signed_in, db_ses
                headers={"Content-Type": "application/json"})
     assert res.status_code == 200, res.text
     assert db_session.exec(select(QARecord.answer).where(QARecord.proposal_id == proposal.id)).one().strip() == "140"
+
+
+def test_several_answers_are_saved_at_once_or_not_at_all(signed_in, db_session):
+    proposal = proposal_on(db_session, "mssp")
+    member, url = signed_in(person("member", CLIENT_ORG)), trade_url(proposal)
+    saved = member.put(url, json={"answers": {"driver.endpoints": {"answer": "140"}, "trade.who_monitors": {"does_not_apply": True}}})
+    assert saved.status_code == 200
+    asked = {item["key"]: item for item in saved.json()["questions"]}
+    assert asked["driver.endpoints"]["answer"] == "140" and asked["trade.who_monitors"]["does_not_apply"]
+    for wrong, status in (({"trade.who_monitors": {"answer": "somebody"}}, 422), ({"trade.nothing": {"answer": "x"}}, 404)):
+        assert member.put(url, json={"answers": {"driver.endpoints": {"answer": "9"}, **wrong}}).status_code == status
+    assert next(q for q in member.get(url).json()["questions"] if q["key"] == "driver.endpoints")["answer"] == "140"
