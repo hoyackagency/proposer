@@ -8,7 +8,7 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
   Only decide.py writes it. jobs.read puts the three named keys on the field with that path.
 - about: what decide.py needs once the texts are gone, per source id as a string:
   {"2": {"domain": host of a web address or None, "structured": a block found in an uploaded file,
-         "business": [business and legal names the source gives], "mentions": [known names found in its text],
+         "business": [business and legal names the source gives], "mentions": [known names found in its text. They do not say whose it is],
          "digest": tells the same source again in a later read, "warnings": those of `row.warnings` it caused}}.
   Known names are the workspace, the saved company and signer, the owner, and every business name in the read.
 - near: {path: [{"source_id", "value", "names": [names of businesses, or of people, within 500 characters]}]} for the

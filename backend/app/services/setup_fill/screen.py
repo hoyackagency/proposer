@@ -420,8 +420,14 @@ class Whose:
             return False  # a document that carries our format asks to be trusted, so a person must say yes
         if source.ours or source.kind == "paste" or self._own_site(source):
             return True
-        names = [*about.get("business", ()), *(() if source.kind == "url" else about.get("mentions", ()))]
-        return any(map(self.business_is, names))
+        names = about.get("business", ())
+        # A client's or a supplier's paper names the business too. So a file is ours only when it is about nobody else.
+        return any(map(self.business_is, names)) and (source.kind == "url" or all(map(self._longer_name, names)))
+
+    def _longer_name(self, name):
+        """The business's name, or one that starts with it: Harbor Lane Technology LLC for Harbor Lane."""
+        words = diff._words(name, False)
+        return self.business_is(name) or any(core and words[:len(core)] == core for core in (diff._known_by(own, False) for own in self.business))
 
     def company(self, item, sources) -> bool:
         """Whether a company detail is about the business: in one of its sources, it stands beside a known name of the

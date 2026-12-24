@@ -228,6 +228,7 @@ class _Work:
                     field.hold = None
                 elif self.state(field.path) is None:
                     field.hold = self._hold(section, field, settings, whose, names)
+        self._hold_sources(whose)
         self._hold_signer(settings)
         self._ask_for_rate(settings)
 
@@ -387,6 +388,20 @@ class _Work:
             proposed=options[0].value, status="empty", confidence=field.confidence, evidence=options[0].evidence,
             source_ids=sorted({key for option in options for key in option.source_ids}),
         ) for detail, options in sides.items()]
+
+    def _hold_sources(self, whose):
+        """While a file or a page has an open question whether it is about the business, nothing that only it says is
+        saved. One company detail that may be another business's opens that question for the whole of it."""
+        waiting = [field for _, field in self.fields() if self.state(field.path) is None and field.path not in self.approved
+                   and field.status != "same" and field.path not in self.problems]
+        asked = {source.id for field in waiting if field.hold == "whose" and not field.path.startswith(_PERSON)
+                 for source in self._of(field) if source.kind != "paste" and source.id not in whose.yes}
+        for field in waiting:  # an item stands before its details
+            detail = _DETAIL.fullmatch(field.path)
+            parent = detail and self.find(detail[1])[1]
+            if (field.source_ids and asked.issuperset(field.source_ids) and field.hold not in ("conflict", "guess")
+                    and (parent is None or self.state(parent.path) is None and parent.hold == "whose")):
+                field.hold = "whose"
 
     def _hold(self, section, field, settings, whose, names):
         """Why a value is not saved without a yes, or None. The rule and table of 17-08, 5.2."""

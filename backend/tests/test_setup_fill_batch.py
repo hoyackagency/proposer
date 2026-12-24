@@ -755,7 +755,7 @@ def test_reading_one_source_again_adds_to_the_read_it_belongs_to(reader, db_sess
     found = save(reader.client, again)
     assert sorted(states(again)) == [("a.txt", "partly"), ("b.txt", "read")]  # one call held both, so a.txt still lacks a part
     fact = next(path for path, field in found.items() if field["proposed"] == good)
-    assert state(found, fact) == "price"
+    assert state(found, fact) == "whose"  # that file only names the workspace, so it is asked whose it is
     service = next(field for path, field in found.items() if path == SERVICE)
     assert service["proposed"]["name"] == "Cabling" and service["hold"] in ("rate_needed", "whose")
     source = next(one["id"] for one in again["sources"] if one["name"] == "b.txt")

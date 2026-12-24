@@ -833,7 +833,7 @@ def _named(*ids):
 
 
 def test_a_no_to_a_source_takes_back_what_was_saved_from_it_without_a_yes(batch):
-    about = {"1": {"mentions": ["Acme"]}, "2": {"mentions": ["Acme"]}}
+    about = {"1": {"business": ["Acme"]}, "2": {"business": ["Acme"]}}
     rated(batch).add({F % 0: "We work in Salem.", F % 1: ("We work in teams.", {"source_ids": [1, 2]}), F % 2: "Reviews cost $90.",
                       F % 3: "We work in Boise.", S % 0: {"name": "Audits", "deliverables": ["Report"], "default_billing_rate": 150},
                       P % 0: WORK, "proposal.visual_style": "Calm."}, sources=_named(1, 2), about=about).save()
@@ -857,14 +857,14 @@ def test_a_no_to_a_source_takes_back_what_was_saved_from_it_without_a_yes(batch)
 
 
 def test_a_no_leaves_a_question_where_the_other_source_is_not_known_either(batch):
-    batch.add({F % 0: ("We work in Salem.", {"source_ids": [1, 2]})}, sources=_named(1, 2), about={"1": {"mentions": ["Acme"]}}).save()
+    batch.add({F % 0: ("We work in Salem.", {"source_ids": [1, 2]})}, sources=_named(1, 2), about={"1": {"business": ["Acme"]}}).save()
     assert batch.state(F % 0) == "saved"
     batch.post("skip", paths=["source:1"])
     assert batch.state(F % 0) == "whose" and batch.settings().writer.facts == []
 
 
 def test_a_service_changed_since_a_no_is_not_written_over_by_a_later_yes(batch):
-    rated(batch).add({S % 0: {"name": "Audits", "description": "Read"}}, sources=_named(1), about={"1": {"mentions": ["Acme"]}}).save()
+    rated(batch).add({S % 0: {"name": "Audits", "description": "Read"}}, sources=_named(1), about={"1": {"business": ["Acme"]}}).save()
     batch.post("skip", paths=["source:1"])
     row = batch.services()["Audits"]
     row.description = "Written by hand"
@@ -952,3 +952,28 @@ def test_a_yes_to_a_file_that_names_two_companies_makes_neither_of_them_ours(bat
               about={"1": {"business": ["Harbor Lane LLC", "Birch IT"]}, "2": {"business": ["Birch IT"]}}).save()
     batch.accept("source:1")
     assert [batch.state(path) for path in (LEGAL, F % 0, F % 1)] == ["conflict", "saved", "whose"]
+
+
+@pytest.mark.parametrize("kind", ["file", "url"])
+def test_nothing_of_a_source_is_saved_while_it_is_asked_whose_it_is(batch, kind):
+    """One detail that may be another business's opens the question. The card says that nothing is saved until the answer."""
+    sources = [{"id": 1, "kind": "paste", "name": "Pasted text 1", "state": "read", "ours": True},
+               {"id": 2, "kind": kind, "name": "two", "state": "read", "ours": kind == "url"}]
+    values = {LEGAL: "Birch IT Ltd", F % 0: "We work.", F % 1: "It costs $90.", S % 0: {"name": "Audits", "default_billing_rate": 150},
+              P % 0: WORK, "proposal.visual_style": "Calm."}
+    batch_values = {path: (value, {"source_ids": [2]}) for path, value in values.items()} | {F % 2: ("We rest.", {"source_ids": [1, 2]})}
+    rated(batch).add(batch_values, sources=sources, about={"2": {"business": ["Acme"] if kind == "file" else []}}).save()
+    assert {path: batch.state(path) for path in values} == dict.fromkeys(values, "whose")
+    assert batch.state(S % 0 + ".default_billing_rate") == "whose"
+    assert batch.state(F % 2) == "saved" and batch.settings().writer.facts == ["We rest."] and batch.services() == {}
+    batch.accept(F % 0)  # a yes to one value is a yes to that value
+    assert batch.settings().writer.facts == ["We rest.", "We work."] and batch.state(P % 0) == "whose"
+    batch.accept("source:2")
+    assert {path: batch.state(path) for path in values} == dict.fromkeys(values, "saved") | {F % 1: "price"}
+    assert batch.state(S % 0 + ".default_billing_rate") == "price"
+
+
+def test_a_no_while_everything_of_a_file_waits_leaves_it_all_out(batch):
+    batch.add({LEGAL: "Birch IT Ltd", F % 0: "We work."}, sources=FILE, about={"1": {"business": ["Acme"]}}).save()
+    batch.post("skip", paths=["source:1"])
+    assert batch.state(LEGAL) == batch.state(F % 0) == "skipped" and batch.settings().writer.facts == []

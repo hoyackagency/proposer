@@ -67,12 +67,14 @@ def test_whose_a_source_is():
                             no=frozenset(no)).ours(source(kind=kind, **values))
 
     assert ours("paste") and ours(ours=True)
-    assert ours(about={"mentions": ["Acme LLC"]}) and not ours(about={"mentions": ["Birch IT", "Jane Reed"]}) and not ours()
+    # A client's or a supplier's paper names us too. A file is ours when it is about nobody else.
+    assert ours(about={"business": ["Acme LLC"]}) and not ours(about={"mentions": ["Acme LLC"]}) and not ours()
+    assert not ours(about={"business": ["Birch IT", "Acme"]}) and ours(about={"business": ["Acme", "Acme Technology LLC"]})
     assert ours("url", {"domain": "acme.test"}) and ours("url", {"domain": "shop.acme.test"})
     assert not ours("url", {"domain": "notacme.test"}) and not ours("url", {"domain": "gmail.com"}, "a@gmail.com")
     assert ours("url", {"business": ["Acme"]}) and not ours("url", {"mentions": ["Acme"]})  # a site that only names us
     assert ours(yes=[1]) and not ours("paste", no=[1])
-    assert not ours(about={"structured": True, "mentions": ["Acme"]}) and ours(about={"structured": True}, yes=[1])
+    assert not ours(about={"structured": True, "business": ["Acme"]}) and ours(about={"structured": True}, yes=[1])
 
 
 def test_company_and_signer_need_the_known_name_beside_them():
