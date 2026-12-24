@@ -269,3 +269,27 @@ def test_descriptions_that_differ_in_one_telling_word_are_kept_both():
                              service("Computer help", 2, description=text.format("Apple"))])
     assert second.hold == "same_name" and {first.value["description"], second.value["description"]} == {
         text.format("Windows"), text.format("Apple")}
+
+
+def test_price_lists_that_name_nobody_keep_every_price():
+    """No source is known to be ours, so a price of one is never lost without a word, nor passed on as another's."""
+    lists = [service("Backups", at, description="Nightly", default_billing_rate=rate) for at, rate in ((1, 90), (2, 110), (3, 90))]
+    result, = combine(lists, set())
+    assert result.value == {"name": "Backups", "description": "Nightly"} and result.source_ids == [1, 2, 3]
+    assert [(side.value, side.source_ids) for side in result.options] == [
+        ({"default_billing_rate": 90}, [1, 3]), ({"default_billing_rate": 110}, [2])]
+    assert result.hold == "conflict" and result.note is None
+
+
+def test_a_price_that_only_one_of_them_gives_is_not_said_of_both():
+    result, = combine([service("Backups", 1), service("Backups", 2, default_billing_rate=110)], set())
+    assert result.value == {"name": "Backups"} and result.source_ids == [1, 2]
+    assert [(side.value, side.source_ids) for side in result.options] == [({"default_billing_rate": 110}, [2])]
+
+
+def test_a_list_that_says_more_keeps_its_price_as_a_side_and_not_its_words():
+    result, = combine([service("Backups", 1, description="Nightly backups of every office", default_billing_rate=90),
+                       service("Backups", 2, deliverables=["Report"], default_billing_rate=110)], set())
+    assert len(result.source_ids) == 1 and result.note == LEFT_OUT and {**result.value, "name": ""} in (
+        {"name": "", "description": "Nightly backups of every office"}, {"name": "", "deliverables": ["Report"]})
+    assert sorted(side.value["default_billing_rate"] for side in result.options) == [90, 110]

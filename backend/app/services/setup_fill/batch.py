@@ -221,13 +221,21 @@ def start(session, principal, membership_id, *, files, texts, urls, scope) -> Se
     return row
 
 
+_NEWEST = SetupFill.created_at.desc(), SetupFill.id.desc()
+
+
 def latest(session) -> SetupFill | None:
     """The member's batch that is being read, or else the one that ended last: it carries the earlier ones on."""
     query = select(SetupFill).where(SetupFill.path == "batch", SetupFill.membership_id == session.info.get("membership_id"))
-    newest = SetupFill.created_at.desc(), SetupFill.id.desc()
-    return (session.exec(query.where(SetupFill.status.in_(_OPEN)).order_by(*newest).limit(1)).first()
-            or session.exec(query.where(SetupFill.status == "completed").order_by(SetupFill.finished_at.desc(), *newest)
-                            .limit(1)).first())
+    return (session.exec(query.where(SetupFill.status.in_(_OPEN)).order_by(*_NEWEST).limit(1)).first()
+            or last_read(session))
+
+
+def last_read(session) -> SetupFill | None:
+    """The member's batch that ended last, also while a newer one is being read. What waits for an answer is in it."""
+    return session.exec(select(SetupFill).where(
+        SetupFill.path == "batch", SetupFill.membership_id == session.info.get("membership_id"),
+        SetupFill.status == "completed").order_by(SetupFill.finished_at.desc(), *_NEWEST).limit(1)).first()
 
 
 def _being_read(session, principal, membership_id, digest):

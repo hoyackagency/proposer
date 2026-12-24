@@ -219,7 +219,8 @@ class SetupFieldRead(Draft):
     hold: Hold | None = None
     decision: SetupDecision | None = None
     # A price, an offer, a promise, a client's name, a permission or the way the business works: never part of a yes to
-    # everything. Worked out when a review is sent. Only what names a client is stored, for the review itself does not say it.
+    # everything. Worked out when a review is sent. Only what names a client is stored, for the review itself does not say
+    # it. In a batch it is every value that is not saved and does not just wait for the rate.
     own_yes: bool = Field(default=False, exclude_if=lambda value: not value)
 
 

@@ -158,7 +158,7 @@ def apply_fill(fill_id: UUID, data: ApplyRequest, session: SessionDep,
     before = rate()
     result = apply(session, fill, data.accept, data.edits, actor_of(principal))
     if before is None and rate() is not None:
-        decide.rate_given(session, batch.latest(session), principal)
+        decide.rate_given(session, batch.last_read(session), principal)
     return result
 
 

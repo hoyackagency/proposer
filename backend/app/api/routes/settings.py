@@ -215,7 +215,7 @@ def update_settings_group(group: str, request: Request, response: Response, sess
     if group == "contract" and value.default_msa_template != previous_default:
         _include_default(session, _organization(principal), value.default_msa_template)
     if first_rate:
-        decide.rate_given(session, batch.latest(session), principal)
+        decide.rate_given(session, batch.last_read(session), principal)
     _tagged(response, row)
     return _document(row, principal, request)
 

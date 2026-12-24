@@ -44,6 +44,11 @@ def method_of(key, settings):
     return template and template.methodology
 
 
+def _gone(key, settings):
+    """Whether a key looks like a template the workspace made, and there is none."""
+    return key.startswith("ws_") and all(one.key != key for one in settings.planning_templates.templates)
+
+
 def settle(defaults, settings):
     """The proposal defaults of a document with the kind as its key and with the method of that kind. Says too which kind
     we do not have, if it is one. A method stands or falls with the kind that is named beside it."""
@@ -51,7 +56,7 @@ def settle(defaults, settings):
     if said is None:
         return defaults, None
     rest = {key: value for key, value in defaults.items() if key not in ("document_profile", "bidding_methodology")}
-    if (key := known(said)) is None:
+    if (key := known(said)) is None or _gone(key, settings):
         return rest, said if isinstance(said, str) else str(said)
     method = method_of(key, settings)
     return {**rest, "document_profile": key, **({"bidding_methodology": method} if method else {})}, None
@@ -77,7 +82,7 @@ def with_method(paths, edits, proposed, settings):
     if KIND not in paths:
         return paths, edits
     key = known(edits.get(KIND, proposed))
-    if key is None:
+    if key is None or _gone(key, settings):
         raise NotOffered(NOT_YET)
     edits = {**edits, KIND: key} if KIND in edits else edits
     if (method := method_of(key, settings)) and METHOD not in edits:

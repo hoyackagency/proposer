@@ -110,7 +110,11 @@ def read(row: SetupFill) -> SetupFillRead:
             field.decision = decisions.get(field.path)
     for section in review.sections:
         for field in section.fields:
-            field.own_yes = field.own_yes or diff.own_yes(section.id, field.path, field.proposed)
+            if row.path == "batch":  # what is safe is saved by itself: the rest is a question, or waits for the rate
+                field.own_yes = (field.decision is None or field.decision.state != "saved") and not (
+                    field.decision is None and field.hold == "rate_needed" and section.id == "services.offerings")
+            else:
+                field.own_yes = field.own_yes or diff.own_yes(section.id, field.path, field.proposed)
     if retention.expired(row):
         for section in review.sections:
             for field in section.fields:

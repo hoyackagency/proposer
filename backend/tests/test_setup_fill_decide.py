@@ -8,9 +8,10 @@ from uuid import uuid4
 import pytest
 from app.core import auth
 from app.models import Campaign, SetupFill
-from app.schemas.setup_fill import SetupFieldRead
+from app.schemas.setup_fill import Finding, SetupFieldRead
 from app.services import settings_store
 from app.services.setup_fill import decide, kinds
+from app.services.setup_fill.combine import combine
 from app.services.setup_fill.sections import SECTIONS
 from PIL import Image
 from sqlmodel import select
@@ -802,3 +803,144 @@ def test_a_list_says_what_it_replaces_and_waits_for_the_question_whose_it_is(bat
     batch.add({S % 0: {"name": "Phones", "default_billing_rate": 150}}, sources=[{**LISTS[0], "ours": False}],
               about={"1": {"domain": None, "structured": False, "business": ["Birch IT"], "mentions": []}}).save()
     assert batch.state(S % 0) == "whose" and _questions(batch) == []
+
+
+# ---- what the last reviews found ----
+
+def test_a_yes_before_anything_was_saved_is_no_yes_to_a_price_or_a_permission(batch):
+    """The page saves what is safe first. A client that does not gets no more with its yes."""
+    rated(batch).add({S % 0: {"name": "Care", "description": "Free audits for a year", "default_billing_rate": 150,
+                              "deliverables": ["Backups", "24/7 help"]}, P % 0: {**WORK, "may_name_client": True}})
+    batch.accept(S % 0, P % 0)
+    row, project = batch.services()["Care"], batch.settings().writer.past_performance[0]
+    assert row.default_billing_rate == 90 and "24/7" not in row.default_deliverables_json and "Free" not in (row.description or "")
+    assert project.title == "Shop network" and not project.may_name_client
+    assert [batch.state(path) for path in (S % 0 + ".default_billing_rate", S % 0 + ".description", P % 0 + ".may_name_client")] == [
+        "price", "commitment", "permission"]
+
+
+def test_undoing_a_permission_takes_back_a_name_written_as_one_word_too(batch):
+    batch.add({P % 0: {**WORK, "may_name_client": True, "outcomes": ["birchmarket.example is faster", "It opened on time"]}}).save()
+    assert batch.settings().writer.past_performance[0].outcomes == ["It opened on time"]
+    batch.accept(P % 0 + ".may_name_client")
+    assert len(batch.settings().writer.past_performance[0].outcomes) == 2
+    assert batch.post("undo", paths=[P % 0 + ".may_name_client"])["refused"] == []
+    assert batch.settings().writer.past_performance[0].outcomes == ["It opened on time"]
+
+
+def _named(*ids):
+    return [{"id": at, "kind": "file", "name": f"{at}.pdf", "state": "read"} for at in ids]
+
+
+def test_a_no_to_a_source_takes_back_what_was_saved_from_it_without_a_yes(batch):
+    about = {"1": {"mentions": ["Acme"]}, "2": {"mentions": ["Acme"]}}
+    rated(batch).add({F % 0: "We work in Salem.", F % 1: ("We work in teams.", {"source_ids": [1, 2]}), F % 2: "Reviews cost $90.",
+                      F % 3: "We work in Boise.", S % 0: {"name": "Audits", "deliverables": ["Report"], "default_billing_rate": 150},
+                      P % 0: WORK, "proposal.visual_style": "Calm."}, sources=_named(1, 2), about=about).save()
+    batch.accept(F % 2)
+    facts = batch.settings().writer.facts
+    batch.write("writer", facts=["We work in Boise and Nampa." if fact == "We work in Boise." else fact for fact in facts])
+    batch.post("skip", paths=["source:1"])
+    now = batch.settings()
+    # A yes stays, and so do what another source says too and what the owner has changed since.
+    assert sorted(now.writer.facts) == ["Reviews cost $90.", "We work in Boise and Nampa.", "We work in teams."]
+    assert now.writer.past_performance == [] and now.visuals.style_prompt != "Calm." and not batch.services()["Audits"].is_active
+    gone = (F % 0, S % 0, P % 0, "proposal.visual_style")
+    assert {batch.state(path) for path in gone} == {"skipped"} and {batch.field(path)["hold"] for path in gone} == {"whose"}
+    assert batch.field(S % 0 + ".default_billing_rate")["decision"]["state"] != "saved"
+    batch.accept("source:1")  # changed their mind
+    now = batch.settings()
+    assert "We work in Salem." in now.writer.facts and len(now.writer.past_performance) == 1 and now.visuals.style_prompt == "Calm."
+    row = batch.services()["Audits"]
+    assert row.is_active and row.default_billing_rate == 90 and {batch.state(path) for path in gone} == {"saved"}
+    assert batch.state(S % 0 + ".default_billing_rate") == "price"
+
+
+def test_a_no_leaves_a_question_where_the_other_source_is_not_known_either(batch):
+    batch.add({F % 0: ("We work in Salem.", {"source_ids": [1, 2]})}, sources=_named(1, 2), about={"1": {"mentions": ["Acme"]}}).save()
+    assert batch.state(F % 0) == "saved"
+    batch.post("skip", paths=["source:1"])
+    assert batch.state(F % 0) == "whose" and batch.settings().writer.facts == []
+
+
+def test_a_service_changed_since_a_no_is_not_written_over_by_a_later_yes(batch):
+    rated(batch).add({S % 0: {"name": "Audits", "description": "Read"}}, sources=_named(1), about={"1": {"mentions": ["Acme"]}}).save()
+    batch.post("skip", paths=["source:1"])
+    row = batch.services()["Audits"]
+    row.description = "Written by hand"
+    batch.session.add(row)
+    batch.session.commit()
+    batch.accept("source:1")
+    assert batch.services()["Audits"].description == "Written by hand" and batch.state(S % 0) == "replaces"
+
+
+def test_what_waits_in_a_batch_is_never_part_of_a_yes_to_everything(batch):
+    """An assistant that is told "all" leaves out each row that says so (mcp-server, tools/setup.py)."""
+    about = {"2": {"business": ["Birch IT"]}}
+    sources = [{"id": 1, "kind": "paste", "name": "Pasted text 1", "state": "read", "ours": True}, *_named(2)]
+    values = {F % 0: "We work.", F % 1: ("We bake.", {"source_ids": [2]}), F % 2: ("We sing.", {"origin": "guess"}),
+              F % 3: "Work done for Northwind", "facts.rules[0]": "Be brief.", F % 4: "We rest.", S % 0: {"name": "Audits"}}
+    batch.add(values, sources=sources, about=about)
+    assert all(batch.field(path).get("own_yes") for path in values)  # nothing is looked at yet
+    batch.save().post("skip", paths=[F % 2])
+    assert {path for path in values if not batch.field(path).get("own_yes")} == {F % 0, F % 4, S % 0}
+
+
+def test_a_rate_given_while_a_newer_read_runs_saves_what_waited(batch, db_session):
+    batch.add({S % 0: {"name": "Audits"}}).save()
+    first = batch.id
+    batch.add({F % 0: "We work."})
+    row = db_session.get(SetupFill, batch.id)
+    row.status = "running"
+    db_session.add(row)
+    db_session.commit()
+    _patch_rate(batch, 80)
+    assert list(batch.services()) == ["Audits"]
+    batch.id = first
+    assert batch.state(S % 0) == "saved"
+
+
+def test_a_kind_of_a_template_that_is_not_there_is_refused_at_once(batch):
+    batch.add({kinds.KIND: "msp"}).save()
+    answer = batch.accept(kinds.KIND, code=422, edits={kinds.KIND: "ws_nonexistent"})
+    assert answer["detail"] == kinds.NOT_YET and batch.settings().document_defaults.document_profile == "general"
+    batch.add({kinds.KIND: "ws_nonexistent"}).save()
+    batch.accept(kinds.KIND, code=422)
+
+
+def test_price_lists_that_name_nobody_become_one_choice_or_move_to_the_next(batch):
+    def read():
+        rows = [Finding(path="services.offerings", value={"name": "Backups", "default_billing_rate": rate}, source_ids=[at],
+                        confidence="high", evidence=f"{rate}") for at, rate in ((1, 90), (2, 110), (3, 130))]
+        one, = combine(rows, set())
+        batch.add({S % 0: (one.value, {"source_ids": one.source_ids, "hold": one.hold,
+                                       "options": [side.model_dump() for side in one.options]})}, sources=_named(1, 2, 3)).save()
+
+    rate = S % 0 + ".default_billing_rate"
+    rated(batch, 50)
+    read()
+    assert batch.state(S % 0) == batch.state(rate) == "whose"
+    batch.accept("source:1")
+    question, = _questions(batch)
+    assert [one["edits"][rate] for one in question["lists"]] == [90, 110, 130] and batch.state(S % 0) == "saved"
+    batch.post("undo", paths=[S % 0])
+    batch.session.delete(batch.services()["Backups"])
+    batch.session.commit()
+    read()
+    batch.post("skip", paths=["source:1"])
+    assert batch.state(S % 0) == "whose" and [side["value"] for side in batch.field(rate)["options"]] == [110, 130]
+    batch.post("skip", paths=["source:2"])
+    batch.accept("source:3")
+    assert batch.state(S % 0) == "saved" and batch.state(rate) == "price" and batch.field(rate)["proposed"] == 130
+
+
+def test_a_price_that_only_an_unclear_source_gives_waits_for_that_source(batch):
+    rows = [Finding(path="services.offerings", value=value, source_ids=[at], confidence="high", evidence="x")
+            for at, value in ((1, {"name": "Backups"}), (2, {"name": "Backups", "default_billing_rate": 110}))]
+    one, = combine(rows, set())
+    rated(batch, 50).add({S % 0: (one.value, {"source_ids": one.source_ids, "hold": one.hold, "options": [
+        side.model_dump() for side in one.options]})}, sources=_named(1, 2)).save()
+    batch.accept("source:1")
+    assert batch.services()["Backups"].default_billing_rate == 50 and batch.state(S % 0 + ".default_billing_rate") == "whose"
+    batch.accept("source:2")
+    assert batch.state(S % 0 + ".default_billing_rate") == "price"
