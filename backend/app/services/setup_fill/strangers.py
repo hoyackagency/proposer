@@ -9,6 +9,7 @@ from app.services.setup_fill import diff, heading, people, price_lines, screen
 
 _MOST = 20  # names kept. One is enough to ask.
 _ACRONYM = 4  # letters
+_BESIDE = 60  # characters looked at before and after a name
 _OURS = "\0"  # stands where a known name stood
 _SMALL = frozenset((  # words that open a sentence or join words, and are never a part of a name
     "a an the this that these those we i you he she it they our my your his her its their us who what when where why how which and or but "
@@ -24,7 +25,8 @@ _LEADS = frozenset(("from", "by", "at", "with", "for", "to", "between"))  # one 
 _SHORTENED = frozenset(("dr", "mr", "mrs", "ms", "st"))
 _EDGE = "\"'()[]{}<>*_,;:.!?#=~+-"
 _STREET = re.compile(r"\d{1,6}[A-Za-z]?(?: [A-Z][\w'.-]*){1,4}(?:,|$)")
-_CALLED_LEGAL = re.compile(r"\b(?:legal(?:ly)?\b[^\n]{0,20}\bname|registered (?:name|as)|incorporated as)\b", re.IGNORECASE)
+_CLEAR = frozenset(("inc", "llc", "llp", "ltd", "gmbh", "corp", "corporation", "pty"))  # The other forms are words too: a limited edition.
+_CALLED_LEGAL = re.compile(r"\b(?:legal(?:ly)?\b[^\n:;,.]{0,20}\bname|registered (?:name|as)|incorporated as)\s*(?:\bis\b|[:=\u2013\u2014-])?\s*[\"'\u201c\u2018]?$", re.IGNORECASE)
 _MAIL = re.compile(r"@([\w-]+(?:\.[\w-]+)+)")
 
 
@@ -109,8 +111,9 @@ def names(text, known, services=(), own_domain=lambda domain: False) -> list[str
         if offered and (at not in first | last or price_lines.has_amount(line)):
             line = offered.sub(" . ", line)
         line, street = _address(line, street)
+        words = line.split()
         for run, before in _runs(line):
-            if _is_name(run, before, lower, at in last and line.split() == run or at in first and line.split()[:1] == run and _short(run[0])):
+            if _is_name(run, before, lower, at in last and words == run or at in first and words[:1] == run and _short(run[0])):
                 result[" ".join(run)] = None
         if len(result) >= _MOST:
             break
@@ -119,16 +122,30 @@ def names(text, known, services=(), own_domain=lambda domain: False) -> list[str
 
 def legal_name(name, text):
     """The legal name that a text gives a business: its name with a legal form, "Acme LLC" for Acme, or the name itself
-    where a line calls it so. None when it gives only the trading name."""
+    right after "legal name:" or "registered as". The name has to be all of it: not Northern Acme LLC, nor an Acme Limited
+    Edition. None when the text gives only the trading name."""
     if not (core := diff._known_by(name, False)):
         return None
-    words = r"[^\w\n]{1,3}".join(map(re.escape, core))
-    for match in re.finditer(rf"(?<!\w){words},? ([^\W\d_]+(?:\.[^\W\d_]+)*)(?!\w)", text, re.IGNORECASE):
-        form = match[1].replace(".", "")
-        if form == "gmbh" or form[0].isupper() and form.casefold() in _LEGAL or form.isupper() and form.casefold() in diff._LEGAL - {"co", "company"}:
-            written = " ".join(match[0].split())
-            return name if diff.company_words(name) == diff.company_words(written) else written
-    return name if any(_CALLED_LEGAL.search(line) and diff.names_client(name, line) for line in text.splitlines()) else None
+    called, words = False, r"[^\w\n]{1,3}".join(map(re.escape, core))
+    for line in text.splitlines():
+        for match in re.finditer(rf"(?<!\w){words}(?!\w)(,? ([^\W\d_]+(?:\.[^\W\d_]+)*)(?!\w))?", line, re.IGNORECASE):
+            before, form = line[max(0, match.start() - _BESIDE):match.start()], (match[2] or "").replace(".", "")
+            last = (before.split() or [""])[-1]
+            if last == "&" or last[:1].isupper() and last[-1].isalnum() and last.casefold() not in _ORDINARY:
+                continue  # the name began before it
+            if (form == "gmbh" or form[:1].isupper() and form.casefold() in _LEGAL or form.isupper() and form.casefold() in diff._LEGAL - {"co", "company"}
+                    ) and _ends(line, match.end(), form.casefold() in _CLEAR):
+                written = " ".join(match[0].split())
+                return name if diff.company_words(name) == diff.company_words(written) else written
+            called |= (_CALLED_LEGAL.search(before) is not None and not re.search(r"\bnot\b|n['\u2019]t\b", before)
+                       and _ends(line, match.end(2) - len(match[2]) if match[2] else match.end(), True))
+    return name if called else None
+
+
+def _ends(line, at, clear):
+    """Whether a name ends there. After a form that is a word too, a sentence has to go on as one."""
+    after = line[at:at + _BESIDE].lstrip()
+    return not after[:1].isalnum() and after[:1] != "&" or bool(re.match(r"[a-z]" if clear else r"(?:is|was|has|will)\b", after))
 
 
 def signed(text, people_known, street, own_domain) -> bool:

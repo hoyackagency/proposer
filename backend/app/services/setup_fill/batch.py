@@ -710,8 +710,11 @@ def _without_products(found, known, plain):
 
 def _legal_names(found, stored, plain):
     """The findings with a legal name only where a text gives one (strangers.legal_name). The assistant gives the trading
-    name for it too: that one is kept as the name of the business when its source gives no other."""
+    name for it too: that one is kept as the name of the business when its source gives no other. A source that gives
+    another full name as the legal one does not give the trading name for it as well."""
     result, named = [], {key for one in found if one.path == _COMPANY + "prepared_by" for key in one.source_ids}
+    given = {key for one in found if one.path == _COMPANY + "legal_name" and isinstance(one.value, str) for key in one.source_ids
+             if key in plain and strangers.legal_name(one.value, plain[key])}
     for one in found:
         if (one.path.removeprefix(_COMPANY) not in screen.BUSINESS_NAMES or not isinstance(one.value, str) or _by_site(one, stored)
                 or not plain.keys() >= set(one.source_ids)):
@@ -722,7 +725,7 @@ def _legal_names(found, stored, plain):
             result.append(one)
         elif not legal and not named.issuperset(one.source_ids):
             result.append(one.model_copy(update={"path": _COMPANY + "prepared_by"}))
-        if legal:
+        if legal and (one.path == _COMPANY + "legal_name" or not given.issuperset(one.source_ids)):
             result.append(one.model_copy(update={"path": _COMPANY + "legal_name", "value": legal}))
     return result
 

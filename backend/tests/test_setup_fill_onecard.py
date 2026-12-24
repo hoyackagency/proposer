@@ -9,7 +9,7 @@ from sqlmodel import select
 
 from app.models import Campaign
 from app.services import settings_store
-from app.services.setup_fill import price_lines, strangers
+from app.services.setup_fill import heading, price_lines, strangers
 from tests.settings_fixtures import CLIENT_ORG, OLIVE, http, person, signed_in  # noqa: F401
 from tests.test_setup_fill_autofill import member  # noqa: F401
 from tests.test_setup_fill_batch import LEGAL, ROOT, accept, fields, finish, reader, save, send, state  # noqa: F401
@@ -344,13 +344,29 @@ def test_answers_in_one_request_are_all_or_nothing(reader, db_session):
 @pytest.mark.parametrize("text, legal", [
     ("Acme repairs tills.", None), ("Acme limited its hours in March.", None), ("Acme is a registered partner of Dell.", None),
     ("Acme LLC repairs tills.", "Acme LLC"), ("ACME GmbH\nWe repair tills.", "ACME GmbH"), ("Acme, Inc. repairs tills.", "Acme, Inc"),
-    ("Legal name: Acme", "Acme"), ("Registered as Acme in Oregon.", "Acme")])
+    ("Legal name: Acme", "Acme"), ("Registered as Acme in Oregon.", "Acme"), ("Our full legal name is \"Acme\".", "Acme"),
+    # The name goes on, or the form is an ordinary word.
+    ("Acme Limited Edition tills", None), ("Acme Limited Warranty: two years.", None), ("ACME LIMITED EDITION", None), ("Acme LP gas heaters", None),
+    ("Acme PLC programming for tills.", None), ("Acme, Limited stock left", None), ("Acme Incorporated a new shop in 2020.", None),
+    ("Acme Corporation Street 5", None), ("Acme Limited", "Acme Limited"), ("Acme Limited is in Salem.", "Acme Limited"), ("About Acme PLC, Salem", "Acme PLC"),
+    # Another business, or not called so.
+    ("We rent from Northern Acme LLC.", None), ("We rent from Finch & Acme LLC.", None), ("Acme is registered as a supplier with Harwood County.", None),
+    ("Acme is not our legal name.", None), ("We are not registered as Acme.", None), ("The legal name of Acme is Harbor Tills LLC.", None),
+    ("Registered as Acme Holdings in Oregon.", None), ("Legal notice: the name Acme is used by us.", None)])
 @pytest.mark.parametrize("key", ["prepared_by", "legal_name"])
 def test_the_legal_name_needs_a_legal_form_or_to_be_called_so(reader, db_session, text, legal, key):
     reader.answers = {"business": {key: [quote("Acme", "Acme")]}}
     _, found = read(reader, db_session, texts=[text])
     assert settings(db_session).identity.legal_name == (legal or "") and (LEGAL in fields(found)) == bool(legal)
     assert not any(field["hold"] for field in fields(found).values())  # nobody is asked
+
+
+@pytest.mark.parametrize("text", ["The legal name of Acme is Harbor Tills LLC.", "Acme LLC is a trading name of Harbor Tills LLC."])
+def test_another_legal_name_that_the_text_gives_has_no_second_side(reader, db_session, text):
+    reader.answers = {"business": {"prepared_by": [quote("Acme", "Acme")], "legal_name": [quote("Harbor Tills LLC", "Harbor Tills LLC")]}}
+    _, found = read(reader, db_session, texts=[text])
+    field = fields(found)[LEGAL]
+    assert (field["proposed"], field["options"], settings(db_session).identity.legal_name) == ("Harbor Tills LLC", [], "")
 
 
 def test_a_business_name_that_was_emptied_does_not_come_back_by_itself(reader, db_session):
@@ -371,10 +387,12 @@ def test_a_phone_number_is_not_called_the_name_of_a_client(reader, db_session):
     assert state(fields(found), "facts.facts[0]") == "unsure"
 
 
-@pytest.mark.parametrize("piece", ["Acme ", "Acme, ", "legal name ", "registered as ", "Acme L.L.C", "Acme\n", "a", " ", ".", "Acme: $9 "])
+@pytest.mark.parametrize("piece", ["Acme ", "Acme, ", "legal name ", "registered as ", "Acme L.L.C", "Acme\n", "a", " ", ".", "Acme: $9 ", "Aa Acme LLC ", "Acme A.B.C.", "KPMG "])
 def test_odd_texts_are_looked_through_quickly(piece):
     text = (piece * (100_000 // len(piece) + 1))[:100_000]
     began = time.perf_counter()
     strangers.legal_name("Acme", text)
     price_lines.lines(text)
+    strangers.names(text, ["Acme"])
+    heading.headed(["Acme"], text)
     assert time.perf_counter() - began < 1.5
