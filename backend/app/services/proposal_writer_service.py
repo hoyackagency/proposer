@@ -2898,7 +2898,7 @@ def _fallback_draft(
     constraints_note = request.adversarial_constraints.strip() if request.adversarial_constraints else ""
     cost_model = _fallback_cost_model(budget, billing_rate, commercial.weekly_pace_hours, internal=internal)
     if not internal:
-        return _neutral_fallback_draft(qa_records, cost_model, f"${budget:,.0f}" if budget else "the approved budget",
+        return _neutral_fallback_draft(qa_records, cost_model, budget,
                                        _payment_terms_for_request(request, commercial), constraints_note)
     return ProposalDraft(
         overview_objectives=_answer(qa_records, "what_need_to_accomplish")
@@ -2937,33 +2937,33 @@ def _fallback_draft(
     )
 
 
-NEUTRAL_STAGE = "Confirm what is needed, agree the plan, do the work, review it with you and hand it over."
+NEUTRAL_STAGE = "Confirm what is needed, agree the plan, do the work, review it and hand it over."
 NEUTRAL_TASKS = (("Confirm needs", .10), ("Agree the plan", .15), ("Do the work", .50), ("Review", .15), ("Hand over", .10))
 
 
-def _neutral_fallback_draft(qa_records: list[QARecord], cost_model: PricingCostModel, budget_text: str, payment_terms: str,
+def _neutral_fallback_draft(qa_records: list[QARecord], cost_model: PricingCostModel, budget: float, payment_terms: str,
                             constraints_note: str) -> ProposalDraft:
     """The draft a client workspace gets when the AI gave none. It promises nothing and names no kind of work."""
     hidden = cost_model.prices_hidden
     return ProposalDraft(
         overview_objectives=_answer(qa_records, "what_need_to_accomplish")
-        or "The first stage confirms what is needed and how the finished work will be checked.",
+        or "The first step is to confirm what is needed.",
         issues_you_face=_answer(qa_records, "what_is_your_pain")
-        or "The need behind this work is confirmed with you before anything else starts.",
+        or "The need behind this work is still to be confirmed.",
         solutions_that_define_success=_answer(qa_records, "how_will_this_solve")
-        or "The work is done in stages, and each stage is checked with you before the next one starts.",
+        or "The work follows the scope agreed in this proposal.",
         scope_limitations=[
-            "Keep the first stage to the work agreed in this proposal." if hidden else f"Keep the first stage to work that fits within {budget_text}.",
+            f"Keep the first stage to work that fits within ${budget:,.0f}." if budget else "Keep the first stage to the work agreed in this proposal.",
             "Work outside the stated scope needs written approval before it starts.",
         ],
         pricing=("" if hidden else  # the finished draft's Pricing is rendered from the cost model
             "| Milestone | Scope | Hours | Estimate | Notes |\n"
             "| --- | --- | ---: | ---: | --- |\n"
-            f"| First stage | {NEUTRAL_STAGE} | {cost_model.milestones[0].hours:g} | {budget_text} | |\n\n"
+            f"| First stage | {NEUTRAL_STAGE} | {cost_model.milestones[0].hours:g} | {_money(cost_model.total_budget)} | |\n\n"
             f"{payment_terms}\n\n"
         ) + "Additional work should be approved in writing before it starts.",
         executive_summary=("Thank you for the opportunity to provide this proposal. The first step is to confirm what you need and "
-                           "agree the plan. The work then follows in stages, and I review each one with you before I hand it over."),
+                           "agree the plan. The work then follows the agreed scope."),
         adversarial_estimate_notes=[
             "Check the scope against the time and the budget that are available.",
             constraints_note or "No constraints were given.",
@@ -2991,6 +2991,8 @@ def _fallback_cost_model(budget: float, billing_rate: float, weekly_hours: float
             "tasks": [{"task": task, "hours": round(total_hours * share, 2), "notes": "Internal estimate."} for task, share in NEUTRAL_TASKS],
         }],
         "deferred_items": ["Work outside the stated scope is agreed separately."],
+        "constraint_rationale": ("Written without the AI: one week at the usual pace, and no price is shown." if rate == 0 else
+                                 "Written without the AI: the budget or the saved estimate, at the hourly rate that applies."),
     }
     return PricingCostModel(**{**dict(
         billing_rate=rate,
@@ -3357,7 +3359,7 @@ def _summary_rows(cost_model: PricingCostModel, method: str) -> list[str]:
         return [f"| Total estimated hours | {cost_model.total_hours:g} |",
                 f"| Pace | {cost_model.recommended_weekly_hours:g} hrs/week |",
                 f"| Estimated timeline | {cost_model.timeline_weeks} weeks |"]
-    rows = [f"| Blended billing rate | ${cost_model.billing_rate:,.0f}/hr |",
+    rows = [f"| Blended billing rate | {_money(cost_model.billing_rate)}/hr |",
             f"| Total estimated hours | {cost_model.total_hours:g} |"]
     rows.append(f"| {'Fixed price' if method == 'fixed_price' else 'Total estimated budget'} | ${cost_model.total_budget:,.0f} |")
     if method == "subscription" and cost_model.monthly_fee and cost_model.term_months:

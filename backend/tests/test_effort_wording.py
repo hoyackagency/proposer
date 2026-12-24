@@ -111,3 +111,17 @@ def test_the_internal_workspace_keeps_its_milestone_text(engine, firm):  # noqa:
         view = engine_offer_view(session, session.get(Proposal, proposal.id))
     table = render.milestone_table(view, {})
     assert "story points, 40.0 hours). Acceptance:" in table
+
+
+@pytest.mark.parametrize("sizes, ends, sooner", [
+    ((1, 2), ("2027-02-01", "2027-02-08", "2027-01-25"), False),  # one person more would finish later
+    ((1, 2), ("2027-02-01", "2027-02-01", "2027-01-25"), False),  # one person more would change nothing
+    ((-1, 1), ("2027-02-01", "2027-02-08", "2027-01-25"), True),
+    ((-1, 1), ("2027-02-01", "2027-02-01", "2027-01-25"), False),
+    ((0, 1), ("2027-02-01", "2027-02-08", "2027-01-25"), True),  # the same team at another pace says nothing about its size
+])
+def test_every_other_team_size_must_agree_that_a_larger_team_is_faster(sizes, ends, sooner):
+    view = rows(approved_view(), *ends)
+    size = view.row["resources"]
+    view = view.model_copy(update={"alternatives": [{**row, "resources": size + n} for row, n in zip(view.alternatives, sizes)]})
+    assert ("finishes sooner" in render.alternatives(view)) is sooner

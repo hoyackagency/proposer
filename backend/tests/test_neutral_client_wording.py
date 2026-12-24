@@ -87,7 +87,9 @@ def test_the_draft_made_without_the_ai(rate):
     options = {"billing_rate": rate, "commercial": HOYACK_SETTINGS.commercial}
     with identity_scope(ExportIdentity(other_identity(), CLIENT_ORG)):  # the payment terms name the firm
         neutral = pws._fallback_draft([], None, ProposalWriterRequest(), internal=False, **options)
-    assert not OURS.search(json.dumps(neutral.model_dump(mode="json")))
+    text = json.dumps(neutral.model_dump(mode="json"))
+    assert not OURS.search(text)
+    assert not re.search(r"with you|will be checked|approved (?:first-phase )?budget|fallback", text, re.IGNORECASE)  # no promise, no budget nobody gave
     [stage] = neutral.pricing_model.milestones
     assert [task.task for task in stage.tasks] == ["Confirm needs", "Agree the plan", "Do the work", "Review", "Hand over"]
     assert round(sum(task.hours for task in stage.tasks), 1) == round(stage.hours, 1)
@@ -155,3 +157,8 @@ def test_the_scope_section_of_an_export_opens_with_the_workspaces_words(db_sessi
     proposal = make_proposal(db_session, org)
     markdown = docs._render_markdown(proposal, db_session.get(Client, proposal.client_id), [], None, None, tmp_path)
     assert intro in markdown and ("Defer downstream automation" in markdown) is (org == ACME)
+
+
+def test_a_budget_the_firm_gave_is_named_without_the_ai():
+    draft = pws._fallback_draft([], None, ProposalWriterRequest(target_budget=9000), internal=False, billing_rate=100, commercial=HOYACK_SETTINGS.commercial)
+    assert draft.scope_limitations[0] == "Keep the first stage to work that fits within $9,000."

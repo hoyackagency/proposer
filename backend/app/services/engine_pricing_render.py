@@ -238,10 +238,12 @@ def target_fact(view) -> str | None:
 
 
 def _alternatives_note(view) -> str:
-    """A larger team finishes sooner only when the dates say so: a chain of tasks that wait for each other does not get
-    shorter with more people."""
+    """A larger team finishes sooner only when the dates of every other team size say so: a chain of tasks that wait for
+    each other does not get shorter with more people."""
     higher = view.approved_rate is None  # at an approved rate every row costs the same
-    if len({view.row["end_date"], *(r["end_date"] for r in view.alternatives)}) > 1:
+    others = [r for r in view.alternatives if r["resources"] != view.row["resources"]]
+    if others and all(r["end_date"] < view.row["end_date"] if r["resources"] > view.row["resources"] else r["end_date"] > view.row["end_date"]
+                      for r in others):
         price = "a higher price because of the coordination it needs" if higher else "the same price"
         return f"{OTHER_TEAMS} A larger team finishes sooner at {price}."
     return f"{OTHER_TEAMS} A larger team costs more because of the coordination it needs." if higher else OTHER_TEAMS

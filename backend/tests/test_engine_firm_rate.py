@@ -242,8 +242,9 @@ def test_another_changed_setting_still_makes_the_offer_out_of_date(engine, firm)
 
 
 def test_the_release_before_reads_a_new_offer_as_out_of_date(engine, firm):  # noqa: F811
-    """Going back a version: the older rule compared the rate typed on the proposal with the stamped one. The release note
-    says so. Nothing in the stored run is unknown to it: the rate is under the key it already has."""
+    """Going back a version: the older rule compared the rate typed on the proposal with the stamped one, so it
+    stops the export of offers made since until the estimate is run again. Nothing in the stored run is unknown to it: the
+    rate is under the key it already has."""
     proposal = firm(client=100)
     chain(engine, proposal)
     [run] = engine_runs(engine, proposal.id)

@@ -2,12 +2,15 @@
 
 The AI answers at $125 an hour in every test. With the firm's $100, 120 hours are $12,000, not $15,000."""
 
+from types import SimpleNamespace
+
 import pytest
 from sqlmodel import select
 
 from app.models import Client, PricingModel
 from app.schemas.proposal_writer import ProposalSectionRegenerateRequest, ProposalWriterRequest
 from app.services import proposal_writer_service as pws
+from app.services.engagement import _rate_and_pace
 from tests.settings_fixtures import HOYACK_SETTINGS
 from tests.test_fixed_price_pricing import milestones, reply_json
 from tests.test_prices_hidden_writer import workspace, write, writer  # noqa: F401
@@ -273,3 +276,11 @@ def test_the_budget_is_compared_with_the_price_the_draft_will_show(budgets, over
     checks = pws._pricing_checks(ProposalWriterRequest(**budgets), None, billing_rate=100, default_pace=15)
     _, _, problems = pws._priced_cost_model(reply_at(100, budget_gap_reason="", **over), checks)
     assert any(problem.startswith(pws.BUDGET_GAP_PROBLEM) for problem in problems) is asks
+
+
+@pytest.mark.parametrize("rate, printed", [(100, "$100/hr"), (87.5, "$87.50/hr"), (1250, "$1,250/hr")])
+def test_pricing_and_the_schedule_print_the_rate_with_its_cents(rate, printed):
+    """A row that says $88 beside 120 hours and $10,500 does not add up."""
+    model = pws._normalize_pricing_model(pws.PricingCostModel.model_validate_json(reply_at_125()), rate, default_pace=15)
+    assert f"| Blended billing rate | {printed} |" in pws._summary_rows(model, "t_and_m")
+    assert f"Blended billing rate of {printed}" in _rate_and_pace(SimpleNamespace(basis="hours", billing_rate=rate, weekly_hours=15))
