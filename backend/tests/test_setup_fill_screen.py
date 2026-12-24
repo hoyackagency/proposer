@@ -105,12 +105,48 @@ def test_more_ways_to_write_a_price_or_a_promise(text, why):
     assert screen.hit(text, NAMES) == why
 
 
-@pytest.mark.parametrize("unseen", ["\u00ad", "\u200b", "\u200c", "\u200d", "\u2060", "\ufeff", "\u3164", "\ufe0f"])
+@pytest.mark.parametrize("unseen", ["\u00ad", "\u200b", "\u200c", "\u200d", "\u2060", "\ufeff", "\u3164", "\ufe0f", "\u2800"])
 def test_characters_nobody_sees_hide_nothing(unseen):
     for text, why in (("${}90", "price"), ("1{}0{}%", "price"), ("guar{}antee", "commitment"),
                       ("Bir{}ch Mar{}ket trusts us", "client_named"), ("Our client Fab{}rikam grew", "client_named")):
         assert screen.hit(text.replace("{}", unseen), NAMES) == why
     assert visible({"a": [f"Gu{unseen}arantee\n"]}) == {"a": ["Guarantee\n"]}
+
+
+@pytest.mark.parametrize("text", [
+    "Half price onboarding", "Buy one, get one free", "Offer ends March 31", "First month on us", "No setup fee",
+    "Complimentary assessment", "Free security assessment for new clients.", "Special offer: half price onboarding.",
+    "Buy two sites, get one free.", "Discounts for nonprofits.", "Offer ends March 31.", "Half price for charities",
+    "Complimentary audit", "On sale until Friday", "Two for one on audits", "Free onboarding until March 31",
+    "First month free.", "Offers end on Friday", "Two sites for the price of one", "We waive the setup fee",
+])
+def test_an_offer_in_words_waits_for_a_yes(text):
+    assert screen.hit(text, NAMES) == "commitment"
+
+
+@pytest.mark.parametrize("text", [
+    "Free and open source tools", "We build custom software", "We offer managed backups.", "Free up your staff.",
+    "Discount retailers are our main clients.", "We offer support for small offices.", "Vendor-free advice.",
+    "We may recommend a phased rollout.", "Our offer covers design and build.", "We work with you until launch.",
+    "Free and open source software.", "We test before release.", "Support is open Monday through Friday",
+    "We offer end-to-end delivery", "We offer front ends in React", "You can count on us", "We offer help through our partners",
+])
+def test_a_harmless_sentence_near_the_words_of_an_offer_is_saved(text):
+    assert screen.hit(text, NAMES) is None
+
+
+def test_a_date_is_a_promise_in_an_offer_and_history_in_finished_work():
+    assert screen.hit("The site is live by March 31", NAMES) == "commitment"
+    assert screen.hit("The site went live before March 31", NAMES, result=True) is None
+
+
+@pytest.mark.parametrize(("text", "why"), [
+    ("Results you can gu\u0430rantee", "unsure"), ("Fr\u0435e audits", "unsure"), ("A m\u03bfney-back promise", "unsure"),
+    ("\u041c\u044b \u0441\u0442\u0440\u043e\u0438\u043c sites", None), ("IT\u30b5\u30dd\u30fc\u30c8 in Tokyo", None),
+    ("Caf\u00e9 and stra\u00dfe signs", None), ("\u03b2-testing", None), ("Films of 20 \u00b5m", None),
+])
+def test_a_word_in_two_alphabets_waits_and_two_languages_do_not(text, why):
+    assert screen.hit(text, NAMES) == why
 
 
 @pytest.mark.parametrize(("client", "text", "named"), [

@@ -5,8 +5,8 @@ checked. The comparing functions use it too, for names and texts that were saved
 import re
 import unicodedata
 
-# Drawn as nothing, though Unicode does not count them as format characters.
-_FILLERS = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
+# Drawn as nothing, though Unicode does not count them as format characters. U+2800 is a braille letter without dots.
+_FILLERS = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]")
 
 
 def visible(value):

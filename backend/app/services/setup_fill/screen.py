@@ -63,6 +63,26 @@ _COMMITMENT = re.compile("|".join((
     r"\bminimum\s+(?:\w+\s+){0,2}term\b", r"\bnotice\s+periods?\b", rf"{_NUMBER}[\s-]*{_TIME}'?\s+notice\b",
     r"\bdeposits?\b", r"\bpayments?\s+(?:is\s+|are\s+)?(?:due\s+)?within\b", r"\bnet[\s-]?\d+\b",
 )))
+# What the business gives away or sells for less. Said once in a source, it would stand in every later proposal.
+_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?"
+          r"|nov(?:ember)?|dec(?:ember)?)\b")
+_WEEKDAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day\b"
+_DATE = rf"(?:{_MONTH}\s+\d{{1,2}}|\d{{1,2}}\s+{_MONTH}|{_WEEKDAY}|\d{{1,2}}/\d{{1,2}})"
+_GIVEN = (r"(?:assessments?|audits?|check-?ups?|consultations?|trials?|reviews?|onboarding|set-?up|installations?|migrations?"
+          r"|quotes?|estimates?|months?|weeks?|days?|hours?|sessions?|workshops?|demos?|training)\b")
+_OFFER = re.compile("|".join((
+    r"\bdiscount(?:s|ed)?\b(?!\s+(?:retail|store|shop|brand|broker|airline|chain|supermarket|grocer)\w*)",
+    r"\bhalf[\s-](?:the\s+)?(?:price|off)\b", r"\bon sale\b", r"\bcomplimentary\b", r"\bwaiv(?:e|es|ed|ing)\b",
+    r"\b(?:two|2|three|3)[\s-]for[\s-](?:one|1|two|2)\b", r"\bfor the price of\b",
+    r"\bget\s+(?:one|two|\d+|a|an|another|the)\b[^.!?]{0,30}\bfree\b",
+    rf"\bfree\s+(?:(?!and\b|or\b)\w+\s+){{0,2}}{_GIVEN}", r"\bfree\s+(?:until|till|through)\b",
+    rf"\b{_GIVEN}\s+(?:is\s+|are\s+)?on us\b",
+    r"\b(?:no|without|zero)\s+(?:an?\s+|any\s+)?(?:[a-z-]+\s+){0,2}fees?\b",
+    r"\b(?:special|limited[\s-]time|introductory|seasonal)\s+(?:offers?|prices?|rates?|deals?)\b",
+    (r"\b(?:offers?|deals?|sale|prices?|promotions?)\b[^.!?]{0,30}\b(?:ends?|ending|expires?|expiring)\s+(?:on\s+|in\s+)?"
+     rf"(?:{_MONTH}|{_WEEKDAY}|\d|soon\b|today\b|tomorrow\b|tonight\b|this\b|next\b)"),
+)))
+_BY_DATE = re.compile(rf"(?<!day )\b(?:until|till|through|before|by)\s+{_DATE}")
 _SPEED = r"\b(?:respon(?:se|ses|d|ds|ding)|repl(?:y|ies|ying)|repairs?|repaired|uptime)\b"
 _WHEN = rf"(?:{_NUMBER}|\b(?:minutes?|hours?|days?|same[\s-]day|next[\s-]day|immediate(?:ly)?|overnight)\b)"
 _PROMISED = re.compile(rf"{_SPEED}[^.!?;\n]{{0,40}}?{_WHEN}|{_WHEN}[^.!?;\n]{{0,40}}?{_SPEED}")
@@ -76,9 +96,22 @@ def percentage(text: str) -> bool:
     return _PERCENT.search(grounding.normalize(text)) is not None
 
 
-def commitment(text: str) -> bool:
+def commitment(text: str, *, result: bool = False) -> bool:
+    """A promise or an offer. A date counts too, except in the result of finished work: there it is when it happened."""
     plain = grounding.normalize(text)
-    return _COMMITMENT.search(plain) is not None or _PROMISED.search(plain) is not None
+    return any(found.search(plain) for found in (_COMMITMENT, _PROMISED, _OFFER)) or not result and _BY_DATE.search(plain) is not None
+
+
+# Alphabets with letters that look alike. Japanese words mix scripts as a matter of course, and are none of these.
+_ALIKE = frozenset(("LATIN", "CYRILLIC", "GREEK", "ARMENIAN", "CHEROKEE", "COPTIC"))
+
+
+def mixed_alphabets(text: str) -> bool:
+    """Whether one word is written in two alphabets that look alike, so that it reads as a word the checks do not see."""
+    for word in re.findall(r"[^\W\d_]{2,}", unicodedata.normalize("NFKC", visible(text)).replace("\u03bcm", "")):
+        if not word.isascii() and len(_ALIKE.intersection(unicodedata.name(char, "").split(" ")[0] for char in word)) > 1:
+            return True
+    return False
 
 
 # ---- names of clients ----
@@ -194,10 +227,12 @@ def hit(text, names: Names, *, result: bool = False):
         return None
     if price(text):
         return "price"
-    if commitment(text):
+    if commitment(text, result=result):
         return "commitment"
     if percentage(text) and not result:
         return "price"
+    if mixed_alphabets(text):
+        return "unsure"
     return "client_named" if client_named(text, names) else None
 
 
