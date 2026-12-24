@@ -550,3 +550,20 @@ def test_a_service_that_was_in_the_catalog_before_stays_as_it_was(reader, db_ses
     for steps, end in ends:
         for step in {one[1:]: one for one in steps if one != "look"}.values():
             assert not any(one in json.dumps(end) for one in ONLY.get(step, ())), (steps, end)
+
+
+@pytest.mark.parametrize("off_by", ["the no", "an undo"])
+@pytest.mark.parametrize("steps", ["n1", "y1 n1", "n2", "y1 y2 n1 n2"])
+def test_a_no_does_not_erase_what_a_person_wrote_in_a_switched_off_service(reader, db_session, steps, off_by):
+    """It was switched off by an earlier no or by the person's own undo, and written in since. The no can come from a second tab."""
+    workspace(db_session)
+    before = rated(reader, db_session)
+    if off_by == "the no":
+        answer(reader, before, "n1")
+    else:
+        assert reader.client.post(f"{ROOT}/{before['id']}/undo", json={"paths": [path_of(before, f"Service: {DESK}")]}).status_code == 200
+    offerings.update_offering(db_session, switched_off(db_session).offering_key, OfferingUpdate(description="Written by hand", default_billing_rate=33))
+    for found in (before, review(reader, before)):  # the older tab, and one that is up to date
+        answer(reader, found, steps)
+        row = switched_off(db_session)
+        assert (row.description, row.default_billing_rate, row.is_active) == ("Written by hand", 33, False)
