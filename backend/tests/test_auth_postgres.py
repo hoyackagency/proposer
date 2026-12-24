@@ -287,6 +287,31 @@ def _work(client, headers, title: str) -> tuple[str, str]:
     return made.json()["id"], proposal.json()["id"]
 
 
+def test_dashboard_totals_only_counts_the_callers_prices_and_documents(client, world, app_engine):
+    from app.models import GeneratedDocument, PricingModel
+
+    acme, globex = world.organization("acme"), world.organization("globex")
+    ana = _bearer(world.member(acme, "ana@acme.test", "member"))
+    gil = _bearer(world.member(globex, "gil@globex.test", "member"))
+    _, ours = _work(client, ana, "Website")
+    _, theirs = _work(client, gil, "Store")
+    with Session(app_engine) as session:
+        for proposal_id, budget in ((ours, 2500), (theirs, 9000)):
+            session.add(PricingModel(proposal_id=uuid.UUID(proposal_id), model_type="fixed",
+                                     total_project_budget=budget))
+            session.add(GeneratedDocument(proposal_id=uuid.UUID(proposal_id), format="pdf",
+                                          storage_key=proposal_id, filename="Proposal.pdf"))
+        session.commit()
+
+    url = "/api/v1/dashboard/summary"
+    for headers, budget in ((ana, 2500), (gil, 9000)):
+        full = client.get(url, headers=headers).json()
+        compact = client.get(url + "?totals_only=true", headers=headers).json()
+        assert compact == {"totals": full["totals"], "pipeline": full["pipeline"]}
+        assert compact["totals"]["pipeline_value"] == budget
+        assert compact["totals"]["client_count"] == compact["totals"]["generated_document_count"] == 1
+
+
 def test_two_organizations_do_not_see_each_others_work(client, world, superuser):
     acme, globex = world.organization("acme"), world.organization("globex")
     ana = _bearer(world.member(acme, "ana@acme.test", "member"))
