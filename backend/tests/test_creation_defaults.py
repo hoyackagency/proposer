@@ -131,20 +131,11 @@ def test_a_private_only_draft_keeps_its_fixed_shape(signed_in, db_session):
         "none", True, False, "default")
 
 
-def test_import_keeps_an_explicit_template_and_handoff_takes_the_defaults(owner_client, db_session, tmp_path, monkeypatch):
+def test_handoff_takes_the_defaults(owner_client, db_session, tmp_path, monkeypatch):
     _msa_in(tmp_path, monkeypatch)
     _with(db_session, "document_defaults", DocumentDefaults, proposal_template="gov")
     _with(db_session, "contract", ContractSettings, default_msa_template="MSA-2024.md")
     client_id = _client_id(db_session)
-    report = {"sections": {}}
-    explicit = owner_client.post("/api/v1/proposals/import", json={
-        "client_id": client_id, "report": report, "proposal_template": "default", "msa_template": "none"})
-    assert explicit.status_code == 200, explicit.text
-    assert (explicit.json()["proposal_template"], explicit.json()["msa_template"]) == ("default", "none")
-    omitted = owner_client.post("/api/v1/proposals/import", json={"client_id": client_id, "report": report})
-    assert omitted.status_code == 200, omitted.text
-    assert (omitted.json()["proposal_template"], omitted.json()["msa_template"]) == ("gov", "MSA-2024.md")
-
     raw = brief(organization_id=ACME, source_id=uuid4())
     handoff = sales_funnel.receive(db_session, raw, f"key-{uuid4()}", sales_funnel.parse_brief(raw))
     made = db_session.get(Proposal, handoff.proposal_id)
@@ -165,9 +156,6 @@ def test_openapi_advertises_no_literal_document_defaults():
     for name in ELEVEN:
         assert "default" not in create[name] or create[name]["default"] is None, name
         assert create[name]["description"] == "Omit to use the organization's default.", name
-    imported = document["components"]["schemas"]["ProposalImportRequest"]["properties"]
-    for name in ("proposal_template", "msa_template"):
-        assert imported[name].get("default") is None, name
     assert "MSA-2026.md" not in str(document)
 
 

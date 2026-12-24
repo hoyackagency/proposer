@@ -272,18 +272,13 @@ def test_a_library_with_nothing_included_by_default_gives_no_contracts(owner_cli
     assert created.json()["msa_template"] == "none" and _listed(db_session, created.json()["id"]) == []
 
 
-def test_import_and_the_sales_handoff_seed_the_same_way_and_private_drafts_get_none(owner_client, signed_in, defaults,
+def test_the_sales_handoff_seeds_the_offerings_contracts_and_private_drafts_get_none(owner_client, signed_in, defaults,
                                                                                       db_session):
     from app.services import sales_funnel
     from tests.settings_fixtures import bound_key
     from tests.test_sales_funnel import brief
 
     client_id = _client_id(db_session)
-    imported = owner_client.post("/api/v1/proposals/import", json={"client_id": client_id, "report": {"sections": {}}})
-    assert imported.status_code == 200, imported.text
-    assert _listed(db_session, imported.json()["id"]) == [defaults["msa"]["id"], defaults["nda"]["id"]]
-    assert imported.json()["msa_template"] == "Consulting Agreement.md"
-
     offering = _offering(owner_client, "privacy", default_contract_ids=[defaults["dpa"]["id"]])
     raw = brief(organization_id=ACME, source_id=uuid4(), offering_id=offering["id"])
     handoff = sales_funnel.receive(db_session, raw, f"key-{uuid4()}", sales_funnel.parse_brief(raw))

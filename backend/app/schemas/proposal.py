@@ -181,24 +181,6 @@ class ProposalDetail(ProposalRead):
     campaigns: list[dict] = []
 
 
-class ProposalImportRequest(BaseModel):
-    """A reviewed ScanReport plus the metadata needed to create a proposal.
-
-    ``report`` is the ``report`` object returned by /imports/scan-proposal,
-    optionally edited by the operator before committing.
-    """
-
-    client_id: UUID
-    report: dict
-    title: str | None = None
-    filename: str | None = None
-    notes: str | None = None
-    proposal_template: Literal["default", "gov"] | None = Field(default=None, description=OMIT)
-    bid_context: BidContext = Field(default_factory=BidContext)
-    gov_attach_msa: bool = False
-    msa_template: str | None = Field(default=None, description=OMIT)
-
-
 class ProposalContractsWrite(BaseModel):
     """The contracts a proposal includes, in order (phase 13, FB-33). Ids come from the contract library (GET
     /contracts); an empty list includes none. `refresh` names contracts already on the list whose frozen text is dropped,

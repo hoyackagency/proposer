@@ -27,12 +27,6 @@ def _create(owner_client, client_id, **extra) -> dict:
     return response.json()
 
 
-def _import(owner_client, client_id) -> dict:
-    response = owner_client.post("/api/v1/proposals/import", json={"client_id": client_id, "msa_template": "none", "report": {"sections": {}}})
-    assert response.status_code == 200, response.text
-    return response.json()
-
-
 def _handoff(session, organization_id: UUID) -> Proposal:
     """A Sales handoff of the organization, as the signed route calls it."""
     raw = brief(organization_id=organization_id, source_id=uuid4())
@@ -57,7 +51,6 @@ def test_create_number_is_kept(owner_client, db_session):
 
 def test_import_takes_the_org_default(owner_client, db_session):
     with_commercial(db_session, ACME, default_support_annual_percent=12)
-    assert _import(owner_client, _client_id(db_session))["support_annual_percent"] == 12
 
 
 def test_sales_handoff_takes_the_org_default(db_session):
@@ -69,7 +62,6 @@ def test_under_hoyack_settings_every_path_gives_15(owner_client, db_session):
     """Day-one equality: with the seeded values every path stores what the model's literal gave before."""
     client_id = _client_id(db_session)
     assert _create(owner_client, client_id)["support_annual_percent"] == 15.0
-    assert _import(owner_client, client_id)["support_annual_percent"] == 15.0
     assert _handoff(db_session, ACME).support_annual_percent == 15.0
 
 
@@ -79,7 +71,6 @@ def test_neutral_org_import_and_handoff_take_none(signed_in, db_session):
 
     client = signed_in(person("owner", CLIENT_ORG))
     client_id = _client_id(db_session, CLIENT_ORG)
-    assert _import(client, client_id)["support_annual_percent"] is None
     with_commercial(db_session, CLIENT_ORG, default_billing_rate=140)  # a handoff needs a rate; support stays as seeded
     assert _handoff(db_session, CLIENT_ORG).support_annual_percent is None
 

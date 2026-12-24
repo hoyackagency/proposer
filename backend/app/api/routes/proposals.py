@@ -8,9 +8,9 @@ from sqlmodel import Session, select
 
 from app.api.deps import SessionDep
 from app.core.tenancy import organization_of
-from app.models import AgentRun, GeneratedDocument, Proposal, QARecord
+from app.models import GeneratedDocument, Proposal, QARecord
 from app.schemas.defaults_snapshot import SettingsDrift
-from app.schemas.proposal import (ProposalContractsRead, ProposalContractsWrite, ProposalCreate, ProposalImportRequest,
+from app.schemas.proposal import (ProposalContractsRead, ProposalContractsWrite, ProposalCreate,
                                   ProposalRead, ProposalUpdate, ValidityChoice)
 from app.schemas.qa import QARecordCreate, QARecordRead
 from app.services.adversarial.service import delivery_guard
@@ -83,83 +83,6 @@ def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRea
             apply_offering_items(session, proposal, resolve_offering(session, payload.offering_key))
         proposal = bind_offering(session, proposal, payload.offering_key, explicit=_explicit(payload))
     return read_with_offering(session, proposal)
-
-
-@router.post("/import", response_model=ProposalRead)
-def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Proposal:
-    """Commit a reviewed ScanReport as a new proposal.
-
-    Narrative sections and QA records are imported. Everything the scanner put
-    in ``reference_only`` -- observed pricing, detected MSA text -- is stored on
-    the draft run for audit and never reaches a client-facing section; a new
-    proposal recomputes its own pricing.
-    """
-    report = payload.report
-    proposal = Proposal(
-        client_id=payload.client_id,
-        title=payload.title or report.get("title") or "Imported Proposal",
-        input_mode="imported",
-        bid_context_json=payload.bid_context.model_dump_json(),
-        gov_attach_msa=payload.gov_attach_msa,
-        notes=payload.notes,
-    )
-    sent = sent_fields(payload, ("proposal_template", "msa_template"))
-    for name in sent:
-        setattr(proposal, name, getattr(payload, name))
-    apply_creation_defaults(session, proposal, sent=sent)
-    contracts = _creation_contracts(session, proposal, sent, None, None)
-    apply_support_default(session, proposal, sent=False)
-    defaults_snapshot.stamp_new_proposal(session, proposal)
-    session.add(proposal)
-    session.flush()
-    proposal_contracts.seed_contracts(session, proposal, contracts)
-    session.commit()
-    session.refresh(proposal)
-
-    for record in report.get("qa_records", []):
-        session.add(
-            QARecord(
-                proposal_id=proposal.id,
-                section=record.get("section", "imported"),
-                question_key=record.get("question_key", "imported"),
-                question=record.get("question", "Imported section"),
-                answer=record.get("answer", ""),
-            )
-        )
-
-    sections = report.get("sections", {})
-    draft = {
-        "overview_objectives": sections.get("overview_objectives", ""),
-        "issues_you_face": sections.get("issues_you_face", ""),
-        "solutions_that_define_success": sections.get("solutions_that_define_success", ""),
-        "scope_limitations": report.get("scope_limitations", []),
-        "pricing": "",
-        "executive_summary": sections.get("executive_summary", ""),
-        "adversarial_estimate_notes": [],
-        "research_plan": [],
-        "pricing_model": None,
-    }
-    session.add(
-        AgentRun(
-            proposal_id=proposal.id,
-            agent_name="proposal_writer",
-            input_json=json.dumps(
-                {
-                    "source": "import",
-                    "filename": payload.filename,
-                    "reference_only": report.get("reference_only", {}),
-                    "flagged_figures": report.get("flagged_figures", []),
-                    "unmapped": report.get("unmapped", []),
-                }
-            ),
-            output_json=json.dumps(draft),
-            model_used="imported",
-            status="completed",
-        )
-    )
-    session.commit()
-    session.refresh(proposal)
-    return proposal
 
 
 @router.get("", response_model=list[ProposalRead])
