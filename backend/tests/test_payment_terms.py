@@ -166,6 +166,7 @@ def with_hourly(advance_percent, net_days):
 
 def finalize(session, proposal, model, *, method, answers=(), **request):
     proposal.pricing_method = method
+    proposal.billing_rate_override = model.billing_rate  # the firm's own rate is the one these models are priced at
     session.add(proposal)
     for answer in answers:
         session.add(QARecord(proposal_id=proposal.id, section="discovery", question_key="rfp", question="RFP", answer=answer))

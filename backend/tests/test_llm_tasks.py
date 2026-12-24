@@ -237,6 +237,7 @@ def test_writer_two_tasks_with_engine_facts(writer_env, db_session) -> None:
 
 def test_pricing_modeler_is_one_call(writer_env, db_session) -> None:
     client, proposal = _client_and_proposal()
+    client.billing_rate = 150  # the reply's rate is the firm's own
     model = pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest(), session=db_session)
     assert model == cost_model().model_copy(update={"recommended_weekly_hours": 15.0, "weekly_burn": 2250.0, "timeline_weeks": 2})
     assert _systems(writer_env) == ["You are Pricing Model Expert"]

@@ -328,7 +328,7 @@ class PricingChecks:
     method: str
     today: date | None = None  # one reference day for validation, correction and finalisation
     billing_rate: float | None = None  # the caller's approved rate on the fixed-price path; the model's own rate never wins
-    fallback_rate: float | None = None  # the resolved billing rate (app.services.commercial), for a reply that names none
+    fallback_rate: float | None = None  # the resolved billing rate (app.services.commercial): it wins over a rate the reply names
     default_pace: float | None = None  # the organization's weekly pace, for a reply that names none
 
     @property
@@ -404,9 +404,8 @@ def _selected_pricing_method(request: ProposalWriterRequest | None, proposal: Pr
 
 def _pricing_checks(request, proposal, *, pace: float | None = None, today: date | None = None,
                     billing_rate: float | None = None, default_pace: float | None = None) -> PricingChecks:
-    """`billing_rate` is the resolved rate (app.services.commercial); it binds the reply only as the approved rate of a
-    fixed-price bid with an override, and otherwise stands in where the reply names no rate. At 0 the checks are
-    those of a proposal that shows no prices (PricingChecks.hidden)."""
+    """`billing_rate` is the resolved rate (app.services.commercial): it prices the reply, whatever rate the reply names.
+    At 0 the checks are those of a proposal that shows no prices (PricingChecks.hidden)."""
     method = effective_pricing_method(request, proposal, _proposal_campaigns(proposal) if proposal else [])
     override = request.billing_rate_override
     if override is None:
@@ -2461,12 +2460,12 @@ def _hidden_figures(data: dict) -> dict:
 def _figures_from_milestone_hours(data: dict, checks: PricingChecks) -> dict:
     """A fixed-price reply whose milestones carry hours, with totals the model left zero, null or missing.
 
-    The totals are the milestone hours at the approved rate (the model's own rate when no rate is approved), so the
-    reply needs no correction. A reply with no positive hours anywhere is returned untouched and stays refused."""
+    The totals are the milestone hours at the approved or the resolved rate (the reply's own only when neither is known),
+    so the reply needs no correction. A reply with no positive hours anywhere is returned untouched and stays refused."""
     milestones = data.get("milestones")
     if not isinstance(milestones, list) or not all(isinstance(m, dict) for m in milestones):
         return data
-    rate = checks.billing_rate or _number(data.get("billing_rate")) or checks.fallback_rate
+    rate = checks.billing_rate or checks.fallback_rate or _number(data.get("billing_rate"))
     if rate is None or rate <= 0:
         return data
     repaired, hours = [], []
@@ -2547,11 +2546,17 @@ def _unpriced_figures(data: dict, checks: PricingChecks | None = None) -> list[s
         if fee is not None and months is not None and isinstance(total, (int, float)) and abs(fee * months - total) > 1:
             problems.append(f"monthly_fee × term_months is ${fee * months:,.0f}, not total_budget ${total:,.0f}")
     if checks and isinstance(data.get("total_budget"), (int, float)):
-        monthly = data.get("monthly_fee") if checks.method == "subscription" else None
-        if checks.method == "t_and_m" and isinstance(data.get("weekly_burn"), (int, float)):
-            monthly = math.ceil(data["weekly_burn"] * 52 / 12)
-        over = ((checks.target_budget and data["total_budget"] > checks.target_budget)
-                or (checks.target_monthly_budget and isinstance(monthly, (int, float)) and monthly > checks.target_monthly_budget))
+        # The client's budget is compared with the price at the firm's rate, which is what the draft will say.
+        named, firm = _number(data.get("billing_rate")), checks.billing_rate or checks.fallback_rate
+        at_firm_rate = firm / named if firm and named and named > 0 else 1
+        total = round(data["total_budget"] * at_firm_rate, 2)
+        monthly = _number(data.get({"subscription": "monthly_fee", "t_and_m": "weekly_burn"}.get(checks.method)))
+        if monthly is not None:
+            monthly = round(monthly * at_firm_rate, 2)
+            if checks.method == "t_and_m":
+                monthly = math.ceil(monthly * 52 / 12)
+        over = ((checks.target_budget and total > checks.target_budget)
+                or (checks.target_monthly_budget and monthly is not None and monthly > checks.target_monthly_budget))
         if over and not str(data.get("budget_gap_reason") or "").strip():
             problems.append(f"{BUDGET_GAP_PROBLEM} although the price exceeds the client's budget")
     return problems
@@ -2760,16 +2765,15 @@ def _fallback_draft(
     billing_rate: float,
     commercial: CommercialSettings,
 ) -> ProposalDraft:
-    """`billing_rate` is the run's resolved rate; a saved pricing record's own rate comes first. At 0 the draft shows no
-    price: neither the saved record nor the budget is read, and the hours are one week's."""
+    """`billing_rate` is the run's resolved rate. It wins over a saved pricing record's, which an earlier AI reply may have
+    set. At 0 the draft shows no price: neither the saved record nor the budget is read, and the hours are one week's."""
     hidden = billing_rate == 0
     if hidden:
         pricing = None
     budget = 0 if hidden else request.target_budget or (pricing.total_project_budget if pricing else 0)
     budget_text = f"${budget:,.0f}" if budget else "the approved first-phase budget"
     constraints_note = request.adversarial_constraints.strip() if request.adversarial_constraints else ""
-    cost_model = _fallback_cost_model(budget, (pricing.hourly_rate if pricing else None) or billing_rate,
-                                      commercial.weekly_pace_hours)
+    cost_model = _fallback_cost_model(budget, billing_rate, commercial.weekly_pace_hours)
     return ProposalDraft(
         overview_objectives=_answer(qa_records, "what_need_to_accomplish")
         or "The first phase should define a practical path around the client's current workflow.",
@@ -3102,15 +3106,15 @@ def _without_milestone_prices(milestone: PricingMilestoneEstimate, number: int) 
 
 def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate: float | None, *, pace: float | None = None,
                              default_pace: float) -> PricingCostModel | None:
-    """The cost model with its figures recomputed: the model's own rate, else `fallback_rate` (the resolved billing
-    rate); `pace`, else the model's weekly hours, else `default_pace` (the organization's weekly pace).
+    """The cost model with its figures recomputed at `fallback_rate`, the resolved billing rate: the firm's rate wins over
+    the one the AI wrote, which counts only when no rate is known (None). `pace`, else the model's weekly hours, else `default_pace` (the organization's weekly pace).
 
     It also settles whether prices are shown: a resolved rate of 0 hides them, so every money figure is 0 whatever the
     model holds, and any other rate shows them. With no resolved rate (None) the model keeps its own marker."""
     if cost_model is None or not cost_model.milestones:
         return None
     hidden = cost_model.prices_hidden if fallback_rate is None else fallback_rate == 0
-    rate = 0.0 if hidden else cost_model.billing_rate or fallback_rate
+    rate = 0.0 if hidden else fallback_rate or cost_model.billing_rate
     weekly_hours = pace if pace is not None else (cost_model.recommended_weekly_hours or default_pace)
     milestones = []
     for number, milestone in enumerate(cost_model.milestones, 1):
