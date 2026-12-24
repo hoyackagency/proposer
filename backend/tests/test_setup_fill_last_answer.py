@@ -530,3 +530,23 @@ def test_answers_from_two_tabs(reader, db_session):
             db_session.rollback()
             db_session.expire_all()
             copy.backup(raw)
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_a_service_that_was_in_the_catalog_before_stays_as_it_was(reader, db_session, on):
+    """Neither a yes nor a no to a file touches it, also when it is switched off. Only a yes to the question about it does."""
+    db_session.add(Campaign(organization_id=CLIENT_ORG, name=DESK, kind="offering", offering_key="by_hand", description="Written by hand", default_billing_rate=75, is_active=on))
+    db_session.commit()
+    found = start(reader, db_session, "one.txt", "two.txt")
+
+    def its_row():
+        db_session.expire_all()
+        return [one.model_dump(exclude={"updated_at"}) for one in db_session.exec(select(Campaign).where(Campaign.name == DESK))]
+
+    before, seen = its_row(), []
+    more = {"look": lambda found: seen.append(its_row()) or found}
+    ends = walk(reader, db_session, found, [*answers(1, 2), "look"], 3, more)
+    assert len(before) == 1 and len(seen) > 10 and all(one == before for one in seen)
+    for steps, end in ends:
+        for step in {one[1:]: one for one in steps if one != "look"}.values():
+            assert not any(one in json.dumps(end) for one in ONLY.get(step, ())), (steps, end)
