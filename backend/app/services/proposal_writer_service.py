@@ -330,11 +330,52 @@ class PricingChecks:
     billing_rate: float | None = None  # the caller's approved rate on the fixed-price path; the model's own rate never wins
     fallback_rate: float | None = None  # the resolved billing rate (app.services.commercial): it wins over a rate the reply names
     default_pace: float | None = None  # the organization's weekly pace, for a reply that names none
+    stated_rate: float | None = None  # the one the owner's words name: it wins when the reply names it too
+
+    def resolved_rate(self, named: float | None) -> float | None:
+        """The resolved billing rate for a reply that names `named`."""
+        return _followed_rate(self.stated_rate, named, self.fallback_rate)
+
+    def price_rate(self, named: float | None) -> float | None:
+        """The rate that prices a reply that names `named`; its own only when no rate is known."""
+        return self.billing_rate or self.resolved_rate(named) or named
 
     @property
     def hidden(self) -> bool:
         """The resolved rate is 0: the owner does not show prices, so the reply is checked for hours and dates only."""
         return self.fallback_rate == 0
+
+
+_HOURLY = r"\s*(?:/|per|an?)\s*(?:billable\s+)?(?:hours?|hr|h)\b"
+_RATE = r"(\d[\d,]*(?:\.\d+)?)"
+STATED_RATE_RE = re.compile(
+    rf"(?:\$|\bUSD)\s*{_RATE}(?:\s*(?:USD|dollars))?{_HOURLY}|(?<![\d.,$]){_RATE}\s*(?:USD|dollars){_HOURLY}"
+    rf"|\b(?:hourly|billing)\s+rate\s*(?:(?:of|is|to|at)\b|[:=])?\s*\$\s*{_RATE}", re.I)
+# "$30-$60 an hour", "from $30 to $60": the other end of a range beside the rate.
+_RANGE_BEFORE_RE, _RANGE_AFTER_RE = re.compile(r"\d\s*(?:[-–—]|to|and|or)\s*$", re.I), re.compile(r"\s*(?:[-–—]|to|and|or)\s*\$?\d", re.I)
+SECTION_INSTRUCTION = "\n\nSection regeneration instruction for "
+
+
+def _stated_rate(request: ProposalWriterRequest | None, proposal: Proposal | None, resolved: float | None) -> float | None:
+    """The one hourly rate the owner's words name ("Charge this client $90 an hour."), the newest words first; None when
+    they name none, a range or several. A rate given as a number, with the write or on the proposal, wins over words, and
+    so does the choice to show no prices."""
+    if (request is None or not resolved or request.billing_rate_override is not None
+            or getattr(proposal, "billing_rate_override", None) is not None):
+        return None
+    for words in reversed((request.adversarial_constraints or "").split(SECTION_INSTRUCTION)):
+        found = list(STATED_RATE_RE.finditer(words))
+        if found:
+            rates = {float(next(filter(None, match.groups())).replace(",", "")) for match in found}
+            in_a_range = any(_RANGE_BEFORE_RE.search(words, 0, match.start()) or _RANGE_AFTER_RE.match(words, match.end()) for match in found)
+            return None if in_a_range or len(rates) > 1 else rates.pop() or None
+    return None
+
+
+def _followed_rate(stated: float | None, named: float | None, resolved: float | None) -> float | None:
+    """The resolved rate, or the one the owner's words name when the AI priced its reply at it: the prompt tells the AI to
+    follow such words, and any other rate it names is its own."""
+    return stated if stated and named is not None and abs(named - stated) < .005 else resolved
 
 
 NO_PRICED_WORK_PROBLEM = "no milestone or task carries hours above 0"
@@ -413,7 +454,7 @@ def _pricing_checks(request, proposal, *, pace: float | None = None, today: date
     approved_rate = float(override) if override and _fixed_price_path(request, proposal) else None
     return PricingChecks(request.target_budget or None, request.target_monthly_budget or None, pace,
                          request.start_date, tuple(request.blackouts), method, today or date.today(), approved_rate,
-                         billing_rate, default_pace)
+                         billing_rate, default_pace, _stated_rate(request, proposal, billing_rate))
 
 
 def _fixed_price_path(request: ProposalWriterRequest, proposal: Proposal | None) -> bool:
@@ -1431,7 +1472,7 @@ def regenerate_proposal_section(
     current = ProposalDraft.model_validate_json(latest_run.output_json)
     writer_request = _writer_request_from_run(latest_run)
     if request.instruction:
-        note = f"\n\nSection regeneration instruction for {section_key}: {request.instruction}"
+        note = f"{SECTION_INSTRUCTION}{section_key}: {request.instruction}"
         writer_request.adversarial_constraints = (writer_request.adversarial_constraints or "") + note
     planning = _is_planning_request(writer_request)
     if not planning:
@@ -1655,6 +1696,7 @@ def _regenerate_pricing_section(
         cost_model = _fallback_cost_model(_fallback_budget(writer_request, pricing, billing_rate), billing_rate, commercial.weekly_pace_hours,
                                           internal=auth.is_internal(proposal.organization_id))
     method = effective_pricing_method(writer_request, proposal, _proposal_campaigns(proposal))
+    billing_rate = _followed_rate(_stated_rate(writer_request, proposal, billing_rate), cost_model.billing_rate, billing_rate)
     normalized = _normalize_writer_pricing(cost_model, billing_rate, writer_request, method, session,
                                            commercial=commercial)
     if normalized:
@@ -2409,12 +2451,12 @@ def _checked_pricing_reply(model: PricingCostModel, text: str, problems: list[st
     if checks is not None and checks.billing_rate:
         checked = checked.model_copy(update={"billing_rate": checks.billing_rate})
     if checks is not None:
-        checked = _normalize_pricing_model(_method_fields(checked, checks.method), checks.fallback_rate,
-                                           default_pace=checks.default_pace)
+        rate = checks.resolved_rate(checked.billing_rate)
+        checked = _normalize_pricing_model(_method_fields(checked, checks.method), rate, default_pace=checks.default_pace)
         pace = checks.pace
         if pace is None and checks.method == "subscription":
             pace = fee_pace(checked) or checks.default_pace
-        checked = _normalize_pricing_model(checked, checks.fallback_rate, pace=pace, default_pace=checks.default_pace)
+        checked = _normalize_pricing_model(checked, rate, pace=pace, default_pace=checks.default_pace)
     # Serialize the accepted representation on first success and after correction alike.
     return checked, checked.model_dump_json() if checked is not model else text
 
@@ -2440,7 +2482,7 @@ def _priced_cost_model(raw: str, checks: PricingChecks | None = None) -> tuple[P
     if checks is not None and checks.hidden:
         data = _hidden_figures(data)
     elif checks is not None:
-        data = without_reply_prices(data, checks.billing_rate or checks.fallback_rate, checks.target_budget)
+        data = without_reply_prices(data, checks.price_rate(_number(data.get("billing_rate"))), checks.target_budget)
         if checks.method == "fixed_price":
             data = _figures_from_milestone_hours(data, checks)
     problems = _unpriced_figures(data, checks)
@@ -2529,7 +2571,7 @@ def _figures_from_milestone_hours(data: dict, checks: PricingChecks) -> dict:
     milestones = data.get("milestones")
     if not isinstance(milestones, list) or not all(isinstance(m, dict) for m in milestones):
         return data
-    rate = checks.billing_rate or checks.fallback_rate or _number(data.get("billing_rate"))
+    rate = checks.price_rate(_number(data.get("billing_rate")))
     if rate is None or rate <= 0:
         return data
     repaired, hours = [], []
@@ -2611,8 +2653,8 @@ def _unpriced_figures(data: dict, checks: PricingChecks | None = None) -> list[s
             problems.append(f"monthly_fee × term_months is ${fee * months:,.0f}, not total_budget ${total:,.0f}")
     if checks and isinstance(data.get("total_budget"), (int, float)):
         # The client's budget is compared with the price at the firm's rate, which is what the draft will say.
-        named, firm = _number(data.get("billing_rate")), checks.billing_rate or checks.fallback_rate
-        at_firm_rate = firm / named if firm and named and named > 0 else 1
+        named = _number(data.get("billing_rate"))
+        at_firm_rate = (checks.price_rate(named) or named) / named if named and named > 0 else 1
         total = round(data["total_budget"] * at_firm_rate, 2)
         monthly = _number(data.get({"subscription": "monthly_fee", "t_and_m": "weekly_burn"}.get(checks.method)))
         if monthly is not None:
@@ -2652,7 +2694,7 @@ def _planned_week_problems(data: dict, milestones: list, checks: PricingChecks) 
     # Null/malformed figures remain the full model validator's responsibility.
     try:
         normalized = _normalize_pricing_model(_method_fields(PricingCostModel.model_validate(data), checks.method),
-                                              checks.fallback_rate, default_pace=checks.default_pace)
+                                              checks.resolved_rate(_number(data.get("billing_rate"))), default_pace=checks.default_pace)
     except ValidationError:
         normalized = None
     pace = checks.pace
@@ -3186,6 +3228,8 @@ def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, r
         commercial = get_org_settings(session, proposal).commercial
     if billing_rate is None:
         billing_rate = _effective_billing_rate(commercial, client, request or ProposalWriterRequest(), proposal)
+    if draft.pricing_model is not None:  # its rate is one the checks accepted
+        billing_rate = _followed_rate(_stated_rate(request, proposal, billing_rate), draft.pricing_model.billing_rate, billing_rate)
     pricing_model = _normalize_writer_pricing(draft.pricing_model, billing_rate, request, method, session,
                                               commercial=commercial)
     if pricing_model and session is not None:

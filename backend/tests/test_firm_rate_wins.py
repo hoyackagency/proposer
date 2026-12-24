@@ -201,3 +201,60 @@ def test_a_reply_at_the_firms_rate_keeps_its_words(firm_rate):
     checks = pws._pricing_checks(ProposalWriterRequest(target_budget=10000), None, billing_rate=firm_rate, default_pace=15)
     model, _, _ = pws._priced_cost_model(reply_with_its_own_prices(), checks)
     assert (model.budget_gap_reason, model.milestones[0].milestone) == (OWN_WORDS, "Map the intake ($10,000)")
+
+
+# A rate the owner wrote in the constraints
+
+def reply_at(rate, **over) -> str:
+    work = [{**m, "estimate": m["hours"] * rate} for m in milestones(80, 40)]
+    return reply_at_125(**{"milestones": work, "billing_rate": rate, "weekly_burn": 15 * rate, "total_budget": 120 * rate, "monthly_fee": 10 * rate, **over})
+
+
+@pytest.mark.parametrize("words", ["Charge this client $90 an hour.", "Use $90/hr for the pilot.", "Hourly rate: $90. Keep it small.",
+                                   "The billing rate is $90.00.", "We agreed 90 USD per hour."])
+@pytest.mark.parametrize("method", METHODS)
+def test_a_rate_the_owner_wrote_is_used_when_the_ai_follows_it(writer, workspace, method, words):  # noqa: F811
+    session, proposal, _, replies = writer
+    workspace(100)
+    replies.append(reply_at(90, constraint_rationale="Priced at $90 an hour, as asked."))
+    draft = write(session, proposal, pricing_method=method, adversarial_constraints=words)
+    model = draft.pricing_model
+    assert (*priced(model)[:3], [m.estimate for m in model.milestones]) == (90, 120, 10800, [7200, 3600])
+    assert "$10,800" in draft.pricing and draft.pricing_model.constraint_rationale == "Priced at $90 an hour, as asked."
+    assert newest_price(session, proposal) == (90, 120, 10800)
+
+
+def test_a_rate_in_the_instruction_for_pricing_is_used_too(writer, workspace):  # noqa: F811
+    session, proposal, _, replies = writer
+    workspace(100)
+    replies.append(reply_at(100))
+    write(session, proposal, adversarial_constraints="Charge $95 an hour.")
+    replies.append(reply_at(90))
+    run = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing", instruction="Use $90 an hour."))
+    assert priced(pws.ProposalDraft.model_validate_json(run.output_json).pricing_model)[:3] == (90, 120, 10800)
+
+
+@pytest.mark.parametrize("words, reply_rate, request_fields", [
+    ("Charge this client $90 an hour.", 125, {}),  # the AI did not follow it
+    ("The client's budget is $30-$60/hour.", 60, {}),  # a range is no rate
+    ("Rates from $30 to $60 an hour.", 60, {}),
+    ("Hourly rate: $30-$60.", 30, {}),
+    ("Senior work is $150 an hour, junior work $60 an hour.", 60, {}),  # which one is not said
+    ("Their nurses earn 90 an hour.", 90, {}),
+    ("Charge this client $90 an hour.", 90, {"billing_rate_override": 100}),  # a rate given as a number wins over words
+    (None, 90, {})])
+def test_any_other_rate_the_ai_names_is_not(writer, workspace, words, reply_rate, request_fields):  # noqa: F811
+    session, proposal, _, replies = writer
+    workspace(100)
+    replies.append(reply_at(reply_rate))
+    assert priced(write(session, proposal, adversarial_constraints=words, **request_fields).pricing_model)[:3] == (100, 120, 12000)
+
+
+def test_a_typed_rate_and_hidden_prices_win_over_the_words(writer, workspace):  # noqa: F811
+    session, proposal, _, replies = writer
+    replies.append(reply_at(90))
+    workspace(0)
+    assert write(session, proposal, adversarial_constraints="Charge $90 an hour.").pricing_model.prices_hidden
+    proposal.billing_rate_override = 110
+    session.commit()
+    assert write(session, proposal, adversarial_constraints="Charge $90 an hour.").pricing_model.billing_rate == 110
