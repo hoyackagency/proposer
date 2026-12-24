@@ -5,6 +5,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.schemas.estimation_method import EstimateItem, EstimationMethod
+
 _STRICT = ConfigDict(extra="forbid")
 
 PriceWay = Literal["hourly", "typed", "hidden"]
@@ -80,3 +82,36 @@ class EstimateRead(BaseModel):
     typed_refused: str | None
     regenerate: bool
     hours: HoursRangeRead | None
+
+
+class EstimateFigures(BaseModel):
+    """`items`: hours of each item, adding up to `hours`. No price: there is no rate, or prices are hidden."""
+
+    hours: float | None
+    price: float | None
+    weeks: float | None
+    items: dict[str, float]
+
+
+class MethodEstimateWrite(BaseModel):
+    model_config = _STRICT
+
+    method: EstimationMethod
+    items: list[EstimateItem] = Field(min_length=1, max_length=300)
+    show_comparison: bool = False  # show the client the job without and with AI
+
+
+class MethodEstimateRead(BaseModel):
+    """`used`: the draft's price comes from it, at `rate`; `live_rate` is the rate the proposal has now. `from_plan`: the
+    plan's tasks and points, not used yet. `missing` names the numbers to fill in; then there are no figures."""
+
+    method: EstimationMethod
+    items: list[EstimateItem]
+    rate: float | None
+    live_rate: float | None = None
+    used: bool = False
+    from_plan: bool = False
+    show_comparison: bool = False
+    missing: list[str] = []
+    without_ai: EstimateFigures | None = None
+    with_ai: EstimateFigures | None = None

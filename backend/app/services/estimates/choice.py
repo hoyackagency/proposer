@@ -93,12 +93,17 @@ def choose(session: Session, proposal: Proposal, choice: PriceChoice) -> Estimat
             if not next((rate for rate in level_rates(session, proposal).values() if rate is not None), None):
                 session.rollback()
                 raise Refused(RATE_NEEDED)
-    store.add(session, proposal, mode="typed" if choice.way == "typed" else "suggested",
-              ranges=store.newest(session, proposal.id).get("ranges"))
+    before = store.newest(session, proposal.id)
     session.add(proposal)
+    if choice.way != "typed" and before.get("mode") == "method":  # the estimate stays, at the rate just chosen
+        rate = next((rate for rate in level_rates(session, proposal).values() if rate is not None), None)
+        store.add(session, proposal, mode="method", ranges=before.get("ranges"), show_comparison=bool(before.get("show_comparison")),
+                  parts=[{**part, "rate": None if rate is None else str(rate)} for part in before["parts"]])
+    else:
+        store.add(session, proposal, mode="typed" if choice.way == "typed" else "suggested", ranges=before.get("ranges"))
     run, draft = _latest(session, proposal)
     if choice.way == "typed" and run is not None and draft is not None:
-        writer.use_typed_prices(session, proposal, run, writer._writer_request_from_run(run))  # commits all of it
+        writer.use_priced_by_code(session, proposal, run, writer._writer_request_from_run(run))  # commits all of it
     else:
         session.commit()
     session.refresh(proposal)
@@ -118,6 +123,8 @@ def save_range(session: Session, proposal: Proposal, update: HoursRangeUpdate) -
         expected = {figures.WHOLE: found.expected} if update.kind == figures.WHOLE else {p.key: p.hours for p in found.parts}
         ranges = {"kind": update.kind, "rows": {key: {"low": str(low), "high": str(high), "expected": str(expected[key])}
                                                 for key, (low, high) in rows.items()}}
-    store.add(session, proposal, mode=store.newest(session, proposal.id).get("mode"), ranges=ranges)
+    before = store.newest(session, proposal.id)
+    store.add(session, proposal, mode=before.get("mode"), ranges=ranges, parts=before.get("parts"),
+              show_comparison=bool(before.get("show_comparison")))
     session.commit()
     return read(session, proposal)

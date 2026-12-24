@@ -372,6 +372,7 @@ def test_a_key_changes_no_price_status_or_term_under_an_offer_or_an_acceptance(p
     calls += [
         ("PUT", f"{url}/engine-offer", {"run_id": str(run), "row_id": "a"}), ("DELETE", f"{url}/engine-offer", None),
         ("POST", f"{url}/engine-runs/{run}/adopt", None), ("PUT", f"{url}/planning-documents/settings", {"methodology": "sfp"}),
+        ("PUT", f"{url}/estimate/method", {}), ("DELETE", f"{url}/estimate/method", None),
         ("PUT", f"{url}/estimate/range", {}), ("PUT", f"{url}/estimate/prices", {"way": "hourly"}),
         ("POST", f"{url}/pricing/t-and-m", {}), ("POST", f"{url}/pricing/planning", {}),
         ("POST", f"{url}/agents/write-proposal", None), ("POST", f"{url}/agents/write-from-input", {"input_text": "Notes"}),

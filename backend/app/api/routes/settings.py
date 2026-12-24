@@ -16,6 +16,7 @@ from app.core import plan_features
 from app.core.auth import Caller, HistoryReader, Owner, sees_internal_pricing
 from app.core.config import get_settings
 from app.models import OrgSettingsRow
+from app.schemas.estimation_method import EstimationMethod
 from app.schemas.org_settings import (
     SENT_GROUPS,
     TYPED_PRICES,
@@ -296,3 +297,11 @@ def upload_identity_logo(request: Request, response: Response, session: SessionD
         return _refusal(502, "The logo could not be stored; try again.", "logo_storage_failed")
     _tagged(response, row)
     return _document(row, principal, request)
+
+
+@router.get("/estimation/ready", response_model=list[EstimationMethod])
+def ready_estimation_methods():
+    """The methods a workspace can start from. Using one saves the workspace's own copy; these never change."""
+    from app.services.estimates.methods import READY
+
+    return READY

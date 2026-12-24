@@ -61,6 +61,7 @@ from app.services.commercial import (
     draft_hides_prices, hides_prices_now,
     hourly_terms_sentence, level_rates, org_default_terms, plain_number, resolve_billing_rate, subscription_prompt_sentence,
 )
+from app.services.estimates import methods as estimate_methods
 from app.services.estimates.store import TYPED_PRICE_TYPE, newest_price, types_prices
 from app.services.settings_store import get_org_settings
 from app.services.identity import (
@@ -1859,7 +1860,9 @@ def _regenerate_pricing_section(
         writer_request = writer_request.model_copy(update={"payment_terms": _resolve_payment_terms(writer_request, proposal)})
     commercial = get_org_settings(session, proposal).commercial
     if types_prices(proposal, session):  # code writes it: no model is asked
-        return use_typed_prices(session, proposal, latest_run, writer_request, qa_records=qa_records, asked=asked)
+        return use_priced_by_code(session, proposal, latest_run, writer_request, qa_records=qa_records, asked=asked)
+    if estimate_methods.used(session, proposal) is not None:  # the method's own hours and price
+        return use_priced_by_code(session, proposal, latest_run, writer_request, qa_records=qa_records, asked=asked)
     billing_rate = _effective_billing_rate(commercial, client, writer_request, proposal)  # refused before any model call
     today = date.today()
     method = effective_pricing_method(writer_request, proposal, _proposal_campaigns(proposal))
@@ -1943,20 +1946,23 @@ def _regenerate_pricing_section(
     )
 
 
-def use_typed_prices(session: Session, proposal: Proposal, latest_run: AgentRun, writer_request: ProposalWriterRequest, *,
-                     qa_records: Sequence[QARecord] | None = None, asked: dict | None = None) -> AgentRun:
-    """The newest draft with the prices the person types: its hours and its worked-out price go, its Pricing is written by
-    code, and every other section stays as it is. No model is asked."""
+def use_priced_by_code(session: Session, proposal: Proposal, latest_run: AgentRun, writer_request: ProposalWriterRequest, *,
+                       qa_records: Sequence[QARecord] | None = None, asked: dict | None = None) -> AgentRun:
+    """The newest draft with the prices the person types, or with the hours and price of the method the proposal uses:
+    its Pricing is written by code, and every other section stays as it is. No model is asked."""
     from app.services.engine_pricing import refuse_pricing_edit
 
     commercial = get_org_settings(session, proposal).commercial
-    model, resolved, method = _terms_for_draft(typed_pricing_model(commercial), writer_request, proposal, session, qa_records=qa_records)
+    pricing_method = effective_pricing_method(writer_request, proposal, _proposal_campaigns(proposal))
+    model = estimate_methods.pricing_model(session, proposal, pricing_method) or typed_pricing_model(commercial)
+    model, resolved, method = _terms_for_draft(model, writer_request, proposal, session, qa_records=qa_records)
     model = model.model_copy(update={"pricing_method": method})
     newest = newest_draft_run(session, proposal.id, latest_run)
     current = ProposalDraft.model_validate_json(newest.output_json)
     refuse_pricing_edit(session, proposal, current)
     data = {**current.model_dump(), "engine_run_id": None, "pricing_model": model.model_dump(),
-            "pricing": _render_pricing_model_markdown(model, resolved.text, method=method)}
+            "pricing": _render_pricing_model_markdown(model, resolved.text, method=method)
+            + estimate_methods.comparison(session, proposal, method)}
     merged = exhibits_service.refresh_computed_exhibit(keep_letter(ProposalDraft.model_validate(data), current.pricing_model))
     record = _save_ai_cost_model(session, proposal.id, model, commit=False)
     return _save_draft_run(
@@ -1964,7 +1970,7 @@ def use_typed_prices(session: Session, proposal: Proposal, latest_run: AgentRun,
         input_json={"regenerated_from_run_id": str(newest.id), "section_key": "pricing", "instruction": None,
                     **_rc3_request_fields(writer_request), **(asked or {}), "pricing_model_id": str(record.id),
                     "hermes_profile": writer_request.hermes_profile, "research_mode": writer_request.research_mode},
-        status="section-regenerated", model_used="typed-prices", layout_reason="section_regenerated",
+        status="section-regenerated", model_used="typed-prices" if model.prices_typed else "method-estimate", layout_reason="section_regenerated",
     )
 
 
@@ -3141,7 +3147,7 @@ Discovery record:
 
 {writing_rules}{planning_rules}{experience_block}
 """
-    return context + (f"\n{engine_facts.strip()}\n" if engine_facts else "")
+    return context + (f"\n{engine_facts.strip()}\n" if engine_facts else estimate_methods.writer_facts(session, proposal))
 
 
 def _fallback_budget(request: ProposalWriterRequest, pricing: PricingModel | None, billing_rate: float) -> float:
@@ -3582,9 +3588,10 @@ def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, r
         billing_rate = _followed_rate(_stated_rate(request, proposal, billing_rate), draft.pricing_model.billing_rate, billing_rate)
     # An engine offer prices its draft itself, and a proposal with one never types its prices (estimates.store).
     typed = session is not None and types_prices(proposal, session)
-    pricing_model = typed_pricing_model(commercial) if typed else _normalize_writer_pricing(
+    estimated = None if typed or session is None else estimate_methods.pricing_model(session, proposal, method)
+    pricing_model = typed_pricing_model(commercial) if typed else estimated or _normalize_writer_pricing(
         draft.pricing_model, billing_rate, request, method, session, commercial=commercial)
-    if pricing_model and session is not None and not typed:
+    if pricing_model and session is not None and not typed and estimated is None:
         pricing_model = _apply_calendar(pricing_model, request, today=today, max_pace=commercial.max_pace_hours)
     payment_terms = _payment_terms_for_request(request, commercial)
     if proposal is not None and session is not None:
@@ -3605,6 +3612,8 @@ def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, r
         pricing_model = pricing_model.model_copy(update={"pricing_method": method, **({"client_budget": request.target_budget or None, "client_monthly_budget": request.target_monthly_budget or None} if request else {})})
         data["pricing_model"] = pricing_model.model_dump()
         data["pricing"] = _render_pricing_model_markdown(pricing_model, payment_terms, method=method)
+        if estimated is not None:
+            data["pricing"] += estimate_methods.comparison(session, proposal, method)
     else:
         data["pricing"] = _ensure_pricing_payment_terms(str(data["pricing"]).strip(), payment_terms)
     return ensure_budget_statement(ProposalDraft.model_validate(data),

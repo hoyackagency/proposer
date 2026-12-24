@@ -91,6 +91,23 @@ LATER: dict[str, dict] = {"commercial": {"validity_off": False, "time_zone": Non
 _NO_ESTIMATION = EstimationSettings().model_dump(mode="json")
 
 
+def _next_estimation(old: EstimationSettings, sent) -> EstimationSettings:
+    """A changed method is saved as its next version; estimates made with the version before keep their own copy."""
+    if sent.methods is None:
+        return old.model_copy(update={"default": sent.default})
+    before = {method.key: method for method in old.methods}
+
+    def numbered(method):
+        known = before.get(method.key)
+        if known is None:
+            return method.model_copy(update={"version": 1})
+        same = method.model_copy(update={"version": known.version}) == known
+        return known if same else method.model_copy(update={"version": known.version + 1})
+
+    return EstimationSettings(methods=[numbered(method) for method in sent.methods], default=sent.default)
+
+
+
 def _without_unused(document: dict) -> dict:
     """The document without the later keys and the later group that are not used, so an older version can read it."""
     return {group: {key: value for key, value in values.items() if key not in LATER[group] or value != LATER[group][key]}
@@ -473,7 +490,7 @@ def write_group(session: Session, organization_id: UUID | None, group: str, valu
     """Replaces one group. KeyError for an unknown group, pydantic.ValidationError for a value the document refuses,
     VersionConflict when `expected_version` is given and is not the stored one. It commits."""
     GROUPS[group]  # noqa: B018  (an unknown group is a KeyError before anything is read or written)
-    replacement = GROUPS[group].model_validate(value.model_dump(mode="json"))
+    replacement = GROUPS[group].model_validate(value.model_dump(mode="json", exclude_none=group == "estimation"))
 
     def change(old: OrgSettings) -> OrgSettings:
         if group == "visuals":
@@ -482,8 +499,8 @@ def write_group(session: Session, organization_id: UUID | None, group: str, valu
             if patch:
                 return _merged_group(old, group, lambda _: patch)
             return old.model_copy(update={"visuals": _default_visuals(organization_id)})
-        if group == "estimation":  # a caller sends only the choice: the workspace's own methods stay
-            return old.model_copy(update={group: old.estimation.model_copy(update={"default": replacement.default})})
+        if group == "estimation":  # an older app sends only the choice: the workspace's own methods stay
+            return old.model_copy(update={group: _next_estimation(old.estimation, value)})
         if group in LATER:  # an older app does not send the later keys: they stay as they are
             kept = {key: getattr(getattr(old, group), key) for key in LATER[group] if key not in value.model_fields_set}
             return old.model_copy(update={group: replacement.model_copy(update=kept)})
