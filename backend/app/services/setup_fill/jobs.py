@@ -14,11 +14,13 @@ from app.models import Campaign, ContractTemplate, SetupFill
 from app.schemas.setup_fill import SetupDecision, SetupFillRead
 from app.services import runtime_resolver
 from app.services.settings_store import get_org_settings
-from app.services.setup_fill import diff, parse, price_lists, retention, sources, zero
+from app.services.setup_fill import diff, parse, price_lists, retention, screen, sources, zero
 from app.services.upload_guard import MAX_UPLOAD_BYTES
 
 SETUP_FILL_MODEL_JOBS_PER_DAY = 40
 NO_READER = "We can't read documents in this workspace yet. Paste a reply from your own AI, or fill in the fields by hand."
+ALSO_PROMISES = ("This also holds a promise or an offer. If you save it, it could go into every proposal. "
+                 "Save it only if you always keep it.")
 
 
 def reads_left(session, principal) -> int:
@@ -110,6 +112,10 @@ def read(row: SetupFill) -> SetupFillRead:
             field.decision = decisions.get(field.path)
     for section in review.sections:
         for field in section.fields:
+            field.sources_disagree = any(not set(one.source_ids) & set(other.source_ids) for one in field.options
+                                         for other in field.options if one.source_ids and other.source_ids) if field.options else None
+            if field.hold == "price" and field.decision is None and screen.also_promises(field.path, field.proposed):
+                field.note = " ".join(filter(None, (field.note, ALSO_PROMISES)))  # a value waits for one reason only
             if row.path == "batch":  # what is safe is saved by itself: the rest is a question, or waits for the rate
                 field.own_yes = (field.decision is None or field.decision.state != "saved") and not (
                     field.decision is None and field.hold == "rate_needed" and section.id == "services.offerings")

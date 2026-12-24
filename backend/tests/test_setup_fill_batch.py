@@ -755,7 +755,7 @@ def test_reading_one_source_again_adds_to_the_read_it_belongs_to(reader, db_sess
     found = save(reader.client, again)
     assert sorted(states(again)) == [("a.txt", "partly"), ("b.txt", "read")]  # one call held both, so a.txt still lacks a part
     fact = next(path for path, field in found.items() if field["proposed"] == good)
-    assert state(found, fact) == "price"
+    assert state(found, fact) == "whose"  # that file only names the workspace, so it is asked whose it is
     service = next(field for path, field in found.items() if path == SERVICE)
     assert service["proposed"]["name"] == "Cabling" and service["hold"] in ("rate_needed", "whose")
     source = next(one["id"] for one in again["sources"] if one["name"] == "b.txt")
@@ -805,3 +805,238 @@ def test_names_without_latin_letters_do_not_replace_each_other(reader, db_sessio
     rows = db_session.exec(select(Campaign).where(Campaign.kind == "offering")).all()
     assert {row.name for row in rows} == set(names) and len({row.offering_key for row in rows}) == 2
     assert set(past(db_session)) == set(titles)
+
+
+# ---- two texts of one call that disagree ----
+
+ONE = "Acme LLC, One Elm St, Salem, OR 97301. Signed by Jane Reed, Director."
+TWO = "Acme Holdings Inc, Two Oak St, Boise, ID 83702. Signed by Bob Stone, Owner."
+STREET, SIGNER_NAME = "business.identity.address_lines", "account.person.full_name"
+
+
+def _both(text):
+    """What the assistant finds in each text that is in the call."""
+    here = [name for name in (ONE, TWO) if name in text]
+    said = {ONE: ("Acme LLC", ["One Elm St", "Salem, OR 97301"], "Jane Reed", "Director"),
+            TWO: ("Acme Holdings Inc", ["Two Oak St", "Boise, ID 83702"], "Bob Stone", "Owner")}
+    return [said[one] for one in here]
+
+
+def _two_firms(reader):
+    reader.answers = {
+        "business": lambda text: {"legal_name": [quote(name, name) for name, *_ in _both(text)],
+                                  "address_lines": [quote(lines, ", ".join(lines)) for _, lines, *_ in _both(text)]},
+        "account": lambda text: {"full_name": [quote(name, name) for *_, name, _ in _both(text)],
+                                 "title": [quote(title, title) for *_, title in _both(text)]}}
+
+
+@pytest.mark.parametrize("files", [False, True])
+def test_two_texts_that_disagree_ask_which_is_right(reader, db_session, files):
+    _two_firms(reader)
+    sent = send(reader.client, ("one.txt", ONE.encode()), ("two.txt", TWO.encode())) if files else send(reader.client, texts=[ONE, TWO])
+    found = save(reader.client, finish(reader.client, db_session, sent))
+    assert len([name for name, _, _ in reader.calls if name == "business"]) == 1  # both were in one call
+    for path, sides in ((LEGAL, ["Acme LLC", "Acme Holdings Inc"]), (SIGNER_NAME, ["Jane Reed", "Bob Stone"]),
+                        (STREET, [["One Elm St", "Salem, OR 97301"], ["Two Oak St", "Boise, ID 83702"]]),
+                        ("account.person.title", ["Director", "Owner"])):
+        assert state(found, path) == "conflict", path
+        assert [(side["value"], side["source_ids"]) for side in found[path]["options"]] == [(sides[0], [1]), (sides[1], [2])]
+    db_session.expire_all()
+    identity = settings_store.get_org_settings(db_session, CLIENT_ORG).identity
+    assert not identity.address_lines and identity.signature is None
+
+
+def test_a_new_answer_beside_the_saved_one_is_asked_and_only_once(reader, db_session):
+    _two_firms(reader)
+    first = save(reader.client, finish(reader.client, db_session, send(reader.client, texts=[ONE])))
+    assert state(first, LEGAL) == "saved"
+    body = finish(reader.client, db_session, send(reader.client, texts=[ONE + " ", TWO]))
+    found = save(reader.client, body)
+    assert state(found, LEGAL) == "conflict" and [side["value"] for side in found[LEGAL]["options"]] == ["Acme LLC", "Acme Holdings Inc"]
+
+    def legal():
+        db_session.expire_all()
+        return settings_store.get_org_settings(db_session, CLIENT_ORG).identity.legal_name
+
+    assert legal() == "Acme LLC"  # what is saved stays until a yes
+    accept(reader.client, body, LEGAL, edits={LEGAL: "Acme Holdings Inc"})
+    assert legal() == "Acme Holdings Inc"
+    again = save(reader.client, finish(reader.client, db_session, send(reader.client, texts=[ONE + " ", TWO])))
+    assert state(again, LEGAL) == "saved" and legal() == "Acme Holdings Inc"
+
+
+def test_a_choice_typed_in_settings_answers_the_question_too(reader, db_session):
+    _two_firms(reader)
+    body = finish(reader.client, db_session, send(reader.client, texts=[ONE, TWO]))
+    assert state(save(reader.client, body), LEGAL) == "conflict"
+    settings_store.merge_group(db_session, CLIENT_ORG, "identity", lambda _: {"legal_name": "Acme LLC"}, actor=OLIVE)
+    db_session.commit()
+    for _ in range(2):
+        assert state(save(reader.client, body), LEGAL) is None
+
+
+@pytest.mark.parametrize("apart", [False, True])
+def test_the_page_is_told_whether_the_answers_come_from_different_sources(reader, db_session, apart):
+    ways = ("We bill hourly", "We bill a flat fee")
+    reader.answers = {"proposal": lambda text: {"defaults": {"sold_as": [
+        {"value": way, "evidence": said} for way, said in zip(("t_and_m", "fixed_price"), ways, strict=True) if said in text]}}}
+    body = finish(reader.client, db_session, send(reader.client, texts=list(ways) if apart else [". ".join(ways)]))
+    field = save(reader.client, body)["proposal.defaults.pricing_method"]
+    assert field["hold"] == "conflict" and [side["source_ids"] for side in field["options"]] == ([[1], [2]] if apart else [[1], [1]])
+    assert field["sources_disagree"] is apart
+    assert all("sources_disagree" not in other for other in fields(body).values() if not other.get("options"))
+
+
+# ---- a source that was read before ----
+
+TEAM, AGAIN = "Team of 11 engineers based in Oregon", "Team has 11 engineers, all based in Oregon"
+
+
+def _fact(values):
+    """The assistant words a fact its own way each time, over the same quote."""
+    return lambda text: {"facts": [quote(value, said) for value, said in values if said in text]}
+
+
+def test_a_fact_of_a_source_read_before_is_not_added_in_other_words(reader, db_session):
+    old, new = f"Acme. {TEAM}.", "Acme. We work in Salem."
+    reader.answers = {"facts": _fact([(TEAM, TEAM)])}
+    save(reader.client, finish(reader.client, db_session, send(reader.client, texts=[old])))
+    reader.answers = {"facts": _fact([(AGAIN, TEAM), ("We work in Salem", "We work in Salem")])}
+    body = finish(reader.client, db_session, send(reader.client, texts=[old, new]))
+    save(reader.client, body)
+    db_session.expire_all()
+    assert settings_store.get_org_settings(db_session, CLIENT_ORG).writer.facts == [TEAM, "We work in Salem"]
+    assert sorted(field["proposed"] for path, field in fields(body).items() if path.startswith("facts")) == [TEAM, "We work in Salem"]
+    assert states(body) == [("Pasted text 1", "read"), ("Pasted text 2", "read")]
+
+
+def test_a_source_that_was_read_fully_stays_read_when_a_later_read_fails(reader, db_session):
+    old, new = f"Acme. {TEAM}.", "Acme. We work in Salem."
+    reader.answers = {"facts": _fact([(TEAM, TEAM)])}
+    save(reader.client, finish(reader.client, db_session, send(reader.client, ("old.txt", old.encode()))))
+    reader.answers = {"facts": hermes_client.HermesError("x")}
+    body = finish(reader.client, db_session, send(reader.client, ("old.txt", old.encode()), ("new.txt", new.encode())))
+    assert states(body) == [("old.txt", "read"), ("new.txt", "partly")]
+    assert [source["message"] for source in body["sources"]] == [None, batch.PART_FAILED]
+
+
+def test_a_detail_that_waits_for_a_yes_is_not_saved_as_a_fact(reader, db_session):
+    street, said = "410 Harbor Street, Suite 2, Galveston, TX 77550", "Avery Walker, Owner"
+    text = f"{street}. {said}. Laptop setup: $95. Team of 11 engineers."
+    reader.answers = {
+        "business": {"address_lines": [quote(["410 Harbor Street, Suite 2", "Galveston, TX 77550"], street)]},
+        "account": {"full_name": [quote("Avery Walker", said)], "title": [quote("Owner", said)]},
+        "services": {"offerings": [quote({"name": "Laptop setup", "pricing_table": [{"milestone": "Laptop setup", "estimate": 95}]},
+                                         "Laptop setup: $95")]},
+        "facts": {"facts": [quote(value, value) for value in (street, said, "Laptop setup: $95", "Team of 11 engineers")]}}
+    found = save(reader.client, finish(reader.client, db_session, send(reader.client, texts=[text])))
+    assert state(found, STREET) == "whose" and state(found, SIGNER_NAME) == "whose"
+    assert [field["proposed"] for path, field in found.items() if path.startswith("facts")] == ["Team of 11 engineers"]
+    db_session.expire_all()
+    assert settings_store.get_org_settings(db_session, CLIENT_ORG).writer.facts == ["Team of 11 engineers"]
+
+
+def test_a_file_that_only_mentions_the_workspace_gives_nothing_before_a_yes(reader, db_session):
+    name, fact = "Alder Row Pharmacy Limited", "Alder Row fills prescriptions for care homes"
+    text = f"Request for Acme. The registered company name is {name}. {fact}."
+    reader.answers = {"business": {"legal_name": [quote(name, name)]}, "facts": {"facts": [quote(fact, fact)]}}
+    body = finish(reader.client, db_session, send(reader.client, ("quote-request.txt", text.encode())))
+    found = save(reader.client, body)
+    assert {path: state(found, path) for path in found} == {LEGAL: "whose", "facts.facts[0]": "whose"}
+    db_session.expire_all()
+    assert settings_store.get_org_settings(db_session, CLIENT_ORG).writer.facts == []
+
+
+@pytest.mark.parametrize("kind", ["text and file", "two files", "two texts"])
+def test_our_short_address_does_not_vouch_for_a_strangers_long_one(reader, db_session, kind):
+    """What a request adds to our street or to our signer's name is never saved as ours."""
+    ours = "Acme, 410 Harbor Street. Signed by Owner Person."
+    theirs = "Request of Finch Holdings to Acme. 410 Harbor Street, Finch Holdings, Leeds. Signed by Owner Person Finch."
+    street, long = ["410 Harbor Street"], ["410 Harbor Street", "Finch Holdings", "Leeds"]
+    reader.answers = {
+        "business": lambda text: {
+            "prepared_by": [quote(name, name) for name, said in (("Acme", ours), ("Finch Holdings", theirs)) if said in text],
+            "address_lines": [quote(lines, ", ".join(lines)) for lines, said in ((street, ours), (long, theirs)) if said in text]},
+        "account": lambda text: {"full_name": [quote(name, name) for name, said in (
+            ("Owner Person", ours), ("Owner Person Finch", theirs)) if said in text]}}
+    files = {"text and file": [("request.txt", theirs)], "two files": [("ours.txt", ours), ("request.txt", theirs)], "two texts": []}[kind]
+    texts = {"text and file": [ours], "two files": [], "two texts": [ours, theirs]}[kind]
+    found = save(reader.client, finish(reader.client, db_session, send(
+        reader.client, *((name, text.encode()) for name, text in files), texts=texts)))
+    db_session.expire_all()
+    identity = settings_store.get_org_settings(db_session, CLIENT_ORG).identity
+    assert not identity.address_lines and identity.signature is None
+    request = 1 if kind == "text and file" else 2  # files come before texts
+    assert state(found, SIGNER_NAME) == "conflict" and [(side["value"], side["source_ids"]) for side in found[SIGNER_NAME]["options"]] == [
+        ("Owner Person", [1, 2]), ("Owner Person Finch", [request])]  # the short one stands in both
+    if kind == "two texts":  # a pasted text counts as ours, but the address stands beside the name of another business
+        assert (state(found, STREET), found[STREET]["proposed"], found[STREET]["source_ids"]) == ("whose", long, [request])
+    else:
+        assert (state(found, STREET), found[STREET]["proposed"]) == ("conflict", street)
+        assert [side["value"] for side in found[STREET]["options"]] == [street, long]
+
+
+@pytest.mark.parametrize("text", [
+    "To: Harbor Lane LLC\nWe need a website.", "To the Harbor Lane team,\nAlder Row needs a website.",
+    "Dear friends at Harbor Lane,\nAlder Row needs a website. Harbor Lane is well known.", "For the attention of Harbor Lane. Harbor Lane did well.",
+    "To Harbor Lane,\nAlder Row needs a website. We hope Harbor Lane can start in May.",
+    "From: Alder Row To: Harbor Lane Subject: a website. Harbor Lane may answer by mail.",
+    "Quote prepared for the Harbor Lane team by Alder Row. Harbor Lane pays in 30 days.", "Client: Harbor Lane LLC\nHarbor Lane pays in 30 days."])
+def test_one_place_that_writes_to_us_is_enough(text):
+    assert batch._written_to(["Harbor Lane LLC", "Birch IT"], text) == {"Harbor Lane LLC": True, "Birch IT": False}
+
+
+@pytest.mark.parametrize("text", [
+    "Harbor Lane LLC\n12 Quay Street\nWe build websites.", "Welcome to Harbor Lane.\nHarbor Lane builds websites.",
+    "Their old shop was slow, so they came\nto Harbor Lane for help. Harbor Lane rebuilt it.", "Hello from Harbor Lane. We build websites.",
+    "A quote from Harbor Lane\nTo: Alder Row Pharmacy\nHarbor Lane will build a website.",
+    "Quote prepared by Harbor Lane for Alder Row. Why people come back to Harbor Lane: we answer."])
+def test_our_own_paper_is_not_written_to_us(text):
+    assert batch._written_to(["Harbor Lane"], text) == {"Harbor Lane": False}
+
+
+@pytest.mark.parametrize("name, text", [("M\u00fcller Bau", "To Mueller Bau"), ("Mueller Bau", "Dear M\u00fcller Bau"), ("M\u00fcller Bau", "Dear Muller Bau")])
+def test_a_name_with_an_umlaut_is_found_in_either_spelling(name, text):
+    assert batch._written_to([name], text + "\nWe need a website.") == {name: True}
+
+
+def test_a_name_that_opens_with_a_word_between_is_found():
+    assert batch._written_to(["All Staff Co", "The Team Works"], "To All Staff Co\nFor: The Team Works") == {
+        "All Staff Co": True, "The Team Works": True}
+
+
+def test_a_letter_to_a_name_confirmed_later_is_not_ours(reader, db_session):
+    """When the letter is read, nobody knows yet that Harbor Lane is this workspace."""
+    fact, name = "We repair tills for care homes", "Harbor Lane IT Services Inc."
+    text = f"To the {name} team. {fact}. We hope {name} can help."
+    reader.answers = {"business": {"legal_name": [quote(name, name)]}, "facts": {"facts": [quote(fact, fact)]}}
+    body = finish(reader.client, db_session, send(reader.client, ("letter.txt", text.encode())))
+    settings_store.merge_group(db_session, CLIENT_ORG, "identity", lambda _: {"legal_name": name}, actor=OLIVE)
+    db_session.commit()
+    found = save(reader.client, body)
+    db_session.expire_all()
+    assert settings_store.get_org_settings(db_session, CLIENT_ORG).writer.facts == [] and state(found, "facts.facts[0]") == "whose"
+
+
+@pytest.mark.parametrize("opening", ["Request to Acme from Finch Holdings", "Dear Acme, we are Finch Holdings", "Prepared for: ACME LLC",
+                                     "Finch Holdings asks Acme for a quote. Acme may answer until Friday. We hope Acme can help"])
+def test_a_file_that_is_only_addressed_to_us_is_not_ours(reader, db_session, opening):
+    """The assistant may give our name alone, and the quote for it from our own text stands in the request as well."""
+    ours, fact = "Acme, 410 Harbor Street.", "We repair tills for care homes"
+    long = ["410 Harbor Street", "Finch Holdings", "Leeds"]
+    theirs = f"{opening}. {', '.join(long)}. {fact}."
+    reader.answers = {
+        "business": lambda text: {"prepared_by": [quote("Acme", "Acme")], "address_lines": [quote(lines, ", ".join(lines)) for lines, said in (
+            (["410 Harbor Street"], ours), (long, theirs)) if said in text]},
+        "facts": lambda text: {"facts": [quote(fact, fact)] if theirs in text else []}}
+    body = finish(reader.client, db_session, send(reader.client, ("request.txt", theirs.encode()), texts=[ours]))
+    found = save(reader.client, body)
+    db_session.expire_all()
+    settings = settings_store.get_org_settings(db_session, CLIENT_ORG)
+    assert not settings.identity.address_lines and settings.writer.facts == []
+    assert state(found, STREET) == "conflict" and state(found, "facts.facts[0]") == "whose"
+    # Our own paper speaks of us in other places too.
+    own = f"Welcome to Acme. Acme LLC works in Salem. {fact}."
+    reader.answers = {"business": {"prepared_by": [quote("Acme", "Acme")]}, "facts": {"facts": [quote(fact, fact)]}}
+    found = save(reader.client, finish(reader.client, db_session, send(reader.client, ("own.txt", own.encode()))))
+    assert "saved" in {state(found, path) for path in found if path.startswith("facts")}

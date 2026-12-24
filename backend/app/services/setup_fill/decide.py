@@ -39,7 +39,7 @@ from app.schemas.setup_fill import (
     SourceRead,
 )
 from app.services import contract_library, file_store, offerings, settings_store
-from app.services.setup_fill import carry, diff, kinds, retention, screen, targets
+from app.services.setup_fill import carry, diff, kinds, repeats, retention, screen, targets
 from app.services.setup_fill.apply import LOGO, RATE, _check_selection, _save
 from app.services.setup_fill.apply_rows import apply_row
 from app.services.setup_fill.screen import PROJECTS, SERVICES
@@ -204,6 +204,9 @@ class _Work:
         settings = self.settings()
         version = settings_store.current_version(self.writes, self.org)
         services = self.services()
+        # Sources that disagree about what was saved already. One that is saved later, by hand, is the answer to that.
+        self.disputed = {field.path for _, field in self.fields()
+                         if field.options and field.hold == "conflict" and field.status == "same"}
         contracts = self.writes.exec(select(ContractTemplate).where(
             ContractTemplate.organization_id == self.org, ContractTemplate.archived_at.is_(None))).all()
         for section, field in self.fields():
@@ -225,6 +228,7 @@ class _Work:
                     field.hold = None
                 elif self.state(field.path) is None:
                     field.hold = self._hold(section, field, settings, whose, names)
+        self._hold_sources(whose)
         self._hold_signer(settings)
         self._ask_for_rate(settings)
 
@@ -385,6 +389,20 @@ class _Work:
             source_ids=sorted({key for option in options for key in option.source_ids}),
         ) for detail, options in sides.items()]
 
+    def _hold_sources(self, whose):
+        """While a file or a page has an open question whether it is about the business, nothing that only it says is
+        saved. One company detail that may be another business's opens that question for the whole of it."""
+        waiting = [field for _, field in self.fields() if self.state(field.path) is None and field.path not in self.approved
+                   and field.status != "same" and field.path not in self.problems]
+        asked = {source.id for field in waiting if field.hold == "whose" and not field.path.startswith(_PERSON)
+                 for source in self._of(field) if source.kind != "paste" and source.id not in whose.yes}
+        for field in waiting:  # an item stands before its details
+            detail = _DETAIL.fullmatch(field.path)
+            parent = detail and self.find(detail[1])[1]
+            if (field.source_ids and asked.issuperset(field.source_ids) and field.hold not in ("conflict", "guess")
+                    and (parent is None or self.state(parent.path) is None and parent.hold == "whose")):
+                field.hold = "whose"
+
     def _hold(self, section, field, settings, whose, names):
         """Why a value is not saved without a yes, or None. The rule and table of 17-08, 5.2."""
         path = field.path
@@ -404,7 +422,7 @@ class _Work:
         if path == RATE and field.proposed is None:
             return "rate_needed"  # no source gave one: the card asks for it
         if field.status == "same":
-            return None
+            return "conflict" if path in self.disputed else None
         if self.approved.get(path) == "new_item" and field.status in ("duplicate", "differs"):
             return "replaces"  # it was new when the owner said yes. One of that name was added since.
         if path in self.problems and path not in self.approved:
@@ -999,7 +1017,10 @@ class _Work:
         source = self.sources.get(int(path[7:]))
         if source is None:
             raise HTTPException(422, CHOOSE)
-        names = self.about.get(str(source.id), {}).get("business", [])
+        # Of two that it gives for one place, only the owner knows which is theirs. The one they choose is saved.
+        disputed = [side.value for _, field in self.fields() if field.path in screen.NAMES_OF_BUSINESS for side in field.options]
+        names = [name for name in self.about.get(str(source.id), {}).get("business", [])
+                 if not any(isinstance(side, str) and (screen._is(name, side) or diff.same_but_for_the_form(name, side)) for side in disputed)]
         self.decide(path, "saved", names=names)
         source.ours = True
         self._settle()
@@ -1269,6 +1290,19 @@ class _Work:
         self._confirm_contract()
         return refused
 
+    def undo_copies(self):
+        """A fact that only repeats company, signer or service details goes when one of them is undone. Reads leave such
+        facts out now (combine.py), and earlier ones saved them. A yes of a person stays, and so does an older fact."""
+        found = [field for _, field in self.fields() if field.origin == "stated" and not _DETAIL.fullmatch(field.path)]
+        every = repeats.Details((field.path, field.proposed) for field in found)
+        left = repeats.Details((field.path, field.proposed) for field in found if self.state(field.path) != "undone")
+        for section, field in self.fields():
+            made = self.decisions.get(field.path, {})
+            if section.id == "facts.facts" and made.get("state") == "saved" and made["automatic"] and not made["undo"]["existed"]:
+                line = made["undo"]["line"]
+                if every.repeated(line) and not left.repeated(line) and self.undo_one(field.path) is None:
+                    self.decide(field.path, "undone")
+
     def undo_one(self, path):
         """Put back what was there before. Returns why not, if it was changed since."""
         if _SOURCE.fullmatch(path):
@@ -1537,6 +1571,7 @@ def undo(session, fill, paths, principal) -> tuple[SetupFill, list[NotUndone]]:
     """Put back the values from before. A value changed since stays, and is listed with the reason."""
     def action(work):
         refused = work.undo(work.with_method(paths))
+        work.undo_copies()
         work.refresh()
         return refused
 

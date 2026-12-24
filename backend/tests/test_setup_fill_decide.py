@@ -35,7 +35,9 @@ class Batch:
         self.client, self.session, self.owner, self.id = client, session, owner, None
 
     def add(self, values, *, sources=None, about=None, near=None, logo=None):
-        """values: {path: value or (value, {field: ...})}. One pasted source unless said otherwise."""
+        """values: {path: value or (value, {field: ...})}. One pasted source unless said otherwise, and no source is
+        written to anybody."""
+        about = {key: {"written_to": {}, **item} for key, item in (about or {}).items()}
         sections = {}
         for path, value in values.items():
             value, more = value if isinstance(value, tuple) else (value, {})
@@ -49,7 +51,7 @@ class Batch:
                         status="completed", source_kind="paste", source_sha256="0" * 64, source_chars=1, scope=["master"],
                         warnings=[], created_at=now, updated_at=now, finished_at=now, attachment=logo,
                         attachment_type="image/png" if logo else None, result_json={
-                            "sections": list(sections.values()), "about": about or {}, "near": near or {}, "reads": 1,
+                            "sections": list(sections.values()), "about": about, "near": near or {}, "reads": 1,
                             "sources": sources or [{"id": 1, "kind": "paste", "name": "Pasted text 1", "state": "read", "ours": True}]})
         self.session.add(row)
         self.session.commit()
@@ -833,7 +835,7 @@ def _named(*ids):
 
 
 def test_a_no_to_a_source_takes_back_what_was_saved_from_it_without_a_yes(batch):
-    about = {"1": {"mentions": ["Acme"]}, "2": {"mentions": ["Acme"]}}
+    about = {"1": {"business": ["Acme"]}, "2": {"business": ["Acme"]}}
     rated(batch).add({F % 0: "We work in Salem.", F % 1: ("We work in teams.", {"source_ids": [1, 2]}), F % 2: "Reviews cost $90.",
                       F % 3: "We work in Boise.", S % 0: {"name": "Audits", "deliverables": ["Report"], "default_billing_rate": 150},
                       P % 0: WORK, "proposal.visual_style": "Calm."}, sources=_named(1, 2), about=about).save()
@@ -857,14 +859,14 @@ def test_a_no_to_a_source_takes_back_what_was_saved_from_it_without_a_yes(batch)
 
 
 def test_a_no_leaves_a_question_where_the_other_source_is_not_known_either(batch):
-    batch.add({F % 0: ("We work in Salem.", {"source_ids": [1, 2]})}, sources=_named(1, 2), about={"1": {"mentions": ["Acme"]}}).save()
+    batch.add({F % 0: ("We work in Salem.", {"source_ids": [1, 2]})}, sources=_named(1, 2), about={"1": {"business": ["Acme"]}}).save()
     assert batch.state(F % 0) == "saved"
     batch.post("skip", paths=["source:1"])
     assert batch.state(F % 0) == "whose" and batch.settings().writer.facts == []
 
 
 def test_a_service_changed_since_a_no_is_not_written_over_by_a_later_yes(batch):
-    rated(batch).add({S % 0: {"name": "Audits", "description": "Read"}}, sources=_named(1), about={"1": {"mentions": ["Acme"]}}).save()
+    rated(batch).add({S % 0: {"name": "Audits", "description": "Read"}}, sources=_named(1), about={"1": {"business": ["Acme"]}}).save()
     batch.post("skip", paths=["source:1"])
     row = batch.services()["Audits"]
     row.description = "Written by hand"
@@ -944,3 +946,97 @@ def test_a_price_that_only_an_unclear_source_gives_waits_for_that_source(batch):
     assert batch.services()["Backups"].default_billing_rate == 50 and batch.state(S % 0 + ".default_billing_rate") == "whose"
     batch.accept("source:2")
     assert batch.state(S % 0 + ".default_billing_rate") == "price"
+
+
+def test_a_yes_to_a_file_that_names_two_companies_makes_neither_of_them_ours(batch):
+    sides = {"options": [{"value": value, "source_ids": [1]} for value in ("Harbor Lane LLC", "Birch IT")], "hold": "conflict"}
+    batch.add({LEGAL: ("Harbor Lane LLC", sides), F % 0: "We work.", F % 1: ("We bake.", {"source_ids": [2]})}, sources=_named(1, 2),
+              about={"1": {"business": ["Harbor Lane LLC", "Birch IT"]}, "2": {"business": ["Birch IT"]}}).save()
+    batch.accept("source:1")
+    assert [batch.state(path) for path in (LEGAL, F % 0, F % 1)] == ["conflict", "saved", "whose"]
+
+
+@pytest.mark.parametrize("given", ["Harbor Lane LLC", "Harbor Lane", "HARBOR LANE LLC", "Harbor Lane, L.L.C.", "Harbor Lane Ltd",
+                                   "The Harbor Lane"])
+def test_a_disputed_name_is_not_trusted_in_another_spelling_either(batch, given):
+    sides = {"options": [{"value": value, "source_ids": [1]} for value in ("Harbor Lane LLC", "Birch IT")], "hold": "conflict"}
+    batch.add({LEGAL: ("Harbor Lane LLC", sides), F % 0: "We work.", F % 1: ("We bake.", {"source_ids": [2]}),
+               F % 2: ("We bill.", {"source_ids": [3]})}, sources=_named(1, 2, 3),
+              about={"1": {"business": [given, "Birch IT", "Harbor Lane IT Services Inc."]}, "2": {"business": ["Harbor Lane LLC"]},
+                     "3": {"business": ["Harbor Lane IT Services Inc."]}}).save()
+    batch.accept("source:1")
+    # The third name is another company's as far as anyone can tell, and nobody disputes it.
+    assert [batch.state(path) for path in (LEGAL, F % 0, F % 1, F % 2)] == ["conflict", "saved", "whose", "saved"]
+
+
+@pytest.mark.parametrize("given", ["Harbor Lane Technology LLC", "HARBOR LANE TECHNOLOGY, L.L.C."])
+def test_a_file_that_gives_the_saved_legal_name_as_it_is_is_ours(batch, given):
+    batch.write("identity", legal_name="Harbor Lane Technology LLC")
+    batch.add({F % 0: "We work."}, sources=FILE, about={"1": {"business": [given]}}).save()
+    assert batch.state(F % 0) == "saved"
+
+
+@pytest.mark.parametrize("written, wanted", [({"Harbor Lane": True, "Birch IT": False}, "whose"), (None, "whose"),
+                                             ({"Harbor Lane": False, "Birch IT": True}, "saved")])
+def test_a_file_that_is_written_to_a_name_confirmed_later_is_not_ours(batch, written, wanted):
+    batch.add({F % 0: "We work."}, sources=FILE, about={"1": {"business": ["Harbor Lane LLC"], "written_to": written}})
+    batch.write("identity", legal_name="Harbor Lane LLC")
+    batch.save()
+    assert batch.state(F % 0) == wanted
+
+
+def test_a_yes_to_one_file_makes_the_next_one_with_that_name_ours(batch):
+    about = {key: {"business": ["Harbor Lane Technology LLC"]} for key in ("1", "2")}
+    batch.add({F % 0: "We work.", F % 1: ("We bake.", {"source_ids": [2]})}, sources=_named(1, 2), about=about).save()
+    assert [batch.state(path) for path in (F % 0, F % 1)] == ["whose", "whose"]
+    batch.accept("source:1")
+    assert [batch.state(path) for path in (F % 0, F % 1)] == ["saved", "saved"]
+
+
+@pytest.mark.parametrize("kind", ["file", "url"])
+def test_nothing_of_a_source_is_saved_while_it_is_asked_whose_it_is(batch, kind):
+    """One detail that may be another business's opens the question. The card says that nothing is saved until the answer."""
+    sources = [{"id": 1, "kind": "paste", "name": "Pasted text 1", "state": "read", "ours": True},
+               {"id": 2, "kind": kind, "name": "two", "state": "read", "ours": kind == "url"}]
+    values = {LEGAL: "Birch IT Ltd", F % 0: "We work.", F % 1: "It costs $90.", S % 0: {"name": "Audits", "default_billing_rate": 150},
+              P % 0: WORK, "proposal.visual_style": "Calm."}
+    batch_values = {path: (value, {"source_ids": [2]}) for path, value in values.items()} | {F % 2: ("We rest.", {"source_ids": [1, 2]})}
+    rated(batch).add(batch_values, sources=sources, about={"2": {"business": ["Acme"] if kind == "file" else []}}).save()
+    assert {path: batch.state(path) for path in values} == dict.fromkeys(values, "whose")
+    assert batch.state(S % 0 + ".default_billing_rate") == "whose"
+    assert batch.state(F % 2) == "saved" and batch.settings().writer.facts == ["We rest."] and batch.services() == {}
+    batch.accept(F % 0)  # a yes to one value is a yes to that value
+    assert batch.settings().writer.facts == ["We rest.", "We work."] and batch.state(P % 0) == "whose"
+    batch.accept("source:2")
+    assert {path: batch.state(path) for path in values} == dict.fromkeys(values, "saved") | {F % 1: "price"}
+    assert batch.state(S % 0 + ".default_billing_rate") == "price"
+
+
+def test_a_no_while_everything_of_a_file_waits_leaves_it_all_out(batch):
+    batch.add({LEGAL: "Birch IT Ltd", F % 0: "We work."}, sources=FILE, about={"1": {"business": ["Acme"]}}).save()
+    batch.post("skip", paths=["source:1"])
+    assert batch.state(LEGAL) == batch.state(F % 0) == "skipped" and batch.settings().writer.facts == []
+
+
+def test_a_promise_beside_a_price_is_told_too(batch):
+    both = "$99 per user per month, with 1-hour response, 24/7, and a money-back guarantee"
+    table = [{"milestone": "Start", "scope": "Results guaranteed", "estimate": 90}]
+    batch.add({F % 0: both, F % 1: "Reviews cost $90.", F % 2: "Results guaranteed", S % 0: {"name": "Audits", "pricing_table": table}}).save()
+    warned = "This also holds a promise or an offer. If you save it, it could go into every proposal. Save it only if you always keep it."
+    assert [(batch.state(path), batch.field(path)["note"]) for path in (F % 0, F % 1, F % 2, S % 0 + ".pricing_table")] == [
+        ("price", warned), ("price", None), ("commitment", None), ("price", warned)]
+    batch.accept(F % 0)
+    assert batch.field(F % 0)["note"] is None and batch.settings().writer.facts == [both]
+
+
+def test_undoing_a_detail_leaves_no_copy_of_it_in_the_facts(batch):
+    """Reads from before 17-18 hold such copies. One that a person said yes to, or that was there before, stays."""
+    batch.write("writer", facts=["Acme LLC."])
+    rated(batch).add({LEGAL: "Acme LLC", NAME: "Owner Person", MAIL: "owner@acme.test", S % 0: {"name": "Audits"}, S % 1: {"name": "Backups"},
+                      F % 0: "The legal name is Acme LLC", F % 1: "Owner Person, owner@acme.test", F % 2: "We offer audits and backups",
+                      F % 3: "We offer backups", F % 4: "Audits since 2014", F % 5: "Acme LLC.", F % 6: ("Audits by Acme", {"confidence": "low"})}).save()
+    batch.accept(F % 6)
+    assert len(batch.settings().writer.facts) == 7
+    batch.post("undo", paths=[LEGAL, NAME, S % 0])
+    assert batch.settings().writer.facts == ["Acme LLC.", "We offer backups", "Audits since 2014", "Audits by Acme"]
+    assert [batch.state(F % at) for at in (0, 1, 2, 3, 6)] == ["undone", "undone", "undone", "saved", "saved"]
