@@ -70,6 +70,35 @@ def _check(value, depth=0):
     return 1
 
 
+def fits(value, example):
+    """Whether a value has the shape of the example. What the shape holds is checked later."""
+    if value is None:
+        return True
+    if isinstance(value, int) and value.bit_length() > 1000:
+        return False  # too large to reckon with, and no other value may be lost for it
+    if isinstance(example, dict):
+        return isinstance(value, dict) and all(fits(part, example[key]) for key, part in value.items() if key in example)
+    if isinstance(example, list):
+        return isinstance(value, list) and all(item is not None and fits(item, example[0]) for item in value)
+    if isinstance(example, (int, float)) and not isinstance(example, bool):
+        return isinstance(value, (int, float, str)) and not isinstance(value, bool)
+    if isinstance(example, bool):
+        return isinstance(value, (bool, int, float, str))
+    return isinstance(value, str)
+
+
+def _tidy(value, example):
+    """A detail without the entries of its lists that are not of the kind the list holds. When no other is left it stays as
+    it is, and the review says that it could not be read."""
+    if isinstance(example, dict) and isinstance(value, dict):
+        return {key: _tidy(part, example.get(key)) for key, part in value.items()}
+    if isinstance(example, list) and example and isinstance(value, list):
+        whole = [one for one in value if one is not None and fits(one, example[0]) and not (
+            isinstance(one, dict) and any(one.get(key) in (None, "") for key in example[0] if key in ("milestone", "estimate", "number")))]
+        return whole or value
+    return value
+
+
 def _structured(text):
     merged = {}
     nodes = 0
@@ -209,4 +238,9 @@ def parse_reply(data: bytes) -> tuple[dict, int]:
     version = document["version"]
     if version != SETUP_VERSION:
         raise HTTPException(422, f"This reply is for setup format version {version}. This app reads version {SETUP_VERSION}.")
+    for section in SECTIONS.values():  # the lists in one item. An item that is odd itself says so in the review
+        if isinstance(step := document.get(section.step), dict) and section.key in step:
+            items = step[section.key]
+            step[section.key] = [_tidy(one, section.shape) for one in items] if isinstance(items, list) and isinstance(section.example, list) \
+                else _tidy(items, section.shape)
     return document, result["chars"]

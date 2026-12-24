@@ -310,6 +310,8 @@ def _phone_only(line):
     Digits alone may be a postcode, which is part of the address (97000-1234, 01310-100). Without a label or an
     extension, a line counts only when it has the shape of a phone number: a leading +, a bracket, ten digits or
     more, or three groups or more that are not a date."""
+    if not isinstance(line, str):
+        return False
     text = line.strip()
     label = _PHONE_LABEL.match(text)
     number = _EXTENSION.sub("", text[label.end():] if label else text)

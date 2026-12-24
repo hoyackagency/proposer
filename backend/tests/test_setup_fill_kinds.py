@@ -43,7 +43,7 @@ def found(path, value, source=1):
 
 def reviewed(*findings):
     combined, _ = batch._combine(list(findings), {1, 2, 3}, set())
-    sections = batch._review(combined, [], ["master"], NEUTRAL_SETTINGS, (), (), [], {})
+    sections = batch._review(combined, [], ["master"], NEUTRAL_SETTINGS, (), (), [], {}, {})
     return {field.path: field for section in sections for field in section.fields}
 
 
