@@ -10,6 +10,7 @@ from sqlmodel import select
 from app.models import Campaign, ContractTemplate, SetupFill
 from app.schemas.contract import CONTRACT_KINDS, TITLE_MAX_CHARS
 from app.schemas.setup_fill import SETUP_FORMAT, SETUP_VERSION
+from app.services.planning_documents.templates import READY_MADE
 from app.services.settings_store import NEUTRAL_SETTINGS, get_org_settings
 from app.services.setup_fill import jobs, parse, zero
 from app.services.setup_fill.sections import SECTIONS
@@ -19,6 +20,9 @@ CONTRACT_QUESTION = (
     "You can also paste your approved text exactly as written. Start with these three lines, "
     "then put the text on the next line.\nKind: " + " or ".join(CONTRACT_KINDS) + "\nTitle: [name]\nApproved text:"
 )
+
+OWNER_ONLY = "An owner sets up this workspace."
+STARTING_NOTE = "These are still our starting values. Change them in Settings, Proposals."
 
 QUESTIONS = {
     "account": ("About you", "Who signs proposals, and what email should clients use?", "Sam Lee, sam@example.com"),
@@ -44,10 +48,20 @@ class Step(BaseModel):
     note: str | None = None
 
 
+class StartingValue(BaseModel):
+    id: str
+    label: str
+    value: str
+
+
 class SetupStatus(BaseModel):
     steps: list[Step]
-    next: str | None
+    next: str | None  # None too for someone who cannot set up the workspace
     complete: bool
+    can_set_up: bool = True  # an owner. Nobody else gets the setup pages, a question or a reminder.
+    message: str | None = None
+    starting_note: str | None = None
+    starting_values: list[StartingValue] = []
 
 
 class Question(BaseModel):
@@ -55,6 +69,8 @@ class Question(BaseModel):
     section: str | None = None
     question: str | None = None
     example: str | None = None
+    passed_over: list[str] = []
+    message: str | None = None  # why there is no question, when setup is not complete
 
 
 class Answer(BaseModel):
@@ -62,7 +78,35 @@ class Answer(BaseModel):
     text: str = Field(min_length=1, max_length=300_000)
 
 
-def status(session, organization_id):
+def starting_values(current):
+    """What a proposal uses that is still as we set it, the terms first because a client reads them. A value that was
+    chosen on purpose and is the same as ours cannot be told apart, so the words never say that nobody chose it."""
+    neutral = NEUTRAL_SETTINGS
+    terms, ours = current.commercial.payment_terms, neutral.commercial.payment_terms
+    defaults, our_defaults = current.document_defaults, neutral.document_defaults
+    days = f" Due in {ours.hourly.net_days} days." if ours.hourly.net_days else ""
+    payment = [text for same, text in (
+        (terms.fixed_price == ours.fixed_price,
+         f"{ours.fixed_price.deposit_percent:g}% deposit, then {ours.fixed_price.net_days} days (fixed price)."),
+        (terms.hourly == ours.hourly, f"{ours.hourly.advance_percent:g}% in advance (hourly).{days}"),
+        (terms.subscription == ours.subscription, f"{ours.subscription.net_days} days (monthly)."),
+    ) if same]
+    shown = [text for key, text in (("include_charts", "graphs"), ("include_glance", "at-a-glance page"),
+                                    ("include_visuals", "cover"))
+             if getattr(defaults, key) and getattr(our_defaults, key)]
+    validity = neutral.commercial.validity_days
+    found = (
+        ("payment", "Payment", " ".join(payment)),
+        ("expiration", "Expiration date", (f"{validity} days" if validity else "none")
+         if current.commercial.validity_days == validity else ""),
+        ("kind_of_work", "Kind of work", READY_MADE[our_defaults.document_profile].name
+         if defaults.document_profile == our_defaults.document_profile else ""),
+        ("shown", "Shown on proposals", ", ".join(shown)),
+    )
+    return [StartingValue(id=key, label=label, value=value) for key, label, value in found if value]
+
+
+def status(session, organization_id, can_set_up=True):
     current = get_org_settings(session, organization_id)
     identity, neutral = current.identity, NEUTRAL_SETTINGS
     signer = identity.signature
@@ -100,14 +144,29 @@ def status(session, organization_id):
             note = "Using recommended defaults."
         steps.append(Step(id=key, title=QUESTIONS[key][0], complete=not missing, missing=missing, note=note))
     pending = next((step.id for step in steps if not step.complete), None)
-    return SetupStatus(steps=steps, next=pending, complete=pending is None)
+    ours = starting_values(current)
+    return SetupStatus(steps=steps, next=pending if can_set_up else None, complete=pending is None, can_set_up=can_set_up,
+                       message=None if can_set_up else OWNER_ONLY, starting_note=STARTING_NOTE if ours else None,
+                       starting_values=ours)
 
 
-def next_question(progress):
+def next_question(progress, passed_over=()):
+    """The first question that is still open and that the person did not pass over in this conversation."""
+    if not set(passed_over) <= set(QUESTIONS):
+        raise HTTPException(422, "Choose a workspace setup step.")
+    passed = [key for key in QUESTIONS if key in passed_over]
     if progress.complete:
-        return Question(complete=True)
-    _, question, example = QUESTIONS[progress.next]
-    return Question(complete=False, section=progress.next, question=question, example=example)
+        return Question(complete=True, passed_over=passed)
+    if not progress.can_set_up:
+        return Question(complete=False, passed_over=passed, message=progress.message)
+    open_steps = [step for step in progress.steps if not step.complete]
+    if (step := next((step for step in open_steps if step.id not in passed), None)) is None:
+        names = [step.title for step in open_steps]
+        left = " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))
+        return Question(complete=False, passed_over=passed,
+                        message=f"Only what you passed over is left: {left}. You can answer it any time.")
+    _, question, example = QUESTIONS[step.id]
+    return Question(complete=False, section=step.id, question=question, example=example, passed_over=passed)
 
 
 def _contract_reply(text):

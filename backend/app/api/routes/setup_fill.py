@@ -4,12 +4,12 @@ from io import StringIO
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile
 from northstar_auth import Principal
 from pydantic import BaseModel
 
 from app.api.deps import SessionDep
-from app.core.auth import Owner
+from app.core.auth import Owner, is_member
 from app.core.config import get_settings
 from app.core.tenancy import organization_of
 from app.schemas.setup_fill import (
@@ -188,13 +188,16 @@ def undo_fields(fill_id: UUID, data: UndoRequest, session: SessionDep,
 
 
 @router.get("/status")
-def setup_status(session: SessionDep) -> setup_interview.SetupStatus:
-    return setup_interview.status(session, organization_of(session))
+def setup_status(request: Request, session: SessionDep) -> setup_interview.SetupStatus:
+    owner = is_member(getattr(request.state, "principal", None), request, "owner")
+    return setup_interview.status(session, organization_of(session), owner)
 
 
 @router.get("/interview/next")
-def next_question(session: SessionDep) -> setup_interview.Question:
-    return setup_interview.next_question(setup_status(session))
+def next_question(request: Request, session: SessionDep,
+                  passed_over: Annotated[list[str] | None, Query()] = None) -> setup_interview.Question:
+    """`passed_over`: the steps that the person wants to leave for later. The caller remembers them, nothing is stored."""
+    return setup_interview.next_question(setup_status(request, session), passed_over or ())
 
 
 @router.post("/interview/answer", responses={202: {"model": SetupFillRead}})

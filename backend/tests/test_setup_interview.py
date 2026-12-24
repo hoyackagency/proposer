@@ -182,3 +182,66 @@ def test_no_rate_is_never_read_as_zero(member):
     fields = {field["path"]: field for part in review["sections"] for field in part["fields"]}
     assert RATE not in fields and "default_billing_rate" not in fields["services.offerings[0]"]["proposed"]
     assert any("Only you can choose" in warning for warning in review["warnings"])
+
+
+MISSING = ["Signer name", "Signer email", "Business name", "Legal name", "Hourly rate", "An offering", "A past project",
+           "A writing rule or fact", "A contract or its details"]
+
+
+def test_an_untouched_workspace_misses_exactly_these_nine_and_shows_our_starting_values(member):
+    """A new feature must not add one: every finished workspace would be unfinished. A starting value is no answer."""
+    status = member.get(BASE + "/status").json()
+    assert [name for step in status["steps"] for name in step["missing"]] == MISSING
+    assert status["can_set_up"] and status["message"] is None
+    assert status["starting_note"] == "These are still our starting values. Change them in Settings, Proposals."
+    assert [(item["label"], item["value"]) for item in status["starting_values"]] == [
+        ("Payment", "20% deposit, then 30 days (fixed price). 20% in advance (hourly). 15 days (monthly)."),
+        ("Expiration date", "none"), ("Kind of work", "General"),
+        ("Shown on proposals", "graphs, at-a-glance page, cover")]
+
+
+def test_a_starting_value_leaves_the_list_once_it_is_changed(member, db_session):
+    from app.services import settings_store
+    from tests.settings_fixtures import OLIVE
+
+    def write(group, **values):
+        settings_store.merge_group(db_session, CLIENT_ORG, group, lambda _: values, actor=OLIVE)
+
+    write("commercial", validity_days=30, payment_terms={"fixed_price": {"net_days": 14}})
+    write("document_defaults", document_profile="msp", include_visuals=False)
+    values = member.get(BASE + "/status").json()["starting_values"]
+    assert [(item["id"], item["value"]) for item in values] == [
+        ("payment", "20% in advance (hourly). 15 days (monthly)."), ("shown", "graphs, at-a-glance page")]
+    write("commercial", payment_terms={"hourly": {"net_days": 10}, "subscription": {"net_days": 10}})
+    write("document_defaults", include_charts=False, include_glance=False)
+    status = member.get(BASE + "/status").json()
+    assert status["starting_values"] == [] and status["starting_note"] is None
+
+
+def test_a_question_that_was_passed_over_does_not_come_back(member):
+    def ask(*steps):
+        return member.get(BASE + "/interview/next", params={"passed_over": steps}).json()
+
+    assert ask("account")["section"] == "business" and ask("account")["passed_over"] == ["account"]
+    assert ask("business")["section"] == "account"
+    left = ask("account", "business", "services", "experience", "facts", "contracts")
+    assert not left["complete"] and left["section"] is None and left["question"] is None
+    assert left["message"] == ("Only what you passed over is left: About you, Business, Services, Past work, Rules and "
+                               "facts and Contracts. You can answer it any time.")
+    assert member.get(BASE + "/interview/next", params={"passed_over": "pricing"}).status_code == 422
+    assert ask()["section"] == "account" and ask()["passed_over"] == []
+
+
+def test_a_member_and_a_viewer_get_no_setup(signed_in, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.core import auth
+
+    for role in ("member", "viewer"):
+        monkeypatch.setattr(auth, "resolve_membership",
+                            lambda *_, person_id, role=role, **__: SimpleNamespace(id=person_id, role=role))
+        client = signed_in(person(role, CLIENT_ORG))
+        status = client.get(BASE + "/status").json()
+        assert (status["can_set_up"], status["next"], status["message"]) == (False, None, "An owner sets up this workspace.")
+        question = client.get(BASE + "/interview/next").json()
+        assert question["section"] is None and question["message"] == "An owner sets up this workspace."
