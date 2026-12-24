@@ -224,6 +224,7 @@ def state(session, proposal) -> dict:
             "scene": row.scene if row else None, "caption": row.caption if row else None,
             "approved_candidate_id": str(approved_id) if approved_id else None,
             "skipped": bool(row.skipped) if row else False,
+            "look": cover_look(proposal) if slot.key == JUDGE_SLOT else None,
             "picked_by": (row.picked_by if row else None) if approved_id else None,
             "judgement": None if legacy else _judgement_payload(session, proposal.id, slot.key, row, grouped[slot.key]),
             "budget": None if legacy else budget(session, proposal.id, slot.key),
@@ -315,6 +316,26 @@ def image_model(cfg: VisualConfig) -> str:
     return settings.comfyui_model.strip() or configured or COMFYUI_LOCAL_MODEL
 
 
+def cover_look(proposal) -> str | None:
+    """The look a person wrote for this proposal alone; None: the workspace's look."""
+    from app.services.charts import choices  # deferred: the charts read this package
+
+    shows = choices.of(proposal)
+    return (shows.cover.look or None) if shows is not None and shows.cover is not None else None
+
+
+def _save_look(session, proposal, look: str | None) -> None:
+    """Kept with what the proposal shows, with the row locked so that a redraft that runs keeps it. The caller commits."""
+    from app.services import defaults_snapshot, settings_store
+
+    locked = defaults_snapshot._locked(session, proposal.id)
+    snapshot = locked.defaults_snapshot or defaults_snapshot.current_defaults(
+        session, settings_store.organization_for(session, locked)).model_dump(mode="json")
+    shows = snapshot.get("shows") or {"v": 1, "drawings": "old", "graphs": None}
+    locked.defaults_snapshot = {**snapshot, "shows": {**shows, "cover": {"look": look} if look else None}}
+    session.add(locked)
+
+
 def queue_candidates(session, proposal_id, key: str, scene: str, cfg: VisualConfig) -> list[ProposalVisualCandidate]:
     """Queue cfg.candidates_per_slot candidates for one slot as one batch (one shared batch_id). The caller commits."""
     proposal = session.get(Proposal, proposal_id)
@@ -328,7 +349,7 @@ def queue_candidates(session, proposal_id, key: str, scene: str, cfg: VisualConf
     else:
         from app.services.settings_store import get_org_settings
         visuals = get_org_settings(session, proposal).visuals
-        prompt = prompts.build(key, scene, visuals.style_prompt, qwen=not gemini, scene_direction=visuals.scene_direction)
+        prompt = prompts.build(key, scene, cover_look(proposal) or visuals.style_prompt, qwen=not gemini, scene_direction=visuals.scene_direction)
     batch_id = uuid4()
     queued = []
     for _ in range(cfg.candidates_per_slot):
@@ -480,8 +501,9 @@ def retry_cover(session, proposal, *, scene: str | None = None) -> list[Proposal
     return queued
 
 
-def update_slot(session, proposal, key: str, *, scene=UNSET, caption=UNSET, skipped=UNSET, actor: str = "agent") -> ProposalVisualSlot:
-    """Edit the scene or caption, or skip the slot. The owner's skip is "No cover": it also clears the pick, so the picture
+def update_slot(session, proposal, key: str, *, scene=UNSET, caption=UNSET, skipped=UNSET, look=UNSET,
+                actor: str = "agent") -> ProposalVisualSlot:
+    """Edit the scene, the caption or the proposal's own look (empty: the workspace's look again), or skip the slot. The owner's skip is "No cover": it also clears the pick, so the picture
     leaves the documents (an agent's leaves a pick in place)."""
     slot = _require_active(key)
     _require_draft(proposal)
@@ -494,8 +516,13 @@ def update_slot(session, proposal, key: str, *, scene=UNSET, caption=UNSET, skip
         if slot.kind != "concept":
             raise VisualRejected("Only concept slots have captions")
         problems += guard.check_caption(caption)
+    if look is not UNSET:
+        look = " ".join((look or "").split())
+        problems += guard.check_look(look, session.get(Client, proposal.client_id))
     if problems:
         raise VisualRejected("; ".join(problems))
+    if look is not UNSET:
+        _save_look(session, proposal, look or None)
     row = slot_row(session, proposal.id, key)
     if scene is not UNSET:
         row.scene = " ".join(scene.split())
