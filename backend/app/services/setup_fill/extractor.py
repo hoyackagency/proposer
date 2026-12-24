@@ -10,7 +10,7 @@ from pydantic import Field, create_model, model_validator
 from app.core.config import get_settings
 from app.schemas import setup_fill as schema
 from app.services import hermes_client, llm_ledger
-from app.services.setup_fill import diff, grounding, kinds, prompts, targets
+from app.services.setup_fill import diff, grounding, kinds, prompts, targets, zero
 from app.services.setup_fill.sections import REQUIRED, SECTIONS, for_scope
 from app.services.setup_fill.suggest import Way
 
@@ -201,11 +201,13 @@ def _collect(group, result, source, findings):
         if key in _OBJECTS:
             for name in type(part).model_fields:
                 answer = getattr(part, name)
-                if answer is not None:
+                if answer is not None and not (f"{key}.{name}" == zero.RATE and zero.is_zero(answer.value)):
                     _store(findings, f"{key}.{name}", grounding.check(answer, source))
         elif key in _LISTS:
             for answer in part:
                 item = _item(answer, source)
+                if isinstance(item.value, dict) and zero.is_zero(item.value.get("default_billing_rate")):
+                    del item.value["default_billing_rate"]  # only a person says not to show prices
                 name = item.value if isinstance(item.value, str) else item.value.get("name") or item.value.get("title")
                 # A rule or a fact is its own text. A service or a project is known by a name, and N/A is not one.
                 if name and (name.strip() if isinstance(item.value, str) else not targets.blank(name)):

@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Annotated, Any, ClassVar, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from app.offer_templates.contracts import ExactDecimal
 from app.offer_templates.contracts import CATEGORY_PATTERN
@@ -53,12 +53,20 @@ class MethodPaymentTerms(BaseModel):
     subscription: SubscriptionTerms
 
 
+def _no_yes_or_no(value):
+    """false would be read as a rate of 0, which hides prices, and true as a rate of 1."""
+    if isinstance(value, bool):
+        raise ValueError("Enter an hourly rate.")
+    return value
+
+
 class CommercialSettings(BaseModel):
     """The commercial defaults. No field has a Python default: the values live in app.services.org_settings_seed."""
 
     model_config = _STRICT
 
-    default_billing_rate: float | None = Field(ge=0, le=10000)  # 0: proposals do not show prices
+    # None: no rate yet. 0: proposals do not show prices.
+    default_billing_rate: Annotated[float | None, BeforeValidator(_no_yes_or_no)] = Field(ge=0, le=10000)
     default_support_annual_percent: float | None = Field(ge=0, le=100)
     payment_terms: MethodPaymentTerms
     weekly_pace_hours: float = Field(gt=0, le=80)

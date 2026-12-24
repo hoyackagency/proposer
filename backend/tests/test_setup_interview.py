@@ -138,3 +138,47 @@ def test_a_batch_that_confirmed_the_contract_defaults_counts_without_an_applied_
     fill.result_json = {"sections": [], "confirmed_contract_defaults": True}
     db_session.commit()
     assert fill.applied_at is None and done()
+
+
+RATE = "services.commercial.default_billing_rate"
+
+
+def _answer(member, text, section="services"):
+    response = member.post(BASE + "/interview/answer", json={"section": section, "text": text})
+    assert response.status_code == 200, response.text
+    review = response.json()
+    return review, {field["path"]: field for part in review["sections"] for field in part["fields"]}
+
+
+def test_not_showing_prices_can_be_said_and_is_saved_after_a_yes(member):
+    """Must-have 4: a 0 is an answer of its own. It is read back, never ticked, and not the same as no rate."""
+    for text in ("0", "Don't show prices", "don\u2019t show any prices, please.", "No prices", "$0 an hour", "Hide my prices"):
+        review, fields = _answer(member, text)
+        assert fields[RATE]["proposed"] == 0 and fields[RATE]["own_yes"] and not fields[RATE]["default_accept"]
+    services = lambda: next(s for s in member.get(BASE + "/status").json()["steps"] if s["id"] == "services")  # noqa: E731
+    assert "Hourly rate" in services()["missing"]
+    assert member.post(f"{ROOT}/{review['id']}/apply", json={"accept": [RATE]}).status_code == 200
+    assert "Hourly rate" not in services()["missing"]
+    assert member.get("/api/v1/settings").json()["settings"]["commercial"]["default_billing_rate"] == 0
+    assert _answer(member, "$150 an hour")[1][RATE]["proposed"] == 150
+    # Without a reader, another plain answer is still refused with today's sentence, and never becomes a 0.
+    for text in ("We don't publish prices", "We do website reviews", "Our prices are not on the site"):
+        assert member.post(BASE + "/interview/answer", json={"section": "services", "text": text}).status_code == 422
+    question = "Say 'don't show prices' if you would rather not."
+    from app.services.setup_interview import QUESTIONS
+    assert question in QUESTIONS["services"][1]
+
+
+def test_no_rate_is_never_read_as_zero(member):
+    document = {"format": "northstar-setup", "version": 1}
+    for value in (False, "", " "):
+        _, fields = _answer(member, block({**document, "services": {"commercial": {"default_billing_rate": value}}}))
+        assert fields and all(field["status"] == "invalid" for field in fields.values())
+    offering = {"name": "Audit", "default_billing_rate": 0}
+    text = block({**document, "services": {"commercial": {"default_billing_rate": 0}, "offerings": [offering]}})
+    fields = _answer(member, text)[1]
+    assert fields[RATE]["proposed"] == 0  # pasted by the person, so it can be said in an answer in our format too
+    review = member.post(ROOT, files={"file": ("setup.md", text)}).json()  # a file is nobody's own words
+    fields = {field["path"]: field for part in review["sections"] for field in part["fields"]}
+    assert RATE not in fields and "default_billing_rate" not in fields["services.offerings[0]"]["proposed"]
+    assert any("Only you can choose" in warning for warning in review["warnings"])

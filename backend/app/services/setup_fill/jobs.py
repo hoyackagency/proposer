@@ -14,7 +14,7 @@ from app.models import Campaign, ContractTemplate, SetupFill
 from app.schemas.setup_fill import SetupDecision, SetupFillRead
 from app.services import runtime_resolver
 from app.services.settings_store import get_org_settings
-from app.services.setup_fill import diff, parse, retention, sources
+from app.services.setup_fill import diff, parse, retention, sources, zero
 from app.services.upload_guard import MAX_UPLOAD_BYTES
 
 SETUP_FILL_MODEL_JOBS_PER_DAY = 40
@@ -170,6 +170,9 @@ def start(session, principal, membership_id, *, text=None, file=None, scope=None
     settings = get_org_settings(session, principal.organization_id)
     offerings, contracts = saved(session, principal.organization_id, document)
     warnings = []
+    if name:
+        document, zeros = zero.left_out(document)
+        warnings += [zero.LEFT_OUT] if zeros else []
     sections = diff.propose(document, scope, settings, offerings, contracts, warnings=warnings, csv=csv)
     if not sections:
         raise HTTPException(422, "This reply has no setup sections in the selected scope.")

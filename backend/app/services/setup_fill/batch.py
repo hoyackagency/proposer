@@ -65,6 +65,7 @@ from app.services.setup_fill import (
     suggest,
     targets,
     website,
+    zero,
 )
 from app.services.setup_fill.sections import ITEMS, SECTIONS, for_scope
 from app.services.setup_fill.visible import visible
@@ -513,8 +514,9 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
              *grounding.verify([one for one in found if not _by_site(one, stored)], plain, clients)]
     found = [kept for one in found if (kept := extractor.address_only(one, warnings)
                                        if one.path == _COMPANY + "address_lines" and isinstance(one.value, list) else one)]
-    about = _about(stored, found, known, plain)
     every = [SourceRead.model_validate(item) for item in stored["sources"]]
+    found = zero.only_said(found, every, plain, row.scope)
+    about = _about(stored, found, known, plain)
     whose = screen.Whose(business=tuple(known["business"]), people=tuple(known["people"]), email=known["email"], about=about)
     combined, unused = _combine(found, {one.id for one in every if whose.ours(one)}, clients)
     for one in every:
@@ -525,7 +527,7 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
     if profile:
         guesses, warning = suggest.suggest(combined, list(texts.values()), profile=profile, scope=row.scope, settings=settings,
                                            offerings=[item.name for item in services], blocked=sorted(clients), deadline=deadline)
-        combined += map(_visible, guesses)
+        combined += zero.only_said(map(_visible, guesses), (), {}, row.scope)
         if warning:
             warnings.append(warning)
     sections = _review(combined, malformed, row.scope, settings, services, contracts, warnings, work["site"])

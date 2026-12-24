@@ -13,7 +13,7 @@ from app.models import Campaign, SetupFill
 from app.schemas.setup_fill import SetupSectionRead
 from app.services import llm_roles, runtime_resolver
 from app.services.settings_store import get_org_settings
-from app.services.setup_fill import batch, extractor, jobs
+from app.services.setup_fill import batch, extractor, grounding, jobs, zero
 from app.services.setup_fill.sections import SECTIONS
 
 LOG = logging.getLogger(__name__)
@@ -106,7 +106,11 @@ def _extract(session, row):
         for result in as_completed(pending):
             group = pending[result]
             try:
-                sections = extractor.propose(result.result(), group, settings, offerings, warnings)
+                findings = result.result()
+                if "services.commercial" in group and row.source_kind == "paste" and (said := zero.written(row.source_text)):
+                    other = findings.get(zero.RATE)
+                    findings[zero.RATE] = grounding.Finding(0, said, "high", other and f"The text also gives a rate of {other.value:g}.")
+                sections = extractor.propose(findings, group, settings, offerings, warnings)
             except Exception:  # noqa: BLE001 -- the worker must redact all failure details
                 # Gateway and validation errors can contain the source text. Never log or store their details.
                 for key in group:

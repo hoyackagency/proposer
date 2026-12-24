@@ -11,7 +11,7 @@ from app.models import Campaign, ContractTemplate, SetupFill
 from app.schemas.contract import CONTRACT_KINDS, TITLE_MAX_CHARS
 from app.schemas.setup_fill import SETUP_FORMAT, SETUP_VERSION
 from app.services.settings_store import NEUTRAL_SETTINGS, get_org_settings
-from app.services.setup_fill import jobs, parse
+from app.services.setup_fill import jobs, parse, zero
 from app.services.setup_fill.sections import SECTIONS
 
 CONTRACT_QUESTION = (
@@ -24,7 +24,7 @@ QUESTIONS = {
     "account": ("About you", "Who signs proposals, and what email should clients use?", "Sam Lee, sam@example.com"),
     "business": ("Business", "What names do you use on proposals and on legal documents?",
                  "Pinemill Studio, registered as Pinemill Studio LLC."),
-    "services": ("Services", "What do you offer and what hourly rate do you normally charge?",
+    "services": ("Services", "What do you offer, and what do you charge per hour? Say 'don't show prices' if you would rather not.",
                  "Website reviews at $150 per hour."),
     "experience": ("Past work",
                    "What is one project you completed, what kind of client was it for, and what was the result?",
@@ -124,7 +124,10 @@ def _contract_reply(text):
         return text
     else:
         raise HTTPException(422, CONTRACT_QUESTION + "\nUse a term of 1 to 120 months, such as '12 months'.")
-    document = {"format": SETUP_FORMAT, "version": SETUP_VERSION, "contracts": contracts}
+    return _block({"format": SETUP_FORMAT, "version": SETUP_VERSION, "contracts": contracts})
+
+
+def _block(document):
     return f"```{SETUP_FORMAT}\n{json.dumps(document, ensure_ascii=False)}\n```"
 
 
@@ -134,6 +137,8 @@ def answer(session, principal, section, text):
     scope = [s.id for s in SECTIONS.values() if s.step == section and s.id != "proposal.brief"]
     if section == "contracts":
         text = _contract_reply(text)
+    elif section == "services" and (rate := zero.reply(text)) is not None:
+        text = _block(zero.as_answer(rate))
     row = jobs.start(session, principal, session.info.get("membership_id"), text=text, scope=scope)
     if section == "contracts":
         review = deepcopy(row.result_json)
