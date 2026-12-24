@@ -131,3 +131,48 @@ def test_a_refused_file_read_with_our_own_is_no_side_of_a_question(reader, db_se
     assert "Juniper" not in _shown(found) and "Lantern" not in _shown(found)
     assert found[LEGAL]["proposed"] == "Acme Networks LLC" and not found[LEGAL]["options"]
     assert not any("Juniper" in fact for fact in settings(db_session).writer.facts)
+
+
+# ---- a plain list of prices ----
+
+ITEMS = ["Wall mount for a screen: $120", "Desk phone: $25 per phone", "Printer setup: $80", "Router swap: $1,150", "Tablet lease: $15 per tablet",
+         "Cable run - $60", "Door camera: 240 USD", "Shop audit: from $300", "On-site help: $95 per hour", "Till repair\t$75", "Backup check .... $45", "4. New laptop: $99.50"]
+NAMES = ["Wall mount for a screen", "Desk phone", "Printer setup", "Router swap", "Tablet lease", "Cable run", "Door camera", "Shop audit",
+         "On-site help", "Till repair", "Backup check", "New laptop"]
+PRICES = [120, 25, 80, 1150, 15, 60, 240, 300, 95, 75, 45, 99.5]
+
+
+def _services(names, **more):
+    return {"services": {"offerings": [quote({"name": name, **more}, name) for name in names]}}
+
+
+def _prices(found):
+    values = [field["proposed"] for path, field in found.items() if path.endswith((".pricing_table", ".default_billing_rate"))
+              and path.startswith("services.offerings") and field["proposed"] is not None]
+    return sorted(value[0]["estimate"] if isinstance(value, list) else value for value in values)
+
+
+@pytest.mark.parametrize("missing", [0, 2])  # the reader may miss some of the services too
+def test_every_price_of_a_plain_list_is_kept_with_one_question(reader, db_session, missing):
+    text = "Acme price list\n" + "\n".join(ITEMS)
+    reader.answers = _services(NAMES[missing:])
+    body, found = read(reader, db_session, texts=[text])
+    assert _prices(found) == sorted(PRICES)
+    body = reader.client.get(f"{ROOT}/{body['id']}").json()
+    question, = body["price_questions"]
+    assert [one["prices"] for one in question["lists"]] == [12] and body["sources"][0]["message"] is None
+    assert all(state(found, path) == "price" for path in question["paths"])
+
+
+def test_a_price_that_finds_no_place_is_named_on_its_source(reader, db_session):
+    text = "Acme repairs tills.\nTill repair: $75\nTill repair: $90\nPaper rolls: $4\nTotal: $169"
+    reader.answers = _services(["Till repair"])
+    body, found = read(reader, db_session, texts=[text])
+    assert _prices(found) == [75]
+    assert body["sources"][0]["message"] == "2 prices were left out: Till repair, Paper rolls. Add them in Offerings."
+
+
+def test_a_price_the_check_took_out_is_named_too(reader, db_session):
+    reader.answers = _services(["Till repair"], pricing_table=[{"milestone": "Yearly inspection", "estimate": 75}])
+    body, _ = read(reader, db_session, texts=["Till repair costs 75 dollars"])
+    assert body["sources"][0]["message"] == "A price was left out: Till repair. Add it in Offerings."

@@ -61,6 +61,7 @@ from app.services.setup_fill import (
     kinds,
     parse,
     people,
+    price_lines,
     retention,
     screen,
     sources,
@@ -540,6 +541,11 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
     read = [one for one in map(Finding.model_validate, work["found"]) if not _by_site(one, stored)]
     found = [one for one in found if _by_site(one, stored)] + people.without(
         [one for one in found if not _by_site(one, stored)], read, plain, known["business"], known["people"])
+    if any(section.id == "services.offerings" for name in row.scope for section in for_scope(name)):
+        found, unpriced = price_lines.add(found, read, {key: text for key, text in plain.items() if key not in refused})
+        for one in every:
+            if one.id in unpriced:
+                one.message = " ".join(filter(None, (one.message, price_lines.message(unpriced[one.id]))))
     about = _about(stored, found, known, plain)
     whose = screen.Whose(business=tuple(known["business"]), people=tuple(known["people"]), email=known["email"], about=about)
     combined, unused = _combine(found, {one.id for one in every if whose.ours(one)}, clients)
