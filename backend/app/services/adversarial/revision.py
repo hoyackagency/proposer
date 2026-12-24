@@ -32,7 +32,8 @@ from app.schemas.org_settings import CommercialSettings
 from app.schemas.proposal_writer import ProposalDraft, ProposalWriterRequest
 from app.services.adversarial import clusters as clusters_module
 from app.services.adversarial.packet import campaign_without_prices, canonical, hides_prices, hours_only
-from app.services.commercial import BillingRateMissing
+from app.services.commercial import BillingRateMissing, resolve_billing_rate
+from app.services.price_text import FREE_WORDING_RE
 from app.services.settings_store import get_org_settings
 from app.services.identity import vendor_text
 from app.services.document_profiles import GOV_RULES, parse_draft
@@ -568,9 +569,8 @@ def writer_context(
     if facts is None and hides_prices(raw):
         # The draft's own choice, not today's settings: a rate of 0 is how the writer context is told to hide prices.
         pricing, request, rate = None, _without_budget(request, billing_rate_override=0), {"billing_rate": 0.0}
-    elif facts is None and request.billing_rate_override == 0:
-        # The first write hid its prices and Pricing was regenerated with them since: the draft's own rate applies.
-        request = request.model_copy(update={"billing_rate_override": (raw.get("pricing_model") or {}).get("billing_rate") or None})
+    elif facts is None:
+        request = _with_the_drafts_rate(session, proposal, client, request, raw)
     text = pws._proposal_context(
         proposal,
         client,
@@ -589,6 +589,19 @@ def writer_context(
         isinstance(value, str) and len(value) > excerpt_chars for value in free_text
     )
     return WriterContext(text=text, excerpt_chars=excerpt_chars, truncated=truncated)
+
+
+def _with_the_drafts_rate(session, proposal, client, request: ProposalWriterRequest, raw: dict) -> ProposalWriterRequest:
+    """The request to review a draft that shows its prices. Once the resolved rate is 0 (its own write hid them and
+    Pricing was regenerated since, or a level was set to 0 after it), the draft's own rate applies, as it does when
+    another section is rewritten (proposal_writer_service._keep_price_choice)."""
+    commercial = get_org_settings(session, proposal).commercial
+    try:
+        if resolve_billing_rate(commercial, client, proposal, request.billing_rate_override) != 0:
+            return request
+    except BillingRateMissing:
+        return request
+    return request.model_copy(update={"billing_rate_override": (raw.get("pricing_model") or {}).get("billing_rate") or None})
 
 
 def _without_budget(request: ProposalWriterRequest, **update) -> ProposalWriterRequest:
@@ -680,6 +693,8 @@ def prepare(session, panel, round, report) -> RevisionInput:
     prompt, sent, not_sent = compose_prompt(context, raw, compact, allowed, structure=structure)
     engine_raw = _engine_raw(session, world.proposal, world.request, raw)
     hidden = engine_raw is None and hides_prices(raw)
+    offer_request = (world.request if hidden or engine_raw is not None
+                     else _with_the_drafts_rate(session, world.proposal, world.client, world.request, raw))
     return RevisionInput(
         engine_raw=engine_raw,
         quote_money=quote_item_money(world.proposal, raw) if hidden else frozenset(),
@@ -700,7 +715,7 @@ def prepare(session, panel, round, report) -> RevisionInput:
         llm_configs=world.llm_configs,
         context_truncated=context.truncated,
         evidence=packet_evidence(round),
-        offer_context=audit_offer(world.proposal, world.client, world.pricing, world.request,
+        offer_context=audit_offer(world.proposal, world.client, world.pricing, offer_request,
                                   get_org_settings(session, world.proposal).commercial, hidden=hidden),
         commercial=get_org_settings(session, world.proposal).commercial,
         client_asks=packet_client_asks(round),
@@ -756,6 +771,8 @@ def prepare_answers(session, answer_pass, cap=None) -> RevisionInput:
     prompt = text + canonical(compact)
     engine_raw = _engine_raw(session, world.proposal, world.request, raw)
     hidden = engine_raw is None and hides_prices(raw)
+    offer_request = (world.request if hidden or engine_raw is not None
+                     else _with_the_drafts_rate(session, world.proposal, world.client, world.request, raw))
     return RevisionInput(
         engine_raw=engine_raw,
         quote_money=quote_item_money(world.proposal, raw) if hidden else frozenset(),
@@ -775,7 +792,7 @@ def prepare_answers(session, answer_pass, cap=None) -> RevisionInput:
         llm_configs=world.llm_configs,
         context_truncated=context.truncated,
         evidence=packet_evidence(round),
-        offer_context=audit_offer(world.proposal, world.client, world.pricing, world.request,
+        offer_context=audit_offer(world.proposal, world.client, world.pricing, offer_request,
                                   get_org_settings(session, world.proposal).commercial, hidden=hidden),
         commercial=get_org_settings(session, world.proposal).commercial,
         client_asks=packet_client_asks(round),
@@ -2019,6 +2036,8 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision, license=None)
     # Non-Gov, non-planning narrative may quote only the authoritative pricing amounts
     # (planning and Gov drafts run their own price guards below).
     pricing_money = authoritative_money(raw, prepared.engine_raw, prepared.quote_money) if not gov and base_planning is None else None
+    # A draft that does not show its prices must not come to say that the work is free.
+    hidden = prepared.engine_raw is None and hides_prices(raw)
     candidate = copy.deepcopy(raw)
     seen, applied, dropped = set(), [], []
     for edit in revision.edits:
@@ -2095,6 +2114,8 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision, license=None)
                 phrases, figures_ = (
                     ([], []) if item in originals else item_problems(item, local)
                 )
+                if hidden and item not in originals:
+                    phrases = phrases + [m.group(0) for m in FREE_WORDING_RE.finditer(item) if m.group(0) not in phrases]
                 if phrases:
                     drop_item(dropped, edit.section, keys, item, COMMERCIAL_REASON + ": " + ", ".join(phrases[:3]))
                 elif figures_:
@@ -2104,6 +2125,8 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision, license=None)
             content = kept
             checked = "\n".join(item for item in kept if item not in originals)
         commercial, numbers = figure_problems(checked, local)
+        if hidden:
+            commercial += [s for s in authored(checked, local) if FREE_WORDING_RE.search(s) and s not in commercial]
         if commercial:
             drop(
                 COMMERCIAL_REASON

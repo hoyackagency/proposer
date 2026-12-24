@@ -152,3 +152,27 @@ def test_prepare_uses_the_drafts_choice_and_the_quote_items(priced_records):
     priced = prepare(STANDARD.model_dump(mode="json"))
     assert priced.quote_money == frozenset() and "Internal pricing object: {" in priced.offer_context
     assert "777.25" in priced.prompt
+
+
+@pytest.mark.parametrize("words", ["We do this work for free.", "It costs you nothing.", "There is no fee for this work.", "The work is pro bono."])
+def test_the_revision_may_not_call_unpriced_work_free(words):
+    edit = RevisionEdit(section="overview_objectives", content=f"Approvals stop waiting on manual entry. {words}", cluster_keys=[])
+    _, done, dropped = revision.apply_edits(_prepared(_raw()), MasterRevision(summary="s", edits=[edit]))
+    assert not done and dropped[0]["reason"].startswith(revision.COMMERCIAL_REASON)
+
+
+@pytest.mark.parametrize("level", ["proposal", "client", "workspace"])
+def test_a_priced_draft_is_reviewed_at_its_own_rate_after_a_level_is_set_to_zero(priced_records, monkeypatch, level):
+    s, proposal = priced_records
+    client = s.get(Client, proposal.client_id)
+    proposal.billing_rate_override = 0 if level == "proposal" else None
+    client.billing_rate = 0 if level == "client" else None
+    settings = HOYACK_SETTINGS.model_copy(update={"commercial": HOYACK_SETTINGS.commercial.model_copy(update={"default_billing_rate": 0})})
+    monkeypatch.setattr(revision, "get_org_settings", lambda *a, **k: settings)
+    s.commit(); s.refresh(proposal)
+    raw = STANDARD.model_dump(mode="json")
+    rate = raw["pricing_model"]["billing_rate"]
+    request = revision._with_the_drafts_rate(s, proposal, client, ProposalWriterRequest(notes="n"), raw)
+    assert rate > 0 and request.billing_rate_override == rate
+    offer = revision.audit_offer(proposal, client, None, request, settings.commercial, hidden=False)
+    assert f"{rate:g}" in json.dumps(offer, default=str)
