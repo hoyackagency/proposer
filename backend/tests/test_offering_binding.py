@@ -275,6 +275,30 @@ def test_another_service_keeps_what_a_person_changed(api, client_id):
     assert _planning(changed) == ("software_development", ["brd", "jira_plan"], "story_points", 60)
 
 
+@pytest.mark.parametrize("change", [
+    {"bidding_methodology": "sfp"}, {"max_block_hours": None}, {"planning_document_kinds": []}, {"document_profile": "general"}])
+def test_a_change_back_to_our_default_is_a_choice_too(api, client_id, change):
+    offering(api)
+    offering(api, key="care", **MSP)
+    pid = create(api, client_id, offering_key="greenfield").json()["id"]
+    chosen = api.patch(f"/api/v1/proposals/{pid}", json=change).json()
+    assert _planning(chosen) != ("software_development", ["brd", "jira_plan"], "story_points", 100)
+    changed = api.patch(f"/api/v1/proposals/{pid}", json={"offering_key": "care"}).json()
+    assert changed["offering_key"] == "care" and _planning(changed) == _planning(chosen)
+
+
+def test_a_service_without_planning_takes_back_what_the_one_before_put_there(api, client_id):
+    offering(api)
+    offering(api, key="plain", enabled=False)
+    without = _planning(create(api, client_id).json())
+    pid = create(api, client_id, offering_key="greenfield").json()["id"]
+    assert _planning(api.patch(f"/api/v1/proposals/{pid}", json={"offering_key": "plain"}).json()) == without
+    kept = create(api, client_id, offering_key="greenfield").json()["id"]
+    api.patch(f"/api/v1/proposals/{kept}", json={"max_block_hours": 60})
+    changed = api.patch(f"/api/v1/proposals/{kept}", json={"offering_key": "plain"}).json()
+    assert _planning(changed) == ("software_development", ["brd", "jira_plan"], "story_points", 60)
+
+
 def test_another_service_changes_nothing_once_there_are_planning_documents(api, client_id, db_session):
     from app.models import PlanningDocument
 

@@ -32,9 +32,9 @@ def bind_offering(session: Session, proposal: Proposal, key: str, *, explicit: s
     """Set the owning offering and apply its planning to fields the caller did not send.
 
     Planning is applied only while the proposal still has default settings (general / sfp, or the organization's
-    document defaults and implicit planning choices) or what its previous offering put there, so settings the owner already
-    chose are never overwritten. Once the proposal has planning documents, nothing changes by itself. A disabled offering
-    planning leaves the settings alone.
+    document defaults and implicit planning choices) or exactly what its previous offering put there, so settings the owner
+    already chose are never overwritten. Once the proposal has planning documents, nothing changes by itself. An offering
+    with planning disabled takes back what the previous one put there, and leaves other settings alone.
     """
     campaign = resolve_offering(session, key)
     previous = campaign_for_proposal(session, proposal, proposal.offering_id)
@@ -70,49 +70,55 @@ def _set_campaign(proposal: Proposal, campaign: Campaign) -> None:
 
 def _planning_options(session: Session, proposal: Proposal, campaign: Campaign, explicit: set[str],
                       previous: Campaign | None = None) -> dict:
+    """The planning choices to set, or {} to leave them alone. They belong together: they are set only while all of them are
+    still our defaults, or all of them are what the previous service put there. One change by a person keeps them all."""
     planning_profile = offerings.offering_profile(campaign).planning
-    if not planning_profile.enabled:
-        return {}
-
-    # "Still default" is judged on the fields the caller did not send: those were just set by the request itself. A
-    # field holding the organization's document default (what an omitted field is created with) is still default.
-    organization = get_org_settings(session, proposal).document_defaults
-    kinds, cap = templates.creation_fill(session, proposal.organization_id, proposal.document_profile,
-                                         proposal.bidding_methodology, warn=False)
-    defaults = {
-        "document_profile": proposal.document_profile in ("general", organization.document_profile),
-        "planning_document_kinds": not proposal.planning_document_kinds or proposal.planning_document_kinds == kinds,
-        "bidding_methodology": proposal.bidding_methodology in ("sfp", organization.bidding_methodology),
-        "max_block_hours": proposal.max_block_hours in (None, cap),
-    }
-    if previous is not None and (before := offerings.offering_profile(previous).planning).enabled:
-        # So is a field that still holds what the previous offering put there.
-        defaults = {
-            "document_profile": defaults["document_profile"] or proposal.document_profile == before.document_profile,
-            "planning_document_kinds": (defaults["planning_document_kinds"]
-                                        or proposal.planning_document_kinds == before.kinds),
-            "bidding_methodology": (defaults["bidding_methodology"]
-                                    or proposal.bidding_methodology == before.methodology),
-            "max_block_hours": defaults["max_block_hours"] or proposal.max_block_hours == before.max_block_hours,
-        }
+    # Only the fields the caller did not send are judged and set: the others were just set by the request itself.
     open_fields = [field for field in PLANNING_FIELDS if field not in explicit]
-    if not all(defaults[field] for field in open_fields):
+    organization = get_org_settings(session, proposal).document_defaults
+    before = offerings.offering_profile(previous).planning if previous is not None else None
+    replaces = before is not None and before.enabled and all(
+        getattr(proposal, field) == value for field, value in _planning_values(session, proposal, before).items()
+        if field in open_fields)
+    if planning_profile.enabled:
+        # A field holding the organization's document default (what an omitted field is created with) is still default.
+        kinds, cap = templates.creation_fill(session, proposal.organization_id, proposal.document_profile,
+                                             proposal.bidding_methodology, warn=False)
+        defaults = {
+            "document_profile": proposal.document_profile in ("general", organization.document_profile),
+            "planning_document_kinds": not proposal.planning_document_kinds or proposal.planning_document_kinds == kinds,
+            "bidding_methodology": proposal.bidding_methodology in ("sfp", organization.bidding_methodology),
+            "max_block_hours": proposal.max_block_hours in (None, cap),
+        }
+        if not replaces and not all(defaults[field] for field in open_fields):
+            return {}
+        wanted = _planning_values(session, proposal, planning_profile)
+    elif replaces:
+        # The new service has no planning choices, so the proposal gets what it would have had without a service.
+        profile, methodology = (getattr(proposal if field in explicit else organization, field)
+                                for field in ("document_profile", "bidding_methodology"))
+        kinds, cap = templates.creation_fill(session, proposal.organization_id, profile, methodology, warn=False)
+        wanted = {"document_profile": profile, "planning_document_kinds": kinds, "bidding_methodology": methodology,
+                  "max_block_hours": cap}
+    else:
         return {}
-    # A removed workspace template is still a label on its offering. The offering's
-    # saved planning choices remain usable without assigning a missing key to a new bid.
+    return {OPTION[field]: wanted[field] for field in open_fields}
+
+
+OPTION = {"document_profile": "profile", "planning_document_kinds": "kinds", "bidding_methodology": "methodology",
+          "max_block_hours": "max_block_hours"}  # as planning.update_settings names them
+
+
+def _planning_values(session: Session, proposal: Proposal, planning_profile) -> dict:
+    """What a service's planning choices are on a proposal. A removed workspace template is still a label on its
+    offering. The other choices remain usable without assigning a missing key to a new bid."""
     profile = planning_profile.document_profile
-    if "document_profile" in open_fields:
-        try:
-            templates.resolve(session, proposal.organization_id, profile)
-        except ValueError:
-            profile = "general"
-    wanted = {
-        "document_profile": ("profile", profile),
-        "planning_document_kinds": ("kinds", list(planning_profile.kinds)),
-        "bidding_methodology": ("methodology", planning_profile.methodology),
-        "max_block_hours": ("max_block_hours", planning_profile.max_block_hours),
-    }
-    return dict(wanted[field] for field in open_fields)
+    try:
+        templates.resolve(session, proposal.organization_id, profile)
+    except ValueError:
+        profile = "general"
+    return {"document_profile": profile, "planning_document_kinds": list(planning_profile.kinds),
+            "bidding_methodology": planning_profile.methodology, "max_block_hours": planning_profile.max_block_hours}
 
 
 def _offering(session: Session, proposal: Proposal, preloaded: Mapping[UUID, Campaign] | None) -> Campaign | None:
