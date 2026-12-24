@@ -699,6 +699,8 @@ def frozen_content(proposal, draft, draft_run_id) -> tuple[str, str]:
     }
     if _hides_prices(draft):
         content["prices_hidden"] = True
+        if _types_prices(draft):  # the items are the price and are shown, so a copy can say what was offered
+            content["prices_typed"] = True
     if has_offer(proposal):
         offer = proposal.offer
         content["offer"] = offer.model_dump(mode="json", exclude={"granted_by", "granted_at"}) if offer is not None else {}

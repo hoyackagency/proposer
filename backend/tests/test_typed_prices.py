@@ -12,6 +12,7 @@ import app.services.proposal_writer_service as pws
 from app.api.routes.dashboard import _dashboard_totals, dashboard_summary
 from app.core import auth
 from app.models import Campaign, PricingModel
+from app.models.quote import QuoteVersion
 from app.schemas.estimates import HoursRangeUpdate, PriceChoice
 from app.schemas.offers import LineOfferWrite, ProposalOfferWrite
 from app.schemas.org_settings import EstimationSettings
@@ -181,6 +182,9 @@ def test_an_offer_on_typed_prices_says_the_same_everywhere(job):
     quote = read_quote(session, proposal)
     assert quote.prices_typed and quote.offers.problem is None and quote.offers.project_saving == 100
     assert (quote.totals.one_time_total, quote.offers.totals.one_time_total) == (1700, 900)
+    copy = session.exec(select(QuoteVersion).order_by(QuoteVersion.number.desc())).first()
+    frozen = json.loads(copy.content_json)
+    assert frozen["prices_typed"] and [float(frozen[side]["contract_value"]) for side in ("totals", "offer_totals")] == [7700, 6900]
 
 
 def test_a_deposit_in_percent_is_not_lost_with_the_usual_terms(job):
