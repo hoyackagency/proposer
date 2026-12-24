@@ -44,11 +44,12 @@ from app.services.planning_documents.catalog import DOCUMENT_CATALOG, planning_s
 from app.services.planning_documents.service import create_run_from_jira, review_document
 from app.services.proposal_definition import (
     DefinitionInput,
+    _qa_records,
     _source_block,
+    answer_blocks,
     combine_blocks,
     definition_digest,
     evidence_preamble,
-    format_smartform,
     selected_sources,
 )
 
@@ -92,9 +93,8 @@ def input_definition(session: Session, proposal_id: UUID, *, include_smartform: 
     blocks: list[tuple[str, str]] = []
     manifest: list[dict] = [{"meeting_notes_sha256": hashlib.sha256(notes_text.encode("utf-8")).hexdigest()}]
     if include_smartform:
-        records = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id).order_by(QARecord.id)).all()
-        smartform = format_smartform(records)
-        blocks.append(("Smartform Interrogation", smartform))
+        blocks.extend(answer_blocks(_qa_records(session, proposal_id)))
+        smartform = blocks[0][1]
         manifest.append({"smartform_sha256": hashlib.sha256(smartform.encode("utf-8")).hexdigest()})
     blocks.append(("Meeting Notes", notes_text))
     sources = selected_sources(session, proposal_id)

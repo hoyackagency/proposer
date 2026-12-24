@@ -2,9 +2,10 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.schemas.offering import OfferingProfile
+from app.services.import_service import strip_nul_bytes
 
 
 class KindOfWorkRead(BaseModel):
@@ -62,3 +63,9 @@ class TradeQuestionsRead(BaseModel):
 class TradeAnswer(BaseModel):
     answer: str = Field(default="", max_length=2000, description="The key of a choice, or text. Empty takes the answer back.")
     does_not_apply: bool = False
+
+    @field_validator("answer", mode="before")
+    @classmethod
+    def storable(cls, value):
+        """Before the length check: a refusal would have to repeat half an emoji, and that cannot be sent."""
+        return strip_nul_bytes(value) if isinstance(value, str) else value

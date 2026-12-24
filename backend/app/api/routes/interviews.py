@@ -8,6 +8,7 @@ from app.models import Proposal, QARecord
 from app.schemas.industry import KindOfWorkRead, TradeAnswer, TradeChoiceRead, TradeQuestionRead, TradeQuestionsRead
 from app.schemas.qa import InterviewAnswer, QARecordRead
 from app.services.adversarial.service import review_in_progress
+from app.services.import_service import strip_nul_bytes
 from app.services.industries import questions as trade
 from app.services.industries.resolve import KindOfWork, kind_of_work
 from app.services.proposal_questions import DISCOVERY_QUESTIONS, answered_keys, next_question
@@ -39,7 +40,7 @@ def answer_current_question(proposal_id: UUID, payload: InterviewAnswer, session
         section=question["section"],
         question_key=question["question_key"],
         question=question["question"],
-        answer=payload.answer,
+        answer=strip_nul_bytes(payload.answer),
     )
     session.add(record)
     session.commit()
@@ -92,8 +93,6 @@ def answer_trade_question(proposal_id: UUID, key: str, payload: TradeAnswer, ses
         raise HTTPException(status_code=409, detail=REVIEW_IN_PROGRESS)
     kind = kind_of_work(session, proposal)
     try:
-        if kind.industry is None:
-            raise LookupError(key)
         trade.save(session, proposal, kind.industry, key, payload.answer, payload.does_not_apply)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="This proposal does not ask that question.") from exc

@@ -12,6 +12,7 @@ from app.core.tenancy import campaign_for_proposal
 from app.models import Campaign, Proposal
 from app.schemas.org_settings import OrgSettings
 from app.services import offerings
+from app.services.commercial import is_marketplace
 from app.services.industries.content import CONTENT, INDUSTRIES, Industry
 from app.services.planning_documents.templates import READY_MADE
 from app.services.settings_store import get_org_settings
@@ -56,7 +57,7 @@ def _does_other_work(session: Session, organization_id: UUID | None, settings: O
 def kind_of_work(session: Session, proposal: Proposal) -> KindOfWork:
     """The first rule that fits decides. A workspace's default alone is not proof: a firm that does two kinds of work
     would get the wrong questions on half its proposals."""
-    if (auth.is_internal(proposal.organization_id) or proposal.membership_id is not None
+    if (auth.is_internal(proposal.organization_id) or is_marketplace(proposal)
             or proposal.created_at.date() < CONTENT.applies_from):
         return KindOfWork()
     settings = get_org_settings(session, proposal)

@@ -15,7 +15,9 @@ from app.services.industries.content import CONTENT, INDUSTRIES
 from app.services.industries.notes import writer_note
 from app.services.industries.resolve import CHOOSE_A_SERVICE, SERVICE_DOES_NOT_SAY, kind_of_work
 from app.services.offerings import _profile_columns
-from app.services.proposal_definition import DefinitionInput, with_definition
+from app.services.offering_planning_chain import input_definition
+from app.services.proposal_definition import (DefinitionInput, compose_definition, with_definition, without_trade_answers,
+                                              writer_qa_records)
 from app.services.proposal_sources import _interview_blocks
 from app.services.settings_store import current_version, get_org_settings, write_group
 from tests.settings_fixtures import ACME, CLIENT_ORG, OLIVE, http, make_proposal, person, signed_in
@@ -69,6 +71,8 @@ def test_no_kind_of_work_inside_for_private_drafts_and_for_older_proposals(db_se
     assert kind(db_session, proposal) == "msp"
     proposal.created_at = first_day - timedelta(seconds=1)
     assert kind(db_session, proposal) is None and writer_note(db_session, proposal, fixed_price=True) == ""
+    marked = proposal_on(db_session, "msp", upwork_safe=True)  # a job-finder bid, also without a member
+    assert kind(db_session, marked) is None
     private = Proposal(client_id=uuid4(), title="Draft", organization_id=CLIENT_ORG, membership_id=uuid4(), document_profile="msp")
     assert kind(db_session, private) is None
 
@@ -110,7 +114,8 @@ def test_the_questions_follow_the_answers(signed_in, db_session):
     body = member.get(url).json()
     assert body["kind_of_work"] == {"key": "mssp", "name": MSSP} and body["message"] is None
     assert [q["key"] for q in body["questions"]] == [
-        "trade.who_monitors", "trade.containment", "trade.incident_notice", "trade.frameworks", "driver.endpoints", "driver.sites"]
+        "trade.who_monitors", "trade.containment", "trade.incident_notice", "trade.frameworks", "driver.endpoints",
+        "driver.applications", "driver.internet_addresses"]
     first = body["questions"][0]
     assert first["needed"] and first["answer"] == "" and [c["key"] for c in first["choices"]] == ["own", "partner", "both", "none"]
 
@@ -121,7 +126,7 @@ def test_the_questions_follow_the_answers(signed_in, db_session):
 
     own = after("own")
     assert own["trade.who_monitors"]["answer"] == "own"
-    assert {"driver.coverage_hours", "driver.log_sources", "driver.log_volume", "driver.alert_volume"} <= set(own)
+    assert {"driver.coverage_hours", "driver.log_sources", "driver.log_volume"} <= set(own)
     partner = after("partner")
     assert "driver.coverage_hours" in partner and "driver.log_sources" not in partner
     assert "driver.coverage_hours" not in after("none") and "driver.coverage_hours" not in after("")
@@ -208,11 +213,11 @@ def test_the_note_names_what_is_missing(db_session, sign_in_on):
 
     note = writer_note(db_session, proposal, fixed_price=False)
     assert note.startswith(f"Kind of work: {MSSP}. {INDUSTRIES['mssp'].note}\n")
-    assert "Not stated by the client: devices. Not answered: \"Who watches the client's systems" in note
+    assert "Numbers not known yet: devices. Not answered: \"Who watches the client's systems" in note
     assert "Name the quantity" not in note
     answer("trade.who_monitors", "Our own staff")
     note = writer_note(db_session, proposal, fixed_price=True)
-    assert note.endswith("Not stated by the client: devices, hours of cover, log sources. If the text relies on one of these, state "
+    assert note.endswith("Numbers not known yet: devices, hours of cover, log sources. If the text relies on one of these, state "
                          "it as our assumption and say it must be confirmed. Name the quantity the price covers, as our assumption.")
     for key, text in (("driver.endpoints", "140"), ("driver.coverage_hours", "40"), ("driver.log_sources", "Does not apply")):
         answer(key, text)
@@ -245,5 +250,79 @@ def test_the_setup_examples_follow_the_kind_of_work(signed_in, db_session, monke
     for step, passed in after.items():
         question = owner.get(url, params={"passed_over": passed}).json()
         assert question["section"] == step and question["question"] == before[step]["question"]
-        assert question["example"] == getattr(INDUSTRIES["erp_crm"].setup, step) != before[step]["example"]
-    assert owner.get(url).json()["example"] == "Sam Lee, sam@example.com"
+        made_up = "Made-up example: " + getattr(INDUSTRIES["erp_crm"].setup, step)
+        assert question["example"] == made_up != before[step]["example"]
+    assert owner.get(url).json()["example"] == "Made-up example: Sam Lee, sam@example.com"
+
+
+def test_our_own_workspace_keeps_the_general_setup_examples(db_session):
+    from app.services.setup_interview import QUESTIONS, Step, SetupStatus, next_question
+
+    current = get_org_settings(db_session, ACME).document_defaults
+    write_group(db_session, ACME, "document_defaults", DocumentDefaults(**{**current.model_dump(), "document_profile": "msp"}),
+                expected_version=current_version(db_session, ACME), actor=OLIVE)
+    step = Step(id="facts", title="Rules and facts", complete=False, missing=["A writing rule or fact"])
+    found = next_question(db_session, ACME, SetupStatus(steps=[step], next="facts", complete=False))
+    assert found.example == "Made-up example: " + QUESTIONS["facts"][2]
+
+
+def test_an_answer_that_is_no_longer_asked_leaves_the_brief_and_can_be_taken_back(signed_in, db_session):
+    member = signed_in(person("member", CLIENT_ORG))
+    proposal = proposal_on(db_session, "mssp")
+    url = trade_url(proposal)
+    for key, answer in (("trade.who_monitors", "own"), ("driver.coverage_hours", "168"), ("driver.endpoints", "140")):
+        assert member.put(f"{url}/{key}", json={"answer": answer}).status_code == 200
+
+    def brief():
+        db_session.expire_all()
+        chained = input_definition(db_session, proposal.id, include_smartform=True).text
+        written = "\n".join(row.answer for row in writer_qa_records(db_session, proposal.id, None))
+        text = compose_definition(db_session, proposal.id).text
+        assert [number in chained for number in ("168", "140")] == [number in text for number in ("168", "140")]
+        assert [number in written for number in ("168", "140")] == [number in text for number in ("168", "140")]
+        return text
+
+    assert "A: 168" in brief() and "A: 140" in brief()
+    member.put(url + "/trade.who_monitors", json={"answer": "none"})
+    assert "168" not in brief() and "A: 140" in brief()
+    member.put(url + "/trade.who_monitors", json={"answer": "own"})
+    assert "A: 168" in brief()  # it was kept
+    proposal.document_profile = "software_development"
+    db_session.add(proposal)
+    db_session.add(QARecord(proposal_id=proposal.id, section="x", question_key="goal", question="Goal?", answer="Win"))
+    db_session.commit()
+    assert brief() == "## Smartform Interrogation\n\nQ: Goal?\nA: Win"
+    assert member.put(url + "/driver.endpoints", json={"answer": "5"}).status_code == 404
+    assert member.put(url + "/driver.endpoints", json={"does_not_apply": True}).status_code == 404
+    assert member.put(url + "/driver.endpoints", json={"answer": " "}).status_code == 200
+    assert member.put(url + "/driver.endpoints", json={"answer": ""}).status_code == 404  # nothing left to take back
+    proposal.document_profile = "general"
+    db_session.add(proposal)
+    db_session.commit()
+    assert member.put(url + "/driver.coverage_hours", json={"answer": ""}).status_code == 200
+    db_session.expire_all()
+    keys = {row.question_key for row in db_session.exec(select(QARecord).where(QARecord.proposal_id == proposal.id))}
+    assert keys == {"trade.who_monitors", "goal"}
+
+
+def test_the_answers_about_the_work_can_be_left_out_of_a_brief(db_session, sign_in_on):
+    proposal = proposal_on(db_session, "msp")
+    for key, question, answer in (("goal", "Goal?", "Payment is due in 30 days"),
+                                  ("driver.coverage_hours", "Hours?", "No more than 10 hours a month")):
+        db_session.add(QARecord(proposal_id=proposal.id, section="x", question_key=key, question=question, answer=answer))
+    db_session.commit()
+    text = compose_definition(db_session, proposal.id).text
+    assert "## About this kind of work\n\nQ: Hours?\nA: No more than 10 hours a month" in text
+    assert without_trade_answers(text) == "## Smartform Interrogation\n\nQ: Goal?\nA: Payment is due in 30 days"
+    assert without_trade_answers(f"{text}\n\n---\n\n## Notes\n\nHello").endswith("due in 30 days\n\n---\n\n## Notes\n\nHello")
+
+
+@pytest.mark.parametrize("path", ["/interview/answer", "/interview/trade/driver.endpoints"])
+def test_half_an_emoji_is_left_out_and_does_not_break_the_save(signed_in, db_session, path):
+    member = signed_in(person("member", CLIENT_ORG))
+    proposal = proposal_on(db_session, "msp")
+    send = member.post if path.endswith("answer") else member.put
+    res = send(f"/api/v1/proposals/{proposal.id}{path}", content='{"answer": "140 \\ud83d"}',
+               headers={"Content-Type": "application/json"})
+    assert res.status_code == 200, res.text
+    assert db_session.exec(select(QARecord.answer).where(QARecord.proposal_id == proposal.id)).one().strip() == "140"

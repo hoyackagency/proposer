@@ -8,12 +8,13 @@ for every kind of work, so an answer survives a change of the kind of work.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from uuid import UUID
 
 from sqlmodel import Session, select
 
 from app.models import Proposal, QARecord
-from app.services.import_service import strip_nul_bytes
 from app.services.industries.content import CONTENT, Choice, Industry
+from app.services.industries.resolve import kind_of_work
 from app.services.proposal_questions import is_trade_key
 
 SECTION = "kind_of_work"
@@ -70,18 +71,31 @@ def asked(session: Session, proposal: Proposal, industry: Industry) -> list[Aske
             if all(answers.get(f"trade.{question}") in wanted for question, wanted in item.only_if.items())]
 
 
-def save(session: Session, proposal: Proposal, industry: Industry, key: str, answer: str, does_not_apply: bool) -> None:
-    """Replace the answer; an empty one takes it back. LookupError: this kind of work does not ask it. The table has no rule
+def readable(session: Session, proposal_id: UUID, records: list[QARecord]) -> list[QARecord]:
+    """The rows that a brief and a writer may read: of the answers about the kind of work only what is asked now. The others
+    stay stored (a quantity comes back with its question), but no page shows them, so nobody could correct them."""
+    if not any(is_trade_key(record.question_key) for record in records):
+        return records
+    proposal = session.get(Proposal, proposal_id)
+    industry = kind_of_work(session, proposal).industry
+    keys = {item.key for item in asked(session, proposal, industry)} if industry else set()
+    return [record for record in records if not is_trade_key(record.question_key) or record.question_key in keys]
+
+
+def save(session: Session, proposal: Proposal, industry: Industry | None, key: str, answer: str,
+         does_not_apply: bool) -> None:
+    """Replace the answer. An empty one takes it back, also when the proposal no longer asks the question.
+    LookupError: there is no such question here, and no answer to take back. The table has no rule
     against two rows for one key, so the caller holds the proposal and any second row goes here."""
-    item = next((item for item in _all(industry, {}) if item.key == key), None)
-    if item is None:
+    item = next((item for item in _all(industry, {}) if item.key == key), None) if industry else None
+    text = DOES_NOT_APPLY if does_not_apply else answer.strip()
+    rows = [row for row in _stored(session, proposal) if row.question_key == key]
+    if item is None and (text or not rows):
         raise LookupError(key)
-    text = DOES_NOT_APPLY if does_not_apply else strip_nul_bytes(answer).strip()
-    if item.choices and text and not does_not_apply:
+    if text and item.choices and not does_not_apply:
         text = next((choice.label for choice in item.choices if choice.key == text), "")
         if not text:
             raise ValueError(CHOOSE_AN_ANSWER)
-    rows = [row for row in _stored(session, proposal) if row.question_key == key]
     for row in rows[1:] if text else rows:
         session.delete(row)
     if text:
