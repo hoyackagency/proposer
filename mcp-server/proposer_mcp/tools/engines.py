@@ -165,5 +165,6 @@ def register(mcp: Any, client: ProposerClient) -> None:
         (id, titles; also the plan's label and note when the run has a milestone plan). Check before writing or
         exporting; a stale offer blocks export.
         Also returns `applies` (whether the offer prices this proposal) and `draft_run_mismatch` (prose written for an
-        earlier engine run)."""
+        earlier engine run). `hours_allowance` (the hours the price adds for the unexpected) is for the firm only: never
+        repeat it to the buyer."""
         return client.get(f"/proposals/{proposal_id}/engine-offer")

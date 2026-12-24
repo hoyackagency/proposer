@@ -147,7 +147,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         A quote line is one priced thing on the proposal. Hours-based pricing stays in the draft and appears here as
         read-only labor lines (id and unit_cost empty); change those through the draft, not through quote tools. Lines
-        include unit_cost, which is internal and never reaches a client document.
+        include unit_cost, which is internal and never reaches a client document. hours_allowance (the hours the price adds
+        for the unexpected) is for the firm only too: never repeat it to the buyer.
         """
         return client.get(f"/proposals/{proposal_id}/quote")
 
