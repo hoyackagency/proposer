@@ -14,8 +14,10 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, select
 
 from app.core.config import get_settings
-from app.models import Campaign, Client, GeneratedDocument, Proposal, SalesFunnelHandoff, WriteJob
+from app.models import (Campaign, CatalogItem, Client, GeneratedDocument, OfferingItem, Proposal, QuoteLine,
+                        SalesFunnelHandoff, WriteJob)
 from app.services import sales_funnel
+from app.services.export_check.model import CheckReport, ExportBlocked
 from tests.settings_fixtures import OWNERS, PEOPLE
 
 SECRET = "sales-funnel-test-secret"
@@ -420,6 +422,46 @@ def test_status_moves_from_generating_to_ready_and_serves_the_document(
     )
     assert downloaded.status_code == 200
     assert downloaded.content == markdown.read_bytes()
+
+
+def test_a_block_a_person_can_clear_keeps_the_room_waiting(api, engine, monkeypatch):
+    created = receive(api, brief()).json()
+    with Session(engine) as session:
+        job = session.get(WriteJob, uuid.UUID(created["writeJobId"]))
+        job.status = "completed"
+        session.add(job)
+        session.commit()
+
+    def blocked(session, proposal_id):
+        raise ExportBlocked(CheckReport(format="md"))
+
+    monkeypatch.setattr(sales_funnel, "generate_markdown", blocked)
+    answer = status(api, created["handoffId"]).json()
+    assert (answer["status"], answer["error"]) == ("generating", None)
+
+    def broken(session, proposal_id):
+        raise RuntimeError("renderer")
+
+    monkeypatch.setattr(sales_funnel, "generate_markdown", broken)
+    assert status(api, created["handoffId"]).json()["status"] == "failed"  # a real fault still fails
+
+
+def test_a_handoff_copies_the_services_required_price_items(api, engine):
+    with Session(engine) as session:
+        service = Campaign(name="Care", kind="offering", offering_key="care", organization_id=ORGANIZATION_ID)
+        item = CatalogItem(organization_id=ORGANIZATION_ID, name="Monitoring", kind="service",
+                           billing="monthly", unit_price=300)
+        session.add_all([service, item])
+        session.flush()
+        session.add(OfferingItem(offering_id=service.id, item_id=item.id, requirement="required"))
+        session.commit()
+        service_id = service.id
+    accepted = receive(api, brief(offering_id=service_id))
+    assert accepted.status_code == 202, accepted.text
+    with Session(engine) as session:
+        lines = session.exec(select(QuoteLine).where(
+            QuoteLine.proposal_id == uuid.UUID(accepted.json()["proposalId"]))).all()
+        assert [line.name for line in lines] == ["Monitoring"]
 
 
 def test_failed_generation_does_not_publish_the_writer_error(api, engine):

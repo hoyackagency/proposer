@@ -16,7 +16,8 @@ from sqlmodel import Session, select
 
 from app.core.config import get_settings
 from app.models import Campaign, Client, GeneratedDocument, Proposal, SalesFunnelHandoff, WriteJob
-from app.services import defaults_snapshot, generation_usage, offering_binding, offerings, owners, proposal_contracts, write_jobs
+from app.services import (catalog, defaults_snapshot, generation_usage, offering_binding, offerings, owners,
+                          proposal_contracts, write_jobs)
 from app.services.commercial import BillingRateMissing, apply_support_default, resolve_billing_rate
 from app.services.creation_defaults import apply_creation_defaults
 from app.services.settings_store import get_org_settings
@@ -282,6 +283,8 @@ def receive(session: Session, raw: bytes, idempotency_key: str, brief: Discovery
     session.add(proposal)
     session.flush()
     proposal_contracts.seed_contracts(session, proposal, contracts)
+    if offering is not None and proposal.proposal_template == "default":
+        catalog.apply_offering_items(session, proposal, offering)  # the service's price items, as on the web
     try:
         job = write_jobs.enqueue(
             session,
@@ -361,7 +364,9 @@ def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
             .order_by(GeneratedDocument.created_at)
         ).all()
     except ExportBlocked:
-        return {**base, "status": "failed", "error": ROOM_ERROR}
+        # A person can clear this in the app. "failed" would make the room stop asking for good, so it keeps waiting.
+        LOGGER.warning("sales_funnel.export_waits proposal_id=%s", proposal.id)
+        return {**base, "status": "generating", "error": None}
     except (OSError, RuntimeError, ValueError):
         LOGGER.exception("sales_funnel.render_failed proposal_id=%s", proposal.id)
         return {**base, "status": "failed", "error": ROOM_ERROR}
