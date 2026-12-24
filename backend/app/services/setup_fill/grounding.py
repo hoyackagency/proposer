@@ -206,7 +206,10 @@ def _keep(value, source, detail):
                               if key != "label" or label and supported(label, source, "label")})
         return lines or None
     if isinstance(value, list) and detail != "address_lines":
-        return [item for item in value if supported(item, source, detail)] or None
+        # An empty text in a row, such as a column the source does not have, says nothing and must not lose the row.
+        rows = [{key: part for key, part in item.items() if not (isinstance(part, str) and not part.strip())}
+                if isinstance(item, dict) else item for item in value]
+        return [item for item in rows if item != {} and supported(item, source, detail)] or None
     if isinstance(value, dict):
         kept = {key: part for key, item in value.items() if (part := _keep(item, source, key)) is not None}
         return kept or None
