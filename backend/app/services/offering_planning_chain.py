@@ -4,8 +4,10 @@ generate the proposal's planning documents -> (review gate: stop, drafts wait fo
 catalog order (each becomes a proposal source) -> for story points: an engine run from the reviewed Jira plan, adopted,
 with the engine's recommended row set as the offer (no capacity target: the cheapest priced, selectable row, reason
 "no_target_cheapest_row"). Other methodologies stop after review ("fallback"), and so does a write whose billing rate is
-0 ("prices_hidden"): an offer the app set would put prices in a proposal the owner wants without them. Only background
-writes run the chain.
+0 ("prices_hidden"): an offer the app set would put prices in a proposal the owner wants without them. A firm (a client
+workspace) is priced at its own hourly rate, so there the chain also stops when no rate is set ("no_billing_rate"), and
+when the write sends another rate than the one typed on the proposal ("sent_rate_differs"): the offer would be out of
+date at once. The writer then prices the draft at the rate sent. Only background writes run the chain.
 
 The chain never raises and never blocks the bid: every step runs in a session of its own (rolled back on failure), the
 time budget is checked between steps and, while generating, before each next document kind, and the outcome is a
@@ -27,6 +29,7 @@ from uuid import UUID
 from pydantic import BaseModel
 from sqlmodel import Session, select
 
+from app.core import auth
 from app.core.tenancy import campaign_for_proposal
 from app.models import AgentRun, Client, EngineRun, PlanningDocument, PlanningDocumentVersion, Proposal, QARecord
 from app.models.proposal_source import ProposalDefinitionSnapshot
@@ -241,7 +244,8 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
             source = definition or input_definition(own, proposal_id, include_smartform=True)
             request = PlanningGenerateRequest(definition_snapshot_id=source.snapshot_id, kinds=kinds)
             return generate_documents(own, proposal_id, request, definition=source, should_stop=over_budget,
-                                      optional_kinds=optional, engine_check=methodology == "story_points")
+                                      optional_kinds=optional, engine_check=methodology == "story_points",
+                                      sent_rate=billing_rate_override)
 
         run = step("generate", generate)
         output = json.loads(run.output_json or "{}")
@@ -272,20 +276,27 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
         if "jira_plan" not in versions:
             raise _StepFailed("engine_run: no Jira plan was generated")
 
-        def prices_hidden(own: Session) -> bool:
+        def no_price(own: Session) -> str | None:
+            """Why this write gets no automatic price, or None."""
             proposal = own.get(Proposal, proposal_id)
+            firm = not auth.is_internal(proposal.organization_id)
             try:
-                return billing_rate_for(own, own.get(Client, proposal.client_id), proposal, billing_rate_override) == 0
+                rate = billing_rate_for(own, own.get(Client, proposal.client_id), proposal, billing_rate_override)
             except BillingRateMissing:
-                return False  # the writer refuses the write itself
+                return "no_billing_rate" if firm else None  # the writer refuses the write itself
+            if rate == 0:
+                return "prices_hidden"
+            typed = proposal.billing_rate_override
+            return "sent_rate_differs" if firm and typed is not None and typed != rate else None
 
-        if step("price_choice", prices_hidden):
-            return result("fallback", "prices_hidden")
+        unpriced = step("price_choice", no_price)
+        if unpriced is not None:
+            return result("fallback", unpriced)
         plan = versions["jira_plan"]
 
         def engine_run(own: Session):
             created = create_run_from_jira(own, proposal_id, UUID(plan["document_id"]), UUID(plan["version_id"]),
-                                           created_by=CREATED_BY)
+                                           created_by=CREATED_BY, sent_rate=billing_rate_override)
             client = created.outputs.get("client") or {}
             has_target = bool((created.inputs.get("capacity") or {}).get("target_date"))
             approved = (created.inputs.get("commercial") or {}).get("approved_rate") is not None

@@ -597,6 +597,7 @@ def create_run_from_jira(
     version_id: UUID,
     *,
     created_by: str = "ui",
+    sent_rate: float | None = None,
 ):
     proposal = _proposal(session, proposal_id)
     _owned_document(session, proposal_id, document_id)
@@ -606,4 +607,4 @@ def create_run_from_jira(
     inputs = engine_input_from_jira(proposal, version)
     from app.services.engine_runs.service import create_run
 
-    return create_run(session, proposal_id, inputs, created_by)
+    return create_run(session, proposal_id, inputs, created_by, sent_rate=sent_rate)

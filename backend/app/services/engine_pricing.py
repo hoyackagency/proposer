@@ -9,6 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.core import auth
 from app.models.engine_run import EngineRun
 from app.services.engine_runs.calendar import end_date
 from app.services.engine_runs.service import current_commercial
@@ -45,6 +46,21 @@ def refuse_pricing_edit(session, proposal, draft) -> None:
         raise ConflictError(PRICING_FROM_OFFER)
 
 
+def _typed_rate_reason(typed: float | None, priced_at: str | None) -> str | None:
+    """Why a firm's offer is out of date because of the hourly rate, or None.
+
+    Only a rate typed on the proposal counts, a typed 0 included. The client's or the workspace's rate may change after an
+    offer is made, and an offer made before firms were priced at their own rate has none: both stay as they were priced."""
+    if typed is None or (priced_at is not None and Decimal(str(typed)) == Decimal(priced_at)):
+        return None
+    was = f"at ${float(priced_at):,g} an hour" if priced_at is not None else "without your hourly rate"
+    if typed == 0:
+        return (f"this price was worked out {was}, and the rate on this proposal is now 0, which means prices are not shown; "
+                "clear the offer and regenerate Pricing, or enter an hourly rate and run the estimate again")
+    return (f"this price was worked out {was}, and the rate on this proposal is now ${typed:,g} an hour; "
+            "run the estimate again")
+
+
 def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
     """(view, None) for a usable offer; (None, reason) for a stale one; (None, None) when there is no offer."""
     offer = proposal.engine_offer
@@ -70,8 +86,13 @@ def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
         return None, f"offer row {offer.get('row_id')} is not a priced row of the run"
     if not client.get("milestones"):
         return None, "the engine run has no milestones"
-    stamped = run.inputs.get("commercial") or {}
+    stamped = dict(run.inputs.get("commercial") or {})
     current = json.loads(current_commercial(session, proposal).model_dump_json())
+    if not auth.is_internal(proposal.organization_id):
+        current.pop("approved_rate", None)
+        reason = _typed_rate_reason(proposal.billing_rate_override, stamped.pop("approved_rate", None))
+        if reason is not None:
+            return None, reason
     changed = sorted(key for key in current.keys() | stamped.keys() if str(current.get(key)) != str(stamped.get(key)))
     if changed:
         return None, "the engine run was priced with outdated " + ", ".join(changed) + "; re-run the engines"

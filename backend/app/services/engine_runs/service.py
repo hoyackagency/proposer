@@ -9,15 +9,17 @@ from uuid import UUID
 
 from sqlmodel import Session, select
 
+from app.core import auth
 from app.estimation.methods.packages import LaborCostBasis
 from app.estimation.canonical import canonical_json, sha256_of
 from app.estimation.methods.catalog_loader import load_catalog
 from app.estimation.methods.economics import ECONOMICS_CURRENCY
 from app.estimation.registry import default_paths, registry
-from app.models import Proposal
+from app.models import Client, Proposal
 from app.models.engine_run import EngineRun
 from app.models.estimation_evidence import EngineRunTrace
 from app.schemas.org_settings import profile_payment_terms, recorded_payment_terms
+from app.services.commercial import BillingRateMissing, billing_rate_for
 from app.services.defaults_snapshot import snapshot_payment_terms
 from app.services.engine_runs.pipeline import run_engines
 from app.services.engine_runs.schemas import Commercial, EngineRunInput
@@ -78,19 +80,38 @@ def get_run(session: Session, proposal_id: UUID, run_id: UUID) -> EngineRun:
     return run
 
 
-def current_commercial(session: Session, proposal: Proposal) -> Commercial:
+RATE_NEEDED = "Enter an hourly rate first."
+
+
+def approved_rate(session: Session, proposal: Proposal, sent: float | None = None) -> Decimal | None:
+    """The hourly rate a run of this proposal is priced at, or None when there is none.
+
+    A firm (a client workspace) is priced at its own rate: the one `sent` with a write, then the proposal's, the client's,
+    the workspace's. None there means no rate is set, or it is 0: the firm shows no prices. The internal workspace is
+    priced at a rate typed on the proposal, and without one from the sliding-rate cost plan, which is Hoyack's own."""
+    if auth.is_internal(proposal.organization_id):
+        rate = proposal.billing_rate_override
+    else:
+        try:
+            rate = billing_rate_for(session, session.get(Client, proposal.client_id), proposal, sent)
+        except BillingRateMissing:
+            rate = None
+    return _plain(rate) if rate and rate > 0 else None
+
+
+def current_commercial(session: Session, proposal: Proposal, sent: float | None = None) -> Commercial:
     """The commercial values a run is stamped with. The advance is the proposal's terms, then the terms its defaults
     snapshot records (the organization's hourly terms when it has none), as payment_terms_text prints them; a
     snapshot's none stands for the hourly terms at the seed. The rate floor and the Upwork fee are the organization's
-    internal pricing. All three are always stamped: the schema's defaults only parse runs stored before them."""
+    internal pricing. All three are always stamped: the schema's defaults only parse runs stored before them. The rate is
+    approved_rate's; `sent` is the rate sent with a write."""
     settings = get_org_settings(session, proposal.organization_id)
     recorded = recorded_payment_terms(
         snapshot_payment_terms(proposal, profile_payment_terms(settings.commercial.payment_terms.hourly)))
     terms = proposal.payment_terms or recorded.model_dump()
     advance = terms["advance_percent"] if terms.get("advance_percent") is not None else recorded.advance_percent
-    override = proposal.billing_rate_override
     return Commercial(
-        approved_rate=_plain(override) if override and override > 0 else None,
+        approved_rate=approved_rate(session, proposal, sent),
         upwork_safe=bool(proposal.upwork_safe),
         upwork_fee_percent=_plain(settings.internal_pricing.upwork_fee_percent),
         rate_floor=_plain(settings.internal_pricing.rate_floor),
@@ -106,13 +127,18 @@ def current_labor_cost(session: Session, organization_id: UUID | None = None) ->
 
 def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, created_by: str = "mcp", *,
                allow_scenario: bool = False, restamp: bool = True, commit: bool = True,
-               catalog_bundle: dict | None = None) -> EngineRun:
+               catalog_bundle: dict | None = None, sent_rate: float | None = None) -> EngineRun:
+    """Price `inputs` and store the run. `sent_rate` is the hourly rate sent with the write that asks for it. A firm with
+    no rate is asked for one: a run without a rate is priced from the internal workspace's cost plan."""
     proposal = _proposal(session, proposal_id)
     if inputs.scenario is not None and not allow_scenario:
         raise ValueError("scenario metadata is service-stamped; create an estimate comparison instead")
     # Public runs never trust caller commercials or labor rates. Comparisons preserve the base's already-stamped values.
+    commercial = current_commercial(session, proposal, sent_rate) if restamp else None
+    if commercial is not None and commercial.approved_rate is None and not auth.is_internal(proposal.organization_id):
+        raise ValueError(RATE_NEEDED)
     stamped = inputs.model_copy(update={
-        "commercial": current_commercial(session, proposal),
+        "commercial": commercial,
         "labor_cost": current_labor_cost(session, proposal.organization_id) if inputs.packages else None,
         "delivery_block_cap_hours": (
             Decimal(proposal.max_block_hours) if proposal.max_block_hours is not None else inputs.delivery_block_cap_hours
