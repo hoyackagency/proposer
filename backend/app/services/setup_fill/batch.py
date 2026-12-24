@@ -10,7 +10,6 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
   {"2": {"domain": host of a web address or None, "structured": a block found in an uploaded file,
          "business": [business and legal names the source gives],
          "written_to": {each business name of the read: whether the text is written to it}, "mentions": [known names found in its text. They do not say whose it is],
-         "headed": {the same names: whether it is a paper headed with that name and written to nobody (heading.py)},
          "requests": whether it asks for something, "unclear": {the same names: whether it stands in the first lines of a letter or
          a quote that it does not sign}, "others": [names in its text of persons and firms that were not known to be ours
          (strangers.py)], "signed": whether it holds our mail domain, our saved address or our signer,
@@ -557,7 +556,7 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
     found, products = _without_products(found, known, plain)
     about = _about(stored, found, known, plain, {key: [*persons.get(key, ()), *products.get(key, ())] for key in plain})
     whose = screen.Whose(business=tuple(known["business"]), people=tuple(known["people"]), email=known["email"], about=about)
-    combined, unused = _combine(found, {one.id for one in every if whose.ours(one)}, clients)
+    combined, unused = _combine(_legal_names(found, stored, plain), {one.id for one in every if whose.ours(one)}, clients)
     for one in every:
         if one.id in unused:
             one.state, one.message = "failed", NOT_USED
@@ -709,6 +708,25 @@ def _without_products(found, known, plain):
             or not isinstance(one.value, str) or one.value not in gone.get(one.source_ids[0], ())], gone
 
 
+def _legal_names(found, stored, plain):
+    """The findings with a legal name only where a text gives one (strangers.legal_name). The assistant gives the trading
+    name for it too: that one is kept as the name of the business when its source gives no other."""
+    result, named = [], {key for one in found if one.path == _COMPANY + "prepared_by" for key in one.source_ids}
+    for one in found:
+        if (one.path.removeprefix(_COMPANY) not in screen.BUSINESS_NAMES or not isinstance(one.value, str) or _by_site(one, stored)
+                or not plain.keys() >= set(one.source_ids)):
+            result.append(one)
+            continue
+        legal = next((name for key in one.source_ids if (name := strangers.legal_name(one.value, plain[key]))), None)
+        if one.path == _COMPANY + "prepared_by":
+            result.append(one)
+        elif not legal and not named.issuperset(one.source_ids):
+            result.append(one.model_copy(update={"path": _COMPANY + "prepared_by"}))
+        if legal:
+            result.append(one.model_copy(update={"path": _COMPANY + "legal_name", "value": legal}))
+    return result
+
+
 def _services_of(found, source):
     return [one.value["name"] for one in found if one.path == screen.SERVICES and source in one.source_ids
             and isinstance(one.value, dict) and isinstance(one.value.get("name"), str)]
@@ -729,7 +747,6 @@ def _about(stored, found, known, plain, left_out):
         about[str(source)]["mentions"] = [name for name in names if diff.names_client(name, text)]
         businesses = list(dict.fromkeys([*known["business"], *(name for item in about.values() for name in item["business"])]))
         about[str(source)]["written_to"] = _written_to(businesses, text)
-        about[str(source)]["headed"] = heading.headed(businesses, text)
         about[str(source)]["requests"] = heading.requests(text)
         about[str(source)]["unclear"] = heading.unclear(businesses, text)
         ours, street = partial(_own_domain, known=known), known.get("address", [])

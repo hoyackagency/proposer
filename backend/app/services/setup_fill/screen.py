@@ -447,17 +447,14 @@ class Whose:
         if source.kind != "url" and (written is None or any(to and self.business_is(name) for name, to in written.items())):
             return False  # it is written to the business, and so by somebody else
         names = about.get("business", ())
-        if source.kind != "url":
-            if about.get("requests") or any(it and self.business_is(name) for name, it in about.get("unclear", {}).items()):
-                return False  # our name on top does not say who writes to whom
-            # A client's or a supplier's paper names the business too. So a file is ours only when it names nobody else.
-            if not all(map(self._longer_name, names)) or any(not self._longer_name(name) and not self.person_is(name)
-                                                             for name in about.get("others", ())):
-                return False
-            # Our name on top is not enough without something else that is ours.
-            if about.get("signed") and any(headed and self.business_is(name) for name, headed in about.get("headed", {}).items()):
-                return True
-        return any(map(self.business_is, names))
+        if source.kind == "url":
+            return any(map(self.business_is, names))
+        # A client's or a supplier's paper names the business too, and a form may name nobody else. So a file is ours only
+        # when something else in it is ours as well, it names nobody else, and it does not say that it is for us.
+        return (bool(about.get("signed")) and any(map(self.business_is, (*names, *about.get("mentions", ()))))
+                and not about.get("requests") and not any(it and self.business_is(name) for name, it in about.get("unclear", {}).items())
+                and all(map(self._longer_name, names))
+                and all(self._longer_name(name) or self.person_is(name) for name in about.get("others", ())))
 
     def _longer_name(self, name):
         """The business's name, or one that starts with it: Harbor Lane Technology LLC for Harbor Lane."""

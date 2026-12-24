@@ -37,7 +37,7 @@ class Batch:
     def add(self, values, *, sources=None, about=None, near=None, logo=None):
         """values: {path: value or (value, {field: ...})}. One pasted source unless said otherwise, and no source is
         written to anybody."""
-        about = {key: {"written_to": {}, **item} for key, item in (about or {}).items()}
+        about = {key: {"written_to": {}, "signed": True, **item} for key, item in (about or {}).items()}
         sections = {}
         for path, value in values.items():
             value, more = value if isinstance(value, tuple) else (value, {})
@@ -311,13 +311,17 @@ def test_no_to_a_source_ends_its_dispute(batch):
     ours = {"id": 1, "kind": "paste", "name": "Pasted text 1", "state": "read", "ours": True}
     batch.add({LEGAL: ("Acme LLC", sides("Acme LLC", "Birch LLC")), "proposal.visual_style": ("Dark", sides("Plain", "Dark"))},
               sources=[ours, {**FILE[0], "id": 2}]).save()
-    assert batch.state(LEGAL) == batch.state("proposal.visual_style") == "conflict"
-    batch.post("skip", paths=["source:2"])
+    # What the file says is no side while it waits for its own answer. What we say ourselves stands.
     assert batch.state(LEGAL) == "saved" and batch.settings().identity.legal_name == "Acme LLC"
+    assert (batch.field("proposal.visual_style")["proposed"], batch.state("proposal.visual_style")) == ("Plain", "unsure")
+    batch.post("skip", paths=["source:2"])
+    assert batch.state(LEGAL) == "saved"
     field = batch.field("proposal.visual_style")
     assert (field["proposed"], field["hold"], field["options"]) == ("Plain", "unsure", [])
     batch.accept("source:2")  # changed their mind
     assert batch.state("proposal.visual_style") == "conflict" and len(batch.field("proposal.visual_style")["options"]) == 2
+    # The other name is a question now too, and nothing is saved in its place until it has its answer.
+    assert batch.state(LEGAL) == "conflict" and batch.settings().identity.legal_name != "Acme LLC"
 
 
 def test_what_was_removed_can_be_put_back(batch):
@@ -923,8 +927,11 @@ def test_price_lists_that_name_nobody_become_one_choice_or_move_to_the_next(batc
     read()
     assert batch.state(S % 0) == batch.state(rate) == "whose"
     batch.accept("source:1")
+    question, = _questions(batch)  # the prices of the other two come with their own yes
+    assert [one["paths"] for one in question["lists"]] == [[rate]] and batch.field(rate)["proposed"] == 90 and batch.state(S % 0) == "saved"
+    batch.accept("source:2", "source:3")
     question, = _questions(batch)
-    assert [one["edits"][rate] for one in question["lists"]] == [90, 110, 130] and batch.state(S % 0) == "saved"
+    assert [one["edits"][rate] for one in question["lists"]] == [90, 110, 130]
     batch.post("undo", paths=[S % 0])
     batch.session.delete(batch.services()["Backups"])
     batch.session.commit()

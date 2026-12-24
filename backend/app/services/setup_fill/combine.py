@@ -28,6 +28,7 @@ _TEXT = {_SERVICES: "description", _PROJECTS: "summary", _CONTRACTS: "body_markd
 _FOR = {_SERVICES: "target_client_profile", _PROJECTS: "client_name"}  # two that differ are never one item
 _WHOLE = ("business.identity.address_lines", "account.person.full_name", "account.person.title")  # a part of one is no second one
 _DISPUTED = ("default_pricing_method", "default_billing_rate", "pricing_table")
+_PRICES = ("default_billing_rate", "pricing_table")
 _AUDIENCE = 40  # characters. A longer description of the audience does not fit in a name.
 _NAME = 120
 LEFT_OUT = "Another source says more about this. It was left out, because that source may not be about your business."
@@ -223,6 +224,8 @@ def _merge(path, items, ours, dropped):
         if any(item is other for other in others):
             continue
         extra = {key: part for key, part in item.value.items() if not _empty(part) and _empty(value.get(key))}
+        if known and not any(item is other for other in known):  # its price is a side of its own, below
+            extra = {key: part for key, part in extra.items() if path != _SERVICES or key not in _PRICES}
         if not extra:
             continue
         if not any(item is other for other in trusted):
@@ -261,17 +264,18 @@ def _merge(path, items, ours, dropped):
             value["default_pricing_method"], = ways
         elif not ways and any(item.value.get("default_pricing_method") for item in voices):
             value["default_pricing_method"] = "auto"
+        strange = [item for item in items if known and not any(item is other for other in known)]
         for detail in _DISPUTED:
             if detail == "default_pricing_method":
                 given = [] if "sold_as" in value else [(way, item) for item, one in zip(voices, by_item, strict=True)
                                                        for way in one]
             else:
-                given = [(item.value[detail], item) for item in (*trusted, *others) if not _empty(item.value.get(detail))]
+                given = [(item.value[detail], item) for item in (*trusted, *others, *strange) if not _empty(item.value.get(detail))]
             sides = {}
             for part, item in given:
                 sides.setdefault(_form(detail, part), (part, []))[1].append(item)
             # One price is no dispute, but it is not said of a source of the item that does not give it.
-            if len(sides) > 1 or sides and not known and not set(sources) <= set(_sources([item for _, item in given])):
+            if len(sides) > 1 or sides and not any(item is other for _, item in given for other in known) and not set(sources) <= set(_sources([item for _, item in given])):
                 value.pop(detail, None)
                 options.extend(Option(value={detail: part}, source_ids=_sources(who), evidence=who[0].evidence)
                                for part, who in sides.values())

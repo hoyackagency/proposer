@@ -24,6 +24,7 @@ _LEADS = frozenset(("from", "by", "at", "with", "for", "to", "between"))  # one 
 _SHORTENED = frozenset(("dr", "mr", "mrs", "ms", "st"))
 _EDGE = "\"'()[]{}<>*_,;:.!?#=~+-"
 _STREET = re.compile(r"\d{1,6}[A-Za-z]?(?: [A-Z][\w'.-]*){1,4}(?:,|$)")
+_CALLED_LEGAL = re.compile(r"\b(?:legal(?:ly)?\b[^\n]{0,20}\bname|registered (?:name|as)|incorporated as)\b", re.IGNORECASE)
 _MAIL = re.compile(r"@([\w-]+(?:\.[\w-]+)+)")
 
 
@@ -109,6 +110,20 @@ def names(text, known, services=(), own_domain=lambda domain: False) -> list[str
         if len(result) >= _MOST:
             break
     return list(result)[:_MOST]
+
+
+def legal_name(name, text):
+    """The legal name that a text gives a business: its name with a legal form, "Acme LLC" for Acme, or the name itself
+    where a line calls it so. None when it gives only the trading name."""
+    if not (core := diff._known_by(name, False)):
+        return None
+    words = r"[^\w\n]{1,3}".join(map(re.escape, core))
+    for match in re.finditer(rf"(?<!\w){words},? ([^\W\d_]+(?:\.[^\W\d_]+)*)(?!\w)", text, re.IGNORECASE):
+        form = match[1].replace(".", "")
+        if form == "gmbh" or form[0].isupper() and form.casefold() in _LEGAL or form.isupper() and form.casefold() in diff._LEGAL - {"co", "company"}:
+            written = " ".join(match[0].split())
+            return name if diff.company_words(name) == diff.company_words(written) else written
+    return name if any(_CALLED_LEGAL.search(line) and diff.names_client(name, line) for line in text.splitlines()) else None
 
 
 def signed(text, people_known, street, own_domain) -> bool:

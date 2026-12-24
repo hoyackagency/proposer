@@ -162,6 +162,10 @@ class SourceRead(Draft):
     message: str | None = None  # why it failed or was cut, in plain words
     ours: bool = False  # known to be about this business
     from_ai: bool = False  # a pasted reply in our format
+    # Whether it waits for the answer to "is this about your business?", with "source:<id>" as the path of the answer.
+    # "later": that question was skipped. Until a yes, everything that only such sources say has the hold "whose".
+    asks: Literal["now", "later"] | None = None
+    says: list[str] = Field(default_factory=list)  # a few of its own words, for that question. Worked out when a review is sent.
 
 
 class Option(Draft):
@@ -273,7 +277,9 @@ class ApplyRequest(Draft):
 
 
 class SkipRequest(Draft):
-    """Either the named paths, or every open question and guess. Services that wait for a rate are never in "all"."""
+    """Either the named paths, or every open question and guess. Services that wait for a rate are never in "all".
+    "source:2" is a no: that source is not about the business. With `later` it is no answer, only not asked again."""
+    later: bool = False
     paths: list[str] = Field(default_factory=list, max_length=1000)
     all: bool = False
 

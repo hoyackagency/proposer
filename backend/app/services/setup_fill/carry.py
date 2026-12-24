@@ -210,9 +210,19 @@ def _disputed(field, other):
             "hold": "guess" if field["origin"] == "guess" else "conflict"}
 
 
+def _with_all_sides(old):
+    """The earlier read with the sides that were set aside back in the values without an answer. They meet the new ones
+    whole, and decide.py sets aside again what still waits or was refused."""
+    aside, decided = dict(old.get("aside") or {}), old.get("decisions", {})
+    sections = [{**section, "fields": [{**field, **aside.pop(field["path"])} if field["path"] in aside and field["path"] not in decided
+                                       else field for field in section["fields"]]} for section in old["sections"]]
+    return {**old, "sections": sections, "aside": aside}
+
+
 def merge(new: dict, old: dict, logo=None) -> dict:
     """What the row of the new read holds, with the earlier one in it. `logo` says whether the earlier logo can still be
     shown or undone: "kept", "same" when the new read found the same one, or None."""
+    old = _with_all_sides(old)
     it = _Carried(new, old, logo)
     sections = {section["id"]: {**section, "fields": [field for field in section["fields"] if field["path"] not in it.repeated]}
                 for section in new["sections"]}

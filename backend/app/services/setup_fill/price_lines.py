@@ -118,6 +118,13 @@ def _named(name, services):
     return near if len({grounding.normalize(one.value["name"]) for one in near}) == 1 else []
 
 
+def _elsewhere(name, found, source):
+    """The service that a line is about in the other sources."""
+    services = [one for one in found if one.path == SERVICES and one.origin == "stated" and isinstance(one.value, dict)
+                and source not in one.source_ids]
+    return _named(name, services) or _named(name.split(",")[0], services)
+
+
 def _kept(name, amount, services):
     """Whether this price is on a service already, also as one row of its prices: Small office under Network care."""
     words = set(diff._words(name, False))
@@ -141,6 +148,12 @@ def _add(found, read, source, text):
     for name, amount, said, clear in lines(text):
         services = [one for one in _of(found, source) if one.origin == "stated"]
         same = _named(name, services) or _named(name.split(",")[0], services)
+        if not same and amount is not None and (there := _elsewhere(name, found, source)) and not _kept(name, amount, there):
+            # Another file gives the service. This one names it too, with its price: combine.py brings them together, and
+            # the price waits like all that this file says.
+            found.append(there[0].model_copy(update={"value": {"name": there[0].value["name"], **_priced(name, amount, said)},
+                                                     "source_ids": [source], "evidence": said, "note": None}))
+            continue
         unpriced = same and not any(_amounts(one.value) for one in same)
         if unpriced and amount is not None:
             for one in same:

@@ -18,6 +18,7 @@ from app.services.setup_fill import diff, parse, price_lists, retention, screen,
 from app.services.upload_guard import MAX_UPLOAD_BYTES
 
 SETUP_FILL_MODEL_JOBS_PER_DAY = 40
+_SAYS = 60  # characters of one thing a source says
 NO_READER = "We can't read documents in this workspace yet. Paste a reply from your own AI, or fill in the fields by hand."
 ALSO_PROMISES = ("This also holds a promise or an offer. If you save it, it could go into every proposal. "
                  "Save it only if you always keep it.")
@@ -100,6 +101,35 @@ def get(session, fill_id) -> SetupFill:
     raise HTTPException(404, "Setup fill not found.")
 
 
+def _words(value):
+    if isinstance(value, dict):
+        value = value.get("name") or value.get("title")
+    elif isinstance(value, list):
+        value = ", ".join(one for one in value if isinstance(one, str))
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def _proof(review, stored):
+    """A source that is not about the business, or not known to be, is not named beside one that is, and nothing is said of
+    it but what its own question shows."""
+    decided, about = stored.get("decisions", {}), stored.get("about", {})
+    refused = {one.id for one in review.sources if decided.get(f"source:{one.id}", {}).get("state") == "skipped"}
+    out = refused | set(stored.get("waiting", ())) | {one.id for one in review.sources if one.asks}
+    unsaid = {text for key in out for text in about.get(str(key), {}).get("warnings", ())}
+    review.warnings = [text for text in review.warnings if text not in unsaid - {
+        text for key, one in about.items() if int(key) not in out for text in one.get("warnings", ())}]
+    fields = [field for section in review.sections for field in section.fields]
+    for source in review.sources:
+        if source.asks:
+            said = [_words(one["value"]) for field in fields for one in (
+                stored.get("aside", {}).get(field.path, {}).get("options") or [side.model_dump() for side in field.options]
+                or [{"value": field.proposed, "source_ids": field.source_ids}]) if source.id in one["source_ids"]]
+            source.says = [text if len(text) <= _SAYS else text[:_SAYS].rsplit(" ", 1)[0] + "\u2026" for text in dict.fromkeys(said) if text][:3]
+    for field in fields:
+        for one in (field, *field.options):
+            one.source_ids = [key for key in one.source_ids if key not in out] or one.source_ids
+
+
 def read(row: SetupFill) -> SetupFillRead:
     public = row.model_dump(include=set(SetupFillRead.model_fields))
     review = SetupFillRead.model_validate({**public, "sections": row.result_json.get("sections", []),
@@ -110,6 +140,8 @@ def read(row: SetupFill) -> SetupFillRead:
     for section in review.sections if decisions else ():
         for field in section.fields:
             field.decision = decisions.get(field.path)
+    if row.path == "batch":
+        _proof(review, row.result_json)
     for section in review.sections:
         for field in section.fields:
             field.sources_disagree = any(not set(one.source_ids) & set(other.source_ids) for one in field.options

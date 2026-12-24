@@ -1,9 +1,9 @@
 """Whether a file is the paper of a business: headed with its name, and written to nobody. By code only.
 
 A stranger's letter, request or quote can have our name in its first lines too, as the one it is for. So any sign that
-somebody else wrote it counts against it: a greeting, a sender, a request. Our name on top is never enough by itself:
-the reader has to name us, or something else in it is ours, and nobody else may be named (strangers.py, screen.Whose).
-Worked out while the text is there, for every name of the read (batch._about)."""
+somebody else wrote it counts against it: a greeting, a sender, a request. Our name is never enough by itself: something
+else in it has to be ours, and nobody else may be named (strangers.py, screen.Whose). Worked out while the text is
+there, for every name of the read (batch._about)."""
 import re
 
 from app.services.setup_fill import diff
@@ -72,11 +72,11 @@ def headed(names, text) -> dict[str, bool]:
 
 
 def unclear(names, text) -> dict[str, bool]:
-    """{name: whether it stands in the first lines of a letter, a quote or the like that it does not sign}. The assistant
-    may take it for the sender's then, and it can be the one the paper is for."""
+    """{name: whether it stands in the first lines of a letter, a quote, a form or the like that it does not sign}. It can
+    be the one the paper is for then."""
     lines = _top(text)
     first = [line for line in lines[:TOP] if len(line.split()) <= _SHORT]
-    if not (_any((_GREETING, _SIGN_OFF), lines) or any(_PAPER.search(line.casefold()) for line in first)):
+    if not (_any((_GREETING, _SIGN_OFF, _LABEL), lines) or any(_PAPER.search(line.casefold()) for line in first)):
         return dict.fromkeys(names, False)
     result = {}
     for name in names:
