@@ -1722,7 +1722,8 @@ def _regenerate_pricing_section(
     from app.services.engine_pricing import refuse_pricing_edit
 
     newest = newest_draft_run(session, proposal_id, latest_run)
-    current = ProposalDraft.model_validate_json(newest.output_json)
+    if newest.id != latest_run.id:
+        current = ProposalDraft.model_validate_json(newest.output_json)
     refuse_pricing_edit(session, proposal, current)
     # The new Pricing is not an engine offer's: an offer that is still set, and out of date, stops the export itself.
     data = {**current.model_dump(), "engine_run_id": None}
