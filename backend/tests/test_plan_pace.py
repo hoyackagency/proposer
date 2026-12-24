@@ -85,6 +85,20 @@ def test_an_old_draft_prints_the_plan_pace_and_keeps_every_other_line():
     assert draft.pricing == old
 
 
+def test_an_older_fixed_price_with_ai_loses_its_rate_line_in_the_file():
+    model = plan().model_copy(update={"pricing_method": "fixed_price"})
+    old = "| Item | Amount |\n| --- | --- |\n| Blended billing rate | $100/hr |\n| Total | $3,000 |"
+    assert engagement.with_plan_pace(old, model) == old, "30 hours at $100 are the price: the rate stays"
+    faster = model.model_copy(update={"total_budget": 1800.0})
+    without = old.replace("| Blended billing rate | $100/hr |\n", "")
+    assert engagement.with_plan_pace(old, faster) == without
+    assert engagement.with_plan_pace(old.replace("Blended billing", "Hourly"), faster) == without
+    typed = old.replace("$100/hr", "$100/hr, for changes")  # somebody's own words stay
+    assert engagement.with_plan_pace(typed, faster) == typed
+    by_hour = faster.model_copy(update={"pricing_method": "t_and_m"})
+    assert engagement.with_plan_pace(old, by_hour) == old
+
+
 def test_writer_and_reviewers_read_the_plan_pace():
     model = plan()
     for data in (json.loads(pws._stated_json(model)), with_stated_pace(model.model_dump(mode="json"))):

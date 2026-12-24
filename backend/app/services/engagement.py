@@ -272,18 +272,20 @@ def weeks_text(weeks: float) -> str:
 
 def with_plan_pace(pricing: str, model: PricingCostModel | None) -> str:
     """Stored Pricing text, or the letter, with the pace row and the monthly budget sentence an earlier version printed
-    from the limit, and without its invoice ceiling above the whole price. Only those exact words change; what somebody
+    from the limit, without its invoice ceiling above the whole price and without a rate that does not make it. Only those exact words change; what somebody
     edited stays."""
     if model is None or not pricing:
         return pricing
     from app.services.identity import in_plain_words
-    from app.services.proposal_writer_service import with_plan_budget
+    from app.services.proposal_writer_service import _money, with_plan_budget
 
     pricing = _words_under_price(with_plan_budget(pricing, model), model)
     old = pace_rows(model.recommended_weekly_hours, model.weekly_burn)
     new = pace_rows(plan_pace(model), plan_burn(model))
     swap = dict(zip(old, new))
-    return "\n".join(in_plain_words(swap.get(line, line)) for line in pricing.split("\n"))
+    # An earlier version printed the rate beside a fixed price that is not its hours at that rate.
+    rate = set() if rate_shown(model) else {f"| {label} | {_money(model.billing_rate)}/hr |" for label in ("Blended billing rate", "Hourly rate")}
+    return "\n".join(in_plain_words(swap.get(line, line)) for line in pricing.split("\n") if line.strip() not in rate)
 
 
 def blackout_week_bounds(start: date, window: DateRange) -> tuple[float, float]:
