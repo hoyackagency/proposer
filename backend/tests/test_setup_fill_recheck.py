@@ -133,6 +133,20 @@ def test_a_refused_file_read_with_our_own_is_no_side_of_a_question(reader, db_se
     assert not any("Juniper" in fact for fact in settings(db_session).writer.facts)
 
 
+def test_a_no_given_while_the_file_is_read_again_holds_too(reader, db_session):
+    _firms(reader)
+    body, _ = read(reader, db_session, ("request.txt", THEIRS))
+    sent = send(reader.client, ("request.txt", THEIRS.encode()), ("ours.txt", OURS.encode()))
+
+    def suggest(text):
+        skip(reader, body, "source:1")
+        return {}
+
+    reader.answers["suggest"] = suggest
+    found = save(reader.client, finish(reader.client, db_session, sent))
+    assert "Juniper" not in _shown(found) and "3 Beacon Steps" in _shown(found)
+
+
 # ---- a plain list of prices ----
 
 ITEMS = ["Wall mount for a screen: $120", "Desk phone: $25 per phone", "Printer setup: $80", "Router swap: $1,150", "Tablet lease: $15 per tablet",
@@ -215,3 +229,37 @@ def test_the_paper_of_somebody_else_still_asks(reader, db_session, text, given):
     reader.answers = {"facts": {"facts": [quote(WE, WE)]}, "business": {"prepared_by": [quote(given, given)]} if given else {}}
     _, found = read(reader, db_session, ("paper.txt", text))
     assert state(found, FACT) == "whose" and settings(db_session).writer.facts == []
+
+
+# ---- facts ----
+
+@pytest.mark.parametrize("fact", ["Phone 555-0147", "Call us at (512) 555-0147", "Write to desk@acme.example", "Tel: +44 20 7946 0958"])
+def test_a_phone_number_or_mail_address_waits_for_a_yes(reader, db_session, fact):
+    reader.answers = {"facts": {"facts": [quote(fact, fact), quote("We work from 2024-2026 plans", "We work from 2024-2026 plans")]}}
+    _, found = read(reader, db_session, texts=[f"Acme. {fact}. We work from 2024-2026 plans."])
+    assert [state(found, f"facts.facts[{at}]") for at in (0, 1)] == ["unsure", "saved"]
+    assert settings(db_session).writer.facts == ["We work from 2024-2026 plans"]
+
+
+def test_a_fact_that_repeats_a_service_or_past_work_is_left_out(reader, db_session):
+    said = ["Help desk for computer and printer problems, billed by the hour", "We moved the harbor office over one weekend in March"]
+    repeated = [f"Service: {said[0]}", "Past work: moved the harbor office over one weekend"]
+    reader.answers = {
+        "services": {"offerings": [quote({"name": "Help desk", "description": "Help desk for computer and printer problems",
+                                          "default_pricing_method": "t_and_m"}, said[0])]},
+        "experience": {"past_performance": [quote({"title": "harbor office", "summary": said[1]}, said[1])]},
+        "facts": {"facts": [*(quote(fact, said[at]) for at, fact in enumerate(repeated)), quote("We answer in Spanish", "We answer in Spanish")]}}
+    _, found = read(reader, db_session, texts=[". ".join([*said, *repeated, "We answer in Spanish"])])
+    assert [field["proposed"] for path, field in found.items() if path.startswith("facts.")] == ["We answer in Spanish"]
+
+
+def test_questions_that_were_skipped_stay_away_with_the_next_read(reader, db_session):
+    text = "Acme. Dell laptops cost $900. Phone 555-0147."
+    reader.answers = {"facts": {"facts": [quote("Phone 555-0147", "Phone 555-0147")]},
+                      "services": {"offerings": [quote({"name": "Dell laptops", "pricing_table": [{"milestone": "Dell laptops", "estimate": 900}]},
+                                                       "Dell laptops cost $900")]}}
+    body, _ = read(reader, db_session, texts=[text])
+    assert reader.client.post(f"{ROOT}/{body['id']}/skip", json={"all": True}).status_code == 200
+    reader.answers = {"facts": {"facts": [quote("We answer in Spanish", "We answer in Spanish")]}}
+    _, found = read(reader, db_session, texts=["Acme. We answer in Spanish."])
+    assert not [path for path in found if state(found, path) not in ("saved", "skipped", "rate_needed", None)]

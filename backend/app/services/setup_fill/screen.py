@@ -104,6 +104,15 @@ _PROMISED = re.compile(rf"{_SPEED}[^.!?;\n]{{0,40}}?{_WHEN}|{_WHEN}[^.!?;\n]{{0,
 TOO_LONG = 5_000  # characters, more than any field that is looked at holds. Such a text waits, and no pattern reads it.
 
 
+_CONTACT = re.compile(r"[\w.+-]+@[\w-]+\.\w|\b(?:phones?|tel|telephone|mobile|cell|fax|call(?: us)?(?: at| on)?|text us)\b[\s:.]*(?:is\s+)?\+?\(?\d{3}"
+                      r"|\+\d[\d\s().-]{7,}\d|(?<!\d)\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?!\d)|(?<![\d-])\d{3}-\d{4}(?![\d-])")
+
+
+def contact(text: str) -> bool:
+    """Whether a text holds a phone number or an email address. It waits for a yes like the same detail on its own card."""
+    return _found((_CONTACT,), text)
+
+
 def _ways(text):
     """A text as it is, and a plain copy in which no letter only looks like another."""
     return {grounding.normalize(text), grounding.normalize(plain(text))}

@@ -565,6 +565,8 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
         combined += zero.only_said(map(_visible, guesses), (), {}, row.scope)
         if warning:
             warnings.append(warning)
+        if _refused(session, row) != refused:  # answered in the meantime
+            return _finish(session, row, texts)
     sections = _review(combined, malformed, row.scope, settings, services, contracts, warnings, work["site"])
     if work["logo"] and work["logo"]["from"] not in refused:
         _add_logo(sections, work["logo"], settings, version)
@@ -584,7 +586,7 @@ def _ended_before(row):
 def _refused(session, row):
     """The ids of the sources that the person has said are not about the business when they were read before. What they
     say is in the earlier read, for the day the person changes their mind."""
-    old = session.exec(_ended_before(row).with_for_update()).first()
+    old = session.exec(_ended_before(row)).first()  # not locked: suggestions take a while after this
     if old is None or old.result_json.get("moved"):
         return set()
     no = carry.refused(old.result_json)

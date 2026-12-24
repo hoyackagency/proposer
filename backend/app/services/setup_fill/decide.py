@@ -452,6 +452,8 @@ class _Work:
                 return "unsure"
             if (section.id in screen.SCREENED or path in screen.SCREENED) and (why := screen.hit(field.proposed, names)):
                 return why
+            if section.id == "facts.facts" and screen.contact(field.proposed):
+                return "unsure"
             if section.id == _COMPANY and not field.default_accept and self._from_sites(field):
                 return "guess"  # the website reader left it unticked: a person must choose it
             if section.id in (SERVICES, PROJECTS) and (why := screen.whole_hit(section.id, field.proposed, names)):
