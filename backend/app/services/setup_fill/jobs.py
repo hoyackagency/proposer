@@ -106,7 +106,8 @@ def _words(value):
         value = value.get("name") or value.get("title")
     elif isinstance(value, list):
         value = ", ".join(one if isinstance(one, str) else f"{one['milestone']}: ${one['estimate']:,.2f}".removesuffix(".00")
-                          for one in value if isinstance(one, str) or one.get("milestone") and one.get("estimate"))
+                          for one in value if isinstance(one, str) or isinstance(one, dict) and isinstance(one.get("milestone"), str)
+                          and type(one.get("estimate")) in (int, float) and one["estimate"])
     return " ".join(value.split()) if isinstance(value, str) else ""
 
 

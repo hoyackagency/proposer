@@ -648,19 +648,6 @@ def _visible(finding):
     return finding.model_copy(update={"value": visible(finding.value), "evidence": visible(finding.evidence)})
 
 
-def _fits(value, example):
-    """Whether a value has the shape of the example. What the shape holds is checked later."""
-    if value is None:
-        return True
-    if isinstance(example, dict):
-        return isinstance(value, dict) and all(_fits(part, example[key]) for key, part in value.items() if key in example)
-    if isinstance(example, list):
-        return isinstance(value, list) and all(_fits(item, example[0]) for item in value)
-    if isinstance(example, (bool, int, float)):
-        return isinstance(value, (bool, int, float, str))
-    return isinstance(value, str)
-
-
 def _malformed(finding):
     """Whether a value of a ready answer has a shape that cannot be compared with others. The assistant's own answers
     were checked when they came in."""
@@ -671,7 +658,7 @@ def _malformed(finding):
     if isinstance(finding.value, dict) and "sold_as" in finding.value:
         return True  # only the assistant answers this
     shape = section.shape
-    return not _fits(finding.value, shape.get(key, finding.value) if key and isinstance(section.example, dict) else shape)
+    return not parse.fits(finding.value, shape.get(key, finding.value) if key and isinstance(section.example, dict) else shape)
 
 
 def _combine(found, ours, clients):
