@@ -4,11 +4,13 @@ rules (app.services.estimates.calc); there are no free formulas, and no model su
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, StringConstraints, WithJsonSchema, model_validator
 
 _STRICT = ConfigDict(extra="forbid")
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Key = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,60}$")]
+# Exact in the arithmetic, a plain number in JSON, and the same schema for what is sent and what is read.
+Num = Annotated[Decimal, PlainSerializer(float, return_type=float, when_used="json"), WithJsonSchema({"type": "number"})]
 Based = Literal["story_points", "tshirt", "counted", "stages", "fixed_time", "own"]
 
 
@@ -21,7 +23,7 @@ class MethodLine(BaseModel):
     key: Key
     name: Name
     rule: Literal["each", "of_line", "of_rest"] = "each"
-    value: Decimal | None = Field(default=None, ge=0, le=1_000_000, max_digits=12, decimal_places=4)
+    value: Num | None = Field(default=None, ge=0, le=1_000_000, max_digits=12, decimal_places=4)
     of: Key | None = None
 
 
@@ -31,10 +33,10 @@ class MethodAI(BaseModel):
 
     model_config = _STRICT
 
-    times: Decimal | None = Field(default=None, ge=1, le=20, max_digits=4, decimal_places=2)
+    times: Num | None = Field(default=None, ge=1, le=20, max_digits=4, decimal_places=2)
     kinds: list[Name] = Field(default_factory=list, max_length=20)
     included: bool = False
-    check_hours: Decimal = Field(default=Decimal(0), ge=0, le=10_000, max_digits=7, decimal_places=2)
+    check_hours: Num = Field(default=Decimal(0), ge=0, le=10_000, max_digits=7, decimal_places=2)
 
 
 class EstimationMethod(BaseModel):
@@ -48,8 +50,8 @@ class EstimationMethod(BaseModel):
     gives: Literal["hours", "price"] = "hours"
     lines: list[MethodLine] = Field(min_length=1, max_length=40)
     source: Literal["starting", "judgment", "measured"] = "judgment"  # starting: Northstar's 4 hours a point
-    allowance_percent: Decimal = Field(default=Decimal(0), ge=0, le=200, max_digits=6, decimal_places=2)
-    hours_per_week: Decimal = Field(default=Decimal(30), gt=0, le=1_000, max_digits=6, decimal_places=2)
+    allowance_percent: Num = Field(default=Decimal(0), ge=0, le=200, max_digits=6, decimal_places=2)
+    hours_per_week: Num = Field(default=Decimal(30), gt=0, le=1_000, max_digits=6, decimal_places=2)
     ai: MethodAI | None = None
     explanation: str = Field(default="", max_length=1000)
 
@@ -76,6 +78,6 @@ class EstimateItem(BaseModel):
     key: str = Field(min_length=1, max_length=200)
     name: Name
     line: Key
-    quantity: Decimal | None = Field(default=None, ge=0, le=1_000_000, max_digits=12, decimal_places=2)
+    quantity: Num | None = Field(default=None, ge=0, le=1_000_000, max_digits=12, decimal_places=2)
     kind: Name | None = None  # kind of work, for the AI speed-up
     group: str | None = Field(default=None, max_length=200)  # the milestone or block it stands in
