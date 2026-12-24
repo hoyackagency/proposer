@@ -71,6 +71,20 @@ def _typed_rate_reason(typed: float | None, priced_at: str | None, *, bid: bool 
     return f"this price was worked out {_priced(priced_at)}, and the rate on this proposal is now ${typed:,g} an hour; {again}"
 
 
+def refuse_ignored_rate(session, proposal, sent: float | None) -> None:
+    """A client workspace's write that sends an hourly rate to a proposal its offer prices at another one: the offer's price
+    would win and the rate would be dropped in silence, so the write is refused and says so. A 0 goes on, since the price of
+    a chosen offer is never hidden; without a usable offer the writer prices the draft at the rate sent."""
+    if not sent or auth.is_internal(proposal.organization_id) or (view := engine_offer_view(session, proposal)) is None:
+        return
+    if view.approved_rate is not None and Decimal(str(sent)) == Decimal(view.approved_rate):
+        return
+    raise ConflictError(
+        f"This proposal takes its price from its offer, which was worked out {_priced(view.approved_rate)}, so the ${sent:,g} an "
+        f"hour sent with this write would change nothing. Leave the rate out to keep the offer's price, or clear the offer to "
+        f"use ${sent:,g}.")
+
+
 def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
     """(view, None) for a usable offer; (None, reason) for a stale one; (None, None) when there is no offer."""
     offer = proposal.engine_offer

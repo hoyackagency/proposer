@@ -1,17 +1,19 @@
 """An engine offer and the writer in a client workspace: the way out of an out-of-date offer works, and a rate sent with a
 write that the offer would ignore is answered in plain words. No live model calls."""
 
-import json
+from types import SimpleNamespace
 
 import pytest
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 import app.services.proposal_writer_service as pws
-from app.models import Client, Proposal
-from app.schemas.proposal_writer import ProposalDraft, ProposalSectionRegenerateRequest, ProposalWriterRequest
+from app.models import Proposal, QARecord, WriteJob
+from app.schemas.proposal_writer import ProposalDraft, ProposalSectionRegenerateRequest
+from app.services import engine_pricing, write_jobs
 from app.services.commercial import PRICES_NOT_SHOWN
 from app.services.engine_runs import service
 from app.services.export_check.model import ExportBlocked
+from tests.settings_fixtures import ACME, CLIENT_ORG, http, make_proposal, person, seed_hoyack_settings, signed_in  # noqa: F401
 from tests.test_engine_firm_rate import (  # noqa: F401
     chain, drafted, engine, export, firm, offered, old_offer, plan_replies, scripted, set_rates, sign_in_on, stale_ids,
 )
@@ -96,3 +98,60 @@ def test_a_typed_zero_names_a_way_out_that_works(engine, firm, bid, way_out):  #
             session.get(Proposal, proposal.id).proposal_template = "gov"
             session.commit()
         assert offered(session, proposal.id)[1].endswith(way_out)
+
+
+# A rate sent with a write that the offer would ignore
+
+def job(engine, proposal_id, **payload) -> tuple:  # noqa: F811
+    with Session(engine) as session:
+        job_id = write_jobs.enqueue(session, proposal_id, "write_from_input", {"input_text": "Portal notes.", **payload}).id
+    assert write_jobs.claim_next(engine, 1) == job_id
+    write_jobs.execute(engine, job_id)
+    with Session(engine) as session:
+        done = session.get(WriteJob, job_id)
+        return done.status, done.error
+
+
+@pytest.mark.parametrize("kind, was", [("new", "at $100 an hour"), ("old", "without your hourly rate")])
+def test_a_rate_sent_against_an_offer_is_answered_in_plain_words(engine, firm, old_offer, ai, kind, was):  # noqa: F811
+    proposal = firm(client=100) if kind == "new" else old_offer()
+    if kind == "new":
+        chain(engine, proposal)
+    status, error = job(engine, proposal.id, billing_rate_override=130)
+    assert status == "failed" and error == (
+        f"This proposal takes its price from its offer, which was worked out {was}, so the $130 an hour sent with this "
+        "write would change nothing. Leave the rate out to keep the offer's price, or clear the offer to use $130.")
+    clear(engine, proposal.id)
+    assert job(engine, proposal.id, billing_rate_override=130) == ("completed", None)
+    with Session(engine) as session:
+        draft = ProposalDraft.model_validate_json(pws._latest_writer_run(session, proposal.id).output_json)
+    assert (draft.pricing_model.billing_rate, draft.pricing_model.total_budget) == (130, 15600)
+
+
+@pytest.mark.parametrize("sent", [None, 100, 0])
+def test_a_write_that_agrees_with_the_offer_goes_on(engine, firm, ai, sent):  # noqa: F811
+    """At 0 too: the price of a chosen offer is never hidden (17-10)."""
+    proposal = firm(client=100)
+    chain(engine, proposal)
+    assert job(engine, proposal.id, **({} if sent is None else {"billing_rate_override": sent}))[0] == "completed"
+    with Session(engine) as session:
+        assert ProposalDraft.model_validate_json(pws._latest_writer_run(session, proposal.id).output_json).engine_run_id
+
+
+def test_the_internal_workspace_writes_on_as_before(engine, firm, ai):  # noqa: F811
+    proposal = firm(proposal=100, org=ACME)
+    chain(engine, proposal)
+    assert job(engine, proposal.id, billing_rate_override=130)[0] == "completed"
+
+
+@pytest.mark.parametrize("path, body", [("write-proposal", {}), ("write-from-input", {"input_text": "Portal notes."})])
+@pytest.mark.parametrize("background", ["true", "false"])
+def test_the_routes_refuse_it_before_anything_is_saved(signed_in, db_session, monkeypatch, path, body, background):  # noqa: F811
+    seed_hoyack_settings(db_session, CLIENT_ORG)
+    proposal = make_proposal(db_session, CLIENT_ORG)
+    monkeypatch.setattr(engine_pricing, "offer_status", lambda *a: (SimpleNamespace(approved_rate="100"), None))
+    http_client = signed_in(person("owner", CLIENT_ORG))
+    answer = http_client.post(f"/api/v1/proposals/{proposal.id}/agents/{path}?background={background}",
+                              json={**body, "billing_rate_override": 130})
+    assert answer.status_code == 409 and "the $130 an hour sent with this write would change nothing" in answer.json()["detail"]
+    assert db_session.exec(select(WriteJob)).all() == [] and db_session.exec(select(QARecord)).all() == []
