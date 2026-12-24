@@ -934,3 +934,14 @@ def test_a_detail_that_waits_for_a_yes_is_not_saved_as_a_fact(reader, db_session
     assert [field["proposed"] for path, field in found.items() if path.startswith("facts")] == ["Team of 11 engineers"]
     db_session.expire_all()
     assert settings_store.get_org_settings(db_session, CLIENT_ORG).writer.facts == ["Team of 11 engineers"]
+
+
+def test_a_file_that_only_mentions_the_workspace_gives_nothing_before_a_yes(reader, db_session):
+    name, fact = "Alder Row Pharmacy Limited", "Alder Row fills prescriptions for care homes"
+    text = f"Request for Acme. The registered company name is {name}. {fact}."
+    reader.answers = {"business": {"legal_name": [quote(name, name)]}, "facts": {"facts": [quote(fact, fact)]}}
+    body = finish(reader.client, db_session, send(reader.client, ("quote-request.txt", text.encode())))
+    found = save(reader.client, body)
+    assert {path: state(found, path) for path in found} == {LEGAL: "whose", "facts.facts[0]": "whose"}
+    db_session.expire_all()
+    assert settings_store.get_org_settings(db_session, CLIENT_ORG).writer.facts == []
