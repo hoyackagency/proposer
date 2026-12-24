@@ -18,6 +18,7 @@ from app.models.quote import CatalogItem, OfferingItem, QuoteLine
 from app.schemas.quote import CatalogItemCreate, CatalogItemUpdate, OfferingItemWrite, check_kind_billing
 from app.services import offerings as offerings_service
 from app.services.estimates import listed
+from app.services.quote_quantity import basis_of, is_from
 
 _CENTS = Decimal("0.01")
 _QUARTER_MILLI = Decimal("0.0001")
@@ -190,12 +191,12 @@ def offering_lines(session: Session, proposal, offering: Campaign) -> list[Quote
     """
     if offering.organization_id != proposal.organization_id:
         raise LookupError("Offering unavailable")
-    basis = f"offering:{offering.offering_key}"
+    basis = basis_of(offering.offering_key)
     there = session.exec(select(QuoteLine.item_id, QuoteLine.name, QuoteLine.quantity_basis)
                          .where(QuoteLine.proposal_id == proposal.id)).all()
     held = {item_id for item_id, _, _ in there}
     # A price that came along from its table before it was an item, or from an item that another one has replaced.
-    own = {name.casefold() for _, name, of in there if of == basis}
+    own = {name.casefold() for _, name, of in there if is_from(of, offering.offering_key)}
     last = session.exec(select(func.max(QuoteLine.position)).where(QuoteLine.proposal_id == proposal.id)).one()
     position = 0 if last is None else last + 1
     rows = session.exec(

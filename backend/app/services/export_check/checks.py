@@ -613,6 +613,11 @@ def check_typed_price_missing(text: ExportText, facts: ExportFacts) -> list[Hit]
     return [Hit("Pricing", "This proposal has no price yet. Add a price, or choose to hide prices.")]
 
 
+def check_quantity_unsaid(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    return [Hit("Pricing", f"{name} is priced per {unit}, and the quantity is still 1. Check how many, then save the item on the Price step.")
+            for name, unit in facts.unsaid_quantities]
+
+
 def check_typed_amount_stated(text: ExportText, facts: ExportFacts) -> list[Hit]:
     """An amount the person did not type and the client did not name, where the person sets the prices."""
     if facts.typed_amounts is None:
@@ -787,6 +792,7 @@ REGISTRY: dict[str, Check] = {
     "hidden_price_stated": Check(check_hidden_price_stated, "block", "A price in the text, outside the quote items, on a proposal that does not show prices"),
     "hidden_price_wording": Check(check_hidden_price_wording, "warn", "Wording that says something is free, on a proposal that does not show prices"),
     "typed_price_missing": Check(check_typed_price_missing, "block", "A proposal whose prices you type, without a price"),
+    "quantity_unsaid": Check(check_quantity_unsaid, "warn", "An item priced per unit, such as per phone, whose quantity nobody has checked"),
     "typed_amount_stated": Check(check_typed_amount_stated, "block", "An amount you did not type, on a proposal whose prices you type"),
     "typed_hours_stated": Check(check_typed_hours_stated, "warn", "Hours of work, on a proposal whose prices you type"),
     "price_choice_proposal": Check(check_price_choice_proposal, "block", "A draft that still shows prices after this proposal's own rate was set to 0"),

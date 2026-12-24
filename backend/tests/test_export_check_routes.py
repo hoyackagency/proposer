@@ -99,7 +99,7 @@ EXPECTED_CHECKS = {
     "warranty_language": "warn", "stray_dollars": "warn", "internal_leak": "block", "layout_overflow": "warn",
     "engine_stale": "block", "delivery_block_too_large": "block", "budget_unstated": "warn",
     "hidden_price_stated": "block", "hidden_price_wording": "warn", "price_choice_proposal": "block",
-    "typed_price_missing": "block", "typed_amount_stated": "block", "typed_hours_stated": "warn",
+    "typed_price_missing": "block", "typed_amount_stated": "block", "typed_hours_stated": "warn", "quantity_unsaid": "warn",
     "price_choice_default": "warn", "contract_without_price": "warn",
     "internal_wording": "warn", "engine_run_changed": "warn", "chart_missing": "warn", "proposal_expired": "warn", "visual_unapproved": "warn",
 }

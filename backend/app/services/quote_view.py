@@ -36,6 +36,7 @@ from app.schemas.quote import (
 from app.services import catalog, quote
 from app.services.commercial import PriceChoiceLevel, draft_hides_prices, draft_types_prices, hides_prices_now
 from app.services.quote import ZERO, QuoteLineView, QuoteTotals
+from app.services.quote_quantity import check_quantity, saved
 
 STANDARD_ONLY = "quote lines are available on standard proposals"
 
@@ -101,7 +102,7 @@ def _line_out(view: QuoteLineView, unit_cost: Decimal | None) -> QuoteLineOut:
         unit_cost=_f(unit_cost), amount=float(view.amount), term_months=view.term_months, periods=view.periods,
         contract_value=float(view.contract_value), taxable=view.taxable, deposit_included=view.deposit_included,
         optional=view.optional, quantity_basis=view.quantity_basis, scope_ref=view.scope_ref, clin=view.clin,
-        offer=view.offer)
+        offer=view.offer, check_quantity=view.id is not None and check_quantity(view))
 
 
 def _totals_out(t: QuoteTotals) -> QuoteTotalsOut:
@@ -251,6 +252,7 @@ def update_line(session: Session, proposal: Proposal, line_id: UUID, data: Quote
         raise ValueError(f"{line.name} is free. Take that off first, then make it optional or billed by use.")
     if "quantity" in changes:
         changes["quantity"] = catalog._quantity(changes["quantity"])
+        changes["quantity_basis"] = saved(changes.get("quantity_basis", line.quantity_basis))
     for name, value in changes.items():
         setattr(line, name, value)
     line.updated_at = _now()

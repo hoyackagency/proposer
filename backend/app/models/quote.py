@@ -105,6 +105,11 @@ class QuoteLine(SQLModel, table=True):
     proposal: Optional["Proposal"] = Relationship(back_populates="quote_lines")
 
     @property
+    def check_quantity(self) -> bool:
+        from app.services.quote_quantity import check_quantity
+        return check_quantity(self)
+
+    @property
     def offer(self) -> "LineOffer | None":
         from app.schemas.offers import LineOffer
         return LineOffer.model_validate_json(self.offer_json) if self.offer_json else None
