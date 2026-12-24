@@ -14,7 +14,7 @@ from app.services.visuals import service
 
 
 COVER_WAITING = "The cover picture is not ready yet. Wait for it, or export without a cover."
-COVER_MISSING = "There is no cover picture yet. Pick or make one under Cover artwork, or export without a cover."
+COVER_MISSING = "There is no cover picture yet. Pick or make one under Advanced options, Cover artwork, or export without a cover."
 
 
 def enabled(proposal) -> bool:

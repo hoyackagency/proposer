@@ -327,13 +327,13 @@ _STATED_DATE = re.compile(r"This proposal is valid until [A-Z][a-z]+ \d{1,2}, \d
 
 
 def _states_another_date(markdown: str, document: GeneratedDocument, proposal: Proposal) -> bool:
-    """Whether a saved file names an expiration date the proposal no longer has. Only a file older than the proposal's
-    last change counts, so a file is written again once and not at every question."""
+    """Whether a saved file names an expiration date the proposal no longer has, or none where it now has one. Only a
+    file older than the proposal's last change counts, so a file is written again once and not at every question."""
     def utc(moment: datetime) -> datetime:
         return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
     stated = _STATED_DATE.search(markdown)
-    return (stated is not None and stated.group(0) != validity_sentence(proposal)
+    return ((stated.group(0) if stated else "") != (validity_sentence(proposal) or "")
             and utc(document.created_at) < utc(proposal.updated_at))
 
 

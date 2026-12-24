@@ -626,7 +626,7 @@ def check_visual_unapproved(text: ExportText, facts: ExportFacts) -> list[Hit]:
     if not ready:
         return [Hit("Cover artwork", "The cover picture is still being made, so this file has none.")]
     pictures = "1 picture is" if ready == 1 else f"{ready} pictures are"
-    return [Hit("Cover artwork", f"No cover is picked: {pictures} ready. Pick one or choose no cover under Cover artwork, "
+    return [Hit("Cover artwork", f"No cover is picked: {pictures} ready. Pick one or choose no cover under Advanced options, Cover artwork, "
                                  "or turn covers off.")]
 
 

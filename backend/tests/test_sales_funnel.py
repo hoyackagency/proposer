@@ -450,11 +450,12 @@ def test_a_block_a_person_can_clear_keeps_the_room_waiting(api, engine, monkeypa
     assert status(api, created["handoffId"]).json()["status"] == "failed"  # a real fault still fails
 
 
-def test_a_room_with_a_saved_file_waits_on_a_passed_date_and_then_states_the_new_one(api, engine, monkeypatch, tmp_path):
-    """The saved file states December 10, 2020. Nothing is served while that date has passed; after a new date the file
+@pytest.mark.parametrize("saved", ["Pricing. This proposal is valid until December 10, 2020.", "Pricing."])
+def test_a_room_with_a_saved_file_waits_on_a_passed_date_and_then_states_the_new_one(api, engine, monkeypatch, tmp_path, saved):
+    """The proposal's date is December 10, 2020; the saved file states it, or is from before there was one. Nothing is served while that date has passed; after a new date the file
     is written again, so the text and the page name the same day."""
     created = receive(api, brief()).json()
-    text = {"old.md": "Pricing. This proposal is valid until December 10, 2020."}
+    text = {"old.md": saved}
     generated: list[str] = []
 
     def save(session, proposal_id, name):

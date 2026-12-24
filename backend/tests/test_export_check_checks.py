@@ -243,7 +243,7 @@ def test_visual_unapproved_names_the_ready_count() -> None:
     """§3.12 OI-ALT: the warn names how many pictures wait; with none ready the cover is still being made."""
     text = doc(("Pricing", "x"))
     (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover"], visual_ready={"cover": 2}))
-    assert hit.message == ("No cover is picked: 2 pictures are ready. Pick one or choose no cover under Cover artwork, or turn "
+    assert hit.message == ("No cover is picked: 2 pictures are ready. Pick one or choose no cover under Advanced options, Cover artwork, or turn "
                            "covers off.")
     (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover"], visual_ready={"cover": 1}))
     assert hit.message.startswith("No cover is picked: 1 picture is ready.")

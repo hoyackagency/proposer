@@ -148,7 +148,8 @@ def test_the_guard_refuses_the_workspaces_name_where_it_stands_in_for_a_typed_on
     s.commit()
     base = "A quiet commercial corridor at dusk where a proposal team walks along a gently curving road"
     assert guard.check_scene(base + ".", client) == []
-    assert guard.check_scene(base + " past Northwind Security.", client) == ["the scene names 'Northwind Security'"]
+    assert guard.check_scene(base + " past Northwind Security.", client) == [
+        "Leave Northwind Security out of the scene: a cover names no client and no company"]
 
 
 def test_direction_stays_in_quoted_user_context_through_retries():

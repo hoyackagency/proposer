@@ -285,7 +285,7 @@ def test_the_cover_hold_says_what_to_do(held) -> None:
         "detail": "The cover picture is not ready yet. Wait for it, or export without a cover.", "code": "cover_not_ready"}
     add_candidate(held.session, held.proposal.id, status="failed")
     assert held.http.post(url + "/docx").json() == {
-        "detail": "There is no cover picture yet. Pick or make one under Cover artwork, or export without a cover.",
+        "detail": "There is no cover picture yet. Pick or make one under Advanced options, Cover artwork, or export without a cover.",
         "code": "cover_not_ready"}
     assert held.made == []
 
