@@ -170,25 +170,6 @@ class _Carried:
                 "source_ids": sorted({*self.sources(field["source_ids"]), *(key for other in repeats for key in other["source_ids"])}),
                 "similar": [path for other in field.get("similar", ()) if (path := self.path(other))]}
 
-    def said(self):
-        """What each source says of an item, also those that were found to repeat it."""
-        new = self.new.get("said") or {}
-        result = {path: entry for path, entry in new.items() if path not in self.repeated}
-        for path, entry in self.by_path(self.old.get("said")).items():
-            ours = lambda one: {**one, "source_ids": self.sources(one["source_ids"])}  # noqa: E731
-            whole, by = ours(entry["whole"]), [ours(one) for one in entry["by"]]
-            known = {key for one in by for key in one["source_ids"]}
-            for other, mine in self.repeated.items():
-                if mine and self.path(mine) == path:
-                    more = [{**one, "source_ids": keys} for one in new.get(other, {}).get("by", ())
-                            if (keys := [key for key in one["source_ids"] if key not in known])]
-                    by, known = by + more, known | {key for one in more for key in one["source_ids"]}
-            result[path] = {
-                **entry, "by": by, "whole": {**whole, "source_ids": sorted({*whole["source_ids"], *known})},
-                "made": [self.path(one) for one in entry.get("made", ())], "hand": self.by_path(entry.get("hand")),
-                "instead": self.by_path(entry.get("instead"), lambda one: [self.field(one[0]), one[1] and self.decision(one[1])])}
-        return result
-
     def decision(self, made):
         made = {key: value for key, value in made.items() if key != "counted"}  # the limit on facts is one for each read
         if "parent" in made.get("undo", {}):
@@ -251,7 +232,8 @@ def merge(new: dict, old: dict, logo=None) -> dict:
         for field in section["fields"]:
             if twin := it.namesakes.get(field["path"]):
                 field["similar"] = list(dict.fromkeys([*field.get("similar", ()), twin]))
-                held.setdefault(field["path"], "same_name")
+                if it.decided.get(next(path for path, there in it.paths.items() if there == twin), {}).get("state") is None:
+                    held.setdefault(field["path"], "same_name")
     for section in old["sections"]:
         there = sections.setdefault(section["id"], {**section, "fields": []})
         by_path = {field["path"]: at for at, field in enumerate(there["fields"])}
@@ -290,22 +272,13 @@ def merge(new: dict, old: dict, logo=None) -> dict:
     for path, places in it.by_path(old.get("near"), lambda places: [
             {**place, "source_id": it.numbers[place["source_id"]]} for place in places]).items():
         near[path] = [*near.get(path, ()), *(place for place in places if place not in near.get(path, ()))]
-    decisions, held = it.by_path(it.decided, it.decision), {**held, **it.by_path(it.old_held)}
-    gone = {int(path[7:]) for path, made in decisions.items() if path.startswith("source:") and made["state"] == "skipped"}
-    # The words of a service or project are worked out again from what each source says, with the answer (decide.py).
-    for field in (field for key, section in sections.items() if key not in (SERVICES, PROJECTS) for field in section["fields"]):
-        made = decisions.get(field["path"], {})
-        # It only went with its source. Now one that got no such answer says it too, so that one is asked about.
-        if made.get("by") == "source" and not gone.issuperset(field["source_ids"]):
-            del decisions[field["path"]]
-            held[field["path"]] = "whose"
     return {
         **new, "sections": sorted(sections.values(), key=lambda section: order.index(section["id"])),
         "sources": [sources[number] for number in sorted(sources)], "about": about, "near": near,
         "clients": sorted({*new.get("clients", ()), *old.get("clients", ())}),
-        "decisions": decisions, "approved": it.by_path(old.get("approved")),
-        "problems": it.by_path(old.get("problems")), "held": held,
+        "decisions": it.by_path(it.decided, it.decision), "approved": it.by_path(old.get("approved")),
+        "problems": it.by_path(old.get("problems")), "held": {**held, **it.by_path(it.old_held)},
         "names": {**{path: name for path, name in it.names.items() if path not in it.repeated}, **it.by_path(it.old_names)},
         "aside": it.by_path(old.get("aside"), lambda one: {**one, "options": it.options(one["options"]),
                                                           "source_ids": it.sources(one["source_ids"])}),
-        "said": it.said(), "off": {**(new.get("off") or {}), **(old.get("off") or {})}, "confirmed_contract_defaults": old.get("confirmed_contract_defaults", False)}
+        "confirmed_contract_defaults": old.get("confirmed_contract_defaults", False)}

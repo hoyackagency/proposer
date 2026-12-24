@@ -197,7 +197,6 @@ class Finding(Draft):
     # Positions, in the combined list, of the items that look alike. The review turns them into paths.
     similar: list[int] = Field(default_factory=list)
     hold: Hold | None = None
-    said: list[dict] = Field(default_factory=list)  # what each source says of a service or project
 
 
 class SetupFieldRead(Draft):
