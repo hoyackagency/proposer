@@ -51,7 +51,7 @@ def written(text):
 def is_zero(value):
     try:
         return not isinstance(value, bool) and value is not None and float(value) == 0
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
 
 

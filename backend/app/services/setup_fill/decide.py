@@ -172,6 +172,7 @@ class _Work:
         self.names = stored.get("names")
         if self.held is None:
             self.held, self.names = carry.first_look(stored.get("sections", []))
+        self.names = {path: name for path, name in self.names.items() if isinstance(name, str)}  # one that is no text names nothing
         self.result = ApplyResult()
 
     def fields(self):

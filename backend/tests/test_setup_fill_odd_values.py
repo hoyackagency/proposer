@@ -19,8 +19,8 @@ GOOD = {
     "services": {"offerings": [{"name": "Backup watch", "description": "Looks at your copies", "deliverables": ["a monthly report"], "win_themes": ["We answer fast"],
                                 "exclusions": ["Printers"], "match_criteria": {"include_signals": ["backup"]},
                                 "pricing_table": [{"milestone": "Setup", "estimate": 1200}]}, {"name": "Second thing"}],
-                 "commercial": {"payment_terms": {"hourly": {"net_days": 15}}}},
-    "experience": {"past_performance": [{"title": "Shop network", "client_type": "Grocer", "summary": "We rebuilt it", "outcomes": ["One network"], "tags": ["tills"]}]},
+                 "commercial": {"default_billing_rate": 90, "payment_terms": {"hourly": {"net_days": 15}}}},
+    "experience": {"past_performance": [{"title": "Shop network", "client_type": "Grocer", "summary": "We rebuilt it", "offerings": ["Backup watch"], "outcomes": ["One network"], "tags": ["tills"]}]},
     "facts": {"facts": ["We answer every call"], "rules": ["Never promise a date"]}}
 LISTS = [("account", "person", "phones"), ("business", "identity", "address_lines"), ("facts", "facts"), ("facts", "rules"), ("services", "offerings"),
          ("experience", "past_performance"), *(("services", "offerings", 0, key) for key in ("deliverables", "win_themes", "exclusions", "pricing_table")),
@@ -84,14 +84,14 @@ def test_an_odd_value_in_a_list_does_not_take_the_good_ones_with_it(reader, monk
                 assert json.dumps(text)[1:-1] in shown, (path, odd)
 
 
-@pytest.mark.parametrize("way, odd", [*((way, odd) for way in ("file", "one") for odd in [*ODD, "text"]), *((way, odd) for way in ("text", "chat") for odd in ("null", "strange"))])
+@pytest.mark.parametrize("way, odd", [*((way, odd) for way in ("file", "one") for odd in ("number", "true", "nested", "strange", "huge", "text")), *((way, odd) for way in ("file", "one", "text", "chat") for odd in ("null", "long" if way == "one" else "empty"))])
 def test_an_odd_value_in_any_place_can_be_opened(reader, monkeypatch, way, odd):
     """In place of a list, of its only entry, of one detail and of a whole section."""
     monkeypatch.setattr(parse, "_read", lambda data, templates=None: json.loads(json.dumps(parse.read_setup(data, templates))))
     places = [*LISTS, *((*path, 0) for path in LISTS), ("services", "offerings", 0, "name"), ("services", "offerings", 0, "match_criteria"),
               ("services", "offerings", 0, "pricing_table", 0, "estimate"), ("services", "offerings", 0, "pricing_table", 0, "milestone"),
               ("experience", "past_performance", 0, "client_name"), ("experience", "past_performance", 0, "title"), ("account", "person"),
-              ("account", "person", "phones", 0, "number"), ("business", "identity"), ("services", "commercial", "payment_terms", "hourly")]
+              ("account", "person", "phones", 0, "number"), ("account", "person", "full_name"), ("services", "commercial", "default_billing_rate"), ("services", "offerings", 0, "default_billing_rate"), ("business", "identity"), ("services", "commercial", "payment_terms", "hourly")]
     for path in places:
         if way == "chat" and odd == "null" and len(path) == 2 and len(GOOD[path[0]]) == 1:
             continue  # nothing is left to read then, and the chat says so

@@ -495,7 +495,7 @@ class Whose:
         naming = item.path == PERSON + "full_name"
         if (naming or item.path == PERSON + "email") and isinstance(item.proposed, str) and self.person_is(item.proposed):
             return bool(sources)
-        if naming and not self._could_be_the_owner(item.proposed or ""):
+        if naming and not (isinstance(item.proposed or "", str) and self._could_be_the_owner(item.proposed or "")):
             return False
         for source in sources:
             names = [name for place in self._places(item.path, source) for name in place]
