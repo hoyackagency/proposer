@@ -74,6 +74,8 @@ def fits(value, example):
     """Whether a value has the shape of the example. What the shape holds is checked later."""
     if value is None:
         return True
+    if isinstance(value, int) and value.bit_length() > 1000:
+        return False  # too large to reckon with, and no other value may be lost for it
     if isinstance(example, dict):
         return isinstance(value, dict) and all(fits(part, example[key]) for key, part in value.items() if key in example)
     if isinstance(example, list):

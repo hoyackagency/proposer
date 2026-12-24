@@ -90,13 +90,14 @@ def test_an_odd_value_in_any_place_can_be_opened(reader, monkeypatch, way, odd):
     monkeypatch.setattr(parse, "_read", lambda data, templates=None: json.loads(json.dumps(parse.read_setup(data, templates))))
     places = [*LISTS, *((*path, 0) for path in LISTS), ("services", "offerings", 0, "name"), ("services", "offerings", 0, "match_criteria"),
               ("services", "offerings", 0, "pricing_table", 0, "estimate"), ("services", "offerings", 0, "pricing_table", 0, "milestone"),
-              ("experience", "past_performance", 0, "client_name"), ("experience", "past_performance", 0, "title"), ("account", "person"),
+              ("experience", "past_performance", 0, "client_name"), ("experience", "past_performance", 0, "may_name_client"), ("experience", "past_performance", 0, "title"), ("account", "person"),
               ("account", "person", "phones", 0, "number"), ("account", "person", "full_name"), ("services", "commercial", "default_billing_rate"), ("services", "offerings", 0, "default_billing_rate"), ("business", "identity"), ("services", "commercial", "payment_terms", "hourly")]
     for path in places:
         if way == "chat" and odd == "null" and len(path) == 2 and len(GOOD[path[0]]) == 1:
             continue  # nothing is left to read then, and the chat says so
         shown = json.dumps(list(fields(opened(reader, way, put(path, ODD.get(odd, "call us")))).values()))
-        assert path[0] == "services" or way == "chat" or "Second thing" in shown, (path, odd)
+        # What stands beside it is there. In the place of all services there is no other one.
+        assert way == "chat" or ("Second thing" if path != ("services", "offerings") else "Shop network") in shown, (path, odd)
 
 
 @pytest.mark.parametrize("number", ["NaN", "Infinity", "1e999", "9" * 5000])
