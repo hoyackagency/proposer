@@ -48,6 +48,7 @@ from app.services.setup_fill.visible import visible
 
 FACTS_PER_READ = 10  # saved without a yes
 NOT_READY = "fill_not_ready"
+REFUSED = "You said that this is not about your business, so it was left out."
 MOVED = {"code": "fill_moved", "message": "You have added more since, and everything is together now. Reload the page to see it."}
 LOG = logging.getLogger(__name__)
 CHOOSE = "Select valid fields from this review and edit only your selection."
@@ -1022,7 +1023,7 @@ class _Work:
         names = [name for name in self.about.get(str(source.id), {}).get("business", [])
                  if not any(isinstance(side, str) and (screen._is(name, side) or diff.same_but_for_the_form(name, side)) for side in disputed)]
         self.decide(path, "saved", names=names)
-        source.ours = True
+        source.ours, source.message = True, None if source.message == REFUSED else source.message
         self._settle()
         off = []
         for section, field in self.fields():

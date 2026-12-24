@@ -96,6 +96,7 @@ UNREADABLE = "We could not read this one. Try again, or paste the text instead."
 NOT_USED = "We could not use what this one says. Try it on its own."
 NOT_REACHED = f"We read up to {MAX_CHARS:,} characters at once, and what came before this one used them. Try it on its own."
 IDENTITY_ONLY = "Only your company details could be read from this site."
+REFUSED = decide.REFUSED
 _COMPANY, _PERSON = "business.identity.", "account.person."
 _STAND_IN = "Name Surname"  # a signer's other details are checked beside a name, whether or not one was found
 _OPEN = ("queued", "waiting", "running")
@@ -523,8 +524,8 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
     stored, warnings = row.result_json, list(row.warnings)
     work, known = stored["work"], stored["work"]["known"]
     plain = {key: item["text"] for key, item in texts.items()}
-    clients = set()
-    found = [_visible(Finding.model_validate(item)) for item in work["found"]]
+    clients, refused = set(), _refused(session, row)
+    found = [_visible(one) for item in work["found"] if (one := _besides(Finding.model_validate(item), refused))]
     malformed = [one for one in found if _malformed(one)]
     found = [one for one in found if not any(one is other for other in malformed)]
     found = [*(one for one in found if _by_site(one, stored)),
@@ -533,6 +534,9 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
                                        if one.path == _COMPANY + "address_lines" and isinstance(one.value, list) else one)]
     every = [SourceRead.model_validate(item) for item in stored["sources"]]
     found = zero.only_said(found, every, plain, row.scope)
+    for one in every:
+        if one.id in refused:
+            one.state, one.message, one.ours = "read", REFUSED, False
     read = [one for one in map(Finding.model_validate, work["found"]) if not _by_site(one, stored)]
     found = [one for one in found if _by_site(one, stored)] + people.without(
         [one for one in found if not _by_site(one, stored)], read, plain, known["business"], known["people"])
@@ -545,13 +549,13 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
     settings, version = review_snapshot(session, row.organization_id)
     services, contracts = jobs.saved(session, row.organization_id, {"services": 1, "contracts": 1})
     if profile:
-        guesses, warning = suggest.suggest(combined, list(texts.values()), profile=profile, scope=row.scope, settings=settings,
+        guesses, warning = suggest.suggest(combined, [text for key, text in texts.items() if key not in refused], profile=profile, scope=row.scope, settings=settings,
                                            offerings=[item.name for item in services], blocked=sorted(clients), deadline=deadline)
         combined += zero.only_said(map(_visible, guesses), (), {}, row.scope)
         if warning:
             warnings.append(warning)
     sections = _review(combined, malformed, row.scope, settings, services, contracts, warnings, work["site"])
-    if work["logo"]:
+    if work["logo"] and work["logo"]["from"] not in refused:
         _add_logo(sections, work["logo"], settings, version)
     row.result_json = {**stored, "sources": [one.model_dump(mode="json") for one in every], "about": about,
                        "near": _near(found, known, plain, about), "clients": sorted(clients)}
@@ -559,19 +563,38 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
     _carry_on(session, row)
 
 
-def _carry_on(session, row):
-    """The lock makes this wait for a decision on the earlier read, and a later decision find that it has moved."""
-    old = session.exec(select(SetupFill).where(
+def _ended_before(row):
+    return select(SetupFill).where(
         SetupFill.organization_id == row.organization_id, SetupFill.membership_id == row.membership_id,
         SetupFill.path == "batch", SetupFill.status == "completed", SetupFill.id != row.id,
-    ).order_by(SetupFill.finished_at.desc(), SetupFill.id.desc()).limit(1).with_for_update()
-        .execution_options(populate_existing=True)).first()
+    ).order_by(SetupFill.finished_at.desc(), SetupFill.id.desc()).limit(1).execution_options(populate_existing=True)
+
+
+def _refused(session, row):
+    """The ids of the sources that the person has said are not about the business when they were read before. What they
+    say is in the earlier read, for the day the person changes their mind."""
+    old = session.exec(_ended_before(row).with_for_update()).first()
+    if old is None or old.result_json.get("moved"):
+        return set()
+    no = carry.refused(old.result_json)
+    return {int(key) for key, about in row.result_json["about"].items() if about.get("digest") in no}
+
+
+def _besides(one, refused):
+    """A finding without the sources that were refused, or None when no other one gives it."""
+    left = [key for key in one.source_ids if key not in refused]
+    return one if left == one.source_ids else one.model_copy(update={"source_ids": left}) if left else None
+
+
+def _carry_on(session, row):
+    """The lock makes this wait for a decision on the earlier read, and a later decision find that it has moved."""
+    old = session.exec(_ended_before(row).with_for_update()).first()
     if old is None or old.result_json.get("moved"):
         return
     ended = old.finished_at if old.finished_at.tzinfo else old.finished_at.replace(tzinfo=UTC)  # SQLite drops it
     before = old.result_json
     again = carry.read_again(row.result_json, before)
-    if not (again or carry.is_open(before) or datetime.now(UTC) - ended < CARRY):
+    if not (again or carry.is_open(before) or carry.refused(before) or datetime.now(UTC) - ended < CARRY):
         return
     picture = old.attachment if not retention.expired(old) else None
     decided = retention.LOGO in before.get("decisions", {})
