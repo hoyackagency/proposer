@@ -411,16 +411,20 @@ class _Work:
                 for source in self._of(field) if source.kind != "paste" and source.id not in whose.yes | whose.no}
 
     def _ask_whose(self):
-        """Mark the sources that still have something to say after a yes. A question that was put off stays put off."""
-        open_ = set()
+        """Mark the sources that still have something to say after a yes. A question that was put off stays put off, and
+        so does one of which everything was left with "skip all": it can still be answered, but it is no card."""
+        open_, left = set(), set()
         for _, field in self.fields():
             made = self.decisions.get(field.path)
             if made is None and field.hold == "whose":
                 open_.update(field.source_ids)
+            elif made and made["state"] == "skipped" and made.get("by") == "all" and made.get("because") == "whose":
+                left.update(field.source_ids)
             if field.path in self.aside and (made is None or made["state"] == "saved" and made["automatic"]):
                 open_.update(set(self.aside[field.path]["source_ids"]) - set(field.source_ids))
         for source in self.sources.values():
-            source.asks = (source.asks or "now") if source.id in self.waiting & open_ else None
+            source.asks = None if source.id not in self.waiting & (open_ | left) else source.asks or (
+                "now" if source.id in open_ else "later")
 
     def _hold(self, section, field, settings, whose, names):
         """Why a value is not saved without a yes, or None. The rule and table of 17-08, 5.2."""

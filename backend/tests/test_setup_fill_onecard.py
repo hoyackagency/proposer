@@ -233,6 +233,21 @@ def test_a_question_that_was_put_off_stays_so_with_the_next_read(reader, db_sess
     assert reader.client.post(f"{ROOT}/{body['id']}/skip", json={"paths": [BUSINESS], "later": True}).status_code == 422
 
 
+def test_skip_all_is_no_answer_and_no_card_later(reader, db_session):
+    new_firm(reader, db_session)
+    body, _ = read(reader, db_session, *FOUR)
+    found = skip(reader, body, all=True)
+    assert [one["asks"] for one in found["sources"]] == ["later"] * 4 and all(one["says"] for one in found["sources"])
+    reader.answers = {}
+    body, found = read(reader, db_session, texts=["Acme is open on Monday."])
+    assert [one["asks"] for one in found["sources"]] == [None, *["later"] * 4] and settings(db_session).writer.facts == []
+    accept(reader.client, body, *asking(found))
+    found = review(reader, body)
+    question, = found["price_questions"]
+    accept(reader.client, body, *question["lists"][0]["paths"])
+    assert saved_prices(db_session) == {name: [price] for name, price in WANTED.items()} and asking(review(reader, body)) == []
+
+
 def test_answers_in_one_request_are_all_or_nothing(reader, db_session):
     reader.answers = {"facts": {"facts": [quote(FACT, FACT)]}}
     body, _ = read(reader, db_session, ("form.txt", f"Acme\nForm\n{FACT}."))
