@@ -237,6 +237,18 @@ def test_stopping_a_method_brings_back_the_hours_and_price_from_before_it(hourly
     assert after.pricing_model.total_budget == before.pricing_model.total_budget and methods.used(session, proposal) is None
 
 
+@pytest.mark.parametrize("again", ["write", "section"])
+def test_stopping_a_method_keeps_the_price_of_now_where_the_text_was_written_during_it(hourly, again):  # noqa: F811
+    session, proposal = hourly
+    methods.use(session, proposal, body())
+    write(session, proposal) if again == "write" else regenerate(session, proposal, "executive_summary")
+    methods.use(session, proposal, body(points=(50, 150, 100)))
+    methods.stop(session, proposal)
+    model = draft_of(session, proposal).pricing_model
+    assert (model.total_hours, model.total_budget) == (1200, 180000), "not the method's earlier 120 hours"
+    assert store.newest_price(session, proposal.id).total_project_budget == 180000 and methods.used(session, proposal) is None
+
+
 @pytest.mark.parametrize("pricing_method, price", [("t_and_m", 10305), ("fixed_price", 18000)])
 def test_checking_the_work_of_ai_is_no_milestone_and_no_scope_repeats_a_name(hourly, pricing_method, price):  # noqa: F811
     session, proposal = hourly

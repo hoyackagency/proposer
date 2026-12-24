@@ -36,10 +36,11 @@ def newest_price(session: Session, proposal_id) -> PricingModel | None:
                         .order_by(PricingModel.created_at.desc())).first()
 
 
-def newest(session: Session, proposal_id) -> dict:
-    """The inputs of the newest answer; empty when there is none."""
+def newest(session: Session, proposal_id, until: datetime | None = None) -> dict:
+    """The inputs of the newest answer, or of the one that counted at `until`; empty when there is none."""
     row = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id,
-                                                  PricingModel.model_type == MODEL_TYPE)
+                                                  PricingModel.model_type == MODEL_TYPE,
+                                                  *([] if until is None else [PricingModel.created_at <= until]))
                        .order_by(PricingModel.created_at.desc(), PricingModel.id.desc())).first()
     stored = json.loads(row.value_inputs_json or "{}") if row is not None else {}
     return stored if isinstance(stored, dict) else {}

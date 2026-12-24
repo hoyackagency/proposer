@@ -103,6 +103,8 @@ def _kept(session: Session, proposal: Proposal, also: tuple[str, ...] = ()):
         run = session.get(AgentRun, UUID(before)) if before else None
     if run is None or run is newest:
         return None
+    if also and store.newest(session, proposal.id, run.created_at).get("mode") == "method":
+        return None  # the text was written while the method was in use: its price is an earlier one of the method
     model = ProposalDraft.model_validate_json(run.output_json).pricing_model
     rate = next((rate for rate in level_rates(session, proposal).values() if rate is not None), None)
     method = writer.effective_pricing_method(writer._writer_request_from_run(newest), proposal, writer._proposal_campaigns(proposal))
