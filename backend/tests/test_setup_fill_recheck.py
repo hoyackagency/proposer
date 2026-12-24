@@ -3,7 +3,7 @@
 import pytest
 
 from app.services import settings_store
-from app.services.setup_fill import batch
+from app.services.setup_fill import batch, strangers
 from tests.settings_fixtures import CLIENT_ORG, OLIVE, http, person, signed_in  # noqa: F401
 from tests.test_setup_fill_autofill import member  # noqa: F401
 from tests.test_setup_fill_batch import LEGAL, ROOT, accept, fields, finish, reader, save, send, state  # noqa: F401
@@ -483,3 +483,10 @@ def test_questions_that_were_skipped_stay_away_with_the_next_read(reader, db_ses
     reader.answers = {"facts": {"facts": [quote("We answer in Spanish", "We answer in Spanish")]}}
     _, found = read(reader, db_session, texts=["Acme. We answer in Spanish."])
     assert not [path for path in found if state(found, path) not in ("saved", "skipped", "rate_needed", None)]
+
+
+@pytest.mark.parametrize("text, others", [
+    ("Local suppliers\nAcme, 12 Dock Road\nLarkfield Tills, 4 Mill Lane", ["Larkfield Tills"]),
+    ("Acme\n12 Dock Road\nPortland, OR 97201", []), ("Acme\n12 Dock Road\n10115 Berlin", []), ("Acme, 12 Dock Road\nNew York, 10001 USA", [])])
+def test_an_address_under_ours_is_somebody_elses_and_our_town_is_not(text, others):
+    assert [name for name in strangers.names(text, ["Acme"]) if name != "Local"] == others

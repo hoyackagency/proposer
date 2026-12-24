@@ -35,12 +35,13 @@ def _pattern(names):
 
 
 def _address(line, before):
-    """The line without a street address and what follows it, and whether it held one. The town may stand on the next line."""
+    """The line without a street address and what follows it, and whether it held one. The town may stand on the next line,
+    but a line with a street of its own is somebody else's address: "Larkfield Tills, 4 Mill Lane" under ours."""
+    for match in re.finditer(r"(?:^|, |\| )(?=\d)", line):
+        if _STREET.match(line, match.end()) and not (before and (not match.start() or re.match(r"\d{5}", line[match.end():]))):
+            return line[:match.start()], True
     if before and (re.search(r"\d", line) or " " not in line):
         return "", False
-    for match in re.finditer(r"(?:^|, |\| )(?=\d)", line):
-        if _STREET.match(line, match.end()):
-            return line[:match.start()], True
     return line, False
 
 
