@@ -110,6 +110,8 @@ def read(row: SetupFill) -> SetupFillRead:
             field.decision = decisions.get(field.path)
     for section in review.sections:
         for field in section.fields:
+            field.sources_disagree = any(not set(one.source_ids) & set(other.source_ids) for one in field.options
+                                         for other in field.options if one.source_ids and other.source_ids) if field.options else None
             if row.path == "batch":  # what is safe is saved by itself: the rest is a question, or waits for the rate
                 field.own_yes = (field.decision is None or field.decision.state != "saved") and not (
                     field.decision is None and field.hold == "rate_needed" and section.id == "services.offerings")

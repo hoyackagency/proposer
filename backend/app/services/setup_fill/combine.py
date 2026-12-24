@@ -402,11 +402,39 @@ def _resembles(one, other):
     return first == second or _share(first, second) >= SHARE
 
 
+def _of_a_service(found):
+    """Tells whether a sentence is about some of the services of this read, and so not about the whole business. One that
+    names or describes all of them is about the business."""
+    services = {}
+    for item in found.get(_SERVICES, ()):
+        if words := isinstance(item.value, dict) and _name_words(item.value.get("name")):
+            sold = [way["evidence"] for way in item.value.get("sold_as") or () if isinstance(way, dict) and way.get("evidence")]
+            services.setdefault(words, []).extend(normalize(quote) for quote in (item.evidence, *sold) if quote)
+
+    def about(quote):
+        said, words = normalize(quote or ""), set(map(_one, _name_words(quote)))
+        named = {name for name in services if set(map(_one, name)) <= words}
+        told = named or {name for name, quotes in services.items() if said and any(said in one for one in quotes)}
+        return bool(told) and (told != set(services) or bool(named) and len(services) == 1)
+
+    return about
+
+
+def _one(word):
+    """Repair and repairs are one word here."""
+    return word.removesuffix("s") if len(word) > 3 else word
+
+
 def _business_ways(found):
     """`proposal.defaults.sold_as` holds the ways the whole business charges. Services are not multiplied by it: the
-    sentence is kept as a fact, and the owner says which way is the usual one."""
+    sentence is kept as a fact, and the owner says which way is the usual one. The way of a named service is no way of
+    the whole business."""
+    about = _of_a_service(found)
+    if _USUAL in found:
+        found[_USUAL] = [finding for finding in found[_USUAL] if not about(finding.evidence)]
     for finding in found.pop("proposal.defaults.sold_as", ()):
         ways = finding.value if isinstance(finding.value, list) else [finding.value]
+        ways = [way for way in ways if not about(way.get("evidence") or finding.evidence if isinstance(way, dict) else finding.evidence)]
         for way in ways:
             way = way if isinstance(way, dict) else {"value": way}
             if way.get("value") in (None, "auto"):

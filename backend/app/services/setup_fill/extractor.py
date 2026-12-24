@@ -103,7 +103,8 @@ _BATCH_RULES = {
         "and leave default_pricing_method out. "),
     "proposal.defaults": (
         "When the source says that the whole business charges in several ways, list each way in sold_as with its own "
-        "quote and leave pricing_method out. "),
+        "quote and leave pricing_method out. A way that is given for one named service is not a way of the whole "
+        "business: leave it out here. "),
 }
 _PARTS = ("The source has one or more parts, each under a heading such as Source 2. The headings are ours: never quote "
           "one, and take each quote from one part only. ")

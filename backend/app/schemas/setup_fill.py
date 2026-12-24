@@ -222,6 +222,9 @@ class SetupFieldRead(Draft):
     # everything. Worked out when a review is sent. Only what names a client is stored, for the review itself does not say
     # it. In a batch it is every value that is not saved and does not just wait for the rate.
     own_yes: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Whether two of the options have no source in common. One source can give several answers, and then no source
+    # disagrees with another. Only there when there are options. Worked out when a review is sent.
+    sources_disagree: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SetupSectionRead(Draft):

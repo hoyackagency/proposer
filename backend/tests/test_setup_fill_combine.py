@@ -172,6 +172,33 @@ def test_a_way_for_the_whole_business_does_not_multiply_services():
     assert rest["facts.facts"].value == sentence and set(rest) == {"proposal.defaults.pricing_method", "facts.facts"}
 
 
+WAYS, USUAL = "proposal.defaults.sold_as", "proposal.defaults.pricing_method"
+
+
+def test_ways_of_named_services_are_no_question_about_the_whole_business():
+    """17-18, A3: one text gave three services, each with a way of its own, and was asked which way is right."""
+    build, plan, hourly = "Website builds are fixed price.", "Care plan: $99 per month", "by the hour"
+    result = combine([service("Website build", evidence="We build sites"), service("Care plan"),
+                      service("Repairs", evidence="Repairs are done by the hour"),
+                      found(WAYS, sold(("fixed_price", build), ("subscription", plan), ("t_and_m", hourly)), evidence=build)])
+    assert names(result) == ["Website build", "Care plan", "Repairs"] and len(result) == 3
+
+
+def test_the_way_of_the_business_stays_beside_those_of_its_services():
+    result = {item.path: item for item in combine([
+        service("Care plan"), service("Repairs"), found(USUAL, "subscription", 1, evidence="Our care plan is monthly"),
+        found(USUAL, "fixed_price", 2, evidence="We quote a fixed price for our work")])}
+    assert (result[USUAL].value, result[USUAL].source_ids, result[USUAL].hold) == ("fixed_price", [2], None)
+
+
+@pytest.mark.parametrize("sentence", ["Care plans and repairs are sold hourly or on retainer", "We work hourly or on retainer"])
+def test_a_sentence_about_every_service_is_about_the_business(sentence):
+    both = sold(("t_and_m", sentence), ("subscription", sentence))
+    result = {item.path: item for item in combine([
+        service("Care plan", evidence=sentence), service("Repairs", evidence=sentence), found(WAYS, both, evidence=sentence)])}
+    assert result[USUAL].hold == "conflict" and result["facts.facts"].value == sentence
+
+
 def guess(path, value, source=1):
     return found(path, value, source, origin="guess", confidence="low", basis=["because"])
 

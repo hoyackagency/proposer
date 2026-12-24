@@ -873,3 +873,15 @@ def test_a_choice_typed_in_settings_answers_the_question_too(reader, db_session)
     db_session.commit()
     for _ in range(2):
         assert state(save(reader.client, body), LEGAL) is None
+
+
+@pytest.mark.parametrize("apart", [False, True])
+def test_the_page_is_told_whether_the_answers_come_from_different_sources(reader, db_session, apart):
+    ways = ("We bill hourly", "We bill a flat fee")
+    reader.answers = {"proposal": lambda text: {"defaults": {"sold_as": [
+        {"value": way, "evidence": said} for way, said in zip(("t_and_m", "fixed_price"), ways, strict=True) if said in text]}}}
+    body = finish(reader.client, db_session, send(reader.client, texts=list(ways) if apart else [". ".join(ways)]))
+    field = save(reader.client, body)["proposal.defaults.pricing_method"]
+    assert field["hold"] == "conflict" and [side["source_ids"] for side in field["options"]] == ([[1], [2]] if apart else [[1], [1]])
+    assert field["sources_disagree"] is apart
+    assert all("sources_disagree" not in other for other in fields(body).values() if not other.get("options"))
