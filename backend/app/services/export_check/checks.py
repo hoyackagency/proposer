@@ -532,8 +532,9 @@ PRICED_HEADING_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|schedule|append
 def check_stray_dollars(text: ExportText, facts: ExportFacts) -> list[Hit]:
     if facts.typed_amounts is not None:  # typed_amount_stated asks about them
         return []
-    if facts.prices_hidden:
-        return _amounts_beside_hidden_prices(text, facts)
+    if facts.prices_hidden:  # hidden_price_stated stops the ones that nobody knows
+        return [hit for hit in _amounts_beside_hidden_prices(text, facts)
+                if facts.known_amounts is None or amount_number(hit.amount) in facts.known_amounts]
     sections = [s for s in _authored(text) if not s.in_sow and not PRICED_HEADING_RE.search(s.heading) and not PRICED_HEADING_RE.search(s.top)
                 and not THIRD_PARTY_TITLE_RE.search(s.heading) and not THIRD_PARTY_TITLE_RE.search(s.top)]
     hits = []
@@ -592,7 +593,10 @@ def check_hidden_price_stated(text: ExportText, facts: ExportFacts) -> list[Hit]
         return []
     pricing = [replace(s, text=_without_quote_tables(s.text)) for s in text.sections if s.top == "Pricing" and not s.in_contract]
     return [Hit(s.heading, "Prices are hidden on this proposal, but Pricing states one. Remove it, add it as a quote item, or set a rate.",
-                excerpt(s.text, start, end)) for s in pricing for start, end in our_amounts(s.text)]
+                excerpt(s.text, start, end)) for s in pricing for start, end in our_amounts(s.text)] + [
+        replace(hit, message=f"Prices are hidden on this proposal, but the text says {' '.join(hit.amount.split())}. Change the text, or show prices.")
+        for hit in (_amounts_beside_hidden_prices(text, facts) if facts.known_amounts is not None else ())
+        if amount_number(hit.amount) not in facts.known_amounts]
 
 
 def check_hidden_price_wording(text: ExportText, facts: ExportFacts) -> list[Hit]:
@@ -777,7 +781,7 @@ REGISTRY: dict[str, Check] = {
     "engine_stale": Check(check_engine_stale, "block", "The proposal's engine offer is stale or no longer resolves; re-run or re-adopt the engines"),
     "delivery_block_too_large": Check(check_delivery_block_too_large, "block", "A priced delivery block exceeds the proposal's hour cap; decompose it explicitly"),
     "budget_unstated": Check(check_budget_unstated, "warn", "The client's stated budget, monthly band or overage is not named in Pricing and the Executive Summary"),
-    "hidden_price_stated": Check(check_hidden_price_stated, "block", "An amount in Pricing, outside the quote items, on a proposal that does not show prices"),
+    "hidden_price_stated": Check(check_hidden_price_stated, "block", "A price in the text, outside the quote items, on a proposal that does not show prices"),
     "hidden_price_wording": Check(check_hidden_price_wording, "warn", "Wording that says something is free, on a proposal that does not show prices"),
     "typed_price_missing": Check(check_typed_price_missing, "block", "A proposal whose prices you type, without a price"),
     "typed_amount_stated": Check(check_typed_amount_stated, "block", "An amount you did not type, on a proposal whose prices you type"),

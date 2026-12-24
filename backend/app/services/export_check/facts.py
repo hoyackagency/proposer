@@ -89,7 +89,7 @@ def price_choice_facts(proposal, pricing, draft) -> dict:
     if draft_types_prices(draft):
         return {"prices_hidden": True, "typed_amounts": _typed_amounts(proposal, draft)}
     if draft_hides_prices(draft):
-        return {"prices_hidden": True}
+        return {"prices_hidden": True, "known_amounts": _typed_amounts(proposal, draft)}
     if draft is None and estimate_hides_prices(pricing):
         return {"prices_hidden": True}
     if draft is not None and (getattr(draft, "engine_run_id", None) or pricing_total(pricing, draft) is None):
