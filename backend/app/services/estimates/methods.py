@@ -100,13 +100,25 @@ def _side(side) -> EstimateFigures | None:
     return None if side is None else EstimateFigures(hours=side.hours, price=side.price, weeks=side.weeks, items=side.items)
 
 
-def preview(method: EstimationMethod, items: list[EstimateItem], rate: Decimal | None) -> MethodEstimateRead:
-    """What the numbers come to; saves nothing. Missing numbers are named."""
+def pricing_method_of(session: Session, proposal: Proposal) -> str:
+    """How the proposal is priced (hourly, a fixed price), as the next saved price reads it."""
+    from app.services import proposal_writer_service as writer
+
+    run = writer._latest_writer_run(session, proposal.id)
+    request = writer._writer_request_from_run(run) if run is not None else None
+    return writer.effective_pricing_method(request, proposal, writer._proposal_campaigns(proposal))
+
+
+def preview(method: EstimationMethod, items: list[EstimateItem], rate: Decimal | None, pricing_method: str = HOURLY) -> MethodEstimateRead:
+    """What the numbers come to; saves nothing. Missing numbers are named. With AI, a fixed price is the price of the quote."""
     try:
         result = calculate(method, items, rate)
     except Missing as exc:
         return MethodEstimateRead(method=method, items=items, rate=rate, missing=exc.names)
-    return MethodEstimateRead(method=method, items=items, rate=rate, without_ai=_side(result.without_ai), with_ai=_side(result.with_ai))
+    with_ai = _side(result.with_ai)
+    if with_ai is not None:
+        with_ai = with_ai.model_copy(update={"price": _offer(result, pricing_method)[1].price})
+    return MethodEstimateRead(method=method, items=items, rate=rate, without_ai=_side(result.without_ai), with_ai=with_ai)
 
 
 def read(session: Session, proposal: Proposal) -> MethodEstimateRead | None:
@@ -116,13 +128,13 @@ def read(session: Session, proposal: Proposal) -> MethodEstimateRead | None:
     stored = store.newest(session, proposal.id)
     live = _live_rate(session, proposal)
     if (found := _parts(stored)) is not None:
-        return preview(*found).model_copy(update={"used": True, "live_rate": live, "show_comparison": bool(stored.get("show_comparison"))})
+        return preview(*found, pricing_method_of(session, proposal)).model_copy(update={"used": True, "live_rate": live, "show_comparison": bool(stored.get("show_comparison"))})
     _, content = _plan(session, proposal)
     if content is None:
         return None
     own = [m for m in get_org_settings(session, proposal).estimation.methods if m.based_on == "story_points" and not m.archived]
     base = own[0] if own else READY[0]
-    return preview(_with_run_allowance(session, proposal, base), plan_items(content), live).model_copy(
+    return preview(_with_run_allowance(session, proposal, base), plan_items(content), live, pricing_method_of(session, proposal)).model_copy(
         update={"live_rate": live, "from_plan": True})
 
 

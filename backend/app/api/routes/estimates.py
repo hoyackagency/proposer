@@ -60,7 +60,7 @@ def preview_method_estimate(proposal_id: UUID, payload: MethodEstimateWrite, ses
     """Calculates and saves nothing."""
     proposal = _proposal(session, proposal_id)
     try:
-        return methods.preview(payload.method, payload.items, methods._live_rate(session, proposal))
+        return methods.preview(payload.method, payload.items, methods._live_rate(session, proposal), methods.pricing_method_of(session, proposal))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

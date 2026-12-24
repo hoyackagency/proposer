@@ -206,6 +206,8 @@ def test_a_fixed_price_with_ai_shows_no_rate_that_does_not_multiply(hourly):  # 
     methods.use(session, proposal, body(ai={"times": 3, "kinds": ["Design", "Build"]}))
     draft = draft_of(session, proposal)
     assert "| Fixed price | $18,000 |" in draft.pricing and "/hr" not in draft.pricing and "$150" not in draft.pricing
+    page = methods.read(session, proposal)  # the page's table says what the quote says, in both columns
+    assert (page.without_ai.price, page.with_ai.price) == (18000, 18000) and page.with_ai.hours < page.without_ai.hours
     lines = labor_lines(draft)
     assert sum(line.amount for line in lines) == 18000
     assert all(line.quantity * line.unit_price == line.amount and line.unit == "project" for line in lines)
