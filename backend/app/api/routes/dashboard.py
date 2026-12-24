@@ -1,13 +1,15 @@
 import json
 from collections import defaultdict
+from decimal import Decimal
 
 from fastapi import APIRouter
-from sqlalchemy import and_, func
+from sqlalchemy import and_, func, or_
 from sqlmodel import select
 
 from app.api.deps import SessionDep
 from app.models import Client, GeneratedDocument, PricingModel, Proposal
 from app.services import quote
+from app.services.commercial import earliest_open_day
 from app.services.estimates.store import MODEL_TYPE, TYPED_PRICE_TYPE, prices
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
@@ -39,7 +41,7 @@ def dashboard_summary(session: SessionDep, totals_only: bool = False) -> dict:
     for proposal in proposals:
         proposal_id = str(proposal.id)
         pricing = latest_pricing_by_proposal.get(proposal_id)
-        value = _value(proposal, pricing)
+        value = _value(session, proposal, pricing)
         total_value += value
         if value > 0:
             priced_count += 1
@@ -77,7 +79,7 @@ def dashboard_summary(session: SessionDep, totals_only: bool = False) -> dict:
                 "client": client.company_name if client else "Unknown",
                 "status": proposal.status,
                 "pricing_method": proposal.pricing_method,
-                "value": _value(proposal, pricing),
+                "value": _value(session, proposal, pricing),
                 "updated_at": proposal.updated_at.isoformat(),
                 "campaign_ids": _parse_json_array(proposal.campaign_ids_json),
             }
@@ -93,27 +95,45 @@ def dashboard_summary(session: SessionDep, totals_only: bool = False) -> dict:
     }
 
 
-def _value(proposal: Proposal, pricing: PricingModel | None) -> float:
-    """What a proposal is worth in the lists: its saved price, or its quote items where the person types the prices."""
-    if pricing is None:
-        return 0.0
-    if pricing.model_type == TYPED_PRICE_TYPE:
-        return float(quote.totals(proposal, None).contract_value)
-    return float(pricing.total_project_budget)
+def _offered(session: SessionDep, proposal: Proposal) -> bool:
+    """Whether the offer is what the client pays: the price that was accepted, else an offer that has not ended."""
+    if not quote.has_offer(proposal):
+        return False
+    if proposal.acceptance is not None:
+        return proposal.acceptance.price == "offer"
+    ends_on = proposal.offer.ends_on if proposal.offer is not None else None
+    return ends_on is None or ends_on >= earliest_open_day(session, proposal)
+
+
+def _worth(session: SessionDep, proposal: Proposal, model_type: str, budget: float) -> float:
+    offered = _offered(session, proposal)
+    if model_type == TYPED_PRICE_TYPE:
+        return float(quote.totals(proposal, None, offer=offered).contract_value)
+    percent = quote.discount_percent(proposal, None) if offered else None
+    return float(budget) if percent is None else float(quote.less(Decimal(str(budget)), percent))
+
+
+def _value(session: SessionDep, proposal: Proposal, pricing: PricingModel | None) -> float:
+    """What a proposal is worth in the lists: its saved price, or its quote items where the person types the prices, with
+    the offer the client has."""
+    return 0.0 if pricing is None else _worth(session, proposal, pricing.model_type, pricing.total_project_budget)
 
 
 def _with_typed_prices(session: SessionDep, rows: list, prices) -> list:
-    """The rows of the totals with the quote items of the proposals whose prices are typed: their saved price is 0."""
-    typed = session.exec(select(Proposal).join(prices, and_(prices.c.proposal_id == Proposal.id, prices.c.rank == 1))
-                         .where(prices.c.model_type == TYPED_PRICE_TYPE)).all()
-    worth: dict[str, list[float]] = defaultdict(list)
-    for proposal in typed:
-        value = float(quote.totals(proposal, None).contract_value)
-        if value > 0:
-            worth[proposal.status or "draft"].append(value)
-    if not worth:
+    """The rows of the totals, corrected for the proposals whose saved price is not what the client pays: typed prices
+    are saved as 0, and an offer lowers the saved one."""
+    found = session.exec(select(Proposal, prices.c.model_type, prices.c.total_project_budget)
+                         .join(prices, and_(prices.c.proposal_id == Proposal.id, prices.c.rank == 1))
+                         .where(or_(prices.c.model_type == TYPED_PRICE_TYPE, Proposal.offer_json.is_not(None)))).all()
+    more: dict[str, float] = defaultdict(float)
+    priced: dict[str, int] = defaultdict(int)
+    for proposal, model_type, budget in found:
+        value, label = _worth(session, proposal, model_type, budget), proposal.status or "draft"
+        more[label] += value - float(budget)
+        priced[label] += (value > 0) - (budget > 0)
+    if not any(more.values()):
         return rows
-    out = [(label, value + sum(worth[label]), count, priced + len(worth[label])) for label, value, count, priced in rows]
+    out = [(label, value + more[label], count, known + priced[label]) for label, value, count, known in rows]
     return sorted(out, key=lambda row: row[1], reverse=True)
 
 

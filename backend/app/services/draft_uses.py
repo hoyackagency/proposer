@@ -170,7 +170,7 @@ def _printed_price(proposal: Proposal, draft: ProposalDraft, *, automatic: bool)
     if automatic:
         total = printed("Total price")
         return _Price(f"{AUTOMATIC} of {_dollars(total)}" if total is not None else AUTOMATIC, "automatic")
-    rate = printed("Blended billing rate", "Billing rate", unit="/hr")
+    rate = printed("Hourly rate", "Blended billing rate", "Billing rate", unit="/hr")
     if rate is None:
         return None
     hourly = f"{_dollars(rate)} an hour"

@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from app.core import auth
 from app.models.engine_run import EngineRun
 from app.schemas.quote import HoursAllowance
-from app.services.engine_runs.calendar import end_date
+from app.services.engine_runs.calendar import end_date, working_weeks
 from app.services.engine_runs.service import current_commercial
 
 
@@ -130,13 +130,40 @@ def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
     return _view(run, row, client, firm=firm), None
 
 
+def plan_dated(view: OfferView) -> bool:
+    """Whether the start date of this offer is only the day its plan was made: nobody gave it."""
+    return bool(view.delivery_blocks) and not view.target_date
+
+
+def _starting(view: OfferView, start: date, run: EngineRun) -> OfferView:
+    """The same work from another first day: every date keeps its number of working days. The saved run does not change."""
+    holidays = frozenset(date.fromisoformat(day) for day in run.inputs.get("capacity", {}).get("holidays", []))
+    first = date.fromisoformat(view.start_date)
+
+    def moved(row: dict) -> dict:
+        if not row.get("end_date"):
+            return row
+        weeks = working_weeks(first, date.fromisoformat(row["end_date"]), holidays)
+        return {**row, "end_date": end_date(start, weeks, holidays).isoformat()}
+
+    return view.model_copy(update={"start_date": start.isoformat(), "row": moved(view.row),
+                                   "milestone_dates": [moved(row) for row in view.milestone_dates],
+                                   "alternatives": [moved(row) for row in view.alternatives]})
+
+
 def engine_offer_view(session, proposal) -> OfferView | None:
     view = offer_status(session, proposal)[0]
     from app.services.charts import choices
+    from app.services.estimates import store
 
-    if view is None or not choices.new_drawings(proposal):
+    if view is None:
+        return None
+    start = store.start_date(session, proposal) if plan_dated(view) else None
+    if start is not None:
+        view = _starting(view, start, session.get(EngineRun, UUID(view.run_id)))
+    if not choices.new_drawings(proposal):
         return view
-    return view.model_copy(update={"weeks_only": bool(view.delivery_blocks) and not view.target_date, "points_only": view.firm,
+    return view.model_copy(update={"weeks_only": plan_dated(view) and start is None, "points_only": view.firm,
                                     "hidden_notes": choices.hidden_notes(proposal)})
 
 

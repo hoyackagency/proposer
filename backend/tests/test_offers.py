@@ -395,6 +395,18 @@ def test_a_key_changes_no_price_status_or_term_under_an_offer_or_an_acceptance(p
     assert (http.get(url).status_code == 200) is bool(held)
 
 
+def test_a_key_makes_no_client_copy_of_a_proposal_with_an_offer(priced, as_key):
+    http, s, proposal, url, line = priced
+    with as_key():
+        assert http.post(f"{url}/documents/markdown").status_code != 403
+    assert http.put(f"{url}/quote/offer", json={"discount": {"value": "10"}}).status_code == 200
+    with as_key():
+        for kind in ("pdf", "docx", "markdown"):
+            answer = http.post(f"{url}/documents/{kind}", params={"force": "true"})
+            assert (answer.status_code, answer.json()["detail"]) == (403, offers.PERSON_EXPORTS)
+    assert http.post(f"{url}/documents/markdown").status_code != 403
+
+
 def test_a_key_changes_items_and_terms_only_without_an_offer(priced, as_key):
     http, s, proposal, url, line = priced
     item, terms = f"{url}/quote/lines/{line}", {"term_months": 6}

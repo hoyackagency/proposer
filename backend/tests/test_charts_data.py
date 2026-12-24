@@ -414,7 +414,7 @@ def test_milestone_spec_from_the_schedule() -> None:
     assert spec["kind"] == "milestone" and spec["height"] == data.MILESTONE_HEIGHT == 150 and spec["weeks"] == 16
     assert [p["label"] for p in spec["points"]] == ["Discover", "Build", "Pilot", "Scale"] and spec["points"][-1]["week"] == 16
     assert [p["week"] for p in spec["points"]] == sorted(p["week"] for p in spec["points"]) and spec["points"][-1]["key"] is True
-    assert spec["title"] == "4 checkpoints take the work from Discover to Scale in 16 weeks" == data.MILESTONE_TITLE.format(n=4, start="Discover", end="Scale", weeks=16)
+    assert spec["title"] == "4 checkpoints take the work from Discover to Scale in 16 weeks" == data.MILESTONE_TITLE.format(n=4, start="Discover", end="Scale", weeks="16 weeks")
     with pytest.raises(data.ChartOmitted, match="fewer than three milestones"):
         data.milestone_spec(_schedule(milestones=2))
     assert not [w for w in UNSAFE if w in json.dumps(spec).lower()]

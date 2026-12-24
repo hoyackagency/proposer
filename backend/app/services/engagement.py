@@ -8,14 +8,16 @@ from __future__ import annotations
 import dataclasses
 import math
 import re
+from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import Literal, NamedTuple
 
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.proposal_writer import DateRange, PricingCostModel
 from app.services.engine_pricing import OfferView
-from app.services.engine_runs.calendar import working_weeks
+from app.services.engine_runs.calendar import end_date as calendar_end, working_weeks
 from app.services.engine_pricing_render import MARKER_RE as CHART_MARKER_RE, target_state, team
 from app.services.visuals import placement as visual_placement
 
@@ -262,19 +264,26 @@ def pace_rows(hours: float, burn: float) -> tuple[str, str]:
     return f"| Pace | {hours:g} hrs/week |", f"| Recommended weekly burn | {hours:g} hrs/week (${burn:,.0f}/week) |"
 
 
+def weeks_text(weeks: float) -> str:
+    """The length of a job as the client reads it everywhere: whole weeks, part of a week counted as one."""
+    whole = max(1, math.ceil(weeks))
+    return f"{whole} week{'' if whole == 1 else 's'}"
+
+
 def with_plan_pace(pricing: str, model: PricingCostModel | None) -> str:
     """Stored Pricing text, or the letter, with the pace row and the monthly budget sentence an earlier version printed
     from the limit, and without its invoice ceiling above the whole price. Only those exact words change; what somebody
     edited stays."""
     if model is None or not pricing:
         return pricing
+    from app.services.identity import in_plain_words
     from app.services.proposal_writer_service import with_plan_budget
 
     pricing = _words_under_price(with_plan_budget(pricing, model), model)
     old = pace_rows(model.recommended_weekly_hours, model.weekly_burn)
     new = pace_rows(plan_pace(model), plan_burn(model))
     swap = dict(zip(old, new))
-    return "\n".join(swap.get(line, line) for line in pricing.split("\n"))
+    return "\n".join(in_plain_words(swap.get(line, line)) for line in pricing.split("\n"))
 
 
 def blackout_week_bounds(start: date, window: DateRange) -> tuple[float, float]:
@@ -337,6 +346,53 @@ def from_pricing_model(model: PricingCostModel, terms: PaymentTerms | None) -> E
     return EngagementSchedule("model", None, total_hours, total_price, plan_pace(model), weekly_burn, weeks, phases, invoices, terms, None,
                               billing_rate=rate if _finite_positive(rate) else None,
                               phase_basis="planned" if planned else "derived", bands=_bands(model, weeks), prices_hidden=hidden)
+
+
+def _months_after(start: date, months: int) -> date:
+    """The same day of a later month, or that month's last day; a weekend moves to Monday."""
+    years, month = divmod(start.month - 1 + months, 12)
+    year, month = start.year + years, month + 1
+    day = date(year, month, min(start.day, monthrange(year, month)[1]))
+    return day + timedelta(days=7 - day.weekday() if day.weekday() > 4 else 0)
+
+
+def dated(schedule: EngagementSchedule, start: date) -> EngagementSchedule:
+    """The writer's schedule from the day a person typed: each week becomes the working day it falls on, and a monthly
+    invoice falls on the same day of each month."""
+    def day_of(week: float) -> date:
+        return calendar_end(start, Decimal(str(round(week, 6)))) if week > 0 else start
+
+    def invoiced(invoice: Invoice) -> date:
+        if not invoice.label.startswith("Month "):
+            return day_of(invoice.week)
+        number = int(invoice.label.removeprefix("Month "))
+        if schedule.terms is not None and schedule.terms.type == "monthly_fee":  # at the start of each month
+            return _months_after(start, number - 1)
+        return min(_months_after(start, number), day_of(schedule.timeline_weeks))  # never after the final invoice
+
+    return dataclasses.replace(
+        schedule, start_date=start,
+        phases=[dataclasses.replace(p, begin_date=day_of(p.begin), end_date=day_of(p.end)) for p in schedule.phases],
+        invoices=[dataclasses.replace(i, date=invoiced(i)) for i in schedule.invoices])
+
+
+_TIMELINE_ROW = re.compile(r"^\| Estimated timeline \|.*$", re.M)
+_ASSUMED_START_ROW = re.compile(r"^\| Assumed start \|.*\n?", re.M)
+_FASTER_ROW = re.compile(r"^\| Faster option \|.*\n?", re.M)
+
+
+def with_dates(pricing: str, schedule: EngagementSchedule, written_for: date | None = None) -> str:
+    """The writer's Pricing with the typed start date and the day the work should end, under its timeline row. A faster
+    option worked out from another start (`written_for`) is left out: its date is no longer true."""
+    from app.services.engine_pricing_render import day
+
+    if schedule.basis != "model" or schedule.start_date is None or not schedule.phases:
+        return pricing
+    if written_for != schedule.start_date:
+        pricing = _FASTER_ROW.sub("", pricing)
+    rows = (f"| Start | {day(schedule.start_date.isoformat())} |\n"
+            f"| Estimated completion | {day(max(p.end_date for p in schedule.phases).isoformat())} |")
+    return _TIMELINE_ROW.sub(lambda found: f"{found[0]}\n{rows}", _ASSUMED_START_ROW.sub("", pricing), count=1)
 
 
 def _weeks_between(start: date, when: date) -> float:
@@ -616,15 +672,14 @@ def _summary(schedule: EngagementSchedule) -> str:
 
     count = len(schedule.phases)
     noun = "milestone" if count == 1 else "milestones"
-    weeks = weeks_shown(schedule)
     # The weekly figure prints only on the model basis, where Pricing states it; engine Pricing states the team's pace.
     weekly = (f" at roughly {pricing_hours(schedule, schedule.weekly_hours)} hours a week"
               if schedule.basis == "model" and _finite_positive(schedule.weekly_hours) else "")
     price = "" if schedule.prices_hidden else f", for {_price(schedule, schedule.total_price)}"
-    line = (f"{count} {noun}, about {pricing_hours(schedule, schedule.total_hours)} hours over {weeks} {'week' if weeks == 1 else 'weeks'}"
+    line = (f"{count} {noun}, about {pricing_hours(schedule, schedule.total_hours)} hours over {weeks_text(weeks_shown(schedule))}"
             f"{weekly}{price}.")
-    if schedule.basis == "engine" and schedule.phases and schedule.phases[-1].end_date:
-        line += f" Estimated completion {day(schedule.phases[-1].end_date.isoformat())}"
+    if schedule.phases and schedule.phases[-1].end_date:
+        line += f" Estimated completion {day(max(p.end_date for p in schedule.phases).isoformat())}"
         if schedule.target_date and schedule.target_state:
             line += f"; the target date {day(schedule.target_date.isoformat())} is {schedule.target_state}"
         line += "."
@@ -638,9 +693,8 @@ def glance_tiles(schedule: EngagementSchedule) -> list[tuple[str, str]]:
     it), duration, pace, milestones."""
     from app.services.engine_pricing_render import day
 
-    weeks = weeks_shown(schedule)
     tiles: list[tuple[str, str]] = [] if schedule.prices_hidden else [("Total price", _price(schedule, schedule.total_price))]
-    tiles.append(("Duration", f"{weeks} {'week' if weeks == 1 else 'weeks'}"))
+    tiles.append(("Duration", weeks_text(weeks_shown(schedule))))
     if schedule.basis == "engine":
         if schedule.team:
             tiles.append(("Team", schedule.team))
@@ -649,7 +703,8 @@ def glance_tiles(schedule: EngagementSchedule) -> list[tuple[str, str]]:
     else:
         if _finite_positive(schedule.weekly_hours):
             tiles.append(("Pace", f"{schedule.weekly_hours:g} hrs/week"))
-        tiles.append(("Milestones", str(len(schedule.phases))))
+        done = max((p.end_date for p in schedule.phases if p.end_date), default=None)
+        tiles.append(("Milestones", str(len(schedule.phases))) if done is None else ("Estimated completion", day(done.isoformat())))
     return tiles
 
 
@@ -675,7 +730,7 @@ def _scope_table(schedule: EngagementSchedule, draft, cell_limit: int) -> str:
 def _when(schedule: EngagementSchedule, invoice: Invoice) -> str:
     from app.services.engine_pricing_render import day
 
-    if schedule.basis == "engine" and invoice.date:
+    if invoice.date:
         return day(invoice.date.isoformat())
     if schedule.basis == "engine" and invoice.week > 0:
         return f"Week {math.ceil(invoice.week - 1e-9)}"  # as Pricing's key dates count them
@@ -717,10 +772,14 @@ def _payment_table(schedule: EngagementSchedule, collapse: bool) -> str:
 
 def _rate_and_pace(schedule: EngagementSchedule) -> str | None:
     """The rate and weekly pace in the words and formats Pricing prints them; None when Pricing states neither."""
+    from app.services.identity import current_identity, export_name
+
     if schedule.basis == "engine":
         return f"Team: {schedule.team}." if schedule.team else None
     rate = f"${schedule.billing_rate:,.2f}/hr".replace(".00/", "/") if schedule.billing_rate else None
     pace = f"{schedule.weekly_hours:g} hrs/week" if _finite_positive(schedule.weekly_hours) else None
+    if export_name(current_identity()) != "Hoyack":  # as identity.in_plain_words has them in Pricing
+        return " ".join(part for part in (f"Hourly rate: {rate}." if rate else "", f"Work each week: {pace}." if pace else "") if part) or None
     if rate and pace:
         return f"Blended billing rate of {rate}, at a recommended {pace}."
     if rate:
@@ -740,7 +799,7 @@ def _assumption_bullets(schedule: EngagementSchedule, draft) -> list[str]:
     return bullets
 
 
-def _out_of_scope(draft, limit: int | None) -> str:
+def out_of_scope(draft, limit: int | None) -> str:
     """The exclusions list: up to `limit` bullets (six when None), each clipped to 160 characters, with the pointer when cut."""
     items = [" ".join(str(s).split()) for s in (getattr(draft, "scope_limitations", None) or []) if str(s).strip()]
     if not items:
@@ -777,7 +836,7 @@ def _compose(schedule, draft, level, *, terms_text, scope_hidden, chart) -> str:
     if bullets:
         parts.append("\n".join(["**Assumptions**", ""] + [f"- {b}" for b in bullets]))
     if not scope_hidden:
-        out = _out_of_scope(draft, out_limit)
+        out = out_of_scope(draft, out_limit)
         if out:
             parts.append(out)
     return "\n\n".join(parts)

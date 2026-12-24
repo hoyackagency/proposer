@@ -205,7 +205,7 @@ def test_the_internal_workspace_writes_on_as_before(engine, firm, ai):  # noqa: 
 def test_the_routes_refuse_it_before_anything_is_saved(signed_in, db_session, monkeypatch, path, body, background):  # noqa: F811
     seed_hoyack_settings(db_session, CLIENT_ORG)
     proposal = make_proposal(db_session, CLIENT_ORG)
-    monkeypatch.setattr(engine_pricing, "offer_status", lambda *a: (SimpleNamespace(approved_rate="100"), None))
+    monkeypatch.setattr(engine_pricing, "offer_status", lambda *a: (SimpleNamespace(approved_rate="100", delivery_blocks=None), None))
     http_client = signed_in(person("owner", CLIENT_ORG))
     answer = http_client.post(f"/api/v1/proposals/{proposal.id}/agents/{path}?background={background}",
                               json={**body, "billing_rate_override": 130})

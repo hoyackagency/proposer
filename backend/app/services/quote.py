@@ -239,7 +239,7 @@ def _counted(view: QuoteLineView) -> bool:
     return not view.optional and view.billing != "usage"
 
 
-def _less(amount: Decimal, percent: Decimal | None) -> Decimal:
+def less(amount: Decimal, percent: Decimal | None) -> Decimal:
     return amount if percent is None else _cents(amount * (100 - percent) / 100)
 
 
@@ -252,7 +252,7 @@ def _priced(views: list[QuoteLineView], *, offer: bool, percent: Decimal | None)
         if is_free(view) and (offer or not view.offer.show_value):
             view = replace(view, amount=ZERO, contract_value=ZERO)
         elif offer and percent is not None and view.offer is None and view.billing == "one_time" and _counted(view):
-            amount = _less(view.amount, percent)
+            amount = less(view.amount, percent)
             view = replace(view, amount=amount, contract_value=amount)
         out.append(view)
     return out
@@ -283,7 +283,7 @@ def totals(proposal, draft, *, offer: bool = False) -> QuoteTotals:
     terms = effective_terms(proposal, draft)
     model = draft.pricing_model if draft is not None else None
     percent = discount_percent(proposal, draft) if offer else None
-    labor_total = _less(_cents(_dec(model.total_budget)) if model is not None else ZERO, percent)
+    labor_total = less(_cents(_dec(model.total_budget)) if model is not None else ZERO, percent)
     stored = _priced(stored_lines(proposal, terms), offer=offer, percent=percent)
     counted = [v for v in stored if not v.optional and v.billing != "usage"]
     one_time = [v for v in counted if v.billing == "one_time"]
@@ -298,7 +298,7 @@ def totals(proposal, draft, *, offer: bool = False) -> QuoteTotals:
     term_months = max((v.term_months for v in recurring), default=terms.term_months)
 
     advance = _advance_percent(proposal, draft)
-    labor_deposit = _less(_labor_deposit(draft), percent)
+    labor_deposit = less(_labor_deposit(draft), percent)
     lines_deposit = _lines_deposit(terms, advance, [v for v in one_time if v.deposit_included],
                                    [v for v in recurring if v.deposit_included])
     return QuoteTotals(
@@ -406,6 +406,7 @@ def _deposit_sentence(terms: QuoteTerms, t: QuoteTotals, one_time: list[QuoteLin
 
 SUMMARY_LABEL = "Quote Summary"
 OFFER_HEADER = ["Offer", "Applies to", "You save"]
+GLANCE_HEADER = ["What you get", "Price"]
 FREE, INCLUDED, NOTHING_DUE = "Free", "Included", "Nothing due"
 _PERIOD_PRICE = {"monthly": "a month", "quarterly": "a quarter", "semiannual": "every 6 months", "annual": "a year"}
 
@@ -424,6 +425,11 @@ def _shown_side(proposal) -> str | None:
     """The one price that was agreed ("offer" or "regular"), or None while the client still has a choice."""
     acceptance = proposal.acceptance
     return acceptance.price if acceptance is not None else None
+
+
+def _reads_free(view: QuoteLineView, side: str | None) -> bool:
+    """Whether the client reads "Free" for this item: no longer once they accepted at the regular price and its value was shown."""
+    return is_free(view) and not (side == "regular" and view.offer.show_value)
 
 
 def day_text(day) -> str:
@@ -578,6 +584,32 @@ def accepted_sentence(proposal) -> str | None:
     return f"Accepted {day_text(acceptance.accepted_on)} at the {acceptance.price} price."
 
 
+GLANCE_ITEMS = 12  # more would push the totals off the page
+_PERIODS = {"monthly": " a month", "quarterly": " a quarter", "semiannual": " every 6 months", "annual": " a year"}
+
+
+def glance(proposal, draft) -> str | None:
+    """The at-a-glance page where a person typed the prices: what the client gets and its price, then the totals as Pricing
+    prints them. None without a priced item. Options are not listed: the totals do not count them."""
+    views = [v for v in stored_lines(proposal, effective_terms(proposal, draft)) if not v.optional] if has_quote(proposal) else []
+    if not views:
+        return None
+    side = _shown_side(proposal)
+
+    def price(v: QuoteLineView) -> str:
+        if _reads_free(v, side):
+            return FREE
+        return _unit_price(v) if v.billing == "usage" else _money(v.amount) + _PERIODS.get(v.billing, "")
+
+    parts = [_table(GLANCE_HEADER, ["---", "---:"], [[_item_cell(v), price(v)] for v in views[:GLANCE_ITEMS]])]
+    if more := len(views) - GLANCE_ITEMS if len(views) > GLANCE_ITEMS else 0:
+        parts.append(f"{more} more {'item is' if more == 1 else 'items are'} listed in Pricing.")
+    printed = summary(proposal, draft)
+    if printed.rows:
+        parts.append(_table(printed.header, ["---", *["---:"] * (len(printed.header) - 1)], printed.rows))
+    return "\n\n".join(parts)
+
+
 def quote_markdown(proposal, draft) -> str:
     """The client-facing quote block (tables, summary, term and deposit sentences); empty when there are no lines and no
     discount.
@@ -603,7 +635,7 @@ def quote_markdown(proposal, draft) -> str:
         return INCLUDED if is_free(v) and not v.offer.show_value else _money(v.unit_price)
 
     def amount(v: QuoteLineView) -> str:
-        return FREE if is_free(v) and not (side == "regular" and v.offer.show_value) else _money(v.amount)
+        return FREE if _reads_free(v, side) else _money(v.amount)
 
     # Where the person types the prices the items are the price of the work, so the sentence would not be true.
     sections = [ITEMS_ONLY] if _hides_prices(draft) and not _types_prices(draft) else []

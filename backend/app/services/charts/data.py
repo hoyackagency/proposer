@@ -11,9 +11,9 @@ from app.estimation.registry import registry
 from app.services.engagement import (
     WEEKS_PER_MONTH, EngagementSchedule, _cents, _clip, _hidden_months, _invoice_label, _invoice_money,
     _price, _when, is_trivial_for_charts, pricing_hours,
-    weeks_shown,
+    weeks_shown, weeks_text,
 )
-from app.services.engine_pricing_render import effort_range, money, team
+from app.services.engine_pricing_render import day, effort_range, money, team
 from app.services.engine_runs.calendar import end_date, working_weeks
 from app.services.identity import current_identity, export_name
 
@@ -58,7 +58,7 @@ STACKED_TITLE = "{largest} is {pct}% of the {total} investment"  # the catalog p
 KPI_TITLE = "{metric} moves from {current} to {target} {unit}"
 RISKMAP_TITLE = "{hot} of {n} risks in the high-likelihood, high-impact corner"
 PHASE_GATE_TITLE = "Each of {n} phases ends at a gate the client signs"  # the page's
-MILESTONE_TITLE = "{n} checkpoints take the work from {start} to {end} in {weeks} weeks"  # the page's
+MILESTONE_TITLE = "{n} checkpoints take the work from {start} to {end} in {weeks}"  # the page's
 
 
 class ChartOmitted(Exception):
@@ -315,10 +315,11 @@ def phases_spec(schedule: EngagementSchedule) -> dict:
              "hours_label": pricing_hours(schedule, p.hours), "weeks_label": f"{_num(round(p.end - p.begin, 1))}w",
              "final": i == final} for i, p in enumerate(schedule.phases)]
     largest = max(schedule.phases, key=lambda p: p.hours)
+    begins = f" Week 1 starts on {day(schedule.start_date.isoformat())}." if schedule.start_date else ""
     return {
         "kind": "phases", "title": "Milestones over time",
-        "caption": PLANNED_CAPTION if schedule.phase_basis == "planned" else DERIVED_CAPTION,
-        "alt": (f"{_plural(len(bars), 'milestone')} over {weeks_shown(schedule)} weeks; {_title_label(largest.id)} is the largest at "
+        "caption": (PLANNED_CAPTION if schedule.phase_basis == "planned" else DERIVED_CAPTION) + begins,
+        "alt": (f"{_plural(len(bars), 'milestone')} over {weeks_text(weeks_shown(schedule))}; {_title_label(largest.id)} is the largest at "
                 f"{_num(largest.hours)} hours."),
         "source": source_caption(), "width": WIDTH, "height": row_height("phases", len(bars)),
         "axis": "weeks", "total_weeks": round(schedule.timeline_weeks, 1), "bars": bars,
@@ -379,7 +380,7 @@ def investment_spec(schedule: EngagementSchedule, *, height: int = 300) -> dict:
         raise ChartOmitted("the payment schedule has a single invoice")
     if schedule.terms is not None and schedule.terms.type == "upwork_hourly" and schedule.basis == "model":
         return _weekly_investment_spec(schedule, height)
-    dated = schedule.basis == "engine" and schedule.start_date is not None  # without a start date weeks print
+    dated = schedule.start_date is not None  # without a start date weeks print
     if dated and any(i.date is None for i in schedule.invoices):
         raise ChartOmitted("the payment schedule has no dates")
     # The glance table offers this collapse; the chart uses it only above eight monthly invoices.
@@ -552,8 +553,8 @@ def milestone_spec(schedule: EngagementSchedule) -> dict:
     weeks = round(schedule.timeline_weeks, 1)
     return {
         "kind": "milestone",
-        "title": MILESTONE_TITLE.format(n=len(points), start=_title_label(points[0]["label"]), end=_title_label(points[-1]["label"]), weeks=weeks_shown(schedule)),
+        "title": MILESTONE_TITLE.format(n=len(points), start=_title_label(points[0]["label"]), end=_title_label(points[-1]["label"]), weeks=weeks_text(weeks_shown(schedule))),
         "caption": "Each dot is a milestone at its estimated completion week.",
-        "alt": (f"{_plural(len(points), 'milestone')} from {_title_label(points[0]['label'])} to {_title_label(points[-1]['label'])} over {weeks_shown(schedule)} weeks."),
+        "alt": (f"{_plural(len(points), 'milestone')} from {_title_label(points[0]['label'])} to {_title_label(points[-1]['label'])} over {weeks_text(weeks_shown(schedule))}."),
         "source": source_caption(), "width": WIDTH, "height": MILESTONE_HEIGHT, "weeks": weeks, "points": points,
     }

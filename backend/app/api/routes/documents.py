@@ -6,14 +6,15 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from sqlmodel import select
 
 from app.api.deps import SessionDep
+from app.core.auth import Caller, Principal
 from app.models import GeneratedDocument, Proposal
 from app.schemas.document import GeneratedDocumentRead
-from app.services import file_store, preview_cache
+from app.services import file_store, offers, preview_cache
 from app.services.document_service import DraftUnavailable, generate_docx, generate_markdown, generate_pdf
 
 from app.services import document_storage
@@ -35,6 +36,13 @@ def review_settled(session, proposal_id):
 
 
 router = APIRouter(prefix="/proposals/{proposal_id}/documents", tags=["documents"])
+
+
+def _person_makes_copy(proposal_id: UUID, session: SessionDep, principal: Principal | None = Caller) -> None:
+    offers.require_person(session.get(Proposal, proposal_id), principal, offers.PERSON_EXPORTS)
+
+
+PersonMakesCopy = Depends(_person_makes_copy)
 
 
 GENERATORS = {"markdown": generate_markdown, "docx": generate_docx, "pdf": generate_pdf}
@@ -72,17 +80,17 @@ def _export(proposal_id: UUID, session, kind: str, force: bool, without_cover: b
                     kind, proposal_id, check_ms, max(total_ms - check_ms, 0), findings)
 
 
-@router.post("/docx", response_model=GeneratedDocumentRead)
+@router.post("/docx", dependencies=[PersonMakesCopy], response_model=GeneratedDocumentRead)
 def create_docx(proposal_id: UUID, session: SessionDep, force: bool = False, without_cover: bool = False):
     return _export(proposal_id, session, "docx", force, without_cover)
 
 
-@router.post("/markdown", response_model=GeneratedDocumentRead)
+@router.post("/markdown", dependencies=[PersonMakesCopy], response_model=GeneratedDocumentRead)
 def create_markdown(proposal_id: UUID, session: SessionDep, force: bool = False):
     return _export(proposal_id, session, "markdown", force)
 
 
-@router.post("/pdf", response_model=GeneratedDocumentRead)
+@router.post("/pdf", dependencies=[PersonMakesCopy], response_model=GeneratedDocumentRead)
 def create_pdf(proposal_id: UUID, session: SessionDep, force: bool = False, without_cover: bool = False):
     return _export(proposal_id, session, "pdf", force, without_cover)
 

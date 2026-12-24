@@ -228,13 +228,24 @@ def _glance_schedule(proposal: Proposal | None, draft, *, always: bool = False):
     return (getattr(draft, "engagement", None) or {}).get("schedule")
 
 
+def _typed_glance(proposal: Proposal | None, draft, *, always: bool = False) -> str | None:
+    """The simple page of a proposal whose prices a person typed: the items, the totals, the start date, what is left out."""
+    if proposal is None or not (always or glance_wanted(proposal, draft)):
+        return None
+    listed = (getattr(draft, "engagement", None) or {}).get("typed")
+    if listed is None:
+        return None
+    left_out = "" if _scope_hidden(proposal) else engagement.out_of_scope(draft, None)
+    return "\n\n".join(part for part in (listed, left_out) if part)
+
+
 def _glance_body(proposal: Proposal | None, draft, *, always: bool = False) -> str | None:
     """The "Engagement at a Glance" section body (no heading line), or None when the switch is off or there is no
     schedule (Gov, Planning, retired-variant and degenerate drafts). The glance prints the payment table and chart;
     payment terms and support sentences print once, in Pricing."""
     schedule = _glance_schedule(proposal, draft, always=always)
     if schedule is None:
-        return None
+        return _typed_glance(proposal, draft, always=always)
     images = (_draft_charts(draft) or {}).get("images") or {}
     body = glance_markdown(schedule, draft, terms_text=draft.engagement.get("terms_text"),
                            scope_hidden=_scope_hidden(proposal), chart="investment" in images)
@@ -253,7 +264,7 @@ def _states_discount(proposal: Proposal | None, draft) -> bool:
 
 def _toc_items(proposal: Proposal | None, draft: ProposalDraft | None = None, *, glance_always: bool = False) -> list[str]:
     items = list(TOC_ITEMS)
-    if _glance_schedule(proposal, draft, always=glance_always) is None:
+    if _glance_schedule(proposal, draft, always=glance_always) is None and _typed_glance(proposal, draft, always=glance_always) is None:
         items = [item for item in items if item != GLANCE_HEADING]
     if _scope_hidden(proposal):
         items = [item for item in items if item != SCOPE_SECTION_HEADING]
@@ -410,8 +421,8 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
                 ("Recommended model", pricing.model_type),
                 ("Total project budget", f"${pricing.total_project_budget:,.2f}"),
                 ("Project deposit", f"${pricing.deposit_amount:,.2f}"),
-                ("Weekly burn", f"${pricing.weekly_burn:,.2f}"),
-                ("Timeline", f"{pricing.timeline_weeks} weeks"),
+                ("Work each week", f"${pricing.weekly_burn:,.2f}"),
+                ("Timeline", engagement.weeks_text(pricing.timeline_weeks)),
             ]:
                 row = table.add_row().cells
                 row[0].text = label
@@ -906,8 +917,8 @@ def _render_markdown(
                 f"| Recommended model | {pricing.model_type} |",
                 f"| Total project budget | ${pricing.total_project_budget:,.2f} |",
                 f"| Project deposit | ${pricing.deposit_amount:,.2f} |",
-                f"| Weekly burn | ${pricing.weekly_burn:,.2f} |",
-                f"| Timeline | {pricing.timeline_weeks} weeks |",
+                f"| Work each week | ${pricing.weekly_burn:,.2f} |",
+                f"| Timeline | {engagement.weeks_text(pricing.timeline_weeks)} |",
                 "",
                 pricing.pricing_rationale,
             ]
@@ -971,8 +982,8 @@ def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing
                 f"| Recommended model | {pricing.model_type} |",
                 f"| Total project budget | ${pricing.total_project_budget:,.2f} |",
                 f"| Project deposit | ${pricing.deposit_amount:,.2f} |",
-                f"| Weekly burn | ${pricing.weekly_burn:,.2f} |",
-                f"| Timeline | {pricing.timeline_weeks} weeks |",
+                f"| Work each week | ${pricing.weekly_burn:,.2f} |",
+                f"| Timeline | {engagement.weeks_text(pricing.timeline_weeks)} |",
                 pricing.pricing_rationale,
             ]
         )

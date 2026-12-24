@@ -69,3 +69,7 @@ class TradeAnswer(BaseModel):
     def storable(cls, value):
         """Before the length check: a refusal would have to repeat half an emoji, and that cannot be sent."""
         return strip_nul_bytes(value) if isinstance(value, str) else value
+
+
+class TradeAnswers(BaseModel):
+    answers: dict[str, TradeAnswer] = Field(min_length=1, max_length=100, description="By the key of the question.")

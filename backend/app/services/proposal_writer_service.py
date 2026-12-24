@@ -63,10 +63,10 @@ from app.services.commercial import (
     hourly_terms_sentence, level_rates, org_default_terms, plain_number, resolve_billing_rate, subscription_prompt_sentence,
 )
 from app.services.estimates import methods as estimate_methods
-from app.services.estimates.store import TYPED_PRICE_TYPE, newest_price, types_prices
+from app.services.estimates.store import TYPED_PRICE_TYPE, newest_price, start_date, types_prices
 from app.services.settings_store import get_org_settings
 from app.services.identity import (
-    current_identity, executive_signature_re, in_export_voice, render_signature, render_upwork_signature, vendor_name,
+    current_identity, executive_signature_re, in_export_voice, in_plain_words, render_signature, render_upwork_signature, vendor_name,
     vendor_text, with_export_identity,
 )
 from app.schemas.org_settings import CommercialSettings
@@ -599,9 +599,9 @@ def faster_option(cost_model: PricingCostModel, *, start: date, target_date: dat
 
 
 def _apply_calendar(cost_model: PricingCostModel, request: ProposalWriterRequest | None, *, today: date,
-                    max_pace: float) -> PricingCostModel:
+                    max_pace: float, typed_start: date | None = None) -> PricingCostModel:
     dates = cost_model.client_dates or ClientDates()
-    start = (request.start_date if request else None) or dates.start_date
+    start = typed_start or (request.start_date if request else None) or dates.start_date
     target = (request.target_date if request else None) or dates.target_date
     milestone = (request.target_milestone if request else None) or dates.target_milestone
     blackouts = (request.blackouts if request else []) or dates.blackouts
@@ -1871,7 +1871,8 @@ def _regenerate_pricing_section(
     term = getattr(current.pricing_model, "engagement_term", None)
 
     def on_calendar(model: PricingCostModel) -> PricingCostModel:
-        return _apply_calendar(model.model_copy(update={"engagement_term": term}), writer_request, today=today, max_pace=commercial.max_pace_hours)
+        return _apply_calendar(model.model_copy(update={"engagement_term": term}), writer_request, today=today, max_pace=commercial.max_pace_hours,
+                               typed_start=start_date(session, proposal))
 
     kept, model_used = None, "deterministic-plan-kept"
     due = _plan_still_due(session, latest_run)
@@ -1948,6 +1949,7 @@ def _regenerate_pricing_section(
 
 
 TYPED_BY_CODE = "typed-prices"  # the run that put typed prices into a draft and changed nothing else
+METHOD_BY_CODE = "method-estimate"
 
 
 def use_priced_by_code(session: Session, proposal: Proposal, latest_run: AgentRun, writer_request: ProposalWriterRequest, *,
@@ -1976,7 +1978,7 @@ def use_priced_by_code(session: Session, proposal: Proposal, latest_run: AgentRu
         input_json={"regenerated_from_run_id": str(newest.id), "section_key": "pricing", "instruction": None,
                     **_rc3_request_fields(writer_request), **(asked or {}), "pricing_model_id": str(record.id),
                     "hermes_profile": writer_request.hermes_profile, "research_mode": writer_request.research_mode},
-        status="section-regenerated", model_used=TYPED_BY_CODE if model.prices_typed else "earlier-prices" if kept else "method-estimate", layout_reason="section_regenerated",
+        status="section-regenerated", model_used=TYPED_BY_CODE if model.prices_typed else "earlier-prices" if kept else METHOD_BY_CODE, layout_reason="section_regenerated",
     )
 
 
@@ -3598,7 +3600,8 @@ def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, r
     pricing_model = typed_pricing_model(commercial) if typed else estimated or _normalize_writer_pricing(
         draft.pricing_model, billing_rate, request, method, session, commercial=commercial)
     if pricing_model and session is not None and not typed and estimated is None:
-        pricing_model = _apply_calendar(pricing_model, request, today=today, max_pace=commercial.max_pace_hours)
+        pricing_model = _apply_calendar(pricing_model, request, today=today, max_pace=commercial.max_pace_hours,
+                                        typed_start=start_date(session, proposal))
     payment_terms = _payment_terms_for_request(request, commercial)
     if proposal is not None and session is not None:
         request = request or ProposalWriterRequest()
@@ -3718,13 +3721,13 @@ def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate:
 
 
 def _summary_rows(cost_model: PricingCostModel, method: str) -> list[str]:
-    from app.services.engagement import pace_rows, plan_burn, plan_pace, rate_shown
+    from app.services.engagement import pace_rows, plan_burn, plan_pace, rate_shown, weeks_text
 
     pace, pace_and_cost = pace_rows(plan_pace(cost_model), plan_burn(cost_model))
     if cost_model.prices_hidden:
         return [f"| Total estimated hours | {cost_model.total_hours:g} |",
                 pace,
-                f"| Estimated timeline | {cost_model.timeline_weeks} weeks |"]
+                f"| Estimated timeline | {weeks_text(cost_model.timeline_weeks)} |"]
     rows = [*([f"| Blended billing rate | {_money(cost_model.billing_rate)}/hr |"] if rate_shown(cost_model, method) else []),
             f"| Total estimated hours | {cost_model.total_hours:g} |"]
     rows.append(f"| {'Fixed price' if method == 'fixed_price' else 'Total estimated budget'} | ${cost_model.total_budget:,.0f} |")
@@ -3736,11 +3739,13 @@ def _summary_rows(cost_model: PricingCostModel, method: str) -> list[str]:
         rows.append(pace)
     else:
         rows.append(pace_and_cost)
-    rows.append(f"| Estimated timeline | {cost_model.timeline_weeks} weeks |")
+    rows.append(f"| Estimated timeline | {weeks_text(cost_model.timeline_weeks)} |")
     return rows
 
 
 def _calendar_rows(cost_model: PricingCostModel) -> list[str]:
+    from app.services.engagement import weeks_text
+
     rows = []
     if cost_model.start_date_assumed and cost_model.start_date:
         rows.append(f"| Assumed start | {_short_date(cost_model.start_date)} (to be confirmed) |")
@@ -3752,7 +3757,7 @@ def _calendar_rows(cost_model: PricingCostModel) -> list[str]:
             week = min(option.weekly_hours * cost_model.billing_rate, cost_model.total_budget)  # never more than the job
             cost = "" if cost_model.prices_hidden else f" (${week:,.0f}/week)"
             rows.append(f"| Faster option | {option.weekly_hours} hrs/week{cost}, "
-                        f"{option.weeks} weeks, meets {_short_date(option.meets)} |")
+                        f"{weeks_text(option.weeks)}, meets {_short_date(option.meets)} |")
     return rows
 
 
@@ -3766,15 +3771,16 @@ def _render_pricing_model_markdown(cost_model: PricingCostModel, payment_terms: 
         return "\n\n".join(part for part in (TYPED_PRICES_LINE, payment_terms) if part)
     if cost_model.prices_hidden:
         return _render_hidden_pricing_markdown(cost_model, method)
+    scoped = _scoped(cost_model)
     lines = [
-        "| Milestone | Scope | Hours | Estimate | Notes |",
-        "| --- | --- | ---: | ---: | --- |",
+        f"| Milestone |{' Scope |' if scoped else ''} Hours | Estimate | Notes |",
+        f"| --- |{' --- |' if scoped else ''} ---: | ---: | --- |",
     ]
     for milestone in cost_model.milestones:
         lines.append(
             "| "
             f"{_table_cell(milestone.milestone)} | "
-            f"{_table_cell(milestone.scope)} | "
+            + (f"{_scope_cell(milestone)} | " if scoped else "") +
             f"{milestone.hours:g} | "
             f"${milestone.estimate:,.0f} | "
             f"{_table_cell(milestone.notes or '')} |"
@@ -3784,7 +3790,7 @@ def _render_pricing_model_markdown(cost_model: PricingCostModel, payment_terms: 
             "",
             "| Pricing Summary | Amount |",
             "| --- | ---: |",
-            *_summary_rows(cost_model, method),
+            *map(in_plain_words, _summary_rows(cost_model, method)),
             *_calendar_rows(cost_model),
             *([f"| Your stated budget | ${cost_model.client_budget:,.0f} |"] if cost_model.client_budget else []),
             *([f"| Your stated monthly budget | up to ${cost_model.client_monthly_budget:,.0f}/month |"] if cost_model.client_monthly_budget else []),
@@ -3801,21 +3807,32 @@ def _render_pricing_model_markdown(cost_model: PricingCostModel, payment_terms: 
 def _render_hidden_pricing_markdown(cost_model: PricingCostModel, method: str) -> str:
     """Pricing when the owner does not show prices: the milestones with their hours, the pace and the dates, and one
     sentence where the price would be. The payment terms stay with the draft, unprinted: they speak of a price."""
+    scoped = _scoped(cost_model)
     return "\n".join([
-        "| Milestone | Scope | Hours | Notes |",
-        "| --- | --- | ---: | --- |",
-        *(f"| {_table_cell(m.milestone)} | {_table_cell(m.scope)} | {m.hours:g} | {_table_cell(m.notes or '')} |"
+        f"| Milestone |{' Scope |' if scoped else ''} Hours | Notes |",
+        f"| --- |{' --- |' if scoped else ''} ---: | --- |",
+        *(f"| {_table_cell(m.milestone)} |{f' {_scope_cell(m)} |' if scoped else ''} {m.hours:g} | {_table_cell(m.notes or '')} |"
           for m in cost_model.milestones),
         "",
         "| Pricing Summary | Detail |",
         "| --- | ---: |",
-        *_summary_rows(cost_model, method),
+        *map(in_plain_words, _summary_rows(cost_model, method)),
         *_calendar_rows(cost_model),
         "",
         PRICES_NOT_SHOWN,
         "",
         in_export_voice("Additional work should be approved in writing before Hoyack expands beyond the agreed scope."),
     ])
+
+
+def _scoped(cost_model: PricingCostModel) -> bool:
+    """False when no milestone says more than its name, as in an estimate without groups: then there is no Scope column."""
+    return any(_scope_cell(m) for m in cost_model.milestones)
+
+
+def _scope_cell(milestone) -> str:
+    scope = _table_cell(milestone.scope)
+    return "" if scope == _table_cell(milestone.milestone) else scope
 
 
 def _table_cell(value: str) -> str:

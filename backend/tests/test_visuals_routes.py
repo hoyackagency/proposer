@@ -150,3 +150,41 @@ def test_pick_route_rejects_foreign_and_unready(visual_api) -> None:
     post = lambda cid: visual_api.http.post(base(visual_api) + "/cover/pick", json={"candidate_id": str(cid), "actor": "agent"})
     assert post(foreign.id).status_code == 404
     assert post(unready.id).status_code == 409
+
+
+def test_one_proposals_own_look_replaces_the_workspaces_and_goes_away_again(visual_api) -> None:  # 17-15 section 5.3
+    url, look = f"{base(visual_api)}/cover", "Soft watercolor in muted greens, #2F5D50 and warm grey."
+    saved = visual_api.http.put(url, json={"scene": SCENE, "look": look, "actor": "owner"})
+    assert saved.status_code == 200 and saved.json()["slots"][0]["look"] == look, saved.text
+    session, proposal = visual_api.session, visual_api.proposal
+    session.refresh(proposal)
+    [first, *_] = service.queue_candidates(session, proposal.id, "cover", SCENE, service.VisualConfig())
+    assert first.prompt.startswith(f"{look}\n\nScene: {SCENE}")
+    session.rollback()
+
+    assert visual_api.http.put(url, json={"look": "", "actor": "owner"}).json()["slots"][0]["look"] is None
+    session.refresh(proposal)
+    [back, *_] = service.queue_candidates(session, proposal.id, "cover", SCENE, service.VisualConfig())
+    assert look not in back.prompt
+
+
+def test_a_look_names_nobody(visual_api) -> None:
+    url = f"{base(visual_api)}/cover"
+    from app.models import Client
+    name = visual_api.session.get(Client, visual_api.proposal.client_id).company_name
+    for look in (f"In the house colors of {name}", "Like www.example.com", "x" * 1501):
+        refused = visual_api.http.put(url, json={"look": look, "actor": "owner"})
+        assert refused.status_code == 400 and "look" in refused.json()["detail"], refused.text
+
+
+def test_a_look_is_not_saved_on_a_proposal_that_was_sent_or_removed_meanwhile(visual_api, monkeypatch) -> None:
+    from app.services import defaults_snapshot
+
+    url, before = f"{base(visual_api)}/cover", visual_api.proposal.defaults_snapshot
+    sent = Proposal(**{**visual_api.proposal.model_dump(), "status": "sent"})  # the row as another request left it
+    for stored, code in ((sent, 409), (None, 404)):
+        monkeypatch.setattr(defaults_snapshot, "_locked", lambda session, proposal_id, stored=stored: stored)
+        refused = visual_api.http.put(url, json={"look": "Soft watercolor in muted greens.", "actor": "owner"})
+        assert refused.status_code == code, refused.text
+    visual_api.session.refresh(visual_api.proposal)
+    assert visual_api.proposal.defaults_snapshot == before

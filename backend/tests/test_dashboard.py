@@ -88,3 +88,24 @@ def test_dashboard_aggregates_respect_organization_and_member_visibility(db_sess
             assert totals["pipeline_value"] == expected_value
             assert totals["proposal_count"] == totals["client_count"] == totals["generated_proposal_count"] == proposals
             assert totals["generated_document_count"] == documents
+
+
+def test_an_offer_counts_at_the_price_the_client_pays(db_session):
+    import json
+    from datetime import date
+
+    from sqlmodel import select
+
+    client = TestClient(app)
+    for title in ("Open", "Ended", "Accepted at the regular price"):
+        _work(db_session, None, title, "draft", [2_200], 0)
+    offered = {row.title: row for row in db_session.exec(select(Proposal)).all()}
+    for title, days in (("Open", 5), ("Ended", -5), ("Accepted at the regular price", 5)):
+        offered[title].offer_json = json.dumps({"discount": {"value": "10"}, "granted_by": "A person", "granted_at": "2026-12-01T00:00:00Z", "ends_on": str(date.today() + timedelta(days=days))})
+    offered["Accepted at the regular price"].acceptance_json = json.dumps({"accepted_on": str(date.today()), "price": "regular"})
+    db_session.commit()
+    full = client.get(SUMMARY).json()
+    assert {row["title"]: row["value"] for row in full["recent_proposals"]} == {
+        "Open": 1_980, "Ended": 2_200, "Accepted at the regular price": 2_200}
+    assert full["totals"]["pipeline_value"] == 6_380
+    assert client.get(SUMMARY + "?totals_only=true").json() == {"totals": full["totals"], "pipeline": full["pipeline"]}

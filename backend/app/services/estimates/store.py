@@ -10,7 +10,7 @@ proposal needs an hourly rate, so neither is ever "typed".
 """
 
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Literal
 
 from sqlalchemy.orm import object_session
@@ -36,10 +36,11 @@ def newest_price(session: Session, proposal_id) -> PricingModel | None:
                         .order_by(PricingModel.created_at.desc())).first()
 
 
-def newest(session: Session, proposal_id) -> dict:
-    """The inputs of the newest answer; empty when there is none."""
+def newest(session: Session, proposal_id, until: datetime | None = None) -> dict:
+    """The inputs of the newest answer, or of the one that counted at `until`; empty when there is none."""
     row = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id,
-                                                  PricingModel.model_type == MODEL_TYPE)
+                                                  PricingModel.model_type == MODEL_TYPE,
+                                                  *([] if until is None else [PricingModel.created_at <= until]))
                        .order_by(PricingModel.created_at.desc(), PricingModel.id.desc())).first()
     stored = json.loads(row.value_inputs_json or "{}") if row is not None else {}
     return stored if isinstance(stored, dict) else {}
@@ -48,11 +49,35 @@ def newest(session: Session, proposal_id) -> dict:
 def add(session: Session, proposal: Proposal, *, mode: Mode | None, ranges: dict | None, parts: list | None = None,
         show_comparison: bool = False, back: bool = False) -> PricingModel:
     """A new answer; the caller commits. `mode` None: nobody chose, and the proposal goes on following its workspace.
-    `back`: a person chose just that, after an answer of its own."""
+    `back`: a person chose just that, after an answer of its own. A typed start date goes along with every new answer."""
+    return _row(session, proposal, {"v": 1, "mode": mode, "ranges": ranges} | ({"parts": parts, "show_comparison": show_comparison} if parts else {})
+                | ({"back": True} if back else {}) | {key: value for key, value in newest(session, proposal.id).items() if key == START})
+
+
+START = "start_date"  # the day a person typed for the start of the work, as YYYY-MM-DD
+
+
+def start_date(session: Session | None, proposal: Proposal | None) -> date | None:
+    """The day a person typed for the start of the work; None: nobody did, and weeks print."""
+    session = session or (object_session(proposal) if proposal is not None else None)
+    if session is None or proposal is None:
+        return None
+    try:
+        return date.fromisoformat(newest(session, proposal.id)[START])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def set_start_date(session: Session, proposal: Proposal, day: date | None) -> PricingModel:
+    """The newest answer again with another start date, or with none; the caller commits."""
+    kept = {key: value for key, value in newest(session, proposal.id).items() if key != START}
+    return _row(session, proposal, ({"v": 1, "mode": None, "ranges": None} | kept) | ({START: day.isoformat()} if day else {}))
+
+
+def _row(session: Session, proposal: Proposal, inputs: dict) -> PricingModel:
     now = datetime.now(timezone.utc)
     row = PricingModel(proposal_id=proposal.id, model_type=MODEL_TYPE, hourly_rate=0, deposit_percentage=0,
-                       value_inputs_json=json.dumps(
-                           {"v": 1, "mode": mode, "ranges": ranges} | ({"parts": parts, "show_comparison": show_comparison} if parts else {}) | ({"back": True} if back else {})), created_at=now, updated_at=now)
+                       value_inputs_json=json.dumps(inputs), created_at=now, updated_at=now)
     session.add(row)
     return row
 

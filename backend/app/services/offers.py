@@ -26,6 +26,8 @@ PERSON_ONLY = "A person has to grant a discount or a free item."
 PERSON_PICKS = "A person has to say which offer the client accepted."
 PERSON_CHANGES = ("This proposal has an offer or a recorded acceptance, so a person has to change its status, prices, items "
                   "and terms.")
+PERSON_EXPORTS = ("This proposal has an offer or a recorded acceptance, so a signed-in person has to make the client's copy. "
+                  "Open the proposal in Northstar and export it there.")
 OFFER_CHANGED = "The offer changed after the last copy. Which one did the client accept?"
 ACCEPTED_LOCK = "This proposal was accepted, so its offer can't change."
 NOTHING_ENDS = "Nothing in this offer would end on that day. Add a discount, or a free item with its normal price shown, first."
@@ -38,13 +40,14 @@ def is_draft(proposal: Proposal) -> bool:
     return (proposal.status or "draft") == "draft"
 
 
-def require_person(proposal: Proposal | None, principal) -> None:
+def require_person(proposal: Proposal | None, principal, words: str = PERSON_CHANGES) -> None:
     """With an offer or a recorded acceptance only a signed-in person changes the status, the template, a price, the items
     and terms, the engine price or the acceptance: they decide what was given away. Called by the routes with the STORED
-    proposal, before anything of the request is applied. The app's own background work does not pass here."""
+    proposal, before anything of the request is applied. The app's own background work does not pass here. `words`: what
+    the refusal says; the export has its own, since the client's copy states the offer."""
     if (proposal is not None and (quote.has_offer(proposal) or proposal.acceptance_json)
             and not granting_person(principal)[0]):
-        raise Refusal(403, PERSON_CHANGES, "person_required")
+        raise Refusal(403, words, "person_required")
 
 
 class OfferRefused(Exception):

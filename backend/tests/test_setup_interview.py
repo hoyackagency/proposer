@@ -159,6 +159,31 @@ def _answer(member, text, section="services"):
     return review, {field["path"]: field for part in review["sections"] for field in part["fields"]}
 
 
+def test_the_status_says_where_the_hours_come_from_and_asks_nothing_more():
+    from types import SimpleNamespace as Of
+
+    from app.schemas.org_settings import EstimationSettings
+    from app.services.estimates.methods import READY
+    from app.services.setup_interview import hours_note
+    from app.services.settings_store import NEUTRAL_SETTINGS
+
+    def note(kind, rate=150, **estimation):
+        return hours_note(None, None, Of(estimation=EstimationSettings(**estimation), commercial=Of(default_billing_rate=rate),
+                                         document_defaults=NEUTRAL_SETTINGS.document_defaults.model_copy(update={"document_profile": kind})))
+
+    points = "Hours come from story points in the plan, 4 hours a point without AI."
+    add = 'To use your own numbers, add them in Settings, Proposals, "How you estimate", then pick them on the Price step of a proposal.'
+    assert note("software_development") == f"{points} {add}"
+    assert note("general") == f"Northstar suggests the hours on each proposal. {add}"
+    six = READY[0].model_copy(update={"key": "ours", "lines": [READY[0].lines[0].model_copy(update={"value": 6})]})
+    # Their 6 hours count when a proposal picks them; the first price of a plan is still made with 4.
+    own = note("software_development", methods=[six])
+    assert own.startswith(points) and "Your own numbers can be picked on the Price step" in own
+    assert note("software_development", methods=[six.model_copy(update={"archived": True})]) == f"{points} {add}"
+    assert note("software_development", rate=None) is None and note("software_development", rate=0) is None
+    assert note("software_development", default="typed") is None
+
+
 def test_not_showing_prices_can_be_said_and_is_saved_after_a_yes(member):
     """Must-have 4: a 0 is an answer of its own. It is read back, never ticked, and not the same as no rate."""
     for text in ("0", "Don't show prices", "don\u2019t show any prices, please.", "No prices", "$0 an hour", "Hide my prices"):

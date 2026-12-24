@@ -1,9 +1,12 @@
 """An estimate made with a method on a proposal: its price reaches the draft, and stays there (17-14 steps 2 to 4)."""
+from datetime import date, timedelta
+
 import pytest
 
 from app.schemas.estimates import MethodEstimateWrite, PriceChoice
 from app.schemas.offers import ProposalOfferWrite
 from app.services import offers
+from app.services.engine_pricing_render import day
 from app.services.estimates import choice, methods, store
 from app.services.quote import quote_markdown
 from app.services.quote_view import bound_latest_draft, read_quote
@@ -223,3 +226,80 @@ def test_stopping_an_estimate_goes_back_to_typed_prices_where_the_workspace_type
     now = choice.read(session, proposal)
     assert (now.way, now.level, now.regenerate) == ("typed", "workspace", False)
     assert draft_of(session, proposal).pricing_model.prices_typed and proposal.billing_rate_override is None
+
+
+def test_stopping_a_method_brings_back_the_hours_and_price_from_before_it(hourly):  # noqa: F811
+    session, proposal = hourly
+    before = draft_of(session, proposal)
+    methods.use(session, proposal, body())
+    methods.use(session, proposal, body(points=(1, 1, 1)))
+    methods.stop(session, proposal)
+    after = draft_of(session, proposal)
+    assert [(m.milestone, m.hours, m.estimate) for m in after.pricing_model.milestones] == [
+        (m.milestone, m.hours, m.estimate) for m in before.pricing_model.milestones]
+    assert after.pricing_model.total_budget == before.pricing_model.total_budget and methods.used(session, proposal) is None
+
+
+def test_stopping_a_method_keeps_the_start_date_a_person_typed(hourly):  # noqa: F811
+    session, proposal = hourly
+    before, start = draft_of(session, proposal).pricing_model, date.today() + timedelta(days=30)
+    methods.use(session, proposal, body())
+    choice.save_start_date(session, proposal, start)
+    assert methods.used(session, proposal) is not None, "a date changes nothing about the estimate"
+    methods.stop(session, proposal)
+    model = draft_of(session, proposal).pricing_model
+    assert (model.total_hours, model.total_budget) == (before.total_hours, before.total_budget) and methods.used(session, proposal) is None
+    assert store.start_date(session, proposal) == start
+    assert f"| Start | {day(start.isoformat())} |" in bound_latest_draft(session, proposal).pricing
+
+
+@pytest.mark.parametrize("again", ["write", "section"])
+def test_stopping_a_method_keeps_the_price_of_now_where_the_text_was_written_during_it(hourly, again):  # noqa: F811
+    session, proposal = hourly
+    methods.use(session, proposal, body())
+    write(session, proposal) if again == "write" else regenerate(session, proposal, "executive_summary")
+    methods.use(session, proposal, body(points=(50, 150, 100)))
+    methods.stop(session, proposal)
+    model = draft_of(session, proposal).pricing_model
+    assert (model.total_hours, model.total_budget) == (1200, 180000), "not the method's earlier 120 hours"
+    assert store.newest_price(session, proposal.id).total_project_budget == 180000 and methods.used(session, proposal) is None
+
+
+@pytest.mark.parametrize("pricing_method, price", [("t_and_m", 10305), ("fixed_price", 18000)])
+def test_checking_the_work_of_ai_is_no_milestone_and_no_scope_repeats_a_name(hourly, pricing_method, price):  # noqa: F811
+    session, proposal = hourly
+    proposal.pricing_method = pricing_method
+    session.commit()
+    methods.use(session, proposal, body(ai={"times": 3, "kinds": ["Design", "Build"], "check_hours": 2}, show=True))
+    draft = draft_of(session, proposal)
+    rows = {m.milestone: m for m in draft.pricing_model.milestones}
+    assert list(rows) == ["Design", "Build", "Testing"] and rows["Build"].hours == 22  # 60 / 3 and the 2 hours of checking
+    assert draft.pricing_model.total_hours == pytest.approx(sum(m.hours for m in rows.values()), abs=0.1) == pytest.approx(68.7, abs=0.1)
+    assert draft.pricing_model.total_budget == price == pytest.approx(sum(m.estimate for m in rows.values()), abs=1)
+    assert "Checking" not in draft.pricing and "| Milestone | Hours | Estimate | Notes |" in draft.pricing
+
+
+def test_one_length_for_one_job_and_one_week_is_a_week(hourly):  # noqa: F811
+    session, proposal = hourly
+    methods.use(session, proposal, body(points=(1, 1, 1), ai={"times": 2, "kinds": ["Design"]}, show=True, hours_per_week="40"))
+    text = draft_of(session, proposal).pricing
+    assert "| Estimated timeline | 1 week |" in text and "| Time | 1 week | 1 week |" in text
+
+
+def test_the_pricing_summary_is_in_plain_words_for_every_workspace_but_the_first(hourly):  # noqa: F811
+    from dataclasses import replace
+
+    from app.services.engagement import _rate_and_pace, from_pricing_model, with_plan_pace
+    from app.services.identity import current_identity, export_name, identity_scope
+
+    session, proposal = hourly
+    draft = draft_of(session, proposal)
+    old = ("| Blended billing rate | $150/hr |", "| Recommended weekly burn | ")
+    assert all(label in draft.pricing for label in old) and all(label in with_plan_pace(draft.pricing, draft.pricing_model) for label in old)
+    other = replace(current_identity(), settings=current_identity().settings.model_copy(update={"legal_name": "Pinewater IT"}))
+    assert export_name(other) != "Hoyack"
+    with identity_scope(other):  # a draft from before reads plain too
+        text = with_plan_pace(draft.pricing, draft.pricing_model)
+        glance = _rate_and_pace(from_pricing_model(draft.pricing_model, None))
+    assert glance.startswith("Hourly rate: $150/hr. Work each week: ") and glance.endswith(" hrs/week.")
+    assert "| Hourly rate | $150/hr |" in text and "| Work each week | " in text and not any(label in text for label in old)
