@@ -172,6 +172,14 @@ def multiplier_node(b: _Builder, state: str, percentile: int, value: Decimal) ->
     return node_id
 
 
+def own_multiplier_node(b: _Builder, percentile: int, percent: Decimal, value: Decimal) -> str:
+    """The same node where the firm's own method gives the allowance: 1 + its percent / 100."""
+    node_id = f"uncertainty.multiplier.P{percentile}"
+    b.add(node_id, "own_allowance.v1", [b.literal("allowance", percent / 100, "fraction", assertion="method.own_allowance", status="judgment")],
+          value, "ratio", note="1 + the allowance of the firm's own method")
+    return node_id
+
+
 def build_trace(
     estimate: Estimate,
     reg: Registry,

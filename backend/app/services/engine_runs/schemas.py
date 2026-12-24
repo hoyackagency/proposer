@@ -171,6 +171,33 @@ class QuotePolicy(_Strict):
     percentile: Literal[50, 70, 80] = 70
 
 
+class OwnMethod(_Strict):
+    """The firm's own story point method this run was made with. Its hours a point stand on the tasks and its hours a week in
+    `capacity.paces`; its allowance is added to the expected hours in place of the run's own."""
+
+    key: str = Field(min_length=1, max_length=60)
+    name: str = Field(min_length=1, max_length=200)
+    version: int = Field(default=1, ge=1)
+    allowance_percent: Decimal = Field(ge=0, le=200, allow_inf_nan=False)
+
+    @classmethod
+    def of(cls, method) -> "OwnMethod":
+        percent = Decimal(format(method.allowance_percent.normalize(), "f"))
+        return cls(key=method.key, name=method.name, version=method.version, allowance_percent=percent)
+
+
+ONE_PERSON = 40  # hours a week
+
+
+def own_capacity(method=None) -> CapacitySettings:
+    """The capacity of a plan's run from today: the engine's own, or the hours a week of the firm's method (`method`). More
+    hours than one person works are the whole team's, so no other team sizes are offered beside them."""
+    if method is None:
+        return CapacitySettings(start_date=date.today())
+    pace = Decimal(format(method.hours_per_week.normalize(), "f"))
+    return CapacitySettings(start_date=date.today(), paces=[pace], **({"resources_max": 1} if pace > ONE_PERSON else {}))
+
+
 DriverKind = Literal[
     "no_ai", "ai_effect", "sfp_size_multiplier", "pdr_multiplier", "package_hours_multiplier",
     "risk_probability", "risk_impact_multiplier", "role_availability", "package_wait_weeks",
@@ -314,6 +341,7 @@ class EngineRunInput(_Strict):
     quote_policy: QuotePolicy | None = Field(default=None, exclude_if=lambda value: value is None)
     scenario: ScenarioInput | None = Field(default=None, exclude_if=lambda value: value is None)
     bidding_methodology: Literal["story_points"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    own_method: OwnMethod | None = Field(default=None, exclude_if=lambda value: value is None)
     delivery_block_cap_hours: Decimal | None = Field(
         default=None, gt=0, allow_inf_nan=False, exclude_if=lambda value: value is None
     )
@@ -413,6 +441,8 @@ class EngineRunInput(_Strict):
 
     @model_validator(mode="after")
     def identification_and_story_points(self) -> "EngineRunInput":
+        if self.own_method is not None and (self.bidding_methodology != "story_points" or self.risk_model is not None):
+            raise ValueError("own_method needs bidding_methodology=story_points and no risk_model")
         if self.bidding_methodology != "story_points":
             if len(self.runs) != 3 or len(self.classifications) != 3:
                 raise ValueError("non-story-point runs require exactly three identification runs and classifications")

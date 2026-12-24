@@ -23,6 +23,7 @@ from sqlmodel import Session
 from app.estimation.methods.catalog_loader import load_catalog
 from app.estimation.methods.packages import Basis, WorkPackageInput
 from app.models import Proposal
+from app.schemas.estimation_method import EstimationMethod
 from app.services.planning_documents.schemas import JiraPlan
 
 # The plan's field where the engine input says `requirements` (the engine input is built from functional_requirements).
@@ -160,10 +161,12 @@ def _annotated(text: str, blocks: list[_Block], package_blocks: dict[str, str]) 
     return text
 
 
-def dry_run(session: Session, proposal: Proposal, plan: JiraPlan, sent_rate: float | None = None) -> None:
+def dry_run(session: Session, proposal: Proposal, plan: JiraPlan, sent_rate: float | None = None,
+            method: EstimationMethod | None = None) -> None:
     """Raise ValueError (the correction) unless the engine would price this plan as a complete run that leaves a priced,
     selectable row for the chain to offer. The trial is priced at the rate of the run itself (`sent_rate`: the one sent with
-    the write). With none it checks the plan all the same: a missing rate is not the model's to correct."""
+    the write). With none it checks the plan all the same: a missing rate is not the model's to correct. `method`: the
+    firm's own numbers the plan is made with."""
     from app.services.engine_runs.pipeline import run_engines
     from app.services.engine_runs.service import current_commercial, current_labor_cost
     from app.services.offering_planning_chain import select_offer_row
@@ -175,7 +178,7 @@ def dry_run(session: Session, proposal: Proposal, plan: JiraPlan, sent_rate: flo
     try:
         inputs = engine_input_from_plan(
             plan.model_dump(mode="json"), proposal.max_block_hours, source_id="dry-run",
-            maturity_evidence="Dry run of a generated Jira plan before it is stored.",
+            maturity_evidence="Dry run of a generated Jira plan before it is stored.", method=method,
         )
         package_blocks = {block.package_id: block.id for block in inputs.delivery_blocks or []}
         stamped = inputs.model_copy(update={
@@ -214,6 +217,7 @@ def dry_run(session: Session, proposal: Proposal, plan: JiraPlan, sent_rate: flo
     raise ValueError(_annotated("; ".join([*named, *engine_lines]), blocks, package_blocks))
 
 
-def plan_check(session: Session, proposal: Proposal, sent_rate: float | None = None) -> Callable[[JiraPlan], None]:
+def plan_check(session: Session, proposal: Proposal, sent_rate: float | None = None,
+               method: EstimationMethod | None = None) -> Callable[[JiraPlan], None]:
     """The ``chat_json(check=...)`` hook for a Jira plan of this proposal."""
-    return lambda plan: dry_run(session, proposal, plan, sent_rate)
+    return lambda plan: dry_run(session, proposal, plan, sent_rate, method)

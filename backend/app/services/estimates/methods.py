@@ -14,7 +14,7 @@ from app.models import Proposal
 from app.schemas.estimation_method import EstimateItem, EstimationMethod, MethodLine
 from app.schemas.estimates import EstimateFigures, MethodEstimateRead, MethodEstimateWrite
 from app.services.engagement import weeks_text
-from app.services.estimates import store
+from app.services.estimates import start, store
 from app.services.estimates.calc import Missing, Result, calculate
 
 HOURLY = "t_and_m"
@@ -129,13 +129,19 @@ def read(session: Session, proposal: Proposal) -> MethodEstimateRead | None:
     live = _live_rate(session, proposal)
     if (found := _parts(stored)) is not None:
         return preview(*found, pricing_method_of(session, proposal)).model_copy(update={"used": True, "live_rate": live, "show_comparison": bool(stored.get("show_comparison"))})
-    _, content = _plan(session, proposal)
+    document, content = _plan(session, proposal)
     if content is None:
         return None
-    own = [m for m in get_org_settings(session, proposal).estimation.methods if m.based_on == "story_points" and not m.archived]
-    base = own[0] if own else READY[0]
+    rates = {Decimal(str(task["hours_per_story_point"])) for task in content["tasks"]}
+    each = rates.pop() if len(rates) == 1 else None
+    base = start.of_plan(document)
+    if base is None:
+        own = [m for m in get_org_settings(session, proposal).estimation.methods if m.based_on == "story_points" and not m.archived]
+        base = own[0] if own else READY[0]
+    elif each is not None:
+        base = base.model_copy(update={"lines": [base.lines[0].model_copy(update={"value": each}), *base.lines[1:]]})
     return preview(_with_run_allowance(session, proposal, base), plan_items(content), live, pricing_method_of(session, proposal)).model_copy(
-        update={"live_rate": live, "from_plan": True})
+        update={"live_rate": live, "from_plan": True, "plan_hours_per_point": None if each is None else float(each)})
 
 
 def _with_run_allowance(session: Session, proposal: Proposal, method: EstimationMethod) -> EstimationMethod:
@@ -144,7 +150,7 @@ def _with_run_allowance(session: Session, proposal: Proposal, method: Estimation
     from app.services.estimates import figures
 
     view = engine_offer_view(session, proposal) if proposal.engine_offer_json else None
-    if view is None:
+    if view is None or view.own_method is not None:  # the run took its allowance from this very method
         return method
     work = figures._engine_work(view)
     percent = (work.priced / work.expected - 1) * 100 if work.expected else Decimal(0)

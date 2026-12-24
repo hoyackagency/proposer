@@ -169,6 +169,7 @@ def mixed_estimate_stage(inputs: EngineRunInput, requirements, adopted: Function
         strike=tuple(inputs.estimate.strike),
         delivery_block_cap_hours=inputs.delivery_block_cap_hours,
         story_points=inputs.bidding_methodology == "story_points",
+        own_allowance=inputs.own_method.allowance_percent if inputs.own_method is not None else None,
     )
     if inputs.scenario is not None:
         driver = inputs.scenario.driver_data()

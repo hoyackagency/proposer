@@ -475,6 +475,8 @@ def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan 
     without them is the legacy pipeline, byte for byte."""
     reg = reg or registry()
     plan = plan or load_plan(reg)
+    if inputs.own_method is not None:  # the firm's own hours a week count as they are; the plan's limit is Hoyack's
+        plan = Plan({**plan.values, "hpr_max": max(plan.hpr_max, *inputs.capacity.paces)})
     out: dict = {}
     locators: dict[str, dict] = {}
     trace = trace_error = None

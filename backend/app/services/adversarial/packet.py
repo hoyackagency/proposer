@@ -148,6 +148,8 @@ def engine_offer_evidence(view) -> dict:
         if percentile == view.priced_percentile:
             label = f"P{percentile} (modeled, priced)" if view.phase3 else "P70 (priced)"
         effort_hours[label] = hours(view.hours[f"P{percentile}"])
+    if view.own_method is not None:  # the firm's own allowance: no percentile of anything
+        effort_hours = {"expected": hours(view.hours["P50"]), "priced": hours(view.hours[f"P{view.priced_percentile}"])}
     evidence = {
         "source": vendor_text("Hoyack estimating engine offer (adopted run)", attributive=True),
         "team": team(row["resources"], row["pace"]),

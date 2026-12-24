@@ -26,7 +26,7 @@ from app.estimation.risk.catalog_loader import RiskPolicy
 from app.estimation.risk.schemas import RiskModelInput
 from app.estimation.risk.simulation import simulate
 from app.estimation.trace import (
-    ALLOCATION_NOTE, EVIDENCE_ORDER, P50_NOTE, CalculationNode, NodeInput, _Builder, _close, multiplier_node,
+    ALLOCATION_NOTE, EVIDENCE_ORDER, P50_NOTE, CalculationNode, NodeInput, _Builder, _close, multiplier_node, own_multiplier_node,
     reconcile_core, trace_estimate, trace_nodes, weakest,
 )
 
@@ -370,7 +370,9 @@ def build_mixed_trace(mixed: MixedEstimate, reg: Registry, classes: dict[str, It
         _risk_trace(b, mixed)
     for p in sorted(mixed.multipliers):
         if mixed.simulation is None:
-            multiplier_id = multiplier_node(b, mixed.state, p, mixed.multipliers[p])
+            own = mixed.own_allowance if p != 50 else None
+            multiplier_id = multiplier_node(b, mixed.state, p, mixed.multipliers[p]) if own is None \
+                else own_multiplier_node(b, p, own, mixed.multipliers[p])
             b.add(f"effort.total.P{p}", "effort.total.base_times_multiplier.v1",
                   [b.node("base_total", "effort.base_total", "person_hour"), b.node("multiplier", multiplier_id, "ratio")],
                   mixed.totals[p], "person_hour", display=mixed.displayed[p].total)

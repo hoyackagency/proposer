@@ -26,6 +26,8 @@ def _cell(text) -> str:
 
 
 def team(resources: int, pace: str) -> str:
+    if resources == 1 and Decimal(pace) > 40:  # only a firm's own hours a week go above what one person works
+        return f"Our team at {Decimal(pace).normalize():f} hours/week"
     people = "1 specialist" if resources == 1 else f"{resources} specialists"
     return f"{people} at {Decimal(pace).normalize():f} hours/week"
 

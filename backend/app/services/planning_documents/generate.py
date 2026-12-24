@@ -11,9 +11,11 @@ from sqlmodel import Session, select
 from app.core.config import get_settings
 from app.estimation.methods.catalog_loader import load_catalog
 from app.models import AgentRun, PlanningDocument, Proposal
+from app.schemas.estimation_method import EstimationMethod
 from app.schemas.planning_document import PlanningGenerateRequest
 from app.services import hermes_client, llm_ledger
 from app.services import proposal_writer_service as pws
+from app.services.estimates import start
 from app.services.planning_documents import templates
 from app.services.planning_documents.catalog import DOCUMENT_CATALOG, DocumentKind
 from app.services.planning_documents.engine_check import plan_check
@@ -161,12 +163,12 @@ def _system(kind: DocumentKind, max_block_hours=None, engine: bool = False, rate
 
 
 def _call_options(session: Session, proposal: Proposal, kind: DocumentKind, engine_check: bool,
-                  sent_rate: float | None = None) -> dict:
+                  sent_rate: float | None = None, method: EstimationMethod | None = None) -> dict:
     """Two correction requests for every kind (one validator error is reported per attempt, and a stopped keystone kind
     wastes the whole chain); the Jira plan's engine dry run as the check only when the caller asks for it."""
     options: dict = {"retries": 2}
     if engine_check and kind == "jira_plan":
-        options["check"] = plan_check(session, proposal, sent_rate)
+        options["check"] = plan_check(session, proposal, sent_rate, method)
     return options
 
 
@@ -249,6 +251,11 @@ def generate_documents(
     if proposal is None:
         raise ValueError("Proposal not found")
     kinds = sorted(set(request.kinds), key=lambda kind: DOCUMENT_CATALOG[kind]["order"])
+    story_points = proposal.bidding_methodology == "story_points"
+    # The firm's own numbers, copied once per run: the plan, its dry run and its price all read this copy.
+    method = start.for_new_plan(session, proposal) if story_points and "jira_plan" in kinds else None
+    rate = start.hours_a_point(method) if method is not None else (
+        get_settings().planning_hours_per_story_point if story_points else None)
     run = AgentRun(
         proposal_id=proposal_id,
         agent_name="planning_documents",
@@ -256,6 +263,7 @@ def generate_documents(
             "definition_snapshot_id": str(definition.snapshot_id),
             "kinds": kinds,
             "hermes_profile": request.hermes_profile,
+            **({start.COPY: method.model_dump(mode="json")} if method is not None else {}),
         }, sort_keys=True),
         output_json=json.dumps({"versions": {}, "failures": {}}, sort_keys=True),
         model_used="pending",
@@ -309,8 +317,6 @@ def generate_documents(
                         "frozen_source": definition.text,
                         "upstream_documents": upstream,
                     }, sort_keys=True)
-                    story_points = proposal.bidding_methodology == "story_points"
-                    rate = get_settings().planning_hours_per_story_point if story_points else None
                     content = hermes_client.chat_json(
                         str(config["hermes_profile"]),
                         _system(kind, proposal.max_block_hours, story_points, rate,
@@ -320,7 +326,7 @@ def generate_documents(
                         timeout=get_settings().hermes_timeout_seconds,
                         repair=lambda value, kind=kind: repair_content(
                             kind, value, engine_roles=story_points, hours_per_story_point=rate),
-                        **_call_options(session, proposal, kind, engine_check, sent_rate),
+                        **_call_options(session, proposal, kind, engine_check, sent_rate, method),
                     )
                 replied = True
                 document = session.exec(select(PlanningDocument).where(
