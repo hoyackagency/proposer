@@ -6,7 +6,7 @@ import logging
 from typing import Literal
 
 from app.services import design_tokens
-from app.services.charts import data, render
+from app.services.charts import data, render, uncertainty
 
 log = logging.getLogger("app.charts")
 MAX_CHARTS = 5  # kinds_for's truncation only; the layout pass's budget (Limits.max_charts) counts kit-added charts and tables only
@@ -14,13 +14,15 @@ BUILDERS = {"heatmap": lambda view, run, schedule: data.heatmap_spec(view, run),
             "timeline": lambda view, run, schedule: data.timeline_spec(view),
             "cone": lambda view, run, schedule: data.cone_spec(view, run),
             "story_points": lambda view, run, schedule: data.story_points_spec(view),
+            "team_options": lambda view, run, schedule: data.team_options_spec(view),
             "phases": lambda view, run, schedule: data.phases_spec(schedule),
             "hours": lambda view, run, schedule: data.hours_spec(schedule),
             # It prints only on the glance page (engagement_binding): drawn at the glance height, never scaled by CSS.
             "investment": lambda view, run, schedule: data.investment_spec(schedule, height=design_tokens.GLANCE_CHART_HEIGHT_PX)}
 # The spec key holding each kind's rows, so the planner can feed registry.choose from a drawn chart.
 ROWS_KEY = {"pricing_bar": "parts", "kpi_before_after": "bars", "phases": "bars", "hours": "bars", "timeline": "bars",
-            "investment": "points", "risk_heatmap": "points", "milestone": "points", "cone": "points", "phase_gate": "phases", "heatmap": "rows"}
+            "investment": "points", "risk_heatmap": "points", "milestone": "points", "cone": "points", "phase_gate": "phases", "heatmap": "rows",
+            "uncertainty_cone": "steps", "team_options": "rows"}
 _KIT_BUILDERS = {"pricing_bar": lambda c, schedule: data.stacked_spec(schedule),
                  "milestone": lambda c, schedule: data.milestone_spec(schedule),
                  "kpi_before_after": lambda c, schedule: data.kpi_spec(c.rows or [], c.assumption or ""),
@@ -28,8 +30,8 @@ _KIT_BUILDERS = {"pricing_bar": lambda c, schedule: data.stacked_spec(schedule),
                  "phase_gate": lambda c, schedule: data.phase_gate_spec(c.rows or [])}
 STRETCH_BUILDERS = {"pricing_bar": lambda schedule, height: data.stacked_spec(schedule, height=height)}
 _NEEDS_SCHEDULE = ("pricing_bar", "milestone", *data.SCHEDULE_KINDS)
-_RESOLVE_ENGINE_KINDS = (*data.ENGINE_KINDS, "story_points")
-_MASKED_ROWS = ("parts", "bars", "points", "phases", "rows", "blocks")
+_RESOLVE_ENGINE_KINDS = (*data.ENGINE_KINDS, "story_points", "team_options")
+_MASKED_ROWS = ("parts", "bars", "points", "phases", "rows", "blocks", "steps", "notes")
 
 
 def _masked(spec: dict, mask) -> dict:
@@ -48,7 +50,7 @@ def _masked(spec: dict, mask) -> dict:
         return value
 
     out = dict(spec)
-    for key in ("title", "caption", "alt", "assumption"):
+    for key in ("title", "caption", "alt", "assumption", "source"):
         if isinstance(out.get(key), str):
             out[key] = mask(out[key])
     for key in _MASKED_ROWS:
@@ -78,10 +80,12 @@ def _masked_sources(view, schedule, mask):
     return view, schedule
 
 
-def resolve(view=None, run=None, *, schedule=None, kinds: tuple[str, ...] = data.ENGINE_KINDS, mask=None) -> dict:
+def resolve(view=None, run=None, *, schedule=None, kinds: tuple[str, ...] = data.ENGINE_KINDS, mask=None,
+            cone=None) -> dict:
     """Build and render the requested charts; failures become omissions, never exceptions.
 
     Engine kinds need view and run, schedule kinds need schedule. `resolve(view, run)` keeps WS4's engine behaviour.
+    `cone` returns the range of the cone of uncertainty (ranges.for_proposal), or raises ChartOmitted with the reason.
     """
     images, omitted = {}, []
     view_reason = schedule_reason = None
@@ -107,6 +111,11 @@ def resolve(view=None, run=None, *, schedule=None, kinds: tuple[str, ...] = data
                 raise data.ChartOmitted("the engagement schedule is unavailable")
             if kind in _RESOLVE_ENGINE_KINDS and (view is None or run is None):
                 raise data.ChartOmitted("the engine offer is unavailable")
+            if kind == "uncertainty_cone":
+                if cone is None:
+                    raise data.ChartOmitted("there is no low and high for the hours")
+                specs[kind] = _masked(uncertainty.spec(cone()), mask)
+                continue
             specs[kind] = _masked(BUILDERS[kind](view, run, schedule), mask)
         except Exception as exc:  # noqa: BLE001 - recorded below as an omission
             outcome[kind] = exc

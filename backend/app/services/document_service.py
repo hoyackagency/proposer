@@ -29,6 +29,7 @@ from app.models import Client, GeneratedDocument, PricingModel, Proposal, QAReco
 from app.schemas.proposal_writer import ProposalDraft
 from app.services import client_assets, file_store
 from app.services import charts as chart_service
+from app.services.charts import choices as chart_choices
 from app.services import design_tokens, docx_theme, engagement_binding
 from app.schemas.defaults_snapshot import MsaFieldDefaults
 from app.services.design_tokens import HOYACK, PLAIN, Theme
@@ -482,8 +483,11 @@ def _render_preview_html(session: Session, proposal_id: UUID, fonts: Literal["ur
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
-    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True)
-    draft = engagement_binding.bind(session, proposal, draft, charts=True)
+    mask = _chart_mask(proposal, session.get(Client, proposal.client_id))  # the two filters of the files, so the three agree
+    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True, mask=mask)
+    draft = engagement_binding.bind(session, proposal, draft, charts=True, mask=mask)
+    if getattr(draft, "engine_charts", None):
+        draft = draft.model_copy(update={"engine_charts": _guard_chart_text(draft.engine_charts)})
     visuals = _export_visuals(session, proposal, client, draft)
     output_dir = Path(settings.generated_documents_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -543,7 +547,8 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
     with discarded_on_failure(path):
         facts = standard_facts(proposal, client, pricing, draft, "md", get_profile(session, proposal.organization_id), engine_stale=stale_reason(session, proposal, draft),
                                engine_run_changed=draft_run_mismatch(session, proposal, draft),
-                               chart_omissions=(_guard_chart_text(_draft_charts(draft)) or {}).get("omitted", []),
+                               chart_omissions=chart_choices.export_notes(
+                                   proposal, (_guard_chart_text(_draft_charts(draft)) or {}).get("omitted", []), TEXT_RULE),
                                visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None,
                                **priced_delivery_block_facts(session, proposal, draft))
         return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="md", path=path, filename=path.name,
@@ -630,7 +635,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
             kit, kit_state = _layout_kit(session, proposal_id, draft_raw)
             include_charts = chart_service.wanted(session, proposal, draft)
             if kit is not None:
-                kit = _upwork_safe_kit(kit, proposal, client)
+                kit = chart_choices.chosen_kit(proposal, _upwork_safe_kit(kit, proposal, client))
                 if include_charts:
                     # The numeric kinds' rows are computed by registry code and arrive only here: without them registry.choose would
                     # validate empty rows and drop every numeric candidate for want of density.
@@ -699,7 +704,7 @@ def _guard_chart_text(charts: dict | None) -> dict | None:
         return charts
     images, omitted = {}, list(charts.get("omitted", []))
     for kind, image in charts["images"].items():
-        texts = [image.title, image.caption, image.alt, *re.findall(r">([^<]+)</text>", image.svg)]
+        texts = [image.title, image.caption, image.alt, *re.findall(r">([^<]+)</(?:text|tspan)>", image.svg)]
         if _text_rule_hits(GLANCE_HEADING if kind == "investment" else "Pricing", "\n".join(texts)):
             omitted.append((kind, TEXT_RULE))
         else:

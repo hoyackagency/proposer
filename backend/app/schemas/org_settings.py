@@ -17,7 +17,7 @@ from app.schemas.company_profile import (
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.planning_document import PlanningTemplateDocument
 from app.schemas.quote import QuoteTerms
-from app.schemas.shows import Graph
+from app.schemas.shows import Graph, Note
 from app.services.planning_documents.catalog import BiddingMethodology, DocumentProfile
 from app.services.visuals import prompts
 
@@ -268,6 +268,7 @@ class DocumentDefaults(BaseModel):
     # Added later (settings_store.LATER). The graphs a new proposal starts with; None: nobody chose, as before the list
     # existed. No proposal reads it yet (17-15 step 3).
     graphs: list[Graph] | None = None
+    notes: list[Note] | None = None  # the method notes a new proposal starts with; None: all of them
 
 
 class WorkspacePlanningTemplate(BaseModel):

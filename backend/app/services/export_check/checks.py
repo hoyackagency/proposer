@@ -670,7 +670,10 @@ class Check:
 
 
 def check_chart_missing(text: ExportText, facts: ExportFacts) -> list[Hit]:
-    return [Hit("Pricing", f"Chart {kind} was left out: {reason}") for kind, reason in facts.chart_omissions]
+    from app.services.charts import choices
+
+    return [Hit("Pricing", f"The graph \"{choices.LABELS.get(choices.NAME_OF.get(kind), 'Advisory hours')}\" was left out: {reason}")
+            for kind, reason in facts.chart_omissions]
 
 
 def check_visual_unapproved(text: ExportText, facts: ExportFacts) -> list[Hit]:
