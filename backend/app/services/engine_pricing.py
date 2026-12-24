@@ -3,7 +3,7 @@
 import json
 import logging
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 from uuid import UUID
 
@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from app.core import auth
 from app.models.engine_run import EngineRun
+from app.schemas.quote import HoursAllowance
 from app.services.engine_runs.calendar import end_date
 from app.services.engine_runs.service import current_commercial
 
@@ -205,6 +206,19 @@ def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
         bidding_methodology=client.get("bidding_methodology"), delivery_blocks=client.get("delivery_blocks"),
         approved_rate=approved,
     )
+
+
+def hours_allowance(view) -> HoursAllowance | None:
+    """What the price of this offer adds to its expected hours, or None when it adds nothing. For the firm's own pages: no
+    client-facing text reads it."""
+    expected, priced = Decimal(view.hours["P50"]), Decimal(view.hours[f"P{view.priced_percentile}"])
+    if expected <= 0 or priced <= expected:
+        return None
+    percent = (priced / expected - 1) * 100
+    whole = percent.quantize(Decimal(1), ROUND_HALF_UP)
+    return HoursAllowance(
+        expected_hours=float(expected), percent=float(percent.quantize(Decimal("0.1"), ROUND_HALF_UP)), priced_hours=float(priced),
+        text=f"{expected:,.1f} hours + {f'{whole}%' if whole else 'less than 1%'} allowance = {priced:,.1f} hours")
 
 
 def payment_terms_text(session, proposal) -> str:

@@ -18,6 +18,7 @@ from app.models.proposal import Proposal
 from app.models.quote import QuoteLine, QuoteVersion
 from app.schemas.quote import (
     QUOTE_PRESETS,
+    HoursAllowance,
     QuoteLineCreate,
     QuoteLineOut,
     QuoteLineUpdate,
@@ -74,6 +75,15 @@ def hide_source(session: Session, proposal: Proposal, draft=None) -> PriceChoice
     return source
 
 
+def _hours_allowance(session: Session, proposal: Proposal, draft) -> HoursAllowance | None:
+    from app.services.engine_pricing import engine_offer_view, hours_allowance, offer_applies
+
+    if draft is None or not offer_applies(session, proposal, draft):
+        return None
+    view = engine_offer_view(session, proposal)
+    return hours_allowance(view) if view is not None else None
+
+
 def _f(value: Decimal | None) -> float | None:
     return None if value is None else float(value)
 
@@ -112,7 +122,8 @@ def read_quote(session: Session, proposal: Proposal) -> QuoteRead:
     lines += [_line_out(v, costs[v.id]) for v in quote.stored_lines(proposal, terms)]
     return QuoteRead(lines=lines, terms=terms, totals=_totals_out(quote.totals(proposal, draft)),
                      presets=list(QUOTE_PRESETS), prices_hidden=draft_hides_prices(draft),
-                     hide_source=hide_source(session, proposal, draft))
+                     hide_source=hide_source(session, proposal, draft),
+                     hours_allowance=_hours_allowance(session, proposal, draft))
 
 
 def review_document(proposal: Proposal, draft) -> dict:
