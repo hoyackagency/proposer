@@ -170,3 +170,14 @@ def test_the_pictures(offered) -> None:
     assert "The further ahead we look" in prints[0] and "How big each block" not in prints[0].split("<style")[0]
     assert len([n for n in zipfile.ZipFile(output / word.storage_key).namelist() if n.startswith("word/media/")]) >= 4
     print("FILES", output / pdf.storage_key, output / word.storage_key)
+
+
+def test_the_routes(api, bound) -> None:  # noqa: F811
+    http, _, proposal, _, _ = bound
+    start = http.get("/api/v1/settings/proposal-graphs").json()["graphs"]
+    assert {"cone", "timeline", "payments"} <= set(start) and "cone_published" not in start
+    url = f"/api/v1/proposals/{proposal.id}/shows"
+    assert http.get(url).status_code == 200
+    changed = http.patch(url, json={"graphs": ["timeline"]})
+    assert changed.status_code == 200 and [g["name"] for g in changed.json()["graphs"] if g["on"]] == ["timeline"]
+    assert http.patch(url, json={"graphs": ["pie"]}).status_code == 422

@@ -2,12 +2,26 @@
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 
 from app.api.deps import SessionDep
 from app.models import Proposal
-from app.services import shows
+from app.schemas.shows import Graph
+from app.services import settings_store, shows
+from app.services.charts import choices
 
 router = APIRouter(prefix="/proposals/{proposal_id}/shows", tags=["proposals"])
+settings_router = APIRouter(prefix="/settings/proposal-graphs", tags=["settings"])
+
+
+class StartingGraphs(BaseModel):
+    graphs: list[Graph]
+
+
+@settings_router.get("", response_model=StartingGraphs)
+def read_starting_graphs(session: SessionDep) -> StartingGraphs:
+    """The graphs a new proposal of this workspace starts with while nobody chose a list in Settings."""
+    return StartingGraphs(graphs=choices.starting(settings_store.organization_for(session, None)))
 
 
 @router.get("", response_model=shows.ShowsRead)
