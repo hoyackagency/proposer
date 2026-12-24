@@ -4,6 +4,8 @@ from uuid import UUID
 from sqlmodel import Session, select
 
 from app.models import Campaign, Client, CrossExamination, GeneratedDocument, PainChainAnalysis, PricingModel, Proposal, QARecord
+from app.schemas.defaults_snapshot import DefaultsSnapshot
+from app.services.unknown_settings import known
 
 
 def proposal_detail(session: Session, proposal: Proposal) -> dict:
@@ -32,6 +34,7 @@ def proposal_detail(session: Session, proposal: Proposal) -> dict:
             "planning_document_kinds_json", "quote_terms_json",
             "prepared_by",  # the legacy column: the name is the company profile's
         }),
+        "defaults_snapshot": known(DefaultsSnapshot, proposal.defaults_snapshot)[0],
         "planning_document_kinds": proposal.planning_document_kinds,
         "experience": proposal.experience,
         "engine_offer": proposal.engine_offer,

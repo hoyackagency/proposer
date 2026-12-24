@@ -111,3 +111,87 @@ def test_writer_prompt_and_review_binding_carry_the_profile_name(db, monkeypatch
         prompt = pws._proposal_context(proposal, client, [], None, ProposalWriterRequest(), excerpt_chars=excerpt_chars, session=s)
         assert '"prepared_by":"Hoyack Proposals Desk"' in prompt and '"prepared_by":"James Rutland"' not in prompt
     assert proposal_binding(proposal)["prepared_by"] == "Hoyack Proposals Desk"
+
+
+def _workspace_proposal(s: Session, organization_id) -> Proposal:
+    client = Client(company_name="Riverside Clinic", organization_id=organization_id)
+    s.add(client)
+    s.commit()
+    proposal = Proposal(client_id=client.id, title="Managed Security", organization_id=organization_id, msa_template="none")
+    s.add(proposal)
+    s.commit()
+    return proposal
+
+
+def test_documents_print_the_workspaces_own_name_until_somebody_types_one(db, monkeypatch) -> None:
+    """17-16, 6.1 item 8. "Proposal team" is what a new workspace starts with, not a name anyone chose."""
+    from docx import Document
+
+    from app.services import document_service as docs
+    from app.services import document_storage
+    from app.services.adversarial.packet import proposal_binding
+    from app.services.identity import identity_for, vendor_name
+    from app.services.settings_store import get_org_settings, merge_group
+    from tests.settings_fixtures import CLIENT_ORG, OLIVE
+
+    def refused(_config):
+        raise RuntimeError("no gateway in tests")
+
+    s, http = db
+    monkeypatch.setattr(pws, "_prepare_hermes", refused)
+    names: dict = {}
+    monkeypatch.setattr(cp, "workspace_name", names.get, raising=False)
+    proposal = _workspace_proposal(s, CLIENT_ORG)
+
+    def printed(name: str) -> None:
+        row = f"| {proposal.version} | {name} | Initial Draft |"
+        saved = docs.generate_markdown(s, proposal.id, force=True)
+        markdown = document_storage.resolve(saved.storage_key, proposal).read_text(encoding="utf-8")
+        assert f"Prepared by: {name}" in markdown and row in markdown and saved.created_by == name
+        html = docs.render_preview_html(s, proposal.id)
+        assert f"Prepared by: {name}" in html and f"<td>{name}</td>" in html
+        word = Document(document_storage.resolve(docs.generate_docx(s, proposal.id, force=True).storage_key, proposal))
+        assert f"Prepared by: {name}" in [paragraph.text for paragraph in word.paragraphs]
+        assert any(name == cell.text for table in word.tables for line in table.rows for cell in line.cells)
+        assert proposal_binding(proposal)["prepared_by"] == name  # what the review reads is what prints
+
+    printed("Proposal team")  # the workspace's name cannot be read: as before
+    sent = docs.generate_markdown(s, proposal.id, force=True)
+
+    names[CLIENT_ORG] = "Northwind Security"
+    printed("Northwind Security")
+    # Only the printed name follows the workspace: the setting is still the seed, so setup still asks for a name and
+    # the prompts' own sentences still say "the vendor".
+    assert get_org_settings(s, CLIENT_ORG).identity.prepared_by == cp.get_profile(s, CLIENT_ORG).prepared_by == "Proposal team"
+    assert vendor_name(identity_for(s, proposal=proposal)) == "the vendor"
+    # A document already made is the file that was made.
+    old = http.get(f"/api/v1/proposals/{proposal.id}/documents/{sent.id}")
+    assert old.status_code == 200 and "Prepared by: Proposal team" in old.text and "Northwind" not in old.text
+    s.refresh(sent)
+    assert sent.created_by == "Proposal team"
+
+    merge_group(s, CLIENT_ORG, "identity", lambda _: {"prepared_by": "Dana Reyes"}, actor=OLIVE)
+    printed("Dana Reyes")
+
+
+def test_a_workspace_name_that_cannot_be_read_is_no_name(monkeypatch, caplog) -> None:
+    from types import SimpleNamespace
+
+    from sqlalchemy.exc import OperationalError
+
+    from app.core import auth
+    from tests.settings_fixtures import CLIENT_ORG
+
+    def unreachable():
+        raise OperationalError("select name", {}, Exception("connection refused"))
+
+    monkeypatch.setattr(auth, "_connect", unreachable)
+    assert cp.workspace_name(None) is None and cp.workspace_name(CLIENT_ORG) is None  # sign-in is off: nothing to ask
+    assert not caplog.records
+    monkeypatch.setattr(auth, "enabled", lambda: True)
+    assert cp.workspace_name(CLIENT_ORG) is None and not caplog.records  # SQLite has no core
+    monkeypatch.setattr(auth.db, "engine", SimpleNamespace(dialect=SimpleNamespace(name="postgresql")))
+    assert cp.workspace_name(CLIENT_ORG) is None and "workspace_name_unread" in caplog.text
+    # A row in no session still knows its organization.
+    monkeypatch.setattr(cp, "workspace_name", {CLIENT_ORG: "Northwind Security"}.get)
+    assert cp.prepared_by(Proposal(title="T", organization_id=CLIENT_ORG)) == "Northwind Security"
