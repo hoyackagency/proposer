@@ -122,7 +122,8 @@ class _Carried:
     def _stays(self, path, field, other):
         """Whether a single earlier value stays beside or instead of the new one."""
         if path == RATE and field.get("proposed") is None:
-            return False  # the card that asks for the rate comes back by itself while a service waits for it
+            # Its card comes back by itself while a service waits for it. One that was skipped is no card again.
+            return other is None and self.decided.get(path, {}).get("state") == "skipped"
         if path == LOGO and self.logo is None:
             return False  # its picture is gone
         if other is None:

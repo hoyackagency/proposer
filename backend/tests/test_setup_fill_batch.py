@@ -711,6 +711,18 @@ def test_a_second_restart_without_progress_ends_with_what_was_read(reader, db_se
 
 # ---- a new read keeps what the last one left open ----
 
+def test_a_second_read_does_not_ask_for_a_rate_that_was_skipped(reader, db_session):
+    first = send(reader.client, texts=[answer({"services": {"offerings": [{"name": "Managed IT"}]}})])
+    save(reader.client, first)
+    assert reader.client.post(f"{ROOT}/{first['id']}/skip", json={"paths": [RATE]}).status_code == 200
+    second = send(reader.client, texts=[answer({"services": {"offerings": [{"name": "Backups"}]}})])
+    found = save(reader.client, second)
+    assert state(found, RATE) == "skipped" and found[RATE]["proposed"] is None
+    accept(reader.client, second, RATE, edits={RATE: 80})  # it can still be given
+    db_session.expire_all()
+    assert {row.name for row in db_session.exec(select(Campaign).where(Campaign.kind == "offering"))} == {"Managed IT", "Backups"}
+
+
 def test_a_second_read_keeps_open_questions_and_waiting_services(reader, db_session):
     first = send(reader.client, texts=[answer({"services": {"offerings": [{"name": "Managed IT"}, {"name": "Audits"}]},
                                                "facts": {"facts": ["Reviews cost $90.", "We work in English."]}})])
