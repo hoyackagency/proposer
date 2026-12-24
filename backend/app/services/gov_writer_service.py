@@ -19,6 +19,7 @@ from app.schemas.gov import (
 from app.schemas.proposal_writer import PricingCostModel, ProposalWriterRequest
 from app.services import hermes_client, llm_ledger
 from app.services.engagement import plan_pace
+from app.services.industries.notes import writer_note
 from app.services.pricing.planning import PlanningPricesHidden
 from app.services.document_profiles import (
     GOV_BY_ID, GOV_MODEL_SECTION_IDS, GOV_RULES, GOV_SECTIONS, TABLE_CELL_BUDGET_CHARS, parse_draft,
@@ -89,12 +90,23 @@ def _facts(evidence: dict, pricing_section: GovSection) -> str:
             + "\nAuthoritative price section (do not repeat amounts elsewhere):\n" + pricing_section.model_dump_json())
 
 
-def shared_prefix(evidence: dict, pricing_section: GovSection, outline: GovOutline | None) -> str:
+def trade_note(session, proposal: Proposal | None, request: ProposalWriterRequest) -> str:
+    """What the writer is told about the kind of work, as a rule of its own after GOV_RULES. Never part of the evidence,
+    which the price reads too. Empty for a proposal without a kind of work: its prompts stay as they were."""
+    from app.services import proposal_writer_service as pws
+    if proposal is None:
+        return ""
+    fixed = pws._is_planning_request(request) or (request.pricing_method or proposal.pricing_method) == "fixed_price"
+    note = writer_note(session, proposal, fixed_price=fixed)
+    return f"\n{note}\n" if note else ""
+
+
+def shared_prefix(evidence: dict, pricing_section: GovSection, outline: GovOutline | None, note: str = "") -> str:
     """What every section call has in common, byte for byte, so the gateway can reuse its prompt cache: the rules, the
     definitions, the shared plan when there is one, the evidence and the price section. What differs per call goes last,
     in section_tail."""
     plan = ("\nAuthoritative shared plan (cite its ids and names):\n" + outline.model_dump_json()) if outline is not None else ""
-    return GOV_RULES + _definitions() + plan + _facts(evidence, pricing_section)
+    return GOV_RULES + note + _definitions() + plan + _facts(evidence, pricing_section)
 
 
 def section_tail(section_id: str, instruction: str | None) -> str:
@@ -113,17 +125,18 @@ def section_tail(section_id: str, instruction: str | None) -> str:
     return tail
 
 
-def outline_prompt(evidence: dict, pricing_section: GovSection) -> str:
+def outline_prompt(evidence: dict, pricing_section: GovSection, note: str = "") -> str:
     """The ask for the shared plan the section calls then cite."""
     ask = ("\nWrite the shared plan for this proposal: deliverables with ids, work packages, proposed roles (never named people), "
            "milestones and key assumptions, consistent with the evidence and the price section.\n")
-    return GOV_RULES + ask + _definitions() + _facts(evidence, pricing_section)
+    return GOV_RULES + note + ask + _definitions() + _facts(evidence, pricing_section)
 
 
-def write_outline(evidence: dict, pricing_section: GovSection, request: ProposalWriterRequest, *, config: dict, reasoning_effort: str | None) -> GovOutline:
+def write_outline(evidence: dict, pricing_section: GovSection, request: ProposalWriterRequest, *, config: dict, reasoning_effort: str | None,
+                  note: str = "") -> GovOutline:
     """One call for the shared plan; `config` is the gov role's config, already resolved."""
     with llm_ledger.scope(caller="gov.outline"):
-        return _call_json(outline_prompt(evidence, pricing_section), GovOutline, request, role="gov", config=config, reasoning_effort=reasoning_effort)
+        return _call_json(outline_prompt(evidence, pricing_section, note), GovOutline, request, role="gov", config=config, reasoning_effort=reasoning_effort)
 
 
 def _with_one_retry(label: str, call):
@@ -206,7 +219,7 @@ def merge_narratives(parts: dict[str, GovNarrative]) -> GovNarrative:
 
 
 def _generate_narrative(evidence, pricing_section, request, section_id=None, instruction=None, *, session,
-                        outline: GovOutline | None = None) -> GovNarrative:
+                        outline: GovOutline | None = None, note: str = "") -> GovNarrative:
     """The model-written narrative: the outline call (unless `outline` is given, a regeneration's stored one), then one call
     per section, all of GOV_MODEL_SECTION_IDS or just `section_id`, merged. The gov config is resolved and the gateway
     prepared once per write, in this thread. The narrative carries the outline its sections were written to."""
@@ -217,8 +230,8 @@ def _generate_narrative(evidence, pricing_section, request, section_id=None, ins
     settings = get_settings()
     workers, effort = settings.gov_section_workers, settings.gov_section_reasoning_effort or None
     if outline is None:
-        outline = _with_one_retry("Outline", lambda: write_outline(evidence, pricing_section, request, config=config, reasoning_effort=effort))
-    parts = write_sections(GOV_MODEL_SECTION_IDS if section_id is None else [section_id], shared_prefix(evidence, pricing_section, outline),
+        outline = _with_one_retry("Outline", lambda: write_outline(evidence, pricing_section, request, config=config, reasoning_effort=effort, note=note))
+    parts = write_sections(GOV_MODEL_SECTION_IDS if section_id is None else [section_id], shared_prefix(evidence, pricing_section, outline, note),
                            request, config=config, workers=workers, reasoning_effort=effort, instruction=instruction)
     narrative = merge_narratives(parts)
     narrative.outline = outline
@@ -570,7 +583,7 @@ def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, r
         config = pws._resolve_llm_config(request, session=session)
         run.model_used = pws._llm_model_used(pws._resolve_llm_config(request, role="gov", session=session))
         price, snapshot, source, variant = _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
-        narrative = _generate_narrative(evidence, price, request, session=session)
+        narrative = _generate_narrative(evidence, price, request, session=session, note=trade_note(session, proposal, request))
         for item in narrative.review_items:
             item.id = "model:" + item.section_id + ":" + item.id
             item.resolved, item.resolution = False, ""
@@ -732,7 +745,8 @@ def regenerate_gov_section(session, proposal_id, latest, request):
         if request.section_key in {"administrative", "appendices", "qualifications_past_performance"}:
             raise ValueError("Edit supplied administrative information or experience directly; it cannot be invented by regeneration")
         result = _generate_narrative(
-            payload["evidence"], price, writer_request, request.section_key, request.instruction, session=session, outline=draft.outline
+            payload["evidence"], price, writer_request, request.section_key, request.instruction, session=session, outline=draft.outline,
+            note=trade_note(session, proposal, writer_request),
         )
         latest, draft = _draft_now(session, proposal_id, latest)
         if draft.outline is None:  # a draft from before the outline: keep the one this section was written to

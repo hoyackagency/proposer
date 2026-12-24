@@ -65,7 +65,10 @@ from app.services.identity import (
     vendor_text, with_export_identity,
 )
 from app.schemas.org_settings import CommercialSettings
-from app.services.proposal_definition import DefinitionInput, definition_qa_records
+from app.services.industries.notes import writer_note
+from app.services.industries.questions import readable
+from app.services.proposal_definition import DefinitionInput, definition_qa_records, without_trade_answers
+from app.services.proposal_questions import is_trade_key
 
 
 EDITABLE_DRAFT_FIELDS = {
@@ -849,7 +852,7 @@ def run_proposal_writer(
         variant_registry.refuse_retired_variant(_proposal_campaigns(proposal))
     client = session.get(Client, proposal.client_id)
     if definition is None:
-        qa_records = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
+        qa_records = readable(session, proposal_id, session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all())
     else:
         qa_records = definition_qa_records(session, proposal_id, definition)
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
@@ -2373,6 +2376,8 @@ def _run_writer_tasks(
         profile=profiles.get("pricing"),
     )
     structure_block = letter_structure_instruction(request)
+    # Only the text is written from this. The estimate and the price read the same context without it.
+    trade_note = writer_note(session, proposal, fixed_price=fixed_price and not hidden)
     writer_task = llm_tasks.TaskSpec(
         name="writer",
         persona=proposal_writer,
@@ -2420,6 +2425,7 @@ def _run_writer_tasks(
                 else ""
             )
             + (f"\n{structure_block}" if structure_block else "")
+            + (f"\n{trade_note}" if trade_note else "")
             + "\n\n" + context
         ),
         expected_output="Valid JSON matching the requested keys.",
@@ -3884,7 +3890,10 @@ def _organization_pricing_method(proposal: Proposal | None) -> str | None:
 
 
 def discovery_text(proposal: Proposal, qa_records: Sequence[QARecord]) -> str:
-    return "\n".join([proposal.notes or ""] + [r.answer or "" for r in qa_records]).strip()
+    """Where terms agreed with the client are looked for. The answers about the kind of work are left out, also those inside
+    a saved brief: "they have a monthly cap of 80 tickets" is a size, not a limit on our price."""
+    answers = [r.answer or "" for r in qa_records if not is_trade_key(r.question_key or "")]
+    return "\n".join(without_trade_answers(text) for text in [proposal.notes or "", *answers]).strip()
 
 
 def _method_terms(method, *, request, constraints, discovery, commercial: CommercialSettings, cost_model) -> PaymentTerms | None:

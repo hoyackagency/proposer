@@ -30,6 +30,7 @@ from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
 from app.schemas.proposal_writer import PlanningDraft, ProposalDraft, ProposalWriterRequest
 from app.services import hermes_client, llm_ledger, llm_tasks
 from app.services.identity import vendor_text
+from app.services.industries.notes import writer_note
 from app.services.pricing.money import money, round_half_up
 from app.services.pricing.planning import (
     PlanningPricesHidden,
@@ -374,6 +375,8 @@ def run_planning_writer(
                 f"For this planning short bid, the executive_summary may publish only the exact fixed planning fee of {_usd(table.fixed_fee)}; "
                 "implementation and all other narrative fields keep the no-new-price rules."
             )
+        if trade_note := writer_note(session, proposal, fixed_price=True):  # the size and the price were worked out without it
+            narrative_context += f"\n\n{trade_note}"
         narrative = _write_narrative_with_llm(narrative_context, request, session=session)
         narrative = pws._strengthen_executive_summary(
             pws._sanitize_client_facing_draft(narrative), client, request=request, proposal=proposal,
