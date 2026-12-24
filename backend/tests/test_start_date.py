@@ -9,7 +9,7 @@ from app.services import engagement, shows
 from app.services.engagement import GLANCE_HEADING
 from app.services.engine_pricing import engine_offer_view
 from app.services.engine_pricing_render import day, key_dates
-from app.services.engine_runs.calendar import end_date, working_weeks
+from app.services.engine_runs.calendar import working_weeks
 from app.services.estimates import choice, store
 from tests.settings_fixtures import ACME, http, make_proposal, owner_client, signed_in  # noqa: F401
 from tests.test_charts_binding import fake_render  # noqa: F401
