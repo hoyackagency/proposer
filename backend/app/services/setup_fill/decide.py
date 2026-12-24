@@ -1019,7 +1019,8 @@ class _Work:
             raise HTTPException(422, CHOOSE)
         # Of two that it gives for one place, only the owner knows which is theirs. The one they choose is saved.
         disputed = [side.value for _, field in self.fields() if field.path in screen.NAMES_OF_BUSINESS for side in field.options]
-        names = [name for name in self.about.get(str(source.id), {}).get("business", []) if name not in disputed]
+        names = [name for name in self.about.get(str(source.id), {}).get("business", [])
+                 if not any(isinstance(side, str) and (screen._is(name, side) or diff.same_but_for_the_form(name, side)) for side in disputed)]
         self.decide(path, "saved", names=names)
         source.ours = True
         self._settle()

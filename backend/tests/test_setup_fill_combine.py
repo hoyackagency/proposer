@@ -89,6 +89,13 @@ def test_names_that_differ_by_a_legal_ending_are_one_company(path):
     assert all(item.hold is None and item.path == key for key, item in result.items())
 
 
+@pytest.mark.parametrize(("one", "other"), [("Acme LLC", "ACME, L.L.C."), ("Acme Ltd", "Acme Limited"), ("Acme Inc.", "Acme Incorporated")])
+def test_a_legal_ending_written_in_another_way_is_no_second_name(one, other):
+    result = {item.path: item for item in combine([found(LEGAL, one), found(LEGAL, other, 2)])}
+    assert (result[LEGAL].source_ids, result[LEGAL].hold, result[LEGAL].options) == ([1, 2], None, [])
+    assert {item.hold for item in combine([found(LEGAL, "Acme LLC"), found(LEGAL, "Acme Ltd", 2)])} == {"conflict"}
+
+
 def test_a_long_form_meets_the_legal_name_of_another_source():
     result = {item.path: item for item in combine([
         found(NAME, "Acme"), found(NAME, "Acme LLC", 2), found(LEGAL, "Acme Holdings LLC", 3)])}

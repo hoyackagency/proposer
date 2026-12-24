@@ -954,6 +954,34 @@ def test_a_yes_to_a_file_that_names_two_companies_makes_neither_of_them_ours(bat
     assert [batch.state(path) for path in (LEGAL, F % 0, F % 1)] == ["conflict", "saved", "whose"]
 
 
+@pytest.mark.parametrize("given", ["Harbor Lane LLC", "Harbor Lane", "HARBOR LANE LLC", "Harbor Lane, L.L.C.", "Harbor Lane Ltd",
+                                   "The Harbor Lane"])
+def test_a_disputed_name_is_not_trusted_in_another_spelling_either(batch, given):
+    sides = {"options": [{"value": value, "source_ids": [1]} for value in ("Harbor Lane LLC", "Birch IT")], "hold": "conflict"}
+    batch.add({LEGAL: ("Harbor Lane LLC", sides), F % 0: "We work.", F % 1: ("We bake.", {"source_ids": [2]}),
+               F % 2: ("We bill.", {"source_ids": [3]})}, sources=_named(1, 2, 3),
+              about={"1": {"business": [given, "Birch IT", "Harbor Lane IT Services Inc."]}, "2": {"business": ["Harbor Lane LLC"]},
+                     "3": {"business": ["Harbor Lane IT Services Inc."]}}).save()
+    batch.accept("source:1")
+    # The third name is another company's as far as anyone can tell, and nobody disputes it.
+    assert [batch.state(path) for path in (LEGAL, F % 0, F % 1, F % 2)] == ["conflict", "saved", "whose", "saved"]
+
+
+@pytest.mark.parametrize("given", ["Harbor Lane Technology LLC", "HARBOR LANE TECHNOLOGY, L.L.C."])
+def test_a_file_that_gives_the_saved_legal_name_as_it_is_is_ours(batch, given):
+    batch.write("identity", legal_name="Harbor Lane Technology LLC")
+    batch.add({F % 0: "We work."}, sources=FILE, about={"1": {"business": [given]}}).save()
+    assert batch.state(F % 0) == "saved"
+
+
+def test_a_yes_to_one_file_makes_the_next_one_with_that_name_ours(batch):
+    about = {key: {"business": ["Harbor Lane Technology LLC"]} for key in ("1", "2")}
+    batch.add({F % 0: "We work.", F % 1: ("We bake.", {"source_ids": [2]})}, sources=_named(1, 2), about=about).save()
+    assert [batch.state(path) for path in (F % 0, F % 1)] == ["whose", "whose"]
+    batch.accept("source:1")
+    assert [batch.state(path) for path in (F % 0, F % 1)] == ["saved", "saved"]
+
+
 @pytest.mark.parametrize("kind", ["file", "url"])
 def test_nothing_of_a_source_is_saved_while_it_is_asked_whose_it_is(batch, kind):
     """One detail that may be another business's opens the question. The card says that nothing is saved until the answer."""

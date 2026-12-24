@@ -187,8 +187,11 @@ def _unclear_names(text):
 
 
 def _is(name, other):
-    """The same name, with or without a legal ending on either side."""
-    return names_client(name, other, whole=True) or names_client(other, name, whole=True)
+    """The same name, with the same legal ending in any way of writing it, or with one on one side only."""
+    if not isinstance(name, str) or not isinstance(other, str):
+        return False
+    return (bool(diff._known_by(name, False)) and diff.company_words(name) == diff.company_words(other)
+            or names_client(name, other, whole=True) or names_client(other, name, whole=True))
 
 
 # Often left out when a company is spoken of: "Birch Market" for Birch Market Group.

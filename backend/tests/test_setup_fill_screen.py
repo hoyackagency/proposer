@@ -77,6 +77,16 @@ def test_whose_a_source_is():
     assert not ours(about={"structured": True, "business": ["Acme"]}) and ours(about={"structured": True}, yes=[1])
 
 
+@pytest.mark.parametrize(("one", "other", "same"), [
+    ("Harbor Lane LLC", "Harbor Lane LLC", True), ("Harbor Lane", "HARBOR LANE, L.L.C.", True), ("Harbor Lane LLC", "Harbor Lane, L.L.C.", True),
+    ("Harbor Lane Ltd", "Harbor Lane Limited", True), ("Harbor Lane Inc.", "Harbor Lane Incorporated", True),
+    ("The Harbor Lane Company", "Harbor Lane Co.", True), ("Harbor Lane S.A.", "Harbor Lane SA", True),
+    ("Harbor Lane LLC", "Harbor Lane Ltd", False), ("Harbor Lane IT Services Inc.", "Harbor Lane LLC", False),
+    ("Harbor Lane IT Services Inc.", "Harbor Lane", False), ("Confidential", "Confidential", False), ("", "", False)])
+def test_one_name_in_several_spellings(one, other, same):
+    assert screen._is(one, other) is screen._is(other, one) is same
+
+
 def test_company_and_signer_need_the_known_name_beside_them():
     def near(path, *names):
         return {path: [{"source_id": 1, "value": "x", "names": list(names)}]}

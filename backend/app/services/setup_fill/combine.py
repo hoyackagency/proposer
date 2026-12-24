@@ -66,7 +66,7 @@ def _form(path, value):
         if detail in ("website", "scheduling_url"):
             return web_address(value)
         if detail in ("prepared_by", "legal_name", "full_name"):
-            return _name_words(value) or normalize(value)
+            return (_name_words if detail == "full_name" else diff.company_words)(value) or normalize(value)
         return normalize(value)
     if detail == "address_lines" and isinstance(value, list):
         return _name_words(" ".join(map(str, value)))
