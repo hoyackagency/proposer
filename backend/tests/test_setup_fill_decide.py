@@ -977,3 +977,14 @@ def test_a_no_while_everything_of_a_file_waits_leaves_it_all_out(batch):
     batch.add({LEGAL: "Birch IT Ltd", F % 0: "We work."}, sources=FILE, about={"1": {"business": ["Acme"]}}).save()
     batch.post("skip", paths=["source:1"])
     assert batch.state(LEGAL) == batch.state(F % 0) == "skipped" and batch.settings().writer.facts == []
+
+
+def test_a_promise_beside_a_price_is_told_too(batch):
+    both = "$99 per user per month, with 1-hour response, 24/7, and a money-back guarantee"
+    table = [{"milestone": "Start", "scope": "Results guaranteed", "estimate": 90}]
+    batch.add({F % 0: both, F % 1: "Reviews cost $90.", F % 2: "Results guaranteed", S % 0: {"name": "Audits", "pricing_table": table}}).save()
+    warned = "This also holds a promise or an offer. If you save it, it could go into every proposal. Save it only if you always keep it."
+    assert [(batch.state(path), batch.field(path)["note"]) for path in (F % 0, F % 1, F % 2, S % 0 + ".pricing_table")] == [
+        ("price", warned), ("price", None), ("commitment", None), ("price", warned)]
+    batch.accept(F % 0)
+    assert batch.field(F % 0)["note"] is None and batch.settings().writer.facts == [both]

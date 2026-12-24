@@ -323,6 +323,13 @@ def asks(section, path, value) -> bool:
     return any(wording(text, result=result) for text, result in _texts(section, path, value))
 
 
+def also_promises(path, value) -> bool:
+    """Whether what waits as a price holds a promise or an offer as well, in any of its texts."""
+    if isinstance(value, (dict, list)):
+        return any(also_promises(path, part) for part in (value.values() if isinstance(value, dict) else value))
+    return isinstance(value, str) and commitment(value, result=path.partition("].")[2].partition("[")[0] in _RESULTS)
+
+
 def names_any(section, path, value, clients) -> bool:
     """Whether a text of a value names one of these clients."""
     return any(mentions(client, text, Names()) for text, _ in _texts(section, path, value) if text for client in clients)
