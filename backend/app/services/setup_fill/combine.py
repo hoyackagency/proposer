@@ -418,6 +418,10 @@ def _resembles(one, other):
     return first == second or _share(first, second) >= SHARE
 
 
+# "We support our clients" does not name the service Support.
+_DONE_TO = frozenset(("our", "your", "their", "the", "all", "every", "each", "you", "them", "a", "an", "clients", "customers"))
+
+
 def _of_a_service(found):
     """Tells which services of this read a sentence is about, if it is about some and so not about the whole business. One
     that names or describes all of them is about the business."""
@@ -428,8 +432,11 @@ def _of_a_service(found):
             services.setdefault(words, []).extend(normalize(quote) for quote in (item.evidence, *sold) if quote)
 
     def about(quote):
-        said, words = normalize(quote or ""), set(map(_one, _name_words(quote)))
-        named = {name for name in services if set(map(_one, name)) <= words}
+        row = _name_words(quote)
+        said, words = normalize(quote or ""), set(map(_one, row))
+        done = {word for word, after in zip(row, row[1:], strict=False) if after in _DONE_TO} - {
+            word for word, after in zip(row, (*row[1:], ""), strict=True) if after not in _DONE_TO}
+        named = {name for name in services if set(map(_one, name)) <= words and not (len(name) == 1 and name[0] in done)}
         told = named or {name for name, quotes in services.items() if said and any(said in one for one in quotes)}
         return told if told != set(services) or named and len(services) == 1 else set()
 

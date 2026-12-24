@@ -231,6 +231,16 @@ def test_a_way_given_for_the_business_goes_to_the_service_it_names():
     assert "default_pricing_method" not in other[0].value  # another source says it
 
 
+@pytest.mark.parametrize("name, sentence, whole", [
+    ("Support", "We bill by the hour and support our clients that way", True), ("Design", "We design every site by the hour", True),
+    ("Support", "Support is billed by the hour", False), ("Support", "By the hour for support", False),
+])
+def test_an_ordinary_word_in_a_sentence_about_the_business_names_no_service(name, sentence, whole):
+    result = combine([service(name), service("Projects"), found(WAYS, sold(("t_and_m", sentence)), evidence=sentence)])
+    assert [item.value for item in result if item.path == USUAL] == (["t_and_m"] if whole else [])
+    assert result[0].value.get("default_pricing_method") == (None if whole else "t_and_m")
+
+
 def test_the_way_of_the_business_stays_beside_those_of_its_services():
     result = {item.path: item for item in combine([
         service("Care plan"), service("Repairs"), found(USUAL, "subscription", 1, evidence="Our care plan is monthly"),
