@@ -104,3 +104,12 @@ def test_the_exported_pricing_section_uses_the_plan_pace(monkeypatch):
     monkeypatch.setattr("app.services.support_pricing.support_terms", lambda _p, _d: None)
     draft = SimpleNamespace(pricing="| Pace | 15 hrs/week |", pricing_model=plan())
     assert document_service._pricing_text(None, draft) == "| Pace | 10 hrs/week |"
+
+
+def test_a_contracts_fees_name_the_plan_pace():
+    from app.services.msa_fields import msa_field_values
+    from tests.test_msa_fields import client, draft, proposal
+
+    stored = draft(pricing_model=plan(), pricing="| Total estimated budget | $3,000 |\n| Recommended weekly burn | 15 hrs/week ($1,500/week) |")
+    fees = msa_field_values(proposal(), client(), stored)["sow_fees_rates_and_payment_terms"]
+    assert fees.startswith("| Total estimated budget | $3,000 |\n| Recommended weekly burn | 10 hrs/week ($1,000/week) |")
