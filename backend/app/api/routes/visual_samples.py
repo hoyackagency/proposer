@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import logging
 from datetime import UTC
 from typing import Annotated, Literal
 from uuid import UUID
@@ -24,6 +25,7 @@ from app.services.visuals.config import load_renderer_config
 
 router = APIRouter(prefix="/settings/visuals/samples", tags=["settings"])
 DESKTOP = UUID(int=0)
+LOG = logging.getLogger(__name__)
 
 
 class VisualSampleCreate(BaseModel):
@@ -81,7 +83,7 @@ def create_visual_sample(body: VisualSampleCreate, session: SessionDep, request:
     if existing := session.exec(lookup).first():
         return replay(existing)
     if not get_settings().visuals_worker_enabled:
-        raise HTTPException(503, "Artwork generation is disabled.")
+        raise HTTPException(503, service.UNAVAILABLE)
     if service.credits_exhausted():
         raise HTTPException(409, service.CREDITS_MESSAGE)
     identity = printed_identity(session, workspace)
@@ -90,7 +92,8 @@ def create_visual_sample(body: VisualSampleCreate, session: SessionDep, request:
     try:
         model = service.image_model(load_renderer_config(session))
     except (RuntimeError, ValueError) as exc:
-        raise HTTPException(503, "Cover generation is unavailable. Check the art director settings.") from exc
+        LOG.warning("Visual sample refused: %s", exc)
+        raise HTTPException(503, service.UNAVAILABLE) from exc
     prompt = prompts.build("cover", body.scene, body.style_prompt, qwen=not uses_gemini(model),
                            scene_direction=body.scene_direction)
     row = VisualSample(organization_id=org, membership_id=member, request_key=idempotency_key,

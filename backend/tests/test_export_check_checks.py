@@ -240,15 +240,15 @@ def test_gov_facts_skip_payment_and_totals() -> None:
 
 
 def test_visual_unapproved_names_the_ready_count() -> None:
-    """§3.12 OI-ALT: the warn names how many candidates wait; without counts the message is today's."""
+    """§3.12 OI-ALT: the warn names how many pictures wait; with none ready the cover is still being made."""
     text = doc(("Pricing", "x"))
     (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover"], visual_ready={"cover": 2}))
-    assert hit.message == ("Visuals waiting for a pick: Cover: 2 candidates ready, none picked. Pick or skip them in the Visuals "
-                           "panel, or turn visuals off.")
-    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover", "concept_2"], visual_ready={"cover": 1}))
-    assert "Cover: 1 candidate ready, none picked; Concept 2." in hit.message
-    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover", "concept_2"]))
-    assert "Cover, Concept 2" in hit.message
+    assert hit.message == ("No cover is picked: 2 pictures are ready. Pick one or choose no cover under Cover artwork, or turn "
+                           "covers off.")
+    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover"], visual_ready={"cover": 1}))
+    assert hit.message.startswith("No cover is picked: 1 picture is ready.")
+    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover"]))
+    assert hit.message == "The cover picture is still being made, so this file has none."
 
 
 def test_budget_unstated_fires_and_stays_silent() -> None:

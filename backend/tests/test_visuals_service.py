@@ -104,16 +104,17 @@ def test_start_generation_takes_the_draft_lock_before_checking_for_an_active_req
 def test_nothing_to_generate_is_rejected(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
     service.update_slot(s, p, "cover", skipped=True)
-    with pytest.raises(VisualRejected, match="Every slot"):
+    with pytest.raises(VisualRejected, match="already has a cover"):
         service.start_generation(s, p)
 
 
-def test_invalid_config_is_rejected(visual_db) -> None:
+def test_invalid_config_is_rejected_and_the_cause_is_logged(visual_db, caplog) -> None:
     s, p = visual_db.session, visual_db.proposal
     s.add(AgentConfig(name="Art", agent_key="visual_art_director", settings_json=json.dumps({"resolution": "8K"})))
     s.commit()
-    with pytest.raises(VisualRejected, match="resolution"):
+    with pytest.raises(VisualRejected, match="can't make pictures right now"):
         service.start_generation(s, p)
+    assert "resolution" in caplog.text
 
 
 def test_regenerate_queues_candidates_with_the_edited_scene(visual_db) -> None:
@@ -134,7 +135,7 @@ def test_regenerate_unskips(visual_db) -> None:
 
 def test_regenerate_rules(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
-    with pytest.raises(VisualRejected, match="Generate visuals first"):
+    with pytest.raises(VisualRejected, match="Say what the cover shows"):
         service.regenerate(s, p, "cover")
     with pytest.raises(VisualRejected, match="digits"):
         service.regenerate(s, p, "cover", SCENE + " Seen 24 times.")
@@ -170,11 +171,11 @@ def test_regenerate_conflicts_while_the_slot_has_candidates_in_flight(visual_db)
 def test_generate_409_while_credits_marker_set(visual_db, monkeypatch) -> None:
     """Spec §5.9: after a Comfy 402, Generate and Regenerate are refused for ten minutes, before any art-director call."""
     s, p = visual_db.session, visual_db.proposal
-    assert service.CREDITS_MESSAGE == "Comfy Cloud refused the job: subscription or credits required"  # byte for byte: the MCP generate_visuals text quotes it
+    assert service.CREDITS_MESSAGE == "We can't make pictures right now. Try again later."  # byte for byte: the MCP generate_visuals text quotes it
     service.mark_credits_exhausted()
-    with pytest.raises(VisualConflict, match="subscription or credits required"):
+    with pytest.raises(VisualConflict, match="can't make pictures right now"):
         service.start_generation(s, p)
-    with pytest.raises(VisualConflict, match="subscription or credits required"):
+    with pytest.raises(VisualConflict, match="can't make pictures right now"):
         service.regenerate(s, p, "cover", SCENE)
     assert service.latest_request(s, p.id) is None and service.candidates_by_slot(s, p.id)["cover"] == []  # no art-director call, nothing queued
     later = service._now() + timedelta(minutes=10, seconds=1)

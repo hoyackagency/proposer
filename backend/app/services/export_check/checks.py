@@ -11,7 +11,6 @@ from app.services.exhibits import THIRD_PARTY_TITLE_RE
 from app.services.export_check.model import ExportFacts, ExportText, Hit, Section, excerpt
 from app.services.export_check.patterns import CONTACT_PATTERNS, address_pattern
 from app.services.price_text import FREE_WORDING_RE, amounts, is_client_budget, our_amounts
-from app.services.visuals.slots import BY_KEY as VISUAL_SLOTS
 
 ALL_FORMATS = frozenset({"md", "docx", "pdf"})
 RENDERED_FORMATS = frozenset({"docx", "pdf"})
@@ -623,16 +622,12 @@ def check_chart_missing(text: ExportText, facts: ExportFacts) -> list[Hit]:
 def check_visual_unapproved(text: ExportText, facts: ExportFacts) -> list[Hit]:
     if not facts.visual_pending:
         return []
-    counted = any(key in facts.visual_ready for key in facts.visual_pending)
-    items = []
-    for key in facts.visual_pending:
-        label = VISUAL_SLOTS[key].label if key in VISUAL_SLOTS else key
-        if key in facts.visual_ready:
-            n = facts.visual_ready[key]
-            label += f": {n} candidate{'s' if n != 1 else ''} ready, none picked"
-        items.append(label)
-    labels = ("; " if counted else ", ").join(items)
-    return [Hit("Visuals", f"Visuals waiting for a pick: {labels}. Pick or skip them in the Visuals panel, or turn visuals off.")]
+    ready = sum(facts.visual_ready.get(key, 0) for key in facts.visual_pending)
+    if not ready:
+        return [Hit("Cover artwork", "The cover picture is still being made, so this file has none.")]
+    pictures = "1 picture is" if ready == 1 else f"{ready} pictures are"
+    return [Hit("Cover artwork", f"No cover is picked: {pictures} ready. Pick one or choose no cover under Cover artwork, "
+                                 "or turn covers off.")]
 
 
 REGISTRY: dict[str, Check] = {
@@ -660,5 +655,5 @@ REGISTRY: dict[str, Check] = {
     "engine_run_changed": Check(check_engine_run_changed, "warn", "The draft was written for an earlier engine run than the current offer"),
     "chart_missing": Check(check_chart_missing, "warn", "A chart was left out of the document"),
     "proposal_expired": Check(check_proposal_expired, "warn", "The expiration date the workspace gave the proposal has passed"),
-    "visual_unapproved": Check(check_visual_unapproved, "warn", "Generated visuals that are still waiting for the owner's pick"),
+    "visual_unapproved": Check(check_visual_unapproved, "warn", "A cover picture that is still being made or waits for someone to pick it"),
 }

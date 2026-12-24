@@ -64,7 +64,9 @@ def test_presets_and_reset_follow_workspace_kind(organization, expected, http, s
         "signature": signature_visuals().model_dump(),
         "neutral": VisualsSettings().model_dump(),
         "default_preset": expected,
+        "signature_name": "Hoyack Signature" if expected == "signature" else "Signature",
         "samples_enabled": True,
+        "samples_off": None,
         "sample_scene": prompts.SAMPLE_SCENE,
     }
     original = client.get(SETTINGS).json()

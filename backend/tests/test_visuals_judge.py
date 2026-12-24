@@ -101,10 +101,11 @@ def test_proposal_context_reads_client_draft_and_style(monkeypatch) -> None:
             return SimpleNamespace(company_name="Acme", industry="Utilities")
 
     monkeypatch.setattr(service, "standard_draft", lambda s, p: SimpleNamespace(executive_summary="x " * 2000))
-    monkeypatch.setattr("app.services.visuals.config.load_config", lambda s, organization_id=None: VisualConfig(style="editorial_illustration"))
+    settings = SimpleNamespace(visuals=SimpleNamespace(style_prompt="Flat shapes in muted greens."))
+    monkeypatch.setattr("app.services.settings_store.get_org_settings", lambda s, proposal: settings)
     ctx = judge.proposal_context(FakeSession(), SimpleNamespace(client_id=1, title="T", project_name="P", organization_id=None))
     assert ctx["company_name"] == "Acme" and ctx["title"] == "T" and len(ctx["executive_summary"]) <= 1500
-    assert ctx["style"] == "editorial illustration"
+    assert ctx["style"] == "Flat shapes in muted greens."
 
 
 def test_the_cover_judge_prompt_names_no_vendor_and_fixes_no_palette() -> None:

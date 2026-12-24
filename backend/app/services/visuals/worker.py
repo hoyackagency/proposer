@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import socket
 import threading
 import time
@@ -39,6 +40,7 @@ from app.models.visual import (ProposalVisualCandidate as Candidate, ProposalVis
                                ProposalVisualRequest as Request, ProposalVisualSlot as Slot)
 from app.services import llm_ledger
 from app.services.hermes_client import HermesError
+from app.services.offers import SENT_LOCK, is_draft
 from app.services.settings_store import get_org_settings
 from app.services.visuals import art_direction, automatic, guard, images, service, slots, storage
 from app.services.visuals import judge as judge_module
@@ -54,6 +56,7 @@ SUBMIT_LEASE = timedelta(minutes=2)
 MAX_REQUEST_ATTEMPTS = 2
 NO_KEY = "Comfy Cloud needs COMFYUI_API_KEY or COMFY_CLOUD_API_KEY"
 UNEXPECTED = "The visuals request failed unexpectedly"
+NO_DRAFT = service.NO_DRAFT
 CREDITS_MESSAGE = service.CREDITS_MESSAGE  # the literal lives in service.py: a service -> worker import would be circular
 JUDGE_TIMEOUT_SECONDS = 900.0  # allow local vision calls to finish behind a batch of image and writer jobs
 JUDGE_LEASE_SECONDS = 960  # longer than the call, so a live judge keeps its claim; a crashed one's expires
@@ -66,6 +69,11 @@ CLIENT_FIELDS = ("company_name", "legal_name", "contact_name", "website", "indus
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _cause(error) -> str:
+    """A stored error for the log. The scene check quotes the client's name, which stays in the row and out of the log."""
+    return re.sub(r"the scene names .*?(?=; |$)", "the scene names a person or company", str(error))
 
 
 def _comfy() -> ComfyClient | None:
@@ -165,6 +173,8 @@ def run_worker(engine, stop: threading.Event, deps: Deps | None = None) -> None:
 # --- art direction ---------------------------------------------------------------------------------------------
 
 def _finish_request(engine, request_id, error: str | None, now: datetime, *, retry: bool = False) -> None:
+    if error:  # the state payload shows a plain sentence, so the cause is said here
+        LOG.warning("visuals request %s failed: %s", request_id, _cause(error))
     with Session(engine) as session:
         request = session.get(Request, request_id)
         if request is None:
@@ -213,7 +223,9 @@ def _write_scenes(engine, deps: Deps, request_id, proposal_id, requested) -> Non
         draft = service.standard_draft(session, proposal) if proposal is not None else None
         error, cfg = None, None
         if draft is None:
-            error = "There is no standard draft to illustrate"
+            error = NO_DRAFT
+        elif not is_draft(proposal):
+            error = SENT_LOCK
         else:
             try:
                 cfg = load_config(session, proposal.organization_id)
@@ -250,6 +262,12 @@ def _apply_scenes(engine, request_id, proposal_id, requested, scenes, cfg, now: 
         request = session.get(Request, request_id)
         if request is None or request.status != "writing":
             return  # the proposal was deleted, or the request was settled elsewhere
+        proposal = _proposal_now(session, proposal_id)
+        if proposal is None or not is_draft(proposal):  # sent while the scenes were written: nothing is ordered for it
+            request.status, request.error, request.finished_at = "failed", SENT_LOCK, now
+            session.add(request)
+            session.commit()
+            return
         queued = []
         for key in requested:
             scene, caption = scenes[key]
@@ -270,6 +288,7 @@ def _apply_scenes(engine, request_id, proposal_id, requested, scenes, cfg, now: 
 # --- Comfy submission and polling ------------------------------------------------------------------------------
 
 def _fail(candidate: Candidate, message: str, now: datetime) -> None:
+    LOG.warning("visual candidate %s failed: %s", candidate.id, message)
     candidate.status, candidate.error, candidate.completed_at = "failed", message, now
 
 
@@ -399,6 +418,8 @@ def _update(engine, candidate_id, **changes) -> bool:
                 setattr(candidate, name, value)
             session.add(candidate)
             session.commit()
+            if changes.get("status") == "failed":
+                LOG.warning("visual candidate %s failed: %s", candidate_id, changes.get("error"))
             return True
     except (StaleDataError, ObjectDeletedError):
         return False  # the proposal was deleted between the read and the write; the caller removes any files
@@ -474,6 +495,13 @@ def _aware(value: datetime | None) -> datetime | None:
 
 def _lease_free(judgement: Judgement, now: datetime) -> bool:
     return judgement.lease_owner is None or judgement.lease_expires_at is None or _aware(judgement.lease_expires_at) < now
+
+
+def _proposal_now(session, proposal_id) -> Proposal | None:
+    """The proposal as it is stored now, its row locked until the commit (a no-op on SQLite), so a status change waits for
+    this write or is seen by it. NO KEY UPDATE: rows that only refer to the proposal are not held up."""
+    return session.exec(select(Proposal).where(Proposal.id == proposal_id).with_for_update(key_share=True)
+                        .execution_options(populate_existing=True)).first()
 
 
 def _judge_settled(engine, deps: Deps) -> None:
@@ -568,6 +596,8 @@ def _finish_judgement(engine, judgement_id, owner: str, now: datetime, **fields)
                 return
             _settle(session, judgement, now, **fields)
             session.commit()
+            if fields.get("error"):
+                LOG.warning("cover judgement %s failed: %s", judgement_id, _cause(fields["error"]))
     except (StaleDataError, ObjectDeletedError, IntegrityError):
         return  # the proposal was deleted between the read and the write
 
@@ -579,8 +609,8 @@ def _judge_batch(engine, deps: Deps, proposal_id, batch_id) -> bool:
     now = deps.now()
     with Session(engine) as session:
         proposal = session.get(Proposal, proposal_id)
-        if proposal is None:
-            return False
+        if proposal is None or not is_draft(proposal):
+            return False  # a sent proposal keeps its cover; the batch is judged if it goes back to Draft
         row = service.slot_rows(session, proposal_id).get(service.JUDGE_SLOT)
         if row is not None and (row.skipped or service.protected_pick(row)):
             return False  # an owner or agent pick is never replaced; a skipped slot takes no cover
@@ -602,7 +632,7 @@ def _judge_batch(engine, deps: Deps, proposal_id, batch_id) -> bool:
         if not ready:
             _finish_judgement(engine, judgement_id, owner, deps.now(), status="skipped", reason=NO_READY)
             return False
-        context = judge_module.proposal_context(session, proposal)
+        context = judge_module.proposal_context(session, proposal, prompt=ready[0].prompt)
         scene = ready[0].scene
         paths = [storage.file_path(proposal_id, c.preview_file, owner=proposal) if c.preview_file else None for c in ready]
     try:
@@ -636,6 +666,8 @@ def _changed_during_call(session, proposal, row: Slot | None, batch_id) -> str |
     """Why the batch may no longer be judged, re-checked on the locked slot row after the call; None when it still may."""
     from app.services.adversarial import service as adversarial
 
+    if not is_draft(proposal):
+        return "The proposal was sent while the judge ran; its verdict was not applied"
     if service.protected_pick(row):
         return f"The cover was picked by the {row.picked_by or 'owner'} while the judge ran; its pick was not applied"
     if row is not None and row.skipped:
@@ -677,7 +709,7 @@ def _apply_verdict(engine, deps: Deps, judgement_id, owner: str, proposal_id, ba
     try:
         with Session(engine) as session:
             judgement = session.get(Judgement, judgement_id)
-            proposal = session.get(Proposal, proposal_id)
+            proposal = _proposal_now(session, proposal_id)
             if judgement is None or proposal is None or judgement.lease_owner != owner:
                 return  # the proposal was deleted, or a later claim took the batch over
             row = session.exec(select(Slot).where(Slot.proposal_id == proposal_id, Slot.slot == service.JUDGE_SLOT)

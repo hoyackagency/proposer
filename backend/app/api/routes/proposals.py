@@ -23,6 +23,7 @@ from app.services.offering_binding import (PLANNING_FIELDS, bind_offering, read_
                                            resolve_offering)
 from app.services import contract_library, defaults_snapshot, proposal_contracts, proposal_sources, quote, quote_view
 from app.services.import_service import strip_nul_bytes
+from app.services.offers import SENT_LOCK, is_draft
 from app.services.planning_documents import templates
 from app.services.proposal_service import proposal_detail
 from app.services.settings_store import organization_for
@@ -168,6 +169,18 @@ def put_proposal_contracts(proposal_id: UUID, payload: ProposalContractsWrite,
     return proposal_contracts.read(session, proposal)
 
 
+SHOWN_FIELDS = ("include_charts", "include_glance", "include_visuals")
+
+
+def _refuse_sent_change(proposal: Proposal, data: dict) -> None:
+    """409 for a changed switch on a proposal that was sent. The same value passes (an older app may send them all), and
+    so does a change that comes with the move back to Draft."""
+    if is_draft(proposal) or data.get("status") == "draft":
+        return
+    if any(name in data and data[name] != getattr(proposal, name) for name in SHOWN_FIELDS):
+        raise HTTPException(409, SENT_LOCK)
+
+
 def _validity_columns(session, proposal: Proposal, choice: ValidityChoice) -> dict:
     """The columns a changed validity sets; {} when it is the one the proposal has. Going back to the default clears
     the date: the next saved export sets a new one."""
@@ -212,6 +225,7 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     for key in non_nullable:
         if key in data and data[key] is None:
             raise HTTPException(status_code=422, detail=f"{key} cannot be null")
+    _refuse_sent_change(proposal, data)
     if "document_profile" in data and data["document_profile"] != proposal.document_profile:
         _validate_document_profile(session, proposal.organization_id, data["document_profile"])
     if "bid_context" in data:

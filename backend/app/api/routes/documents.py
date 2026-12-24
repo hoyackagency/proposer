@@ -40,7 +40,7 @@ router = APIRouter(prefix="/proposals/{proposal_id}/documents", tags=["documents
 GENERATORS = {"markdown": generate_markdown, "docx": generate_docx, "pdf": generate_pdf}
 
 
-def _export(proposal_id: UUID, session, kind: str, force: bool):
+def _export(proposal_id: UUID, session, kind: str, force: bool, without_cover: bool = False):
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
@@ -48,8 +48,8 @@ def _export(proposal_id: UUID, session, kind: str, force: bool):
     token = gate.check_timing.set(timing)
     try:
         review_settled(session, proposal_id)
-        if kind in {"pdf", "docx"} and (hold := export_hold(session, proposal)):
-            raise HTTPException(status_code=409, detail=hold)
+        if kind in {"pdf", "docx"} and not without_cover and (hold := export_hold(session, proposal)):
+            return JSONResponse(status_code=409, content={"detail": hold, "code": "cover_not_ready"})
         return GENERATORS[kind](session, proposal_id, force=force)
     except ExportBlocked as blocked:
         return JSONResponse(status_code=422, content={"detail": "export blocked", "check_report": blocked.report.model_dump(mode="json")})
@@ -71,8 +71,8 @@ def _export(proposal_id: UUID, session, kind: str, force: bool):
 
 
 @router.post("/docx", response_model=GeneratedDocumentRead)
-def create_docx(proposal_id: UUID, session: SessionDep, force: bool = False):
-    return _export(proposal_id, session, "docx", force)
+def create_docx(proposal_id: UUID, session: SessionDep, force: bool = False, without_cover: bool = False):
+    return _export(proposal_id, session, "docx", force, without_cover)
 
 
 @router.post("/markdown", response_model=GeneratedDocumentRead)
@@ -81,8 +81,8 @@ def create_markdown(proposal_id: UUID, session: SessionDep, force: bool = False)
 
 
 @router.post("/pdf", response_model=GeneratedDocumentRead)
-def create_pdf(proposal_id: UUID, session: SessionDep, force: bool = False):
-    return _export(proposal_id, session, "pdf", force)
+def create_pdf(proposal_id: UUID, session: SessionDep, force: bool = False, without_cover: bool = False):
+    return _export(proposal_id, session, "pdf", force, without_cover)
 
 
 @router.post("/check")

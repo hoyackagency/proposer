@@ -22,9 +22,9 @@ TIMEOUT = timedelta(minutes=10)
 RETENTION = timedelta(hours=1)
 KEY_RETENTION = timedelta(days=1)
 POLL = timedelta(seconds=5)
-FAILED = "Could not generate a sample. Check your artwork integration before trying again."
-UNCERTAIN = "Comfy may have charged for this sample. No automatic retry was made."
-TIMEOUT_MESSAGE = "Sample timed out. " + UNCERTAIN
+FAILED = service.UNAVAILABLE
+UNCERTAIN = "The sample did not finish. It may still have used picture credits, so we did not try again by ourselves."
+TIMEOUT_MESSAGE = "The sample took too long. It may still have used picture credits, so we did not try again by ourselves."
 EXPIRED = "This sample has expired."
 
 
@@ -83,6 +83,7 @@ def _advance(client, sample):
         return {}
     if state == "success":
         return {"status": "ready", "image": preview(client.fetch_image(sample.job_id)), "job_id": None}
+    LOG.warning("Visual sample %s failed at the picture service", sample.id)
     return {"status": "failed", "error": FAILED, "job_id": None}
 
 
@@ -102,9 +103,11 @@ def tick(engine):
     except ComfyCreditsExhausted:
         service.mark_credits_exhausted()
         result = {"status": "failed", "error": service.CREDITS_MESSAGE}
-    except ComfySubmitFailed:
+    except ComfySubmitFailed as exc:
+        LOG.warning("Visual sample %s: %s", sample.id, exc)
         result = {"status": "failed", "error": UNCERTAIN}
-    except ComfyError:
+    except ComfyError as exc:
+        LOG.warning("Visual sample %s: %s", sample.id, exc)
         # Read failures can be transient. A submit timeout might already have spent credits.
         result = {} if sample.job_id else {"status": "failed", "error": FAILED}
     except Exception as exc:  # noqa: BLE001 - isolate worker failures without logging prompts

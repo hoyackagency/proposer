@@ -1,11 +1,21 @@
-"""What stops a saved client export because the offer it states cannot hold (17-11). Release 1: the expired date only.
+"""What an offer allows: which saved exports are refused because the offer they state cannot hold (17-11; release 1 has
+the expired date only), and what no longer changes once the proposal was sent (17-15).
 
-It runs before the validity date is stamped. `force` and the export check settings do not affect it."""
+`export_guard` runs before the validity date is stamped. `force` and the export check settings do not affect it."""
 
 from datetime import date
 
 from app.models import Proposal
 from app.services.commercial import is_expired
+
+
+SENT_LOCK = "This proposal was sent, so what it shows can't change. Set it back to Draft to change it."
+
+
+def is_draft(proposal: Proposal) -> bool:
+    """Whether what the proposal shows (graphs, the at-a-glance page, the cover) may still change. Every other status
+    means it left: sent, pending, accepted, declined."""
+    return (proposal.status or "draft") == "draft"
 
 
 class OfferRefused(Exception):

@@ -8,8 +8,13 @@ from app.core.config import get_settings
 from app.models import AgentRun, Proposal
 from app.models.visual import ProposalVisualRequest, ProposalVisualSlot
 from app.services.adversarial.service import review_in_progress
+from app.services.offers import is_draft
 from app.services.proposal_writer_service import _latest_writer_run, lock_proposal_drafts
 from app.services.visuals import service
+
+
+COVER_WAITING = "The cover picture is not ready yet. Wait for it, or export without a cover."
+COVER_MISSING = "There is no cover picture yet. Pick or make one under Cover artwork, or export without a cover."
 
 
 def enabled(proposal) -> bool:
@@ -40,6 +45,7 @@ def queue_one(engine) -> None:
             Proposal.membership_id.is_(None),
             Proposal.include_visuals.is_(True),
             Proposal.proposal_template == "default",
+            Proposal.status == "draft",  # a sent proposal keeps what it shows
             latest.c.position == 1,
             latest.c.status == "completed",
             ~exists().where(ProposalVisualRequest.draft_run_id == latest.c.id),
@@ -75,7 +81,9 @@ def queue_one(engine) -> None:
 
 
 def export_hold(session, proposal) -> str | None:
-    if not enabled(proposal) or not entitled(proposal) or not service.judge_eligible(session, proposal):
+    """Why a PDF or Word export waits for the automatic cover, in words a person can act on; None when it does not. The
+    export route takes `without_cover` as the way past. A sent proposal can get no cover any more, so it never waits."""
+    if not is_draft(proposal) or not enabled(proposal) or not entitled(proposal) or not service.judge_eligible(session, proposal):
         return None
     status = service.statuses(session, proposal.id)[service.JUDGE_SLOT]
     if status in {"approved", "skipped"}:
@@ -86,5 +94,5 @@ def export_hold(session, proposal) -> str | None:
         status == "failed" or request and request.status == "failed"
         or judgement and judgement.status in {"failed", "rejected", "skipped"}
     ):
-        return "cover needs review"
-    return "cover generation pending"
+        return COVER_MISSING
+    return COVER_WAITING

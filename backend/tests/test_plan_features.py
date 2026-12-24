@@ -629,7 +629,7 @@ def test_the_automatic_cover_queue_skips_a_sales_rep_workspace_and_its_export_is
     assert automatic.export_hold(covers.session, covers.proposal) is None  # exporting works on both plans
 
     plan_of(**FOUNDER)
-    assert automatic.export_hold(covers.session, covers.proposal) == "cover generation pending"
+    assert automatic.export_hold(covers.session, covers.proposal) == automatic.COVER_WAITING
     automatic.queue_one(covers.engine)
     assert len(covers.session.exec(select(ProposalVisualRequest)).all()) == 1
 
