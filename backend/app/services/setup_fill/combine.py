@@ -26,7 +26,7 @@ _SERVICES, _PROJECTS, _CONTRACTS = "services.offerings", "experience.past_perfor
 _LISTS = frozenset(ITEMS)
 _TEXT = {_SERVICES: "description", _PROJECTS: "summary", _CONTRACTS: "body_markdown"}  # tells two items of one name apart
 _FOR = {_SERVICES: "target_client_profile", _PROJECTS: "client_name"}  # two that differ are never one item
-_WHOLE = ("business.identity.address_lines", "account.person.full_name")  # a part of one is no second one
+_WHOLE = ("business.identity.address_lines", "account.person.full_name", "account.person.title")  # a part of one is no second one
 _DISPUTED = ("default_pricing_method", "default_billing_rate", "pricing_table")
 _AUDIENCE = 40  # characters. A longer description of the audience does not fit in a name.
 _NAME = 120
@@ -94,7 +94,8 @@ def _alike(path, findings):
     for finding in findings:
         groups.setdefault(_form(path, finding.value), []).append(finding)
     for part in sorted(groups, key=len) if path in _WHOLE else ():
-        if whole := next((form for form in groups if form != part and _within(part, form)), None):
+        if whole := next((form for form in groups if form != part and _within(_name_words(part) if isinstance(part, str) else part,
+                                                                              _name_words(form) if isinstance(form, str) else form)), None):
             groups[whole] = [_best(groups[whole]).model_copy(update={"source_ids": _sources([*groups[whole], *groups.pop(part)])})]
     return [_joined(group) for group in groups.values()]
 
@@ -131,6 +132,12 @@ def _legal_endings(found):
                     found[_BUSINESS] = [item.model_copy(update={"path": _BUSINESS}) for item in short]
             found[path] = [item for item in found[path] if not any(item is other for other in group)]
             found[path].extend([kept] if kept else long)
+    # The reader lists every name it sees. A legal name that a source gives beside the name of the business is not another one.
+    legal = {_name_words(item.value) for item in found.get(_LEGAL_NAME, ())}
+    others = {key for item in found.get(_BUSINESS, ()) if _name_words(item.value) not in legal for key in item.source_ids}
+    if others:
+        found[_BUSINESS] = [item for item in found[_BUSINESS]
+                            if _name_words(item.value) not in legal or not others.issuperset(item.source_ids)]
 
 
 def _longer(text):

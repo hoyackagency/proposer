@@ -51,10 +51,18 @@ def test_different_values_are_a_conflict_with_every_side():
 
 @pytest.mark.parametrize(("path", "part", "whole"), [
     ("business.identity.address_lines", ["Salem, OR"], ["One Elm St", "Salem, OR 97301"]),
-    ("account.person.full_name", "Jane", "Jane Reed")])
+    ("account.person.full_name", "Jane", "Jane Reed"), ("account.person.title", "Owner", "Owner and Director")])
 def test_a_part_of_an_address_or_a_name_is_no_second_one(path, part, whole):
     result, = combine([found(path, part), found(path, whole, 2, confidence="medium")])
     assert (result.value, result.source_ids, result.hold, result.options) == (whole, [1, 2], None, [])
+
+
+def test_a_legal_name_listed_as_the_name_of_the_business_too_is_no_second_name():
+    both = [found(NAME, "Harbor Lane"), found(NAME, "HL Technology LLC"), found(LEGAL, "HL Technology LLC")]
+    result = {item.path: item for item in combine(both)}
+    assert (result[NAME].value, result[NAME].hold, result[LEGAL].value) == ("Harbor Lane", None, "HL Technology LLC")
+    result = {item.path: item for item in combine([both[0], found(NAME, "HL Technology LLC", 2), found(LEGAL, "HL Technology LLC", 2)])}
+    assert result[NAME].hold == "conflict"  # another source calls the business something else
 
 
 @pytest.mark.parametrize("path", [NAME, LEGAL])
