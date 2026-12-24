@@ -81,7 +81,7 @@ def test_lowercase_bearer_scheme_accepted() -> None:
     with make_client() as c:
         r = c.post("/mcp", json=rpc("tools/list"), headers={**MCP_HEADERS, "Authorization": f"bearer {TOKEN}"})
     assert r.status_code == 200, r.text
-    assert len(r.json()["result"]["tools"]) == 152
+    assert len(r.json()["result"]["tools"]) == 154
 
 
 def test_tools_list_with_protocol_version_header() -> None:
@@ -90,7 +90,7 @@ def test_tools_list_with_protocol_version_header() -> None:
                                             "io.modelcontextprotocol/clientCapabilities": {}}})
         r = c.post("/mcp", json=body, headers={**auth(), "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/list"})
     assert r.status_code == 200, r.text
-    assert len(r.json()["result"]["tools"]) == 152
+    assert len(r.json()["result"]["tools"]) == 154
 
 
 def test_websocket_requires_token() -> None:
@@ -111,7 +111,7 @@ def test_tools_list_over_http() -> None:
     with make_client() as c:
         r = c.post("/mcp", json=rpc("tools/list"), headers=auth())
         assert r.status_code == 200, r.text
-        assert len(r.json()["result"]["tools"]) == 152
+        assert len(r.json()["result"]["tools"]) == 154
 
 
 def test_foreign_host_header_rejected() -> None:

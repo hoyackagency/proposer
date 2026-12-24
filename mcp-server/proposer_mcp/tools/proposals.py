@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Literal
+from uuid import UUID
+
+from mcp.server.mcpserver.exceptions import ToolError
 
 from ..client import ProposerClient
 from ._util import compact
+
+# The names PATCH /proposals/{id}/shows takes (app.schemas.shows.Graph).
+Graph = Literal["cone", "cone_added", "cone_published", "timeline", "payments", "team_sizes", "points", "price_split",
+                "results", "risks", "gates", "ai", "advisory"]
 
 
 def register(mcp: Any, client: ProposerClient) -> None:
@@ -216,6 +223,32 @@ def register(mcp: Any, client: ProposerClient) -> None:
         msa_template follows the first MSA in the list."""
         return client.put(f"/proposals/{proposal_id}/contracts",
                           json={"contract_ids": contract_ids, "refresh": refresh_contract_ids or []})
+
+    @mcp.tool()
+    def get_proposal_shows(proposal_id: UUID) -> dict:
+        """Read which graphs a proposal shows and whether its at-a-glance page is on. Changes nothing.
+
+        Each item in `graphs` has its name, label, on, state and reason: why it is not in the document although it is
+        on, or what it uses when it is. add_as is the name that adds a graph a person has to add (the cone of
+        uncertainty); tell the owner its reason first. `chosen` is the whole stored list, to change and send back with
+        set_proposal_shows. glance is the at-a-glance page and glance_reason why it is not there although it is on.
+        editable is false once the proposal was sent; locked_reason says so."""
+        return client.get(f"/proposals/{proposal_id}/shows")
+
+    @mcp.tool()
+    def set_proposal_shows(
+        proposal_id: UUID, graphs: list[Graph] | None = None, include_glance: bool | None = None
+    ) -> dict:
+        """Choose the graphs of a proposal and whether its at-a-glance page is on; it changes nothing else.
+
+        graphs replaces the whole list: read `chosen` with get_proposal_shows, change it and send it back. [] shows no
+        graphs. Omit graphs or include_glance to keep it as it is; one of them is required. A graph that is on is still
+        left out when it cannot be drawn: read its state and reason in the answer, which is the same as
+        get_proposal_shows gives. A proposal that was sent refuses the change (409)."""
+        body = compact(graphs=graphs, include_glance=include_glance)
+        if not body:
+            raise ToolError("Give graphs, include_glance or both.")
+        return client.patch(f"/proposals/{proposal_id}/shows", json=body)
 
     @mcp.tool()
     def get_msa_fields(proposal_id: str) -> dict:
