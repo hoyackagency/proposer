@@ -15,7 +15,7 @@ from app.services import company_profile, settings_store
 from app.services.org_settings_seed import (
     DEFAULT_PROFILE, HOYACK_SIGNATURE, LEGACY_ADDRESS_VARIANTS, NEUTRAL_PROFILE, seed_identity, seed_settings,
 )
-from app.services.settings_store import NEUTRAL_SETTINGS, carry_identity_history, ensure_null_row, ensure_org_row
+from app.services.settings_store import LATER, NEUTRAL_SETTINGS, carry_identity_history, ensure_null_row, ensure_org_row
 from tests.identity_fixtures import identity, identity_body, other_identity
 from tests.settings_fixtures import ACME, CLIENT_ORG, OLIVE, events
 from tests.settings_fixtures import http  # noqa: F401
@@ -225,7 +225,8 @@ def test_0028_follows_0027_and_freezes_the_seed():
     assert (m.revision, m.down_revision) == ("0028", "0027")
     seed = seed_settings(None).model_dump(mode="json")
     assert (m.SEED_IDENTITY, m.SEED_CONTRACT, m.SEED_DOCUMENT_DEFAULTS) == (
-        seed["identity"], seed["contract"], seed["document_defaults"])
+        seed["identity"], seed["contract"],
+        {key: value for key, value in seed["document_defaults"].items() if key not in LATER["document_defaults"]})
     neutral = NEUTRAL_SETTINGS.model_dump(mode="json")
     assert m.NEUTRAL_IDENTITY == {k: v for k, v in neutral["identity"].items() if k != "prepared_by"}
     assert m.NEUTRAL_CONTRACT == neutral["contract"]

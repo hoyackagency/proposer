@@ -6,7 +6,9 @@ it is read: ``known`` gives the part the models have and names the rest, and ``k
 document a write stores. The unknown part is never returned to a caller of the API, given to a model or logged; only
 the names of its keys are.
 
-Only keys are covered. A new *value* of a setting this version has (a fourth proposal format, say) is still refused.
+Keys are covered, and the entries of a list of names (the graphs a proposal shows): a name this version does not have
+is left out of what is read and goes back at the end of a list that is saved. Any other new *value* of a setting this
+version has (a fourth proposal format, say) is still refused.
 """
 
 import re
@@ -69,11 +71,20 @@ def _item_type(arm):
     return (get_args(arm) or (Any,))[0]
 
 
+def _names(arm) -> tuple:
+    """The names a list may hold, when its type lists them."""
+    return tuple(name for part in _arms(_item_type(arm)) if get_origin(part) is Literal for name in get_args(part))
+
+
 def _split(annotation, value, path: str, unknown: list[str]):
     arm = _arm(annotation, value)
     if arm is None:
         return value
     if isinstance(value, list):
+        if names := _names(arm):
+            part = [item for item in value if item in names]
+            unknown += [f"{path}[]"] if len(part) < len(value) else []
+            return part
         return [_split(_item_type(arm), item, f"{path}[]", unknown) for item in value]
     children = _children(arm, value)
     part = {}
@@ -144,6 +155,10 @@ def keep(annotation, stored, document, *, edited: bool = True):
     if arm is None or _arm(annotation, stored) != arm:
         return document
     if isinstance(document, list):
+        if names := _names(arm):
+            if document == [item for item in stored if item in names]:
+                return stored
+            return [*document, *(item for item in stored if item not in names)]
         item_type = _item_type(arm)
         partners = _partners(item_type, stored, document, edited=edited)
         return [item if partner is None else keep(item_type, partner, item) for partner, item in zip(partners, document)]

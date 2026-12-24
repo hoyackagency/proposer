@@ -28,13 +28,16 @@ def proposal_detail(session: Session, proposal: Proposal) -> dict:
             continue
         if campaign and campaign.organization_id == proposal.organization_id:
             campaigns.append(campaign.model_dump(mode="json"))
+    snapshot = known(DefaultsSnapshot, proposal.defaults_snapshot)[0]
+    if snapshot is not None:
+        snapshot.pop("shows", None)  # the proposal's own choice, no default: it gets a route of its own
     return {
         **proposal.model_dump(exclude={
             "bid_context_json", "msa_fields_json", "payment_terms_json", "experience_json", "engine_offer_json",
             "planning_document_kinds_json", "quote_terms_json",
             "prepared_by",  # the legacy column: the name is the company profile's
         }),
-        "defaults_snapshot": known(DefaultsSnapshot, proposal.defaults_snapshot)[0],
+        "defaults_snapshot": snapshot,
         "planning_document_kinds": proposal.planning_document_kinds,
         "experience": proposal.experience,
         "engine_offer": proposal.engine_offer,

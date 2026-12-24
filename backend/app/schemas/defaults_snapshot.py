@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.quote import QuoteTerms
+from app.schemas.shows import Shows
 
 
 class MsaFieldDefaults(BaseModel):
@@ -44,6 +45,9 @@ class DefaultsSnapshot(BaseModel):
     payment_terms: PaymentTerms | None
     quote_terms: QuoteTerms
     msa_fields: MsaFieldDefaults
+    # The proposal's own choice, no default of the organization: a redraft keeps it and the drift does not compare it.
+    # Left out while there is none, so a version from before it still reads the snapshot.
+    shows: Shows | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SettingsDriftField(BaseModel):

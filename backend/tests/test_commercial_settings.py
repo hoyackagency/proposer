@@ -11,7 +11,7 @@ from app.schemas.org_settings import (
     CommercialSettings, FixedPriceTerms, HourlyTerms, InternalPricingSettings, SubscriptionTerms,
 )
 from app.schemas.quote import QuoteTerms
-from app.services.settings_store import LATER_COMMERCIAL
+from app.services.settings_store import LATER
 from app.services.org_settings_seed import seed_commercial, seed_internal_pricing
 from tests.settings_fixtures import http, person, signed_in  # noqa: F401
 
@@ -120,4 +120,4 @@ def test_0027_follows_0026_and_freezes_the_seed():
               "short_bid_budget_max": m.SEED_CUTOFF, "payment_terms": {
                   "hourly": m.SEED_HOURLY, "fixed_price": m.FIXED_PRICE, "subscription": m.SUBSCRIPTION}}
     assert CommercialSettings.model_validate(frozen).model_dump(mode="json") == seed
-    assert set(m.ADDED) | {"default_support_annual_percent"} | set(LATER_COMMERCIAL) == set(CommercialSettings.model_fields)
+    assert set(m.ADDED) | {"default_support_annual_percent"} | set(LATER["commercial"]) == set(CommercialSettings.model_fields)

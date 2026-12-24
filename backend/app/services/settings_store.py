@@ -32,7 +32,8 @@ from app.core.tenancy import organization_of
 from app.models import AgentConfig, OrgSettingsRow, Proposal, SettingsEvent
 from app.schemas.company_profile import CompanyProfile
 from app.schemas.org_settings import (
-    GROUPS, CommercialSettings, HourlyTerms, IdentitySettings, OrgSettings, PlanningTemplatesSettings, VisualsSettings, from_profile,
+    GROUPS, CommercialSettings, EstimationSettings, HourlyTerms, IdentitySettings, OrgSettings, PlanningTemplatesSettings,
+    VisualsSettings, from_profile,
 )
 from app.services import file_store, unknown_settings
 from app.services.org_settings_seed import (
@@ -85,16 +86,16 @@ def _null_rows(session: Session) -> list[OrgSettingsRow]:
                              .order_by(OrgSettingsRow.updated_at, OrgSettingsRow.id)).all())
 
 
-LATER_COMMERCIAL = {"validity_off": False, "time_zone": None}
+# The keys added to a group after it was first released, each with the value that says it is not used.
+LATER: dict[str, dict] = {"commercial": {"validity_off": False, "time_zone": None}, "document_defaults": {"graphs": None}}
+_NO_ESTIMATION = EstimationSettings().model_dump(mode="json")
 
 
 def _without_unused(document: dict) -> dict:
-    """The document without the later commercial keys that are at their default, so an older version can read it."""
-    group = document.get("commercial")
-    if group is None:
-        return document
-    return {**document, "commercial": {key: value for key, value in group.items()
-                                       if key not in LATER_COMMERCIAL or value != LATER_COMMERCIAL[key]}}
+    """The document without the later keys and the later group that are not used, so an older version can read it."""
+    return {group: {key: value for key, value in values.items() if key not in LATER[group] or value != LATER[group][key]}
+            if group in LATER else values
+            for group, values in document.items() if group != "estimation" or values != _NO_ESTIMATION}
 
 
 def _created(session: Session, organization_id, settings: dict) -> OrgSettingsRow:
@@ -263,6 +264,7 @@ def starting_settings(session: Session, organization_id: UUID) -> OrgSettings:
         initial = resolved_settings(null) if null else DEFAULT_SETTINGS.model_copy(deep=True)
         # Workspace-authored guidance is never inherited from an installation's unscoped settings.
         initial.planning_templates = PlanningTemplatesSettings()
+        initial.estimation = EstimationSettings()
         if initial.document_defaults.document_profile.startswith("ws_"):
             initial.document_defaults.document_profile = "general"
         return initial
@@ -366,6 +368,9 @@ def _write(session: Session, organization_id: UUID | None, change: Callable[[Org
             document["visuals"] = row.settings["visuals"]
         else:
             document.pop("visuals")
+    # Not changed: it stays exactly as stored, with all that this version does not read in it.
+    if "estimation" in row.settings and old.estimation == new.estimation:
+        document["estimation"] = row.settings["estimation"]
     stored, row.settings = row.settings, unknown_settings.keep(OrgSettings, row.settings, document)
     changes = [_whole(item, stored, row.settings) for item in changes]
     row.version += 1
@@ -450,8 +455,8 @@ def write_group(session: Session, organization_id: UUID | None, group: str, valu
             if patch:
                 return _merged_group(old, group, lambda _: patch)
             return old.model_copy(update={"visuals": _default_visuals(organization_id)})
-        if group == "commercial":  # an older app does not send the later keys: they stay as they are
-            kept = {key: getattr(old.commercial, key) for key in LATER_COMMERCIAL if key not in value.model_fields_set}
+        if group in LATER:  # an older app does not send the later keys: they stay as they are
+            kept = {key: getattr(getattr(old, group), key) for key in LATER[group] if key not in value.model_fields_set}
             return old.model_copy(update={group: replacement.model_copy(update=kept)})
         updated = carry_identity_history(old.identity, replacement) if group == "identity" else replacement
         return old.model_copy(update={group: updated})

@@ -95,7 +95,7 @@ def test_default_protected_and_profile_preserves_templates(owner_client, db_sess
     profile = to_profile(settings).model_copy(update={"prepared_by": "Our Team"})
     row = store.write_profile(db_session, ACME, profile, expected_version=3, actor=_TEST_ACTOR)
     assert row.settings["planning_templates"] == saved["settings"]["planning_templates"]
-    assert row.settings["document_defaults"] == defaults
+    assert {**row.settings["document_defaults"], **store.LATER["document_defaults"]} == defaults
 
 
 def test_write_guard_protects_all_paths_and_legacy_values(owner_client, db_session):

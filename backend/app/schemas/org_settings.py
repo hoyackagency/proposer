@@ -16,6 +16,7 @@ from app.schemas.company_profile import (
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.planning_document import PlanningTemplateDocument
 from app.schemas.quote import QuoteTerms
+from app.schemas.shows import Graph
 from app.services.planning_documents.catalog import BiddingMethodology, DocumentProfile
 from app.services.visuals import prompts
 
@@ -75,7 +76,7 @@ class CommercialSettings(BaseModel):
     short_bid_budget_max: float = Field(ge=0)
     quote_defaults: QuoteTerms
     validity_days: int | None = Field(ge=1, le=365)
-    # Added later (settings_store.LATER_COMMERCIAL): left out of the stored document while at their default.
+    # Added later (settings_store.LATER): left out of the stored document while at their default.
     validity_off: bool = False  # no expiration date by default; the days above are kept for when it is on again
     time_zone: str | None = None  # an IANA name; decides which day is today. None: the server's day
 
@@ -256,6 +257,9 @@ class DocumentDefaults(BaseModel):
     include_visuals: bool
     hide_scope_limitations: bool
     source_backed: bool
+    # Added later (settings_store.LATER). The graphs a new proposal starts with; None: nobody chose, as before the list
+    # existed. No proposal reads it yet (17-15 step 3).
+    graphs: list[Graph] | None = None
 
 
 class WorkspacePlanningTemplate(BaseModel):
@@ -292,6 +296,26 @@ class PlanningTemplatesSettings(BaseModel):
         if len({item.key for item in value}) != len(value):
             raise ValueError("Choose a different key for each planning template.")
         return value
+
+
+class WorkspaceEstimationMethod(BaseModel):
+    """One of the workspace's own ways to estimate. Its lines and numbers come with the release that uses them; until
+    then they stay stored and are not read (app.services.unknown_settings)."""
+
+    model_config = _STRICT
+
+    key: str
+    name: str = ""
+
+
+class EstimationSettings(BaseModel):
+    """How the workspace estimates (17-14 section 11.1). This release only reads the group: it is not in GROUPS, so no
+    route saves it, and the API does not show it."""
+
+    model_config = _STRICT
+
+    methods: list[WorkspaceEstimationMethod] = Field(default_factory=list)
+    default: str | None = None  # the key of a method; None: not chosen
 
 
 class WriterSettings(BaseModel):
@@ -331,14 +355,18 @@ class OrgSettings(BaseModel):
     document_defaults: DocumentDefaults
     visuals: VisualsSettings = Field(default_factory=VisualsSettings)
     planning_templates: PlanningTemplatesSettings = Field(default_factory=PlanningTemplatesSettings)
+    estimation: EstimationSettings = Field(default_factory=EstimationSettings)
 
 
 class OrgSettingsRead(OrgSettings):
-    """What a reader sees: internal pricing is left out unless the caller may see it."""
+    """What a reader sees: internal pricing is left out unless the caller may see it, and the ways to estimate until
+    there is something to do with them."""
 
     internal_pricing: InternalPricingSettings | None = None
+    estimation: EstimationSettings = Field(default_factory=EstimationSettings, exclude=True)
 
 
+# The groups a caller may save. `estimation` joins them in the release that saves it.
 GROUPS: dict[str, type[BaseModel]] = {
     "commercial": CommercialSettings,
     "internal_pricing": InternalPricingSettings,
@@ -417,7 +445,7 @@ def from_profile(profile: CompanyProfile, commercial: CommercialSettings, *,
                 "visuals": VisualsSettings(), "planning_templates": PlanningTemplatesSettings()}
     else:
         rest = {group: getattr(base, group) for group in BASE_GROUPS}
-    groups: dict[str, Any] = {}
+    groups: dict[str, Any] = {} if base is None else {"estimation": base.estimation.model_dump()}
     for group in GROUPS:
         if group != "commercial":
             kept = rest.get(group) or (getattr(base, group) if base is not None else None)  # fields the profile does not hold

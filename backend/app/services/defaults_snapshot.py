@@ -111,27 +111,43 @@ def drift(session: Session, proposal: Proposal) -> SettingsDrift:
     )
 
 
+def _locked(session: Session, proposal_id: UUID) -> Proposal | None:
+    """The proposal as it is stored now, its row locked until the commit (a no-op on SQLite), so a choice someone saves
+    meanwhile waits for this write or is seen by it. NO KEY UPDATE: rows that only refer to it are not held up."""
+    return session.exec(select(Proposal).where(Proposal.id == proposal_id).with_for_update(key_share=True)
+                        .execution_options(populate_existing=True)).first()
+
+
+def _showing(snapshot: dict, live: dict | None) -> dict:
+    """`snapshot` with what the proposal shows now, as `live` holds it. That is the proposal's own choice, not a default,
+    so neither a redraft nor a failed one changes it. A proposal from before the choice still has none."""
+    rest = {key: value for key, value in snapshot.items() if key != "shows"}
+    return {**rest, "shows": live["shows"]} if live and "shows" in live else rest
+
+
 def refresh_for_redraft(session: Session, proposal_id: UUID) -> dict | None:
     """Set the proposal's snapshot to the defaults that apply today, before a redraft, and commit; returns the previous
     snapshot (None when there was none) for `restore_snapshot`. What the previous one holds that this version does not
-    know (a newer version's choices for this proposal) stays. A missing proposal is left to the writer to report."""
-    proposal = session.get(Proposal, proposal_id)
+    know (a newer version's choices for this proposal) stays, and so does what the proposal shows. A missing proposal is
+    left to the writer to report."""
+    proposal = _locked(session, proposal_id)
     if proposal is None:
         return None
     previous = proposal.defaults_snapshot
     today = current_defaults(session, settings_store.organization_for(session, proposal)).model_dump(mode="json")
-    proposal.defaults_snapshot = unknown_settings.keep(DefaultsSnapshot, previous, today)
+    proposal.defaults_snapshot = _showing(unknown_settings.keep(DefaultsSnapshot, previous, today), previous)
     session.add(proposal)
     session.commit()
     return previous
 
 
 def restore_snapshot(session: Session, proposal_id: UUID, previous: dict | None) -> None:
-    """Put back the snapshot a redraft replaced (the redraft raised or did not end in a draft), and commit."""
-    proposal = session.get(Proposal, proposal_id)
+    """Put back the snapshot a redraft replaced (the redraft raised or did not end in a draft), and commit. What the
+    proposal shows stays as it is now: someone may have changed it while the redraft ran."""
+    proposal = _locked(session, proposal_id)
     if proposal is None:
         return
-    proposal.defaults_snapshot = previous
+    proposal.defaults_snapshot = None if previous is None else _showing(previous, proposal.defaults_snapshot)
     session.add(proposal)
     session.commit()
 
