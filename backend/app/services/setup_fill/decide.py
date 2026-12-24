@@ -68,7 +68,6 @@ _ALWAYS = {"facts.rules": "rule", "contracts.details": "contract", "contracts.li
            kinds.KIND: "unsure", kinds.METHOD: "unsure", kinds.FORMAL: "unsure",
            "services.commercial.default_support_annual_percent": "price",
            "services.commercial.short_bid_budget_max": "price"}
-_SCREENED = (_COMPANY + ".footer", "facts.facts", "proposal.visual_style", _BRIEF)
 # What setup writes on a service, by the name of each detail.
 _COLUMNS = {"name": "name", "description": "description", "target_client_profile": "target_client_profile",
             "win_themes": "win_themes_json", "deliverables": "default_deliverables_json",
@@ -419,11 +418,10 @@ class _Work:
                 return always
             if field.confidence == "low":
                 return "unsure"
+            if (section.id in screen.SCREENED or path in screen.SCREENED) and (why := screen.hit(field.proposed, names)):
+                return why
             if section.id == _COMPANY and not field.default_accept and self._from_sites(field):
                 return "guess"  # the website reader left it unticked: a person must choose it
-            if section.id in _SCREENED or path in _SCREENED:
-                if why := screen.hit(field.proposed, names):
-                    return why
             if section.id in (SERVICES, PROJECTS) and (why := screen.whole_hit(section.id, field.proposed, names)):
                 return why
             if path == LOGO and (not self.fill.attachment or retention.expired(self.fill)):

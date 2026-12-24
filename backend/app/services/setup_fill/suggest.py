@@ -170,7 +170,7 @@ def _checked(path, idea, value, texts, clients):
             return None
         ids.update(where)
     said = [*_texts(value), idea.reason]
-    if any(_BARRED.search(text) for text in said) or any(diff.names_client(client, text) for client in clients for text in said):
+    if any(_BARRED.search(text) for text in said) or any(diff.gives_away(client, text) for client in clients for text in said):
         return None
     if not all(any(grounding.numbers_supported(text, texts[key]) for key in ids) for text in said):
         return None

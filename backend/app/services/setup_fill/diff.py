@@ -1,6 +1,8 @@
 """Review a setup document without saving any settings."""
 import re
 import unicodedata
+from functools import lru_cache
+from itertools import accumulate
 
 from app.schemas.setup_fill import (
     SETUP_FORMAT,
@@ -12,7 +14,7 @@ from app.schemas.setup_fill import (
 from app.services.settings_store import NEUTRAL_SETTINGS
 from app.services.setup_fill import kinds, targets
 from app.services.setup_fill.sections import ITEMS, SECTIONS, for_scope
-from app.services.setup_fill.visible import visible
+from app.services.setup_fill.visible import plain, visible
 
 
 def normalize_scope(scope: list[str] | None) -> list[str]:
@@ -67,24 +69,29 @@ def _values(section, settings):
 
 def own_yes(section_id, path, value) -> bool:
     """Whether a value needs a yes of its own, in every way of setup: a price, a term, an offer or a promise in words, a
-    permission to name a client, or how the business works. It is never ticked for the owner and never part of a yes to everything."""
+    permission to name a client, or how the business works. It is never ticked for the owner and never part of a yes to
+    everything. Its texts are asked what a batch asks (`screen.wording`), so that the two cannot drift apart."""
     if (section_id == "services.commercial" or path in kinds.ASKED
             or path.endswith((".default_billing_rate", ".pricing_table", ".may_name_client"))):
         return True
     from app.services.setup_fill import screen  # it needs this module
 
-    if section_id in ("services.offerings", "facts.facts") and any(screen.commitment(text) for text in _texts(value)):
+    if screen.asks(section_id, path, value):
         return True
     return isinstance(value, dict) and (value.get("default_billing_rate") is not None or any(
         value.get(key) for key in ("pricing_table", "may_name_client")))
 
 
-def _texts(value):
-    """Every text of a value, at any depth."""
-    if isinstance(value, str):
-        return [value]
-    parts = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
-    return [text for part in parts for text in _texts(part)]
+def ask_about_clients(sections, saved):
+    """A text that names the client of a past project, of this review or a `saved` one, needs a yes of its own too."""
+    from app.services.setup_fill import screen
+
+    fields = [(section, field) for section in sections for field in section.fields]
+    clients = {*saved, *(field.proposed.get("client_name") for section, field in fields
+                         if section.id == screen.PROJECTS and isinstance(field.proposed, dict))} - {None, ""}
+    for section, field in fields:
+        if clients and screen.names_any(section.id, field.path, field.proposed, clients):
+            field.own_yes, field.default_accept = True, False
 
 
 def _field(path, label, proposed, current, seed):
@@ -129,11 +136,16 @@ _PRINTED = ("title", "client_type", "summary", "outcomes", "tags")
 
 def _words(text, umlauts):
     """Words only, for comparing: no case, accents or punctuation. An umlaut is read both ways, as u and as ue."""
+    return list(_words_of(text, umlauts))
+
+
+@lru_cache(maxsize=4096)  # one text is looked at for the name of every client
+def _words_of(text, umlauts):
     text = unicodedata.normalize("NFKC", visible(text)).casefold()
     if umlauts:
         text = text.translate(_UMLAUTS)
-    plain = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
-    return re.findall(r"[^\W_]+", plain)
+    bare = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    return tuple(re.findall(r"[^\W_]+", bare))
 
 
 def _bare(words):
@@ -142,6 +154,19 @@ def _bare(words):
 
 def _no_name(words):
     return len("".join(words)) < 2 or " ".join(words) in _NO_NAME
+
+
+def _known_by(name, umlauts):
+    """The words that name a client, without the article and the legal form. Empty when it is no name."""
+    full = _words(name, umlauts)
+    if len(full) > 1 and full[0] == "the":
+        del full[0]
+    core = list(full)
+    while len(core) > 1 and core[-1] in _LEGAL:
+        core.pop()
+    if _no_name(core):
+        return [] if core == full or _no_name(full) else full
+    return core
 
 
 def names_client(name, text, whole=False) -> bool:
@@ -153,16 +178,9 @@ def names_client(name, text, whole=False) -> bool:
     if not isinstance(name, str) or not isinstance(text, str):
         return False
     for umlauts in (False, True):
-        full = _words(name, umlauts)
-        if len(full) > 1 and full[0] == "the":
-            del full[0]
-        core = list(full)
-        while len(core) > 1 and core[-1] in _LEGAL:
-            core.pop()
-        if _no_name(core):
-            if core == full or _no_name(full):
-                return False
-            core = full
+        core = _known_by(name, umlauts)
+        if not core:
+            return False
         words = _words(text, umlauts)
         if whole:
             if _bare(words) == _bare(core):
@@ -172,10 +190,40 @@ def names_client(name, text, whole=False) -> bool:
     return False
 
 
+_ONE_WORD, _IN_A_WORD = 5, 8  # letters. A shorter name is found in too many other words.
+
+
+def gives_away(name, text) -> bool:
+    """Whether a text names a client in any way a reader sees: also as one word or in pieces (BirchMarket, #birchmarket,
+    birchmarket.example, B i r c h Market), or with letters that only look like the name's. It can take ordinary words
+    for a name, so it only ever holds something back. What proves whose a text is asks `names_client`."""
+    if names_client(name, text):
+        return True
+    if not isinstance(name, str) or not isinstance(text, str):
+        return False
+    pairs = [(name, text, umlauts) for umlauts in (False, True)]
+    if not (name.isascii() and text.isascii()):
+        pairs.append((plain(name), plain(text), False))
+        if names_client(*pairs[-1][:2]):
+            return True
+    for one, other, umlauts in pairs:
+        core, words = "".join(_known_by(one, umlauts)), _words(other, umlauts)
+        if len(core) < _ONE_WORD:
+            continue
+        if len(core) >= _IN_A_WORD and any(core in word for word in words):
+            return True
+        ends = list(accumulate(map(len, words), initial=0))
+        joined, edges, at = "".join(words), set(ends), -1
+        while (at := joined.find(core, at + 1)) >= 0:
+            if at in edges and at + len(core) in edges:
+                return True
+    return False
+
+
 def printed_with(name, item) -> list[str]:
     """The details of a past project that are printed in a proposal and hold this name."""
     return [key for key in _PRINTED if isinstance(item, dict)
-            and any(names_client(name, text) for text in (item[key] if isinstance(item.get(key), list) else [item.get(key)]))]
+            and any(gives_away(name, text) for text in (item[key] if isinstance(item.get(key), list) else [item.get(key)]))]
 
 
 def _naming(section, item):

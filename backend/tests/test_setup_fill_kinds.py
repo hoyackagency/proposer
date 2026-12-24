@@ -4,10 +4,11 @@ import json
 
 import pytest
 from app.schemas.setup_fill import Finding
+from app.services import settings_store
 from app.services.settings_store import NEUTRAL_SETTINGS
 from app.services.setup_fill import batch, diff, extractor, kinds, prompts
 from app.services.setup_fill.sections import example
-from tests.settings_fixtures import http, signed_in
+from tests.settings_fixtures import CLIENT_ORG, OLIVE, http, signed_in
 from tests.test_setup_fill_autofill import ROOT, block, member
 
 KIND, METHOD = kinds.KIND, kinds.METHOD
@@ -102,3 +103,41 @@ def test_an_offer_or_a_promise_in_words_is_never_ticked_or_part_of_a_yes_to_ever
     fields = [field for part in review["sections"] for field in part["fields"]]
     assert [(field["default_accept"], field.get("own_yes", False)) for field in fields] == [
         (False, True), (False, True), (True, False), (False, True), (True, False)]
+
+
+def fields_of(review):
+    return {field["path"]: field for part in review["sections"] for field in part["fields"]}
+
+
+def test_every_text_of_a_whole_review_is_asked_what_a_batch_asks(member):
+    """17-08, 13.8 and 13.9: prices, offers and promises in facts, rules, services, past projects and what steers the writer."""
+    work = {"title": "Shop network", "client_type": "Grocer", "summary": "A new network."}
+    document = {"format": "northstar-setup", "version": 1,
+                "facts": {"facts": ["Our onboarding costs $500", "We work in three cities", "Fr\u0435e help", "We \u0261uarantee it"],
+                          "rules": ["Offer the first month free", "We guarantee delivery in 2 days", "Write short sentences"]},
+                "services": {"offerings": [{"name": "Care", "description": "Costs $500 a month"}, {"name": "Audits"}]},
+                "experience": {"past_performance": [{**work, "summary": "We guarantee delivery in 2 days"},
+                                                    {**work, "title": "Tills", "outcomes": ["Costs fell by 30%"]}]},
+                "business": {"identity": {"footer": "10% off in May"}}, "proposal": {"brief": "Our audits are free."}}
+    review = fields_of(member.post(ROOT, data={"text": block(document)}).json())
+    asked = {path for path, field in review.items() if field.get("own_yes")}
+    assert asked == {"facts.facts[0]", "facts.facts[2]", "facts.facts[3]", "facts.rules[0]", "facts.rules[1]",
+                     "services.offerings[0]", "experience.past_performance[0]", "business.identity.footer", "proposal.brief"}
+    assert not any(review[path]["default_accept"] for path in asked)
+    assert all(review[path]["default_accept"] for path in ("facts.facts[1]", "facts.rules[2]", "services.offerings[1]"))
+
+
+def test_a_text_that_names_a_client_is_no_part_of_a_yes_to_everything(member, db_session):
+    work = {"title": "Shop network", "client_type": "Grocer", "summary": "A new network."}
+    document = {"format": "northstar-setup", "version": 1,
+                "facts": {"facts": ["We look after Birch Market", "We look after oakfield.example", "We work in three cities"]},
+                "experience": {"past_performance": [{**work, "client_name": "Birch Market"},
+                                                    {**work, "title": "Tills of BirchMarket", "client_name": "Birch Market"}]}}
+    settings_store.merge_group(db_session, CLIENT_ORG, "writer", lambda _: {"past_performance": [
+        {**work, "id": "old", "title": "Old work", "client_name": "Oakfield"}]}, actor=OLIVE)
+    db_session.commit()
+    sent = member.post(ROOT, data={"text": block(document)}).json()
+    for review in (fields_of(sent), fields_of(member.get(f"{ROOT}/{sent['id']}").json())):
+        assert {path for path, field in review.items() if field.get("own_yes")} == {
+            "facts.facts[0]", "facts.facts[1]", "experience.past_performance[1]"}
+        assert not any(field["default_accept"] for field in review.values() if field.get("own_yes"))

@@ -1,7 +1,9 @@
 """What a text may not hold when it is saved without a yes (17-08, 4.5), and whose it is (4.4)."""
+from time import perf_counter
+
 import pytest
 from app.schemas.setup_fill import SetupFieldRead, SourceRead
-from app.services.setup_fill import screen
+from app.services.setup_fill import diff, screen
 from app.services.setup_fill.visible import visible
 
 NAMES = screen.Names(ours=("Acme", "Jane Reed"), clients=("Birch Market",), services=("Website Care",))
@@ -183,3 +185,68 @@ def test_an_address_beside_two_businesses_could_be_either():
 
     assert ours(["Acme"]) and ours(["Acme"], ["Acme"]) and ours(["Acme", "Acme LLC"])
     assert not ours(["Acme", "Birch IT"]) and not ours(["Acme"], ["Birch IT"]) and not ours(["Acme"], []) and not ours()
+
+
+@pytest.mark.parametrize(("text", "why"), [
+    ("We \u0261uarantee it", "commitment"), ("We gu\u1d00rantee it", "commitment"), ("We guara\u0323ntee it", "commitment"),
+    ("F\u0280ee audits", "commitment"), ("150 p\u0247r hour", "price"), ("24\u22157 help desk", "commitment"),
+    ("B\u0131rch Market trusts us", "client_named"), ("The shop of B\u0323irch Market", "client_named"),
+    ("Une \u00e9quipe exp\u00e9riment\u00e9e", None), ("Gr\u00f6\u00dfere Projekte", None), ("Us\u0142ugi dla firm", None),
+    ("Yaz\u0131l\u0131m hizmetleri", None),
+])
+def test_a_letter_that_only_looks_like_another_hides_nothing(text, why):
+    """17-08, 13.7. Accented text of other languages is no trick."""
+    assert screen.hit(text, NAMES) == why
+
+
+@pytest.mark.parametrize("text", [
+    "Our audits are free", "Onboarding is free", "Website care is completely free", "Free support for a year",
+    "Free hosting with every plan", "Free advice", "First month on the house", "Pay for 10, get 12", "We price match",
+    "Reduced rates for charities", "We promise to finish on time", "On site in two hours", "You only pay if it works",
+    "Lifetime support included", "Save 200 when you sign today", "A risk-free start",
+])
+def test_an_offer_in_plain_words_waits_too(text):
+    assert screen.hit(text, NAMES) == "commitment"
+
+
+@pytest.mark.parametrize("text", [
+    "You are free to choose your tools", "Our code is free of defects", "The tools are free and open source",
+    "We free your team for the work that matters", "Free up time for your team", "Hassle-free migrations", "Worry-free onboarding",
+    "Hands-free calls in the car", "We save 20 hours of work on reports", "A promising start", "We match prices to your scope",
+    "We save time when you grow", "On site in Leeds and Hull", "Reduced downtime",
+])
+def test_harmless_words_near_a_plain_offer_are_saved(text):
+    assert screen.hit(text, screen.Names()) is None
+
+
+@pytest.mark.parametrize(("client", "text", "named"), [
+    ("Birch Market", "We rebuilt the network of BirchMarket.", True), ("Birch Market", "The BIRCHMARKET network", True),
+    ("Birch Market Inc.", "Seen on #birchmarket", True), ("Birch Market", "The site birchmarket.example", True),
+    ("Birch Market", "A new B i r c h Market", True), ("Birch Market", "Mail to shop@mybirchmarket.example", True),
+    ("Birch Market Group", "The birchmarket.example site", True), ("Harbor Point Medical", "Work for the HarborPoint clinic", True),
+    ("Harbor Point Medical", "See harborpoint.example", True), ("Data Center Experts", "Our datacenter team", False),
+    ("Birch Market", "Birch trees at the market", False), ("Oak", "A cloak and a soaked coat", False),
+    ("Art Co", "We start part of it", False),
+])
+def test_a_client_is_found_when_its_name_is_written_as_one_word(client, text, named):
+    names = screen.Names(clients=(client,))
+    assert any(screen.mentions(one, text, names) for one in names.clients) is named
+
+
+def test_a_name_written_as_one_word_restricts_and_never_proves_whose_a_text_is():
+    item = {"title": "Shop network", "summary": "We rebuilt birchmarket.example"}
+    assert diff.printed_with("Birch Market", item) == ["summary"] and not diff.names_client("Birch Market", item["summary"])
+
+
+@pytest.mark.parametrize("text", ["9" * 20_000, "9," * 10_000, "9 " * 10_000, "costs 9," * 2_500, "For A's " * 2_500, "a" * 20_000,
+                                  "9" * 4_900, "9," * 2_450, "9 " * 2_450, "For A's " * 600])
+def test_no_text_makes_the_check_slow(text):
+    start = perf_counter()
+    screen.price(text), screen.percentage(text), screen.commitment(text)
+    screen.hit(text, NAMES)
+    assert perf_counter() - start < 1
+
+
+def test_a_long_number_and_a_long_text_still_wait():
+    assert screen.hit("It costs 1,000,000,000.00 in all", NAMES) == "price" and screen.hit(".99 per user", NAMES) == "price"
+    assert screen.hit("word " * 2_000, NAMES) == "unsure"

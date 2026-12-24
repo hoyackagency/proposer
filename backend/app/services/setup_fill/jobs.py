@@ -71,6 +71,10 @@ def _finish(session, row, status):
 
 
 def complete(session, row, sections, warnings):
+    if row.path != "batch":  # that one asks value by value, in `decide`
+        sections = list(sections)
+        projects = get_org_settings(session, row.organization_id).writer.past_performance
+        diff.ask_about_clients(sections, {entry.client_name for entry in projects})
     row.result_json = {**row.result_json, "sections": [section.model_dump(mode="json") for section in sections]}
     row.warnings = warnings
     row.error = None
@@ -106,7 +110,7 @@ def read(row: SetupFill) -> SetupFillRead:
             field.decision = decisions.get(field.path)
     for section in review.sections:
         for field in section.fields:
-            field.own_yes = diff.own_yes(section.id, field.path, field.proposed)
+            field.own_yes = field.own_yes or diff.own_yes(section.id, field.path, field.proposed)
     if retention.expired(row):
         for section in review.sections:
             for field in section.fields:

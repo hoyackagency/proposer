@@ -7,8 +7,8 @@ import unicodedata
 from dataclasses import dataclass, field, replace
 
 from app.services.setup_fill import diff, grounding
-from app.services.setup_fill.diff import names_client
-from app.services.setup_fill.visible import visible
+from app.services.setup_fill.diff import gives_away, names_client
+from app.services.setup_fill.visible import plain, visible
 
 COMPANY = "business.identity."
 PERSON = "account.person."
@@ -22,12 +22,14 @@ MAIL_HOSTS = frozenset(("gmail.com", "googlemail.com", "outlook.com", "hotmail.c
 
 _WORD_NUMBER = (r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty"
                 r"|seventy|eighty|ninety|hundred|thousand)")
-_NUMBER = rf"(?:\d[\d.,]*k?|\b{_WORD_NUMBER}\b)"
+# No number is longer than this. Without an end, the time to look at a long row of digits grows with its square.
+_FIGURE = r"\d[\d.,]{0,30}k?"
+_NUMBER = rf"(?:{_FIGURE}|\b{_WORD_NUMBER}\b)"
 _CODES = r"(?:usd|eur|gbp|cad|aud|nzd|chf|inr|jpy|cny|sek|nok|dkk|pln|sgd|hkd|zar|aed|mxn|brl)"
-_SIGNS = "$€£¥₹"
+_SIGNS = "$€£¥₹₽₩₪₺₴₫฿"
 _UNIT = r"(?:hours?|hrs?|h|days?|weeks?|wks?|months?|mos?|years?|yrs?|users?|seats?|devices?)\b"
 _TIME = r"(?:minutes?|mins?|hours?|hrs?|days?|weeks?)\b"
-_DIGITS = r"\d[\d.,]*k?\b(?![.,]?\d)"
+_DIGITS = rf"{_FIGURE}\b(?![.,]?\d)"
 _YEAR = r"(?:19|20)\d\d\b"
 _NO_AMOUNT = rf"(?!\s?(?:%|per\s?cent|pct|am\b|pm\b|{_TIME}))"  # 95 %, 9 am and 30 days are no price
 _COST = r"\b(?:rates?|fees?|prices?|priced|pricing|costs?|charges?|charged)"
@@ -40,7 +42,7 @@ _PRICE = re.compile("|".join((
     rf"{_NUMBER}\s*(?:[a-z]+\s+){{0,3}}?(?:per\b|/|\ban?\b|\beach\b)\s*{_UNIT}",
     rf"{_DIGITS}\s*per\s+(?!cent\b)[a-z]",  # 99 per endpoint
     # 150 hourly, 99 monthly for one site. Not 12 monthly reports.
-    (r"\d[\d.,]*k?\s*(?:hourly|daily|weekly|monthly|quarterly|yearly|annual(?:ly)?)\b"
+    (rf"{_FIGURE}\s*(?:hourly|daily|weekly|monthly|quarterly|yearly|annual(?:ly)?)\b"
      r"(?!\s+(?!(?:rates?|fees?|prices?|costs?|charges?|plans?|plus|for|per|and|or|with|including|in|on|billed|paid)\b)[a-z])"),
     # The monthly fee is 99, our hourly rate for shops is 150, costs 99, price: 99
     rf"{_COST}\s*(?:[a-z]+\s+){{0,4}}?(?:is|are|of|at|from|only|just|:|=)\s*(?:only\s+|just\s+|about\s+|around\s+)?{_DIGITS}{_NO_AMOUNT}",
@@ -53,12 +55,14 @@ _PRICE = re.compile("|".join((
 _PERCENT = re.compile(rf"{_NUMBER}\s?(?:%|per\s?cent\b|pct\b)")
 _COMMITMENT = re.compile("|".join((
     r"\bguarantee(?:s|d|ing)?\b", r"\bwarrant(?:y|ies|ied|s)\b", r"\brefund\w*", r"\bmoney[\s-]?back\b", r"\bfree of charge\b",
-    r"\bfree\s+(?:first\b|for\s+(?:the|your|a|an|one|all|new|\d+)\b)", rf"\b{_TIME}\s+(?:is\s+|are\s+)?free\b",
+    r"\brisk[\s-]free\b", r"\bfree\s+(?:first\b|for\s+(?:the|your|a|an|one|all|new|\d+)\b)", rf"\b{_TIME}\s+(?:is\s+|are\s+)?free\b",
     r"\b(?:months?|years?)\s+(?:is\s+|are\s+)?free\b", r"\b(?:no|without)\s+(?:extra\s+|additional\s+)?(?:charges?|costs?)\b",
     r"\bnever\b", r"\balways\b(?!-on\b)", r"\bzero[\s-]downtime\b",
     r"\bno[\s-]obligations?\b", r"\bcancel\w*\s+(?:\w+\s+){0,3}?any\s?time\b",
     r"\b24\s?(?:/|x|-)\s?7\b",
-    rf"\bwithin\s+(?:an?\b|the\b|{_NUMBER})\s*(?:\w+\s+)?{_TIME}",
+    rf"\bwithin\s+(?:an?\b|the\b|{_NUMBER})\s*(?:\w+\s+)?{_TIME}", rf"\bon[\s-]?site\s+in\s+(?:an?\b|{_NUMBER})\s*{_TIME}",
+    r"\bwe\s+(?:also\s+)?promise\b", r"\blifetime\s+(?:support|updates?|access|maintenance)\b",
+    r"\b(?:only\s+pay|pay\s+only)\s+(?:if|when)\b",
     r"\bservice[\s-]levels?\b", r"\bslas?\b",
     r"\bminimum\s+(?:\w+\s+){0,2}term\b", r"\bnotice\s+periods?\b", rf"{_NUMBER}[\s-]*{_TIME}'?\s+notice\b",
     r"\bdeposits?\b", r"\bpayments?\s+(?:is\s+|are\s+)?(?:due\s+)?within\b", r"\bnet[\s-]?\d+\b",
@@ -69,14 +73,22 @@ _MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|
 _WEEKDAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day\b"
 _DATE = rf"(?:{_MONTH}\s+\d{{1,2}}|\d{{1,2}}\s+{_MONTH}|{_WEEKDAY}|\d{{1,2}}/\d{{1,2}})"
 _GIVEN = (r"(?:assessments?|audits?|check-?ups?|consultations?|trials?|reviews?|onboarding|set-?up|installations?|migrations?"
-          r"|quotes?|estimates?|months?|weeks?|days?|hours?|sessions?|workshops?|demos?|training)\b")
+          r"|quotes?|estimates?|months?|weeks?|days?|hours?|sessions?|workshops?|demos?|training"
+          r"|support|hosting|maintenance|delivery|shipping|advice|updates?|upgrades?|visits?)\b")
+_FREE = r"(?<!-)\bfree"  # not hassle-free
 _OFFER = re.compile("|".join((
     r"\bdiscount(?:s|ed)?\b(?!\s+(?:retail|store|shop|brand|broker|airline|chain|supermarket|grocer)\w*)",
     r"\bhalf[\s-](?:the\s+)?(?:price|off)\b", r"\bon sale\b", r"\bcomplimentary\b", r"\bwaiv(?:e|es|ed|ing)\b",
     r"\b(?:two|2|three|3)[\s-]for[\s-](?:one|1|two|2)\b", r"\bfor the price of\b",
     r"\bget\s+(?:one|two|\d+|a|an|another|the)\b[^.!?]{0,30}\bfree\b",
-    rf"\bfree\s+(?:(?!and\b|or\b)\w+\s+){{0,2}}{_GIVEN}", r"\bfree\s+(?:until|till|through)\b",
-    rf"\b{_GIVEN}\s+(?:is\s+|are\s+)?on us\b",
+    rf"{_FREE}\s+(?:(?!and\b|or\b|up\b|your\b|our\b|their\b|the\b)\w+\s+){{0,2}}{_GIVEN}", rf"{_FREE}\s+(?:until|till|through)\b",
+    # Our audits are free. Not: free to choose, free of defects, free and open source.
+    r"\b(?:is|are|comes?)\s+(?:\w+ly\s+|always\s+)?free\b(?!-|\s+(?:to|of|from|and open)\b)",
+    (rf"{_FREE}\s+(?!(?:and|or|up|to|of|from|time|your|our|their|the|you|them|open)\b)(?:\w+\s+){{1,3}}"
+     rf"(?:for\s+(?:an?|one|the|your|all|every|new|life|{_NUMBER})|with\s+(?:an?|the|your|all|any|each|every))\b"),
+    rf"\b{_GIVEN}\s+(?:is\s+|are\s+)?on\s+(?:us|the house)\b", r"\bon the house\b",
+    rf"\bpay\s+(?:only\s+)?for\s+{_NUMBER}[^.!?]{{0,20}}\bget\b", r"\bprice[\s-]match\w*",
+    r"\breduced\s+(?:rates?|prices?|fees?)\b", rf"\bsave\s+(?:up\s+to\s+)?{_FIGURE}\s+(?:when|if|with|off)\b",
     r"\b(?:no|without|zero)\s+(?:an?\s+|any\s+)?(?:[a-z-]+\s+){0,2}fees?\b",
     r"\b(?:special|limited[\s-]time|introductory|seasonal)\s+(?:offers?|prices?|rates?|deals?)\b",
     (r"\b(?:offers?|deals?|sale|prices?|promotions?)\b[^.!?]{0,30}\b(?:ends?|ending|expires?|expiring)\s+(?:on\s+|in\s+)?"
@@ -84,22 +96,33 @@ _OFFER = re.compile("|".join((
 )))
 _BY_DATE = re.compile(rf"(?<!day )\b(?:until|till|through|before|by)\s+{_DATE}")
 _SPEED = r"\b(?:respon(?:se|ses|d|ds|ding)|repl(?:y|ies|ying)|repairs?|repaired|uptime)\b"
-_WHEN = rf"(?:{_NUMBER}|\b(?:minutes?|hours?|days?|same[\s-]day|next[\s-]day|immediate(?:ly)?|overnight)\b)"
+_WHEN = rf"(?:\d|\b{_WORD_NUMBER}\b|\b(?:minutes?|hours?|days?|same[\s-]day|next[\s-]day|immediate(?:ly)?|overnight)\b)"
 _PROMISED = re.compile(rf"{_SPEED}[^.!?;\n]{{0,40}}?{_WHEN}|{_WHEN}[^.!?;\n]{{0,40}}?{_SPEED}")
 
 
+TOO_LONG = 5_000  # characters, more than any field that is looked at holds. Such a text waits, and no pattern reads it.
+
+
+def _ways(text):
+    """A text as it is, and a plain copy in which no letter only looks like another."""
+    return {grounding.normalize(text), grounding.normalize(plain(text))}
+
+
+def _found(patterns, text):
+    return any(pattern.search(way) for way in _ways(text) for pattern in patterns)
+
+
 def price(text: str) -> bool:
-    return _PRICE.search(grounding.normalize(text)) is not None
+    return _found((_PRICE,), text)
 
 
 def percentage(text: str) -> bool:
-    return _PERCENT.search(grounding.normalize(text)) is not None
+    return _found((_PERCENT,), text)
 
 
 def commitment(text: str, *, result: bool = False) -> bool:
     """A promise or an offer. A date counts too, except in the result of finished work: there it is when it happened."""
-    plain = grounding.normalize(text)
-    return any(found.search(plain) for found in (_COMMITMENT, _PROMISED, _OFFER)) or not result and _BY_DATE.search(plain) is not None
+    return _found((_COMMITMENT, _PROMISED, _OFFER) if result else (_COMMITMENT, _PROMISED, _OFFER, _BY_DATE), text)
 
 
 # Alphabets with letters that look alike. Japanese words mix scripts as a matter of course, and are none of these.
@@ -123,6 +146,7 @@ _NO_CLIENT = frozenset(("i", "it", "hr", "ai", "pr", "seo", "crm", "erp", "voip"
                         "cto", "cio", "us", "usa", "uk", "eu"))
 _SHORT_FOR_IS = frozenset(("it", "that", "what", "here", "there", "who", "he", "she", "where", "how", "let", "when", "this"))
 _EDGE = "\"'()[]{}<>*_,;:.!?"
+_LONGEST = 8  # words in a name
 
 
 def _bare(token):
@@ -142,7 +166,7 @@ def _unclear_names(text):
         owner = re.fullmatch(r"(.+?)(?:'s|(?<=s)')", token.strip(_EDGE.replace("'", "")))
         if owner and _capital(token) and owner[1].casefold() not in _SHORT_FOR_IS:
             start = at
-            while start and _capital(tokens[start - 1]) and tokens[start - 1][-1] not in ",;:.!?":
+            while start and at - start < _LONGEST and _capital(tokens[start - 1]) and tokens[start - 1][-1] not in ",;:.!?":
                 start -= 1
             name = " ".join([*map(_bare, tokens[start:at]), _bare(owner[1])])
             yield name
@@ -152,7 +176,7 @@ def _unclear_names(text):
         if start < len(tokens) and _bare(tokens[start]).casefold() in _BETWEEN:
             start += 1
         end = start
-        while end < len(tokens) and (_capital(tokens[end]) or end > start and tokens[end] in ("&", "and", "of")
+        while end < min(len(tokens), start + _LONGEST) and (_capital(tokens[end]) or end > start and tokens[end] in ("&", "and", "of")
                                      and end + 1 < len(tokens) and _capital(tokens[end + 1])):
             end += 1
             if tokens[end - 1][-1] in ",;:.!?)":
@@ -206,12 +230,20 @@ class Names:
         return replace(self, ours=(*self.ours, client, *_short_forms(client))) if client else self
 
 
+def _in_one_word(name, text):
+    """Whether a text holds a short name as one word that is no ordinary one: HarborPoint, #harborpoint or
+    harborpoint.example, and not a datacenter for Data Center Experts."""
+    joined = name.replace(" ", "")
+    return any(joined in diff._words(token, False) for token in unicodedata.normalize("NFKC", visible(text)).split()
+               if "#" in token or "@" in token or "." in _bare(token) or any(map(str.isupper, _bare(token)[1:])))
+
+
 def mentions(client, text, names: Names) -> bool:
-    """Whether a text names this client, in full or in short."""
-    ours = [*names.ours, *names.services]
-    return names_client(client, text) or any(
-        (_in_capitals if capitals else names_client)(short, text) for short, capitals in _short_forms(client).items()
-        if not any(_is(own, short) for own in ours))
+    """Whether a text names this client, in full or in short, also as one word."""
+    ours, ways = [*names.ours, *names.services], {text, plain(text)} if isinstance(text, str) else ()
+    return gives_away(client, text) or any(
+        any(_in_capitals(short, way) or _in_one_word(short, way) for way in ways) if capitals else gives_away(short, text)
+        for short, capitals in _short_forms(client).items() if not any(_is(own, short) for own in ours))
 
 
 def client_named(text: str, names: Names) -> bool:
@@ -221,25 +253,35 @@ def client_named(text: str, names: Names) -> bool:
     return any(name.casefold() not in _NO_CLIENT and not any(_is(own, name) for own in ours) for name in _unclear_names(text))
 
 
-def hit(text, names: Names, *, result: bool = False):
-    """Why a text needs a yes before it is used, or None. A percentage counts, except in the result of finished work."""
+def wording(text, *, result: bool = False):
+    """Why the words of a text need a yes, whoever they name, or None. Every way of setup asks this. A percentage
+    counts, except in the result of finished work."""
     if not isinstance(text, str) or not text.strip():
         return None
+    if len(text) > TOO_LONG:
+        return "unsure"
     if price(text):
         return "price"
     if commitment(text, result=result):
         return "commitment"
     if percentage(text) and not result:
         return "price"
-    if mixed_alphabets(text):
-        return "unsure"
-    return "client_named" if client_named(text, names) else None
+    return "unsure" if mixed_alphabets(text) else None
+
+
+def hit(text, names: Names, *, result: bool = False):
+    """Why a text needs a yes before it is used, or None."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    return wording(text, result=result) or ("client_named" if client_named(text, names) else None)
 
 
 # ---- the details of one service or project ----
 
 SERVICES = "services.offerings"
 PROJECTS = "experience.past_performance"
+# The other texts that are looked at. Each may stand in a proposal, or tells the writer what to say.
+SCREENED = ("business.identity.footer", "facts.facts", "facts.rules", "proposal.visual_style", "proposal.brief")
 _WHOLE = {SERVICES: ("name",), PROJECTS: ("title", "client_type", "summary")}  # a hit here holds the whole item
 _TEXTS = {SERVICES: ("description", "target_client_profile", "match_criteria.description"), PROJECTS: ()}
 _LISTS = {SERVICES: ("deliverables", "exclusions", "win_themes", "match_criteria.include_signals",
@@ -263,6 +305,26 @@ def put(item, detail, value):
         value = put(item.get(key) or {}, rest, value) or None
     result = {name: part for name, part in item.items() if name != key}
     return result if value is None else {**result, key: value}
+
+
+def _texts(section, path, value):
+    """The texts of a value that are looked at, each with whether it says how finished work went."""
+    if section not in _WHOLE:
+        return [(value, False)] if section in SCREENED or path in SCREENED else []
+    if not isinstance(value, dict):  # one detail: services.offerings[0].deliverables[2]
+        return [(value, path.partition("].")[2].partition("[")[0] in _RESULTS)]
+    parts = [(detail, get(value, detail)) for detail in (*_WHOLE[section], *_TEXTS[section], *_LISTS[section])]
+    return [(text, detail in _RESULTS) for detail, part in parts for text in (part if isinstance(part, list) else [part])]
+
+
+def asks(section, path, value) -> bool:
+    """Whether the words of a value need a yes of its own in a review that is applied as a whole."""
+    return any(wording(text, result=result) for text, result in _texts(section, path, value))
+
+
+def names_any(section, path, value, clients) -> bool:
+    """Whether a text of a value names one of these clients."""
+    return any(mentions(client, text, Names()) for text, _ in _texts(section, path, value) if text for client in clients)
 
 
 def detail_hit(section, detail, value, names: Names):
