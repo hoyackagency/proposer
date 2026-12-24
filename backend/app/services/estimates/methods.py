@@ -1,8 +1,9 @@
 """An estimate made with a method on one proposal: what it starts from, what it comes to, and its price in the draft.
 
 A used estimate is a new "method_estimate" row that holds a full copy of the method, the items and the rate, so an
-edited method or a changed rate never moves a price by itself. Every later write of the draft takes its hours and price
-from that row (pricing_model); the writer's own figures are dropped."""
+edited method or a changed rate never moves a price by itself; only a rate of 0, which hides prices, counts in the
+next write. Every later write of the draft takes its hours and price from that row (pricing_model); the writer's own
+figures are dropped."""
 
 from decimal import Decimal
 from math import ceil
@@ -57,6 +58,16 @@ def _parts(stored: dict) -> tuple[EstimationMethod, list[EstimateItem], Decimal 
 def used(session: Session | None, proposal: Proposal | None):
     """The estimate this proposal's price comes from, or None."""
     return None if session is None or proposal is None else _parts(store.newest(session, proposal.id))
+
+
+def _used_to_print(session: Session, proposal: Proposal):
+    """The used estimate at its saved rate, or at 0 while the proposal, client or workspace hides prices."""
+    from app.services.commercial import hides_prices_now
+
+    found = used(session, proposal)
+    if found is None or hides_prices_now(session, proposal) is None:
+        return found
+    return *found[:2], Decimal(0)
 
 
 def _plan(session: Session, proposal: Proposal):
@@ -138,7 +149,7 @@ def pricing_model(session: Session, proposal: Proposal, pricing_method: str):
     """The used estimate as the draft's cost model, every field set; None when the proposal uses no method."""
     from app.schemas.proposal_writer import PricingCostModel
 
-    found = used(session, proposal)
+    found = _used_to_print(session, proposal)
     if found is None:
         return None
     method, items, rate = found
@@ -164,7 +175,7 @@ def pricing_model(session: Session, proposal: Proposal, pricing_method: str):
 
 def comparison(session: Session, proposal: Proposal, pricing_method: str) -> str:
     """The job without and with AI, when a person ticked it. Two totals; never called a saving or a discount."""
-    found = used(session, proposal)
+    found = _used_to_print(session, proposal)
     if found is None or not store.newest(session, proposal.id).get("show_comparison"):
         return ""
     method, items, rate = found

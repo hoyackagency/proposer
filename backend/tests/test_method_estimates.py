@@ -87,6 +87,25 @@ def test_a_started_week_counts_as_a_week(hourly, points, ai, hours, weeks):  # n
     assert (model.total_hours, model.timeline_weeks) == (hours, weeks)  # at 30 hours a week
 
 
+@pytest.mark.parametrize("level", ["client", "proposal"])
+def test_a_rate_of_0_hides_the_price_of_a_used_estimate(hourly, level):  # noqa: F811
+    from app.models import Client
+
+    session, proposal = hourly
+    methods.use(session, proposal, body(ai={"times": 3, "kinds": ["Design", "Build"]}, show=True))
+    if level == "client":
+        session.get(Client, proposal.client_id).billing_rate = 0
+    else:
+        proposal.billing_rate_override = 0
+    session.commit()
+    for again in (lambda: regenerate(session, proposal, "pricing"), lambda: write(session, proposal)):
+        again()
+        draft = draft_of(session, proposal)
+        model = draft.pricing_model
+        assert (model.total_hours, model.total_budget, model.prices_hidden) == (66.7, 0, True)
+        assert "$" not in draft.pricing and "| Hours | 120.0 | 66.7 |" in draft.pricing
+
+
 def test_typed_prices_and_stopping_leave_the_estimate(hourly):  # noqa: F811
     session, proposal = hourly
     methods.use(session, proposal, body())
