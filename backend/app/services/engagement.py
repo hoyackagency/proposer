@@ -672,12 +672,11 @@ def _summary(schedule: EngagementSchedule) -> str:
 
     count = len(schedule.phases)
     noun = "milestone" if count == 1 else "milestones"
-    weeks = weeks_shown(schedule)
     # The weekly figure prints only on the model basis, where Pricing states it; engine Pricing states the team's pace.
     weekly = (f" at roughly {pricing_hours(schedule, schedule.weekly_hours)} hours a week"
               if schedule.basis == "model" and _finite_positive(schedule.weekly_hours) else "")
     price = "" if schedule.prices_hidden else f", for {_price(schedule, schedule.total_price)}"
-    line = (f"{count} {noun}, about {pricing_hours(schedule, schedule.total_hours)} hours over {weeks} {'week' if weeks == 1 else 'weeks'}"
+    line = (f"{count} {noun}, about {pricing_hours(schedule, schedule.total_hours)} hours over {weeks_text(weeks_shown(schedule))}"
             f"{weekly}{price}.")
     if schedule.phases and schedule.phases[-1].end_date:
         line += f" Estimated completion {day(max(p.end_date for p in schedule.phases).isoformat())}"
@@ -694,9 +693,8 @@ def glance_tiles(schedule: EngagementSchedule) -> list[tuple[str, str]]:
     it), duration, pace, milestones."""
     from app.services.engine_pricing_render import day
 
-    weeks = weeks_shown(schedule)
     tiles: list[tuple[str, str]] = [] if schedule.prices_hidden else [("Total price", _price(schedule, schedule.total_price))]
-    tiles.append(("Duration", f"{weeks} {'week' if weeks == 1 else 'weeks'}"))
+    tiles.append(("Duration", weeks_text(weeks_shown(schedule))))
     if schedule.basis == "engine":
         if schedule.team:
             tiles.append(("Team", schedule.team))
@@ -774,10 +772,14 @@ def _payment_table(schedule: EngagementSchedule, collapse: bool) -> str:
 
 def _rate_and_pace(schedule: EngagementSchedule) -> str | None:
     """The rate and weekly pace in the words and formats Pricing prints them; None when Pricing states neither."""
+    from app.services.identity import current_identity, export_name
+
     if schedule.basis == "engine":
         return f"Team: {schedule.team}." if schedule.team else None
     rate = f"${schedule.billing_rate:,.2f}/hr".replace(".00/", "/") if schedule.billing_rate else None
     pace = f"{schedule.weekly_hours:g} hrs/week" if _finite_positive(schedule.weekly_hours) else None
+    if export_name(current_identity()) != "Hoyack":  # as identity.in_plain_words has them in Pricing
+        return " ".join(part for part in (f"Hourly rate: {rate}." if rate else "", f"Work each week: {pace}." if pace else "") if part) or None
     if rate and pace:
         return f"Blended billing rate of {rate}, at a recommended {pace}."
     if rate:

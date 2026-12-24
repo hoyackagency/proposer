@@ -1,9 +1,12 @@
 """An estimate made with a method on a proposal: its price reaches the draft, and stays there (17-14 steps 2 to 4)."""
+from datetime import date, timedelta
+
 import pytest
 
 from app.schemas.estimates import MethodEstimateWrite, PriceChoice
 from app.schemas.offers import ProposalOfferWrite
 from app.services import offers
+from app.services.engine_pricing_render import day
 from app.services.estimates import choice, methods, store
 from app.services.quote import quote_markdown
 from app.services.quote_view import bound_latest_draft, read_quote
@@ -237,6 +240,19 @@ def test_stopping_a_method_brings_back_the_hours_and_price_from_before_it(hourly
     assert after.pricing_model.total_budget == before.pricing_model.total_budget and methods.used(session, proposal) is None
 
 
+def test_stopping_a_method_keeps_the_start_date_a_person_typed(hourly):  # noqa: F811
+    session, proposal = hourly
+    before, start = draft_of(session, proposal).pricing_model, date.today() + timedelta(days=30)
+    methods.use(session, proposal, body())
+    choice.save_start_date(session, proposal, start)
+    assert methods.used(session, proposal) is not None, "a date changes nothing about the estimate"
+    methods.stop(session, proposal)
+    model = draft_of(session, proposal).pricing_model
+    assert (model.total_hours, model.total_budget) == (before.total_hours, before.total_budget) and methods.used(session, proposal) is None
+    assert store.start_date(session, proposal) == start
+    assert f"| Start | {day(start.isoformat())} |" in bound_latest_draft(session, proposal).pricing
+
+
 @pytest.mark.parametrize("again", ["write", "section"])
 def test_stopping_a_method_keeps_the_price_of_now_where_the_text_was_written_during_it(hourly, again):  # noqa: F811
     session, proposal = hourly
@@ -273,7 +289,7 @@ def test_one_length_for_one_job_and_one_week_is_a_week(hourly):  # noqa: F811
 def test_the_pricing_summary_is_in_plain_words_for_every_workspace_but_the_first(hourly):  # noqa: F811
     from dataclasses import replace
 
-    from app.services.engagement import with_plan_pace
+    from app.services.engagement import _rate_and_pace, from_pricing_model, with_plan_pace
     from app.services.identity import current_identity, export_name, identity_scope
 
     session, proposal = hourly
@@ -284,4 +300,6 @@ def test_the_pricing_summary_is_in_plain_words_for_every_workspace_but_the_first
     assert export_name(other) != "Hoyack"
     with identity_scope(other):  # a draft from before reads plain too
         text = with_plan_pace(draft.pricing, draft.pricing_model)
+        glance = _rate_and_pace(from_pricing_model(draft.pricing_model, None))
+    assert glance.startswith("Hourly rate: $150/hr. Work each week: ") and glance.endswith(" hrs/week.")
     assert "| Hourly rate | $150/hr |" in text and "| Work each week | " in text and not any(label in text for label in old)
