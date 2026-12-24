@@ -137,6 +137,18 @@ def test_the_card_saves_a_choice_and_a_sent_proposal_refuses_it(offered) -> None
         shows.save(session, proposal.id, shows.ShowsUpdate(graphs=["timeline"]))
 
 
+def test_a_note_alone_does_not_turn_the_graphs_back_on(offered) -> None:
+    session, proposal, *_ = offered
+    adopt_story_run(session, proposal)
+    show(session, proposal, ["timeline", "team_sizes"])
+    proposal.include_charts = False
+    session.add(proposal); session.commit()
+    saved = shows.save(session, proposal.id, shows.ShowsUpdate(notes=["hours"]))
+    assert saved.include_charts is False and saved.defaults_snapshot["shows"]["notes"] == ["hours"]
+    assert shows.read(session, saved).chosen == []
+    assert shows.save(session, proposal.id, shows.ShowsUpdate(graphs=["timeline"])).include_charts is True
+
+
 def test_an_older_proposal_loses_only_what_is_removed_until_the_new_graphs_are_asked_for(offered) -> None:
     session, proposal, *_ = offered
     proposal.defaults_snapshot = {k: v for k, v in (proposal.defaults_snapshot or {}).items() if k != "shows"} or None

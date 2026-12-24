@@ -238,7 +238,7 @@ def save(session: Session, proposal_id: UUID, change: ShowsUpdate) -> Proposal |
             shows["graphs"] = list(dict.fromkeys(change.graphs))
         if change.notes is not None:
             shows["notes"] = list(dict.fromkeys(change.notes))
-        if shows["graphs"] is not None:
+        if change.graphs is not None or change.use_new_graphs:  # a note alone leaves graphs that are off, off
             proposal.include_charts = bool(shows["graphs"])
         proposal.defaults_snapshot = {**snapshot, "shows": shows}
     session.add(proposal)
