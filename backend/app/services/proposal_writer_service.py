@@ -3332,10 +3332,13 @@ def monthly_figure(cost_model: PricingCostModel, method: str) -> float | None:
     if method == "subscription":
         return cost_model.monthly_fee
     if method == "t_and_m":  # at the pace Pricing names, and never more than the whole plan costs
-        from app.services.engagement import plan_burn
+        from app.services.engagement import plan_burn, plan_weeks, weeks_named
 
-        month = math.ceil(plan_burn(cost_model) * 52 / 12)
-        return min(month, math.ceil(cost_model.total_budget)) if cost_model.total_budget > 0 else month
+        total, month = cost_model.total_budget, plan_burn(cost_model) * 52 / 12
+        if month and total > 0 and cost_model.total_hours > 0 and plan_weeks(cost_model) > 0:
+            month = total * 52 / 12 / weeks_named(cost_model)  # not from the week's cost, which is rounded already
+        month = math.ceil(round(month, 2))
+        return min(month, math.ceil(total)) if total > 0 else month
     return None
 
 
@@ -3405,8 +3408,10 @@ OWN_BUDGET_SENTENCE_RE = re.compile(
 
 def keep_letter(draft: ProposalDraft, previous: PricingCostModel | None) -> ProposalDraft:
     """The draft with a new Pricing and the letter it had. Only the budget sentences the app itself wrote follow the new
-    price, where they stand: one that somebody worded stays, and none is added beside it. A letter that names no budget
-    gets the sentence when the earlier Pricing gave no reason for one (it showed no prices, or had another budget)."""
+    price, where they stand: one that somebody worded stays, and none is added beside it. So does the reason after them:
+    it comes when the price goes above the budget, and is replaced where the earlier one still stands word for word. A
+    letter that names no budget gets the sentence when the earlier Pricing gave no reason for one (it showed no prices,
+    or had another budget)."""
     m, letter = draft.pricing_model, draft.executive_summary
     if m is None:
         return draft
@@ -3418,12 +3423,13 @@ def keep_letter(draft: ProposalDraft, previous: PricingCostModel | None) -> Prop
         return draft if asked or named else ensure_budget_statement(draft)
     reason = m.budget_gap_reason.strip() if any(over for _, _, over in now) else ""
     old_reason = previous.budget_gap_reason.strip() if previous and budget_over(previous, previous.pricing_method or "") else ""
-    if old_reason and old_reason != reason:
-        letter = letter.replace(f" {old_reason}", "")
+    if old_reason:
+        letter = letter.replace(f" {old_reason}", f" {reason}" if reason else "")
+    was_above = any(" above your " in match[0] for match in OWN_BUDGET_SENTENCE_RE.finditer(letter))
     by_month = {"monthly" in sentence: sentence for _, sentence, _ in now}
     letter = OWN_BUDGET_SENTENCE_RE.sub(lambda match: by_month.get("monthly" in match[0], ""), letter)
     last = next((sentence for _, sentence, _ in reversed(now) if sentence in letter), "")
-    if reason and last and reason not in letter:
+    if reason and last and not was_above and reason not in letter:
         letter = letter.replace(last, f"{last} {reason}", 1)
     if letter != draft.executive_summary and not now:
         letter = re.sub(r"\n{3,}", "\n\n", letter).rstrip()

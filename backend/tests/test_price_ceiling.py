@@ -126,6 +126,26 @@ def test_the_apps_own_sentence_follows_the_price_where_it_stands():
     assert regenerated(letter.format(said), over, budgeted()) == letter.format(OWN)
 
 
+PROTECTED, UNCUT = "The records import is protected scope.", "Moving the old records cannot be cut."
+ABOVE = "This monthly burn ($6,000) is above your stated monthly budget of $5,000."
+
+
+@pytest.mark.parametrize("said", [f"{ABOVE} Bringing the old records over is part of the core work.", ABOVE, f"{ABOVE} {PROTECTED}"])
+def test_a_reason_somebody_reworded_or_took_out_is_left_alone(said):
+    letter, over = f"Thank you, Pat.\n\n{said}\n\nCall me.", budgeted(200, budget_gap_reason=PROTECTED)
+    assert regenerated(letter, over, over) == letter
+    # Another reason takes the place of the earlier one, and is not set beside words of somebody else.
+    assert regenerated(letter, over, budgeted(200, budget_gap_reason=UNCUT)) == letter.replace(PROTECTED, UNCUT)
+
+
+def test_a_month_that_costs_the_whole_budget_is_within_it():
+    """$15,000 over 13 weeks. The week's cost is rounded to $1,153.85, and that times 52 / 12 is a dollar too much."""
+    for pace in (15, 11.54):  # the most hours of a week, and the pace of the plan itself
+        model = plan(hours=(75, 75), ends=(6, 13), pace=pace, client_monthly_budget=5000, pricing_method="t_and_m")
+        assert pws.monthly_figure(model, "t_and_m") == 5000 and not pws.budget_over(model, "t_and_m")
+        assert pws.budget_statement(model, "t_and_m", within=True) == "This monthly burn ($5,000) is within your stated monthly budget of $5,000."
+
+
 def test_a_letter_somebody_took_the_sentence_out_of_stays_without_it():
     assert regenerated("Thank you, Pat.", budgeted(), budgeted(110)) == "Thank you, Pat."
 
