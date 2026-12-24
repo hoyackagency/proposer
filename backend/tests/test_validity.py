@@ -578,6 +578,15 @@ def test_a_file_is_never_prepared_after_its_own_last_valid_day(out, monkeypatch,
     assert proposal.valid_until == date(2026, 12, 10)
 
 
+@pytest.mark.parametrize("hour, prepared", [(0, 10), (11, 10), (12, 11), (18, 11), (23, 11)])
+def test_the_day_is_the_true_one_once_the_last_day_has_ended_everywhere(out, monkeypatch, hour, prepared) -> None:
+    http, s, proposal = out
+    with_commercial(s, validity_days=9)
+    docs_module.generate_markdown(s, proposal.id, force=True)  # December 10
+    frozen_at(monkeypatch, datetime(2026, 12, 11, hour, 30, tzinfo=timezone.utc))
+    assert days_of(s, proposal) == [f"December {prepared}, 2026", f"12/{prepared}/2026"]
+
+
 @pytest.mark.parametrize("until", ["2026-12-11", "2026-12-12", None])
 def test_any_other_day_states_the_servers_day(out, monkeypatch, until) -> None:
     http, s, proposal = out
@@ -600,26 +609,47 @@ def test_the_pdf_states_the_same_day(out, monkeypatch) -> None:
     assert "Prepared December 10, 2026" in pages[0] and "Prepared December 11" not in pages[0]
 
 
-def test_a_bid_is_never_dated_after_its_own_last_valid_day(session, monkeypatch) -> None:
+def dated(bid, proposal) -> str:
+    return re.search(r"^Date: (\S+) \|", "\n".join(gov_docs._cover(bid, proposal)), re.M).group(1)
+
+
+@pytest.mark.parametrize("zone, hour, day", [
+    (None, 1, "2026-12-10"),               # 7 pm on December 10 in Chicago: it is still that day there
+    (None, 20, "2026-12-11"),              # December 10 has ended everywhere
+    ("America/Chicago", 1, "2026-12-10"),  # their own day
+    ("Asia/Tokyo", 1, "2026-12-11"),
+])
+def test_a_bid_is_dated_the_day_it_was_written(session, monkeypatch, zone, hour, day) -> None:
+    s = session
+    seed_hoyack_settings(s)
+    with_commercial(s, time_zone=zone)
+    proposal = seed(s)
+    frozen_at(monkeypatch, datetime(2026, 12, 11, hour, tzinfo=timezone.utc))
+    _run, draft = generate(s, proposal)
+    proposal.valid_until = date(2026, 12, 10)
+    s.commit()
+    assert dated(draft, proposal) == day
+    frozen(monkeypatch, date(2026, 12, 20))  # an export later on does not change it
+    assert dated(draft, proposal) == day
+
+
+def test_a_bid_moves_its_day_for_no_other_reason(session, monkeypatch) -> None:
     s = session
     seed_hoyack_settings(s)
     proposal = seed(s)
+    frozen_at(monkeypatch, datetime(2026, 12, 11, 1, tzinfo=timezone.utc))
     _run, draft = generate(s, proposal)
-    draft = draft.model_copy(update={"cover": {**draft.cover, "date": "2026-12-11"}})  # written at 7 pm on December 10
     proposal.valid_until = date(2026, 12, 10)
     s.commit()
-
-    def dated(bid) -> str:
-        return next(line for line in gov_docs._cover(bid, proposal) if line.startswith("Date: "))
-
-    assert dated(draft).startswith("Date: 2026-12-10 |")
+    assert dated(draft, proposal) == "2026-12-10"
     own = draft.model_copy(update={"bid_context": draft.bid_context.model_copy(update={"validity_period": "90 days"})})
-    assert dated(own).startswith("Date: 2026-12-11 |")
+    older = draft.model_copy(update={"cover": {key: value for key, value in draft.cover.items() if key != "open_day"}})
+    assert dated(own, proposal) == dated(older, proposal) == "2026-12-11"
     proposal.valid_until = date(2026, 12, 9)
-    assert dated(draft).startswith("Date: 2026-12-11 |")
+    assert dated(draft, proposal) == "2026-12-11"
     proposal.valid_until = date(2026, 12, 10)
     with_commercial(s, time_zone="America/Chicago")
-    assert dated(draft).startswith("Date: 2026-12-11 |")
+    assert dated(draft, proposal) == "2026-12-11"
 
 
 @pytest.mark.parametrize("off", [{"validity_days": None}, {"validity_days": 14, "validity_off": True}])

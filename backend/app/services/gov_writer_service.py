@@ -556,6 +556,7 @@ def _recorded_request(payload):
 
 def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, run):
     from app.services import proposal_writer_service as pws
+    from app.services.commercial import earliest_open_day, workspace_today
     evidence = _evidence(proposal, client, qa, campaigns, request)
     payload = pws.with_definition_snapshot(
         run, {**_recorded_request(request.model_dump()), "template_key": "gov", "template_version": 1, "evidence": evidence})
@@ -626,7 +627,8 @@ def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, r
             bid_context=context, pricing_snapshot={**snapshot, "section": price.model_dump()}, pricing_source=source,
             commercial_variant=variant, engagement_kind=request.engagement_kind or "implementation",
             cover={"title": proposal.title, "buyer": context.buyer_name or (client.company_name if client else ""),
-                   "version": proposal.version, "date": datetime.now(timezone.utc).date().isoformat()},
+                   "version": proposal.version, "date": workspace_today(session, proposal).isoformat(),
+                   "open_day": earliest_open_day(session, proposal).isoformat()},
             attach_msa=proposal.gov_attach_msa, msa_template=proposal.msa_template, msa_text=msa_text,
             msa_placeholders=msa_placeholders, contract_attachments=attachments,
         )

@@ -189,18 +189,19 @@ def _zone_of(proposal: Proposal) -> str | None:
 
 def workspace_now(proposal: Proposal) -> datetime:
     """The moment a file's cover and version history state, in the workspace's zone. While it has none it is the server's,
-    but never the day after the file's own last valid day (last_day_there)."""
+    but not yet the day after the file's own last valid day while that one is still open (last_day_there)."""
     if zone := _zone_of(proposal):
         return datetime.now(ZoneInfo(zone))
-    now = datetime.now()
-    return now - timedelta(days=1) if last_day_there(proposal, now.date().isoformat()) else now
+    now, there = datetime.now(), datetime.now(LAST_PLACE)
+    return now - timedelta(days=1) if last_day_there(proposal, now.date().isoformat(), there.date().isoformat()) else now
 
 
-def last_day_there(proposal: Proposal, server_day: str) -> date | None:
-    """The last valid day the files state, when `server_day` (YYYY-MM-DD) is the day after it and the workspace has no time
-    zone: it is still that day where the person is, so a file says it was prepared then. None otherwise."""
+def last_day_there(proposal: Proposal, server_day: str, open_day: str) -> date | None:
+    """The last valid day the files state, when `server_day` is the day after it, `open_day` (the earliest day it still was
+    somewhere at that moment) is not, and the workspace has no time zone: it may well be that day where the person is, so a
+    file says it was prepared then. None otherwise. The days are YYYY-MM-DD."""
     last = printed_valid_until(proposal)
-    if last is None or server_day != (last + timedelta(days=1)).isoformat() or _zone_of(proposal):
+    if last is None or open_day > last.isoformat() or server_day != (last + timedelta(days=1)).isoformat() or _zone_of(proposal):
         return None
     return last
 

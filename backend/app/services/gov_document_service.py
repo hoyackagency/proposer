@@ -54,11 +54,12 @@ def _body(section, labels=None):
 
 def _cover(draft, proposal):
     """The cover lines. "Prepared by" is the company profile's name, read now: a name an older draft froze into its cover
-    is not printed. A proposal stamped with a validity date prints it, unless the bid states its own offer validity."""
+    is not printed. A proposal stamped with a validity date prints it, unless the bid states its own offer validity. The
+    date is the day the bid was written (`open_day`: the earliest day it was anywhere then; a bid from before has none)."""
     from app.services.company_profile import prepared_by
 
     c, ctx = draft.cover, draft.bid_context
-    dated = (None if ctx.validity_period else last_day_there(proposal, c["date"])) or c["date"]
+    dated = (None if ctx.validity_period else last_day_there(proposal, c["date"], c.get("open_day", c["date"]))) or c["date"]
     lines = [c["title"], f"Prepared for: {c['buyer']}", f"Prepared by: {prepared_by(proposal)}", f"Date: {dated} | Version: {c['version']}"]
     if _incomplete(draft):
         lines.append("DRAFT — information or tailoring remains to be reviewed")
