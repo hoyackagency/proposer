@@ -35,6 +35,7 @@ from app.services.design_tokens import HOYACK, PLAIN, Theme
 from app.services import engagement, greeting
 from app.services.engagement import GLANCE_HEADING, OUT_OF_SCOPE_POINTER, glance_markdown
 from app.services import exhibits as exhibits_service
+from app.services.estimates.store import prices
 from app.services.commercial import (PRICES_NOT_SHOWN, SUPPORT_PRICE_NOT_SHOWN, draft_hides_prices, earliest_open_day,
                                      estimate_hides_prices, stamp_valid_until, unstamped_on_failure, validity_sentence, workspace_now,
                                      workspace_today)
@@ -297,7 +298,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
         _date_export(session, proposal)
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
-    pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
+    pricing = session.exec(prices(select(PricingModel).where(PricingModel.proposal_id == proposal_id))).first()
     mask = _chart_mask(proposal, client)
     draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True, mask=mask)
     draft = engagement_binding.bind(session, proposal, draft, charts=True, mask=mask)
@@ -481,7 +482,7 @@ def _render_preview_html(session: Session, proposal_id: UUID, fonts: Literal["ur
         raise ValueError("Proposal not found")
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
-    pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
+    pricing = session.exec(prices(select(PricingModel).where(PricingModel.proposal_id == proposal_id))).first()
     draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True)
     draft = engagement_binding.bind(session, proposal, draft, charts=True)
     visuals = _export_visuals(session, proposal, client, draft)
@@ -508,7 +509,7 @@ def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path, 
         raise ValueError("Proposal not found")
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
-    pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
+    pricing = session.exec(prices(select(PricingModel).where(PricingModel.proposal_id == proposal_id))).first()
     mask = _chart_mask(proposal, client)
     draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True, mask=mask)
     draft = engagement_binding.bind(session, proposal, draft, charts=True, mask=mask)

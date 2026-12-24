@@ -45,7 +45,8 @@ def finish(session: Session, *, proposal_id, document_id: UUID, fmt: str, path: 
             saved = True  # the dry run's caller owns its directory
             return GeneratedDocument(**fields, check_report_json=report.model_dump_json())
         blocking = report.blocking
-        if blocking and not force:
+        # A price a person still has to type cannot be passed over: the document would state none at all.
+        if blocking and (not force or any(finding.id == "typed_price_missing" for finding in blocking)):
             raise ExportBlocked(report)
         if blocking:
             report = report.model_copy(update={"forced": True, "overridden": sorted({finding.id for finding in blocking})})

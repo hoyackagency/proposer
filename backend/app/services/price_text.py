@@ -176,6 +176,15 @@ def _states_our_price(sentence: str) -> bool:
     return bool(_PRICE_CLAUSE_RE.search(sentence) or _OUR_PRICE_RE.search(sentence))
 
 
+def amount_number(amount: str) -> float | None:
+    """The number an amount states: "$4,000" is 4000, "$4k" and "USD 4 thousand" too. None when it states no single one."""
+    digits = re.sub(r"[^\d.]", "", amount).strip(".")
+    if not digits or digits.count(".") > 1:
+        return None
+    unit = re.search(r"(?i)\d\s*(k|thousand|m|million)\b", amount)
+    return round(float(digits) * ({"k": 1000, "t": 1000, "m": 1_000_000}[unit[1][0].lower()] if unit else 1), 2)
+
+
 def amounts(text: str) -> list[tuple[int, int]]:
     """Every amount of money in the text, as (start, end)."""
     found = []

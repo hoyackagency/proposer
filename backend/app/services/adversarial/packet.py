@@ -19,6 +19,7 @@ from app.models import (
 )
 from app.schemas.proposal_writer import PricingCostModel
 from app.services.commercial import draft_hides_prices
+from app.services.estimates.store import prices as only_prices
 from app.services.document_profiles import parse_draft
 from app.services.engagement import as_stated
 from app.services.settings_store import get_org_settings
@@ -223,8 +224,7 @@ def _build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: 
     ).all()) if sizes else []
     prices = list(
         session.exec(
-            select(PricingModel)
-            .where(PricingModel.proposal_id == proposal.id)
+            only_prices(select(PricingModel).where(PricingModel.proposal_id == proposal.id))
             .order_by(PricingModel.created_at)
         ).all()
     )
@@ -304,7 +304,7 @@ def _build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: 
     campaign_ids = json.loads(proposal.campaign_ids_json or "[]")
     for cid in sorted(campaign_ids):
         c = session.get(Campaign, UUID(cid))
-        if c and c.organization_id == proposal.organization_id:
+        if c and c.is_active and c.organization_id == proposal.organization_id:
             documents.append(
                 document(
                     f"campaign-{c.id}", "campaign",

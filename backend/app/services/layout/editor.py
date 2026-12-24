@@ -21,7 +21,8 @@ from pydantic import ValidationError
 from sqlmodel import Session, select
 
 from app.core.config import get_settings
-from app.models import AgentRun, Client, PricingModel, Proposal
+from app.models import AgentRun, Client, Proposal
+from app.services.estimates.store import newest_price
 from app.services import gov_writer_service, hermes_client, llm_ledger
 from app.services import proposal_writer_service as pws
 from app.services.adversarial import service, store
@@ -445,8 +446,7 @@ def _run_job(engine, job_id: UUID, lease_lost: threading.Event) -> bool:
             expected = draft_hash(raw, _offer_row_id(proposal))
             client = s.get(Client, proposal.client_id) if proposal.client_id else None
             qa = writer_qa_records(s, proposal_id, latest)  # a source-backed draft's snapshot, not meeting_notes
-            pricing = s.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)
-                             .order_by(PricingModel.created_at.desc())).first()
+            pricing = newest_price(s, proposal_id)
             upwork_safe = bool(proposal.upwork_safe)
             # The draft as the review packet binds it, and the Markdown the reviewers (and the export) read: the provenance corpus.
             draft = engagement_binding.bind(s, proposal, engine_pricing.bind_standard(s, proposal, parse_draft(raw)), charts=False)

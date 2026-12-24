@@ -5,6 +5,7 @@ from sqlmodel import Session, select
 
 from app.models import Campaign, Client, CrossExamination, GeneratedDocument, PainChainAnalysis, PricingModel, Proposal, QARecord
 from app.schemas.defaults_snapshot import DefaultsSnapshot
+from app.services.estimates.store import prices
 from app.services.unknown_settings import known
 
 
@@ -16,7 +17,7 @@ def proposal_detail(session: Session, proposal: Proposal) -> dict:
     pain = session.exec(
         select(PainChainAnalysis).where(PainChainAnalysis.proposal_id == proposal.id).order_by(PainChainAnalysis.created_at.desc())
     ).first()
-    pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).all()
+    pricing = session.exec(prices(select(PricingModel).where(PricingModel.proposal_id == proposal.id))).all()
     documents = session.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == proposal.id)).all()
     client = session.get(Client, proposal.client_id)
     campaign_ids = _loads(proposal.campaign_ids_json) if proposal.campaign_ids_json else []

@@ -1,0 +1,76 @@
+"""How a proposal's prices are made, and the low and high a person typed for its hours."""
+
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+_STRICT = ConfigDict(extra="forbid")
+
+PriceWay = Literal["hourly", "typed", "hidden"]
+RangeKind = Literal["whole", "each"]
+Hours = Field(ge=0, le=100_000, max_digits=9, decimal_places=2)
+
+
+class PriceChoice(BaseModel):
+    """hourly: hours at a rate (`rate`, or the client's or the workspace's). typed: the person types the prices as quote
+    items. hidden: prices worked out from hours are not shown."""
+
+    model_config = _STRICT
+
+    way: PriceWay
+    rate: float | None = Field(default=None, gt=0, le=10_000)
+
+    @model_validator(mode="after")
+    def _rate_with_hours(self) -> "PriceChoice":
+        if self.rate is not None and self.way != "hourly":
+            raise ValueError("A rate goes only with prices by the hour.")
+        return self
+
+
+class HoursRangeRow(BaseModel):
+    model_config = _STRICT
+
+    key: str = Field(min_length=1, max_length=200)  # a part's key, or "whole"
+    low: Decimal = Hours
+    high: Decimal = Hours
+
+
+class HoursRangeUpdate(BaseModel):
+    """An empty `rows` takes the range away."""
+
+    model_config = _STRICT
+
+    kind: RangeKind
+    rows: list[HoursRangeRow] = Field(max_length=200)
+
+
+class HoursPartRead(BaseModel):
+    key: str
+    name: str
+    expected: float
+
+
+class HoursRangeRead(BaseModel):
+    """`parts` are the proposal's hours now; `kind` and `rows` the saved range (null: none, or its hours have changed)."""
+
+    expected: float
+    priced: float
+    parts: list[HoursPartRead]
+    kind: RangeKind | None = None
+    rows: list[HoursRangeRow] = []
+    hours_changed: bool = False
+    warning: str | None = None
+
+
+class EstimateRead(BaseModel):
+    """way: how this proposal's prices are made now; null when nobody has said and there is no rate, so the page asks.
+    level: where that was chosen. typed_refused: why the prices cannot be typed here. regenerate: the draft was written
+    another way, so its Pricing has to be regenerated. hours: null when there are no hours to give a low and a high for."""
+
+    way: PriceWay | None
+    level: Literal["proposal", "client", "workspace"] | None
+    rate: float | None
+    typed_refused: str | None
+    regenerate: bool
+    hours: HoursRangeRead | None
