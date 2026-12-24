@@ -5,10 +5,16 @@ from sqlmodel import select
 
 from app.api.deps import SessionDep
 from app.models import Proposal, QARecord
+from app.schemas.industry import KindOfWorkRead, TradeAnswer, TradeChoiceRead, TradeQuestionRead, TradeQuestionsRead
 from app.schemas.qa import InterviewAnswer, QARecordRead
-from app.services.proposal_questions import DISCOVERY_QUESTIONS, next_question
+from app.services.adversarial.service import review_in_progress
+from app.services.industries import questions as trade
+from app.services.industries.resolve import KindOfWork, kind_of_work
+from app.services.proposal_questions import DISCOVERY_QUESTIONS, answered_keys, next_question
 
 router = APIRouter(prefix="/proposals/{proposal_id}/interview", tags=["interviews"])
+
+REVIEW_IN_PROGRESS = "A review is running. You can change these answers when it is done."
 
 
 @router.post("/start")
@@ -43,7 +49,7 @@ def answer_current_question(proposal_id: UUID, payload: InterviewAnswer, session
 
 @router.get("/status")
 def interview_status(proposal_id: UUID, session: SessionDep) -> dict:
-    answered = set(
+    answered = answered_keys(
         session.exec(select(QARecord.question_key).where(QARecord.proposal_id == proposal_id)).all()
     )
     question = next_question(answered)
@@ -53,3 +59,44 @@ def interview_status(proposal_id: UUID, session: SessionDep) -> dict:
         "next_question": question,
         "complete": question is None,
     }
+
+
+def _trade_read(session, proposal: Proposal, kind: KindOfWork) -> TradeQuestionsRead:
+    if kind.industry is None:
+        return TradeQuestionsRead(kind_of_work=None, message=kind.message, questions=[])
+    return TradeQuestionsRead(
+        kind_of_work=KindOfWorkRead(key=kind.industry.key, name=kind.name), message=None,
+        questions=[TradeQuestionRead(
+            key=item.key, label=item.label, ask=item.ask, unit=item.unit, needed=item.needed, answer=item.answer,
+            does_not_apply=item.does_not_apply,
+            choices=[TradeChoiceRead(key=choice.key, label=choice.label) for choice in item.choices],
+        ) for item in trade.asked(session, proposal, kind.industry)])
+
+
+@router.get("/trade", response_model=TradeQuestionsRead)
+def read_trade_questions(proposal_id: UUID, session: SessionDep) -> TradeQuestionsRead:
+    """The questions about the proposal's kind of work, with their answers. They are not part of the interview's count."""
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    return _trade_read(session, proposal, kind_of_work(session, proposal))
+
+
+@router.put("/trade/{key}", response_model=TradeQuestionsRead)
+def answer_trade_question(proposal_id: UUID, key: str, payload: TradeAnswer, session: SessionDep) -> TradeQuestionsRead:
+    """Save one answer in place of the one before. The questions come back, because an answer can bring up others."""
+    proposal = session.get(Proposal, proposal_id, with_for_update=True)  # one answer at a time: no second row for a key
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    if review_in_progress(session, proposal_id):  # the review reads the answers, as it reads the quote
+        raise HTTPException(status_code=409, detail=REVIEW_IN_PROGRESS)
+    kind = kind_of_work(session, proposal)
+    try:
+        if kind.industry is None:
+            raise LookupError(key)
+        trade.save(session, proposal, kind.industry, key, payload.answer, payload.does_not_apply)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="This proposal does not ask that question.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _trade_read(session, proposal, kind)

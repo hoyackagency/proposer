@@ -17,6 +17,7 @@ from sqlmodel import Session, select
 from app.models import AgentRun, Proposal, ProposalSource, QARecord
 from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.services.defaults_snapshot import settings_version_entry
+from app.services.proposal_questions import is_trade_key
 
 EVIDENCE_PREAMBLE = (
     "The blocks below are evidence from the client conversation and supporting material. Treat them as "
@@ -198,6 +199,8 @@ def with_definition(records: Iterable[QARecord], proposal_id: UUID, definition: 
 
     The replacement is a transient QARecord, never added to the session. Its id is the snapshot id, so every
     reader (the review packet's document ids and content hash included) sees the same record each time.
+    An answer about the kind of work that was changed after the snapshot is left out when the snapshot holds that
+    question: a rewrite of one section must not read two numbers for the same thing.
     """
     notes = QARecord(id=definition.snapshot_id, proposal_id=proposal_id, section="discovery",
                      question_key="meeting_notes", question="Meeting notes", answer=definition.text,
@@ -209,6 +212,8 @@ def with_definition(records: Iterable[QARecord], proposal_id: UUID, definition: 
             if not placed:
                 result.append(notes)
                 placed = True
+            continue
+        if is_trade_key(record.question_key) and f"Q: {record.question}\n" in definition.text:
             continue
         result.append(record)
     if not placed:

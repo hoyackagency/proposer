@@ -24,6 +24,7 @@ from app.models.conch import ConchSubmission
 from app.services import conch_import_service
 from app.services.conch_client import ConchClient, ConchError, validate_job_id
 from app.services.import_service import extract_import_text, strip_nul_bytes
+from app.services.proposal_questions import is_trade_key
 
 LOG = logging.getLogger(__name__)
 DOCUMENT_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".log", ".docx", ".pdf"}
@@ -147,7 +148,8 @@ def _interview_blocks(session: Session, proposal_id: UUID) -> list[str]:
     for records in (session.exec(base).all(),
                     session.exec(base.order_by(QARecord.created_at, QARecord.id)).all()):
         discovery = "\n\n".join(f"Q: {record.question or record.question_key}\nA: {record.answer}"
-                                for record in records if isinstance(record.answer, str) and record.answer).strip()
+                                for record in records if isinstance(record.answer, str) and record.answer
+                                and not is_trade_key(record.question_key)).strip()
         if discovery and "Discovery interview\n" + discovery not in blocks:
             blocks.append("Discovery interview\n" + discovery)
     return blocks

@@ -190,6 +190,11 @@ planning documents to generate, the bidding methodology and the block-hour cap),
 ## Discovery
 
 - **Interview:** `POST /proposals/{id}/interview/start`, `/answer`, `GET /status`.
+- **About the kind of work:** `GET /proposals/{id}/interview/trade` lists the questions and quantities for the proposal's
+  kind of work, and `PUT .../trade/{key}` saves one answer in place of the one before (409 while a review runs). They are not
+  counted with the interview. `GET /industries` lists the nine kinds of work with example services that open in the service
+  form. The content is `backend/app/data/industry_profiles.yaml`, checked at startup; a proposal made before its
+  `applies_from` day gets no questions.
 - **Pasted notes or a transcript:** `POST /proposals/{id}/agents/write-from-input` takes raw input, plus
   optional owner `adversarial_constraints` and pricing options, and writes the draft in one
   call. `/transcripts` stores and analyzes transcripts. `/imports/extract-text` reads `.docx` and
