@@ -13,7 +13,7 @@ from app.schemas.setup_fill import (
 )
 from app.services.settings_store import NEUTRAL_SETTINGS
 from app.services.setup_fill import kinds, targets
-from app.services.setup_fill.sections import ITEMS, SECTIONS, for_scope
+from app.services.setup_fill.sections import DEFAULTS, ITEMS, SAID_WITH_SERVICES, SECTIONS, for_scope, with_services
 from app.services.setup_fill.visible import plain, visible
 
 
@@ -386,6 +386,7 @@ def propose(document, scope, settings, offerings=(), contracts=(), *, warnings=N
             limits=None) -> list[SetupSectionRead]:
     """`limits` replaces the number of items one fill may hold, per section: {"services.offerings": 60}."""
     allowed = {item.id for name in normalize_scope(scope) for item in for_scope(name)}
+    beside = with_services(allowed)
     sections = []
     unknown = None
     if warnings is None:
@@ -393,9 +394,14 @@ def propose(document, scope, settings, offerings=(), contracts=(), *, warnings=N
     limits = {**_LIMITS, **(limits or {})}
     for section in SECTIONS.values():
         group = document.get(section.step)
-        if section.id not in allowed or not isinstance(group, dict) or group.get(section.key) is None:
+        beside_services = beside and section.id == DEFAULTS
+        if not (section.id in allowed or beside_services) or not isinstance(group, dict) or group.get(section.key) is None:
             continue
         value = group[section.key]
+        if beside_services:
+            value = {key: value[key] for key in SAID_WITH_SERVICES if value.get(key) is not None} if isinstance(value, dict) else None
+            if not value:
+                continue
         if isinstance(value, list) and section.id in {*limits, "contracts.library"}:
             fields = list(_record_fields(section, value, settings, offerings, contracts, warnings, csv, limits))
             # A row that only lacks a detail can still be completed and saved, so it keeps the section ready.
@@ -404,7 +410,7 @@ def propose(document, scope, settings, offerings=(), contracts=(), *, warnings=N
             sections.append(SetupSectionRead(id=section.id, step=section.step, title=section.title,
                                              state=state, fields=fields))
             continue
-        if section.id == "proposal.defaults":
+        if section.id == DEFAULTS:
             value, unknown = kinds.settle(value, settings)
         part = {"format": document["format"], "version": document["version"], section.step: {section.key: value}}
         issues = targets.validate_against(part, settings).get(section.id)
@@ -414,7 +420,7 @@ def propose(document, scope, settings, offerings=(), contracts=(), *, warnings=N
         else:
             clean = SetupDocument.model_validate(part).model_dump(mode="json", exclude_none=True)
             fields = list(_fields(section, clean[section.step][section.key], settings))
-        if unknown and section.id == "proposal.defaults":
+        if unknown and section.id == DEFAULTS:
             fields.insert(0, SetupFieldRead(path=kinds.KIND, label="Document profile", status="invalid", proposed=_cut(unknown),
                                             confidence="provided", invalid_reason=kinds.NOT_YET))
         sections.append(SetupSectionRead(id=section.id, step=section.step, title=section.title,

@@ -84,11 +84,14 @@ def _publish(session, row, states, warnings):
 
 
 def _extract(session, row):
-    groups = extractor.groups(row.scope)
-    states = {key: _section(key, "pending") for group in groups for key in group}
+    groups = extractor.groups(row.scope, with_defaults=True)
+    # Read beside the services without having been asked for: it is shown only when the text says something of it.
+    extra = {key for group in groups for key in group} - {key for group in extractor.groups(row.scope) for key in group}
+    states = {key: _section(key, "pending") for group in groups for key in group if key not in extra}
     ready = {item.id: item for item in jobs.read(row).sections if item.state == "ready"}
     states.update(ready)
     groups = [tuple(key for key in group if key not in ready) for group in groups]
+    groups = [group for group in groups if set(group) - extra]
     warnings = list(row.warnings)
     if row.source_chars > extractor.MAX_SOURCE and "Only the first 160,000 characters were read." not in warnings:
         warnings.append("Only the first 160,000 characters were read.")
@@ -114,12 +117,15 @@ def _extract(session, row):
             except Exception:  # noqa: BLE001 -- the worker must redact all failure details
                 # Gateway and validation errors can contain the source text. Never log or store their details.
                 for key in group:
+                    if key in extra:
+                        continue
                     states[key] = _section(key, "failed")
                     warnings.append(f"Could not read {SECTIONS[key].title}. Try that section again.")
             else:
                 completed += 1
                 for key in group:
-                    states[key] = _section(key, "empty")
+                    if key not in extra:
+                        states[key] = _section(key, "empty")
                 for section in sections:
                     states[section.id] = section
             _publish(session, row, states, warnings)

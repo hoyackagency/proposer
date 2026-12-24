@@ -133,6 +133,17 @@ def for_scope(scope: str) -> list[Section]:
     return [item for item in SECTIONS.values() if scope in {"master", f"step:{item.step}", f"section:{item.id}"}]
 
 
+# "We are an MSP and we charge by the month" is an answer about services, and these are where it is kept.
+DEFAULTS = "proposal.defaults"
+SAID_WITH_SERVICES = ("document_profile", "pricing_method")
+
+
+def with_services(ids) -> bool:
+    """Whether a scope takes the kind of work and the way of charging too: all of Services and pricing, and not the
+    proposal defaults. The rest of those defaults (template, charts, cover) is no answer about services."""
+    return {"services.commercial", "services.offerings"} <= set(ids) and DEFAULTS not in ids
+
+
 def example(scope: str) -> dict:
     result = {"format": SETUP_FORMAT, "version": SETUP_VERSION}
     for item in for_scope(scope):
