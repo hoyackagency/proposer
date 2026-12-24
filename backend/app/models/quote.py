@@ -13,6 +13,7 @@ from sqlmodel import Field, Relationship, SQLModel
 
 if TYPE_CHECKING:
     from app.models.proposal import Proposal
+    from app.schemas.offers import LineOffer
 
 
 def _now() -> datetime:
@@ -97,10 +98,16 @@ class QuoteLine(SQLModel, table=True):
     quantity_basis: str = "manual"
     scope_ref: str
     clin: str | None = None
+    offer_json: str | None = Field(default=None, sa_type=Text)  # a person gave it for free (LineOffer, 17-11)
     created_at: datetime = Field(default_factory=_now)
     updated_at: datetime = Field(default_factory=_now)
 
     proposal: Optional["Proposal"] = Relationship(back_populates="quote_lines")
+
+    @property
+    def offer(self) -> "LineOffer | None":
+        from app.schemas.offers import LineOffer
+        return LineOffer.model_validate_json(self.offer_json) if self.offer_json else None
 
 
 class QuoteVersion(SQLModel, table=True):

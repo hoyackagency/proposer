@@ -6,7 +6,9 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Response
 
 from app.api.deps import SessionDep
+from app.core.auth import Caller, granting_person
 from app.models.proposal import Proposal
+from app.schemas.offers import LineOfferWrite, ProposalOfferWrite
 from app.schemas.quote import (
     QuoteLineCreate,
     QuoteLineRead,
@@ -18,6 +20,7 @@ from app.schemas.quote import (
     QuoteVersionRead,
     QuoteVersionSummary,
 )
+from app.services import offers
 from app.services import quote_view as service
 from app.services.adversarial.service import review_in_progress
 
@@ -42,11 +45,12 @@ def _writable(session, proposal_id: UUID) -> Proposal:
     return proposal
 
 
-def _editable(session, proposal_id: UUID) -> Proposal:
+def _editable(session, proposal_id: UUID, principal) -> Proposal:
     """A writable proposal with no review in progress (the automatic review or an owner-answer pass; the exports'
     same test). The review packet carries the quote, so a line or terms change mid-review would end the one-time review
     without its master revision."""
     proposal = _writable(session, proposal_id)
+    offers.require_person(proposal, principal)
     if review_in_progress(session, proposal_id):
         raise HTTPException(status_code=409, detail=REVIEW_IN_PROGRESS)
     return proposal
@@ -58,8 +62,8 @@ def get_quote(proposal_id: UUID, session: SessionDep):
 
 
 @router.post("/lines", response_model=QuoteLineRead, status_code=201)
-def add_line(proposal_id: UUID, payload: QuoteLineCreate, session: SessionDep):
-    proposal = _editable(session, proposal_id)
+def add_line(proposal_id: UUID, payload: QuoteLineCreate, session: SessionDep, principal=Caller):
+    proposal = _editable(session, proposal_id, principal)
     try:
         return service.add_line(session, proposal, payload)
     except LookupError as exc:
@@ -70,8 +74,8 @@ def add_line(proposal_id: UUID, payload: QuoteLineCreate, session: SessionDep):
 
 # Declared before /lines/{line_id} so "order" is never read as a line id.
 @router.put("/lines/order", response_model=QuoteRead)
-def reorder_lines(proposal_id: UUID, payload: QuoteOrder, session: SessionDep):
-    proposal = _editable(session, proposal_id)
+def reorder_lines(proposal_id: UUID, payload: QuoteOrder, session: SessionDep, principal=Caller):
+    proposal = _editable(session, proposal_id, principal)
     try:
         service.reorder(session, proposal, payload.line_ids)
     except ValueError as exc:
@@ -81,8 +85,8 @@ def reorder_lines(proposal_id: UUID, payload: QuoteOrder, session: SessionDep):
 
 
 @router.patch("/lines/{line_id}", response_model=QuoteLineRead)
-def update_line(proposal_id: UUID, line_id: UUID, payload: QuoteLineUpdate, session: SessionDep):
-    proposal = _editable(session, proposal_id)
+def update_line(proposal_id: UUID, line_id: UUID, payload: QuoteLineUpdate, session: SessionDep, principal=Caller):
+    proposal = _editable(session, proposal_id, principal)
     try:
         return service.update_line(session, proposal, line_id, payload)
     except LookupError as exc:
@@ -92,8 +96,8 @@ def update_line(proposal_id: UUID, line_id: UUID, payload: QuoteLineUpdate, sess
 
 
 @router.delete("/lines/{line_id}", status_code=204)
-def delete_line(proposal_id: UUID, line_id: UUID, session: SessionDep) -> Response:
-    proposal = _editable(session, proposal_id)
+def delete_line(proposal_id: UUID, line_id: UUID, session: SessionDep, principal=Caller) -> Response:
+    proposal = _editable(session, proposal_id, principal)
     try:
         service.delete_line(session, proposal, line_id)
     except LookupError as exc:
@@ -102,15 +106,69 @@ def delete_line(proposal_id: UUID, line_id: UUID, session: SessionDep) -> Respon
 
 
 @router.put("/terms", response_model=QuoteRead)
-def put_terms(proposal_id: UUID, payload: QuoteTerms, session: SessionDep):
-    proposal = _editable(session, proposal_id)
+def put_terms(proposal_id: UUID, payload: QuoteTerms, session: SessionDep, principal=Caller):
+    proposal = _editable(session, proposal_id, principal)
     service.set_terms(session, proposal, payload)
     return service.read_quote(session, proposal)
 
 
+def _grantable(session, proposal_id: UUID, principal) -> tuple[Proposal, str | None]:
+    """The proposal and the name of the person granting. A key, also one made from a person's sign-in, is refused."""
+    allowed, name = granting_person(principal)
+    if not allowed:
+        raise HTTPException(status_code=403, detail=offers.PERSON_ONLY)
+    proposal = _editable(session, proposal_id, principal)
+    if proposal.status == "accepted":
+        raise HTTPException(status_code=409, detail=offers.ACCEPTED_LOCK)
+    return proposal, name
+
+
+@router.put("/offer", response_model=QuoteRead)
+def put_offer(proposal_id: UUID, payload: ProposalOfferWrite, session: SessionDep, principal=Caller):
+    """The discount on the project and the last day of the whole offer, both at once."""
+    proposal, name = _grantable(session, proposal_id, principal)
+    try:
+        offers.set_project_offer(session, proposal, service.bound_latest_draft(session, proposal), payload, name)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return service.read_quote(session, proposal)
+
+
+@router.delete("/offer", response_model=QuoteRead)
+def delete_offer(proposal_id: UUID, session: SessionDep, principal=Caller):
+    """Take the discount and the end date off. Items marked as free stay free."""
+    proposal, name = _grantable(session, proposal_id, principal)
+    offers.set_project_offer(session, proposal, None, ProposalOfferWrite(), name)
+    return service.read_quote(session, proposal)
+
+
+def _set_line_offer(proposal_id: UUID, line_id: UUID, payload: LineOfferWrite | None, session, principal) -> QuoteRead:
+    proposal, name = _grantable(session, proposal_id, principal)
+    try:
+        line = service.get_line(session, proposal, line_id)
+        offers.set_line_offer(session, proposal, service.bound_latest_draft(session, proposal), line, payload, name)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return service.read_quote(session, proposal)
+
+
+@router.put("/lines/{line_id}/offer", response_model=QuoteRead)
+def put_line_offer(proposal_id: UUID, line_id: UUID, payload: LineOfferWrite, session: SessionDep, principal=Caller):
+    """Give one item for free."""
+    return _set_line_offer(proposal_id, line_id, payload, session, principal)
+
+
+@router.delete("/lines/{line_id}/offer", response_model=QuoteRead)
+def delete_line_offer(proposal_id: UUID, line_id: UUID, session: SessionDep, principal=Caller):
+    """The item is no longer free: its normal price is back."""
+    return _set_line_offer(proposal_id, line_id, None, session, principal)
+
+
 @router.post("/apply-offering", response_model=QuoteRead)
-def apply_offering(proposal_id: UUID, session: SessionDep):
-    proposal = _editable(session, proposal_id)
+def apply_offering(proposal_id: UUID, session: SessionDep, principal=Caller):
+    proposal = _editable(session, proposal_id, principal)
     try:
         service.apply_offering(session, proposal)
     except LookupError as exc:
@@ -123,6 +181,8 @@ def apply_offering(proposal_id: UUID, session: SessionDep):
 def freeze_quote(proposal_id: UUID, session: SessionDep, payload: QuoteVersionCreate | None = None):
     proposal = _writable(session, proposal_id)
     reason = payload.reason if payload is not None else "manual"
+    if reason in service.CLIENT_REASONS:
+        raise HTTPException(status_code=422, detail="Only an export or a sent proposal is recorded as the client's copy.")
     return service.freeze(session, proposal, service.bound_latest_draft(session, proposal), reason=reason)
 
 

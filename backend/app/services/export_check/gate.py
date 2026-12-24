@@ -55,8 +55,10 @@ def finish(session: Session, *, proposal_id, document_id: UUID, fmt: str, path: 
         try:
             if proposal is not None and not facts.is_gov:
                 from app.services.proposal_contracts import freeze_snapshots
+                from app.services.quote_view import freeze_for_export
 
                 freeze_snapshots(session, proposal)
+                freeze_for_export(session, proposal)
             session.add(record)
             session.commit()
         except BaseException:

@@ -1148,4 +1148,28 @@ def test_0044_validity_mode_up_down(postgres) -> None:
     after = rows()
     assert len(after) == 3 and {key: after[key] for key in before} == before
     _alembic(postgres, "upgrade", "head")
-    assert _revision(postgres) == _head() == "0044"
+    assert _revision(postgres) == _head() == "0045"
+
+
+def test_0045_offers_up_down(postgres) -> None:
+    """0045 adds three nullable TEXT columns and nothing else: the rows there are keep every value, and downgrade drops
+    the columns and keeps the rows."""
+    _alembic(postgres, "upgrade", "0001")
+    with postgres.begin() as connection:
+        live_shaped_rows(connection)
+    _alembic(postgres, "upgrade", "0044")
+
+    def rows():
+        with postgres.connect() as connection:
+            return {row["id"]: dict(row) for row in connection.execute(text("SELECT * FROM proposal")).mappings()}
+
+    before, lines = rows(), {c["name"] for c in inspect(postgres).get_columns("quote_line")}
+    _alembic(postgres, "upgrade", "0045")
+    assert rows() == {key: {**row, "offer_json": None, "acceptance_json": None} for key, row in before.items()}
+    columns = {c["name"]: c for c in inspect(postgres).get_columns("quote_line")}
+    assert set(columns) == lines | {"offer_json"}
+    assert columns["offer_json"]["nullable"] is True and str(columns["offer_json"]["type"]) == "TEXT"
+    _alembic(postgres, "downgrade", "0044")
+    assert rows() == before and {c["name"] for c in inspect(postgres).get_columns("quote_line")} == lines
+    _alembic(postgres, "upgrade", "head")
+    assert _revision(postgres) == _head() == "0045"

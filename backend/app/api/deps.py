@@ -1,4 +1,5 @@
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import Depends, FastAPI
 from fastapi.encoders import jsonable_encoder
@@ -9,6 +10,8 @@ from sqlmodel import Session
 from app.core.auth import Caller
 from app.core.config import get_settings
 from app.core.db import get_session
+from app.models.proposal import Proposal
+from app.services import offers
 from app.services.offer_templates import Refusal
 
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -27,3 +30,12 @@ def require_offer_templates(_principal: Principal | None = Caller) -> None:
 
 
 OfferTemplates = Depends(require_offer_templates)
+
+
+def _person_if_offered(proposal_id: UUID, session: SessionDep, principal: Principal | None = Caller) -> None:
+    offers.require_person(session.get(Proposal, proposal_id), principal)
+
+
+# For a route that always changes a price or a term. A route that does so only with some fields calls
+# offers.require_person itself.
+PersonIfOffered = Depends(_person_if_offered)

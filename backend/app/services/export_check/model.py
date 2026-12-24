@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.schemas.payment_terms import PaymentTerms
 from app.services.layout.report import LayoutReport
-from app.services.quote import QuoteTotals
+from app.services.quote import QuoteSummary, QuoteTotals
 
 Severity = Literal["block", "warn", "off"]
 
@@ -70,12 +70,15 @@ class ExportFacts:
     visual_pending: list[str] = field(default_factory=list)
     visual_ready: dict[str, int] = field(default_factory=dict)
     quote_totals: QuoteTotals | None = None  # computed from the bound export draft; None when the proposal has no stored lines
+    quote_summary: QuoteSummary | None = None  # the summary and the offer table as they must print; only with an offer
     prices_hidden: bool = False  # the owner chose not to show prices in this document; never inferred from a total of 0
     # The draft still shows a price worked out from hours, and the rate is now 0 at this level.
     price_choice: Literal["proposal", "client", "workspace"] | None = None
     planning_fee: bool = False  # the price is a planning engagement's fee, which cannot be hidden
     # The person types the prices as quote items: the amounts they typed, and those the client's own words name. None: not typed.
     typed_amounts: frozenset[float] | None = None
+    # Where prices are hidden: the amounts that may be named outside Pricing (quote items, the client's own words).
+    known_amounts: frozenset[float] | None = None
 
 
 class Finding(BaseModel):
