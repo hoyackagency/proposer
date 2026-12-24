@@ -1646,7 +1646,8 @@ def _regenerate_pricing_section(
         normalized = normalized.model_copy(update={"engagement_term": getattr(current.pricing_model, "engagement_term", None)})
         normalized = _apply_calendar(normalized, writer_request, today=today, max_pace=commercial.max_pace_hours)
     normalized, resolved, method = _terms_for_draft(normalized, writer_request, proposal, session, qa_records=qa_records)
-    data = current.model_dump()
+    # The new Pricing is not an engine offer's: an offer that is still set, and out of date, stops the export itself.
+    data = {**current.model_dump(), "engine_run_id": None}
     if normalized:
         normalized = normalized.model_copy(update={"client_budget": writer_request.target_budget or None, "client_monthly_budget": writer_request.target_monthly_budget or None, "pricing_method": method})
         data["pricing_model"] = normalized.model_dump()
