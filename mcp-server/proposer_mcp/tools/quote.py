@@ -149,6 +149,11 @@ def register(mcp: Any, client: ProposerClient) -> None:
         read-only labor lines (id and unit_cost empty); change those through the draft, not through quote tools. Lines
         include unit_cost, which is internal and never reaches a client document. hours_allowance (the hours the price adds
         for the unexpected) is for the firm only too: never repeat it to the buyer.
+
+        offers is the discount on the project and the day the offer ends; a line with an offer is given for free (a price
+        of 0 alone never means free). Only a signed-in person can grant, change or remove these, in the app. offers.problem
+        says why an export is refused now. When a proposal is marked accepted after its offer ended, the app asks a person
+        which price holds.
         """
         return client.get(f"/proposals/{proposal_id}/quote")
 

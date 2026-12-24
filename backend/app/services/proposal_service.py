@@ -34,7 +34,7 @@ def proposal_detail(session: Session, proposal: Proposal) -> dict:
     return {
         **proposal.model_dump(exclude={
             "bid_context_json", "msa_fields_json", "payment_terms_json", "experience_json", "engine_offer_json",
-            "planning_document_kinds_json", "quote_terms_json",
+            "planning_document_kinds_json", "quote_terms_json", "offer_json", "acceptance_json",
             "prepared_by",  # the legacy column: the name is the company profile's
         }),
         "defaults_snapshot": snapshot,
@@ -42,6 +42,7 @@ def proposal_detail(session: Session, proposal: Proposal) -> dict:
         "experience": proposal.experience,
         "engine_offer": proposal.engine_offer,
         "payment_terms": proposal.payment_terms,
+        "acceptance": proposal.acceptance.model_dump(mode="json") if proposal.acceptance else None,
         "bid_context": proposal.bid_context,
         "msa_fields": proposal.msa_fields,
         "client": client.model_dump(mode="json") if client else None,

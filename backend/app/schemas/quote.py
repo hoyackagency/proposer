@@ -3,13 +3,14 @@
 Money and quantities are Decimal columns in the database and floats in JSON. The kind/billing rule lives once, in
 check_kind_billing, and every schema that carries both fields calls it.
 """
-from datetime import datetime
+from datetime import date, datetime
 from typing import ClassVar, Literal
 from uuid import UUID
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.gov import StrictModel
+from app.schemas.offers import LineOffer, ProjectDiscount
 
 ItemKind = Literal["recurring_service", "one_time_fee", "physical_good", "digital_good", "usage"]
 Billing = Literal["one_time", "monthly", "quarterly", "semiannual", "annual", "usage"]
@@ -330,6 +331,7 @@ class QuoteLineOut(_ReadModel):
     quantity_basis: str
     scope_ref: str
     clin: str | None
+    offer: LineOffer | None = None  # a person gave this item for free; a price of 0 alone never means that
 
 
 class QuoteTotalsOut(_ReadModel):
@@ -363,6 +365,31 @@ class HoursAllowance(_ReadModel):
     text: str
 
 
+class QuoteSummaryOut(_ReadModel):
+    """The money the client reads, word for word as the files print it: one column, or with the offer and at the regular
+    price. offers are the rows of the offer table: what it is, what it applies to, what the client saves."""
+
+    header: list[str]
+    rows: list[list[str]]
+    offers: list[list[str]]
+
+
+class OffersOut(_ReadModel):
+    """The offer on a proposal. problem says why a saved export is refused now; discount_refused why this proposal
+    cannot carry a discount on the project at all. totals and summary are null without an offer."""
+
+    discount: ProjectDiscount | None = None
+    ends_on: date | None = None
+    granted_by: str | None = None
+    granted_at: datetime | None = None
+    project_saving: float = 0
+    discount_refused: str | None = None
+    problem: str | None = None
+    problem_code: str | None = None
+    totals: QuoteTotalsOut | None = None
+    summary: QuoteSummaryOut | None = None
+
+
 class QuoteRead(_ReadModel):
     """prices_hidden is the choice saved with the latest draft: its labor lines and labor total are left out, not free.
     hide_source is where the rate of 0 that hides prices is set now (null: prices show); "proposal" also covers a 0 sent
@@ -376,6 +403,7 @@ class QuoteRead(_ReadModel):
     prices_hidden: bool = False
     hide_source: Literal["proposal", "client", "workspace"] | None = None
     hours_allowance: HoursAllowance | None = None
+    offers: OffersOut = Field(default_factory=OffersOut)
 
 
 QUOTE_PRESETS: tuple[QuotePresetOut, ...] = (

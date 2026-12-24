@@ -6,6 +6,8 @@ quote_line rows and the proposal's stored terms: nothing here reaches the draft,
 """
 from __future__ import annotations
 
+import json
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import UUID
@@ -19,11 +21,13 @@ from app.models.quote import QuoteLine, QuoteVersion
 from app.schemas.quote import (
     QUOTE_PRESETS,
     HoursAllowance,
+    OffersOut,
     QuoteLineCreate,
     QuoteLineOut,
     QuoteLineUpdate,
     QuoteRead,
     QuoteTerms,
+    QuoteSummaryOut,
     QuoteTotalsOut,
     check_kind_billing,
 )
@@ -94,7 +98,8 @@ def _line_out(view: QuoteLineView, unit_cost: Decimal | None) -> QuoteLineOut:
         unit=view.unit, billing=view.billing, quantity=float(view.quantity), unit_price=float(view.unit_price),
         unit_cost=_f(unit_cost), amount=float(view.amount), term_months=view.term_months, periods=view.periods,
         contract_value=float(view.contract_value), taxable=view.taxable, deposit_included=view.deposit_included,
-        optional=view.optional, quantity_basis=view.quantity_basis, scope_ref=view.scope_ref, clin=view.clin)
+        optional=view.optional, quantity_basis=view.quantity_basis, scope_ref=view.scope_ref, clin=view.clin,
+        offer=view.offer)
 
 
 def _totals_out(t: QuoteTotals) -> QuoteTotalsOut:
@@ -123,7 +128,50 @@ def read_quote(session: Session, proposal: Proposal) -> QuoteRead:
     return QuoteRead(lines=lines, terms=terms, totals=_totals_out(quote.totals(proposal, draft)),
                      presets=list(QUOTE_PRESETS), prices_hidden=draft_hides_prices(draft),
                      hide_source=hide_source(session, proposal, draft),
-                     hours_allowance=_hours_allowance(session, proposal, draft))
+                     hours_allowance=_hours_allowance(session, proposal, draft),
+                     offers=_offers_out(session, proposal, draft))
+
+
+def _offers_out(session: Session, proposal: Proposal, draft) -> OffersOut:
+    """The offer as the Pricing page shows it: what is granted, what it saves, both totals, and what stops a send."""
+    from app.services import offers  # deferred: it reaches this module
+
+    offer, refusal = proposal.offer, quote.discount_refusal(proposal, draft)
+    problem = offers.offer_problem(session, proposal, draft)
+    granted = quote.has_offer(proposal)
+    printed = quote.summary(proposal, draft) if granted else None
+    return OffersOut(
+        discount=offer.discount if offer is not None else None, ends_on=offer.ends_on if offer is not None else None,
+        granted_by=offer.granted_by if offer is not None else None,
+        granted_at=offer.granted_at if offer is not None else None,
+        project_saving=float(quote.project_saving(proposal, draft)),
+        discount_refused=refusal[1] if refusal is not None else None,
+        problem=problem[1] if problem is not None else None, problem_code=problem[0] if problem is not None else None,
+        totals=_totals_out(quote.totals(proposal, draft, offer=True)) if granted else None,
+        summary=QuoteSummaryOut(header=printed.header, rows=printed.rows, offers=printed.offers) if printed else None)
+
+
+# What a reviewer is told beside a granted offer.
+REVIEWER_OFFER_RULE = "Granted by the owner. Check the arithmetic. Do not advise adding, changing or removing it."
+
+
+def _review_line(view: QuoteLineView) -> dict:
+    line = _line_out(view, None).model_dump(mode="json", exclude={"unit_cost", "offer"})
+    if view.offer is None:
+        return line
+    if not view.offer.show_value:  # the client is not told what it is worth, so neither is a reviewer
+        line = {k: v for k, v in line.items() if k not in ("unit_price", "amount", "contract_value")}
+    return {**line, "offer": "free"}
+
+
+def _review_offer(proposal: Proposal, draft, unshown: set[str] | None) -> dict:
+    """What the review packet adds for an offer; nothing without one, so every other packet stays as it is."""
+    if not quote.has_offer(proposal):
+        return {}
+    printed = quote.summary(proposal, draft)
+    offered = _totals_out(quote.totals(proposal, draft, offer=True)).model_dump(mode="json", exclude=unshown)
+    return {"offer": {"note": REVIEWER_OFFER_RULE, "table": [quote.OFFER_HEADER, *printed.offers] if printed.offers else [],
+                      "summary": [printed.header, *printed.rows], "totals_with_offer": offered}}
 
 
 def review_document(proposal: Proposal, draft) -> dict:
@@ -136,9 +184,10 @@ def review_document(proposal: Proposal, draft) -> dict:
     views = quote.labor_lines(draft) + quote.stored_lines(proposal, terms)
     unshown = {"labor_total", "labor_deposit"} if draft_hides_prices(draft) else None
     return {
-        "lines": [_line_out(v, None).model_dump(mode="json", exclude={"unit_cost"}) for v in views],
+        "lines": [_review_line(v) for v in views],
         "terms": terms.model_dump(mode="json"),
         "totals": _totals_out(quote.totals(proposal, draft)).model_dump(mode="json", exclude=unshown),
+        **_review_offer(proposal, draft, unshown),
     }
 
 
@@ -147,7 +196,7 @@ def require_standard(proposal: Proposal) -> None:
         raise NotStandardProposal(STANDARD_ONLY)
 
 
-def _get_line(session: Session, proposal: Proposal, line_id: UUID) -> QuoteLine:
+def get_line(session: Session, proposal: Proposal, line_id: UUID) -> QuoteLine:
     line = session.get(QuoteLine, line_id)
     if line is None or line.proposal_id != proposal.id:
         raise LookupError(f"Quote line {line_id} not found")
@@ -190,12 +239,14 @@ def add_line(session: Session, proposal: Proposal, data: QuoteLineCreate) -> Quo
 
 
 def update_line(session: Session, proposal: Proposal, line_id: UUID, data: QuoteLineUpdate) -> QuoteLine:
-    line = _get_line(session, proposal, line_id)
+    line = get_line(session, proposal, line_id)
     changes = data.model_dump(exclude_unset=True)
     check_kind_billing(changes.get("kind", line.kind), changes.get("billing", line.billing))
     for name in ("unit_price", "unit_cost"):
         if name in changes:
             changes[name] = catalog._money(changes[name])
+    if line.offer is not None and (changes.get("optional") or changes.get("billing") == "usage"):
+        raise ValueError(f"{line.name} is free. Take that off first, then make it optional or billed by use.")
     if "quantity" in changes:
         changes["quantity"] = catalog._quantity(changes["quantity"])
     for name, value in changes.items():
@@ -208,7 +259,16 @@ def update_line(session: Session, proposal: Proposal, line_id: UUID, data: Quote
 
 
 def delete_line(session: Session, proposal: Proposal, line_id: UUID) -> None:
-    session.delete(_get_line(session, proposal, line_id))
+    from app.services.offers import drop_loose_end_date  # deferred: it reaches this module
+
+    line = get_line(session, proposal, line_id)
+    granted = line.offer is not None
+    session.delete(line)
+    if granted:
+        session.flush()
+        session.expire(proposal, ["quote_lines"])
+        drop_loose_end_date(proposal)
+        session.add(proposal)
     session.commit()
 
 
@@ -241,7 +301,7 @@ def _latest_version(session: Session, proposal_id: UUID) -> QuoteVersion | None:
                         .order_by(QuoteVersion.number.desc())).first()
 
 
-def _draft_run_id(session: Session, proposal: Proposal) -> UUID | None:
+def draft_run_id(session: Session, proposal: Proposal) -> UUID | None:
     """The id of the writer run the latest draft comes from (the run latest_proposal_draft reads)."""
     from app.services.proposal_writer_service import _latest_writer_run
 
@@ -257,7 +317,7 @@ def freeze(session: Session, proposal: Proposal, draft, *, reason: str, commit: 
     freezes racing on a proposal: the loser's insert hits the unique (proposal_id, number); it re-reads, returns the
     winner's row when the hash matches, otherwise retries once with the next number.
     """
-    run_id = _draft_run_id(session, proposal) if draft is not None else None
+    run_id = draft_run_id(session, proposal) if draft is not None else None
     text, digest = quote.frozen_content(proposal, draft, run_id)
     for attempt in (1, 2):
         latest = _latest_version(session, proposal.id)
@@ -286,6 +346,18 @@ def list_versions(session: Session, proposal: Proposal) -> list[QuoteVersion]:
                              .order_by(QuoteVersion.number.desc())))
 
 
+@dataclass(frozen=True)
+class ClientVersion:
+    number: int
+    has_offer: bool
+
+
+def client_versions(session: Session, proposal: Proposal) -> list[ClientVersion]:
+    """The saved versions the client can have accepted, newest first: not the ones that record an acceptance."""
+    held = [(row.number, json.loads(row.content_json)) for row in list_versions(session, proposal)]
+    return [ClientVersion(number, "offer" in content) for number, content in held if "acceptance" not in content]
+
+
 def get_version(session: Session, proposal: Proposal, number: int) -> QuoteVersion:
     row = session.exec(select(QuoteVersion).where(QuoteVersion.proposal_id == proposal.id,
                                                   QuoteVersion.number == number)).first()
@@ -302,3 +374,13 @@ def freeze_for_status(session: Session, proposal: Proposal, status: str) -> Quot
     if draft is None and not quote.has_quote(proposal):
         return None
     return freeze(session, proposal, draft, reason=f"status:{status}", commit=False)
+
+
+def freeze_for_export(session: Session, proposal: Proposal) -> None:
+    """A true record of what the client was sent: with an offer or a chosen last day, every saved export freezes a
+    version, in the transaction that saves the file. The same content makes no new one."""
+    if proposal.proposal_template != "default" or not (quote.has_offer(proposal) or proposal.validity_mode == "date"):
+        return
+    draft = bound_latest_draft(session, proposal)
+    if draft is not None or quote.has_quote(proposal):
+        freeze(session, proposal, draft, reason="export", commit=False)

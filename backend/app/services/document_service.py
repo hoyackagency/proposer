@@ -234,8 +234,19 @@ def _glance_body(proposal: Proposal | None, draft, *, always: bool = False) -> s
     if schedule is None:
         return None
     images = (_draft_charts(draft) or {}).get("images") or {}
-    return glance_markdown(schedule, draft, terms_text=draft.engagement.get("terms_text"),
+    body = glance_markdown(schedule, draft, terms_text=draft.engagement.get("terms_text"),
                            scope_hidden=_scope_hidden(proposal), chart="investment" in images)
+    return f"{body.rstrip()}\n\n{BEFORE_OFFER}" if _states_discount(proposal, draft) else body
+
+
+BEFORE_OFFER = "Before the offer in Pricing."  # the glance page keeps the regular price
+
+
+def _states_discount(proposal: Proposal | None, draft) -> bool:
+    from app.services import quote
+
+    return (proposal is not None and quote.discount_percent(proposal, draft) is not None
+            and quote.summary(proposal, draft).project_price is not None)
 
 
 def _toc_items(proposal: Proposal | None, draft: ProposalDraft | None = None, *, glance_always: bool = False) -> list[str]:
@@ -277,7 +288,7 @@ def _gov_export_context(session: Session, proposal_id: UUID):
 def _date_export(session: Session, proposal: Proposal) -> None:
     """Before a saved export is written: refuse a chosen date that has passed, then stamp the workspace's default."""
     today = workspace_today(session, proposal)
-    export_guard(proposal, open_day=earliest_open_day(session, proposal))
+    export_guard(proposal, open_day=earliest_open_day(session, proposal), session=session)
     stamp_valid_until(session, proposal, today=today)
 
 

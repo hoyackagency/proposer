@@ -6,7 +6,9 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Response
 
 from app.api.deps import SessionDep
+from app.core.auth import Caller, granting_person
 from app.models.proposal import Proposal
+from app.schemas.offers import LineOfferWrite, ProposalOfferWrite
 from app.schemas.quote import (
     QuoteLineCreate,
     QuoteLineRead,
@@ -18,6 +20,7 @@ from app.schemas.quote import (
     QuoteVersionRead,
     QuoteVersionSummary,
 )
+from app.services import offers
 from app.services import quote_view as service
 from app.services.adversarial.service import review_in_progress
 
@@ -106,6 +109,60 @@ def put_terms(proposal_id: UUID, payload: QuoteTerms, session: SessionDep):
     proposal = _editable(session, proposal_id)
     service.set_terms(session, proposal, payload)
     return service.read_quote(session, proposal)
+
+
+def _grantable(session, proposal_id: UUID, principal) -> tuple[Proposal, str | None]:
+    """The proposal and the name of the person granting. A key, also one made from a person's sign-in, is refused."""
+    allowed, name = granting_person(principal)
+    if not allowed:
+        raise HTTPException(status_code=403, detail=offers.PERSON_ONLY)
+    proposal = _editable(session, proposal_id)
+    if proposal.status == "accepted":
+        raise HTTPException(status_code=409, detail=offers.ACCEPTED_LOCK)
+    return proposal, name
+
+
+@router.put("/offer", response_model=QuoteRead)
+def put_offer(proposal_id: UUID, payload: ProposalOfferWrite, session: SessionDep, principal=Caller):
+    """The discount on the project and the last day of the whole offer, both at once."""
+    proposal, name = _grantable(session, proposal_id, principal)
+    try:
+        offers.set_project_offer(session, proposal, service.bound_latest_draft(session, proposal), payload, name)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return service.read_quote(session, proposal)
+
+
+@router.delete("/offer", response_model=QuoteRead)
+def delete_offer(proposal_id: UUID, session: SessionDep, principal=Caller):
+    """Take the discount and the end date off. Items marked as free stay free."""
+    proposal, name = _grantable(session, proposal_id, principal)
+    offers.set_project_offer(session, proposal, None, ProposalOfferWrite(), name)
+    return service.read_quote(session, proposal)
+
+
+def _set_line_offer(proposal_id: UUID, line_id: UUID, payload: LineOfferWrite | None, session, principal) -> QuoteRead:
+    proposal, name = _grantable(session, proposal_id, principal)
+    try:
+        line = service.get_line(session, proposal, line_id)
+        offers.set_line_offer(session, proposal, service.bound_latest_draft(session, proposal), line, payload, name)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return service.read_quote(session, proposal)
+
+
+@router.put("/lines/{line_id}/offer", response_model=QuoteRead)
+def put_line_offer(proposal_id: UUID, line_id: UUID, payload: LineOfferWrite, session: SessionDep, principal=Caller):
+    """Give one item for free."""
+    return _set_line_offer(proposal_id, line_id, payload, session, principal)
+
+
+@router.delete("/lines/{line_id}/offer", response_model=QuoteRead)
+def delete_line_offer(proposal_id: UUID, line_id: UUID, session: SessionDep, principal=Caller):
+    """The item is no longer free: its normal price is back."""
+    return _set_line_offer(proposal_id, line_id, None, session, principal)
 
 
 @router.post("/apply-offering", response_model=QuoteRead)

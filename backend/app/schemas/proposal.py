@@ -2,6 +2,7 @@ from datetime import date, datetime
 from uuid import UUID
 from typing import Any, Literal
 from app.schemas.gov import BidContext
+from app.schemas.offers import Acceptance, AcceptanceWrite
 from app.schemas.payment_terms import PaymentTerms
 from app.services.planning_documents.catalog import BiddingMethodology, DocumentKind, DocumentProfile
 
@@ -70,6 +71,8 @@ class ValidityChoice(BaseModel):
 
 class ProposalUpdate(BaseModel):
     validity: ValidityChoice | None = None
+    acceptance: AcceptanceWrite | None = Field(default=None, description=(
+        "Goes with status accepted: the day the client accepted, and after an offer has ended, which price holds."))
     title: str | None = None
     project_name: str | None = None
     status: str | None = None
@@ -168,6 +171,7 @@ class ProposalRead(BaseModel):
     validity_mode: str = "default"  # default | date | off
     planned_valid_until: date | None = None  # what the files state if it is exported today; None: no expiration
     expired: bool = False
+    acceptance: Acceptance | None = None  # how the client accepted; None while they have not, or it was never recorded
     created_at: datetime
     updated_at: datetime
 

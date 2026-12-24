@@ -337,6 +337,23 @@ def _states_another_date(markdown: str, document: GeneratedDocument, proposal: P
             and utc(document.created_at) < utc(proposal.updated_at))
 
 
+def _states_another_offer(session: Session, markdown: str, document: GeneratedDocument, proposal: Proposal) -> bool:
+    """Whether a saved file states another offer, or another accepted price, than the proposal has now: the room shows
+    the file beside the page, and both must state the same amounts."""
+    from app.services import quote
+    from app.services.quote_view import bound_latest_draft
+
+    printed = _OFFER_TABLE in markdown or "\nAccepted " in markdown
+    if not printed and not quote.has_offer(proposal):
+        return False
+    created = document.created_at if document.created_at.tzinfo else document.created_at.replace(tzinfo=timezone.utc)
+    changed = proposal.updated_at if proposal.updated_at.tzinfo else proposal.updated_at.replace(tzinfo=timezone.utc)
+    return created < changed and quote.quote_markdown(proposal, bound_latest_draft(session, proposal)) not in markdown
+
+
+_OFFER_TABLE = "| Offer | Applies to | You save |"
+
+
 def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
     job = session.get(WriteJob, handoff.write_job_id)
     proposal = session.get(Proposal, handoff.proposal_id)
@@ -357,7 +374,7 @@ def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
 
     try:
         if not own_validity(proposal):  # a saved file must not outlive the date it states
-            export_guard(proposal, open_day=earliest_open_day(session, proposal))
+            export_guard(proposal, open_day=earliest_open_day(session, proposal), session=session)
         markdown_document = session.exec(
             select(GeneratedDocument)
             .where(
@@ -373,7 +390,7 @@ def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
         if not file_store.materialize(markdown_path):
             return {**base, "status": "failed", "error": ROOM_ERROR}
         markdown = markdown_path.read_text(encoding="utf-8")
-        if _states_another_date(markdown, markdown_document, proposal):  # the page below states the date it has now
+        if _states_another_date(markdown, markdown_document, proposal) or _states_another_offer(session, markdown, markdown_document, proposal):  # the page below states the date it has now
             markdown_path = resolve(generate_markdown(session, proposal.id).storage_key, proposal)
             markdown = markdown_path.read_text(encoding="utf-8")
         html, _etag, _state = preview_html(session, proposal.id, "url")  # the cached preview, URL fonts (FB-32)

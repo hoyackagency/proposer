@@ -8,9 +8,10 @@ import hashlib
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal
 
+from app.schemas.offers import LineOffer
 from app.schemas.payment_terms import UPWORK_TYPES, PaymentTerms
 from app.schemas.quote import DEPOSIT_MONTHS, MONTHS_PER_PERIOD, QuoteTerms
 
@@ -42,6 +43,7 @@ class QuoteLineView:
     quantity_basis: str
     scope_ref: str
     clin: str | None
+    offer: LineOffer | None = None  # a person gave it for free; never decided from a price of 0
 
 
 @dataclass(frozen=True)
@@ -73,14 +75,29 @@ def has_quote(proposal) -> bool:
     return len(proposal.quote_lines) > 0
 
 
+def has_client_quote(proposal) -> bool:
+    """Whether the files print the quote block: stored lines, or a discount on a price worked out from hours alone."""
+    return has_quote(proposal) or (proposal.offer is not None and proposal.offer.discount is not None)
+
+
+def has_offer(proposal) -> bool:
+    return proposal.offer is not None or any(line.offer is not None for line in proposal.quote_lines)
+
+
+# The writer's one line about an offer. No number, no name: what was granted is printed by the app alone.
+WRITER_OFFER_RULE = ("The app prints an offer in Pricing. Do not mention, describe or repeat any discount, free item or "
+                     "end date.")
+
+
 def _plain(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
 
 def writer_fact_lines(proposal) -> list[str]:
     """The writer's view of the stored lines: names, quantities, billing and scope. Never a price, cost or total."""
+    offer = [WRITER_OFFER_RULE] if has_offer(proposal) else []
     if not has_quote(proposal):
-        return []
+        return offer
     out = ["Quote lines priced by the app (do not restate their amounts, do not add them to the hours estimate, "
            "do not invent others):"]
     stored_terms = proposal.quote_terms is not None
@@ -96,7 +113,7 @@ def writer_fact_lines(proposal) -> list[str]:
             months = f", {v.term_months} months" if stored_terms or line.term_months else ""
             facts = f"{_plain(v.quantity)} {v.unit}, {v.billing.lower()}{months}"
         out.append(f"- {name}: {facts}. Scope: {v.scope_ref}")
-    return out
+    return out + offer
 
 
 def effective_terms(proposal, draft) -> QuoteTerms:
@@ -152,7 +169,7 @@ def stored_lines(proposal, terms: QuoteTerms) -> list[QuoteLineView]:
             billing=line.billing, quantity=_dec(line.quantity), unit_price=_dec(line.unit_price), amount=amount,
             term_months=term, periods=periods, contract_value=contract, taxable=line.taxable,
             deposit_included=line.deposit_included, optional=line.optional, quantity_basis=line.quantity_basis,
-            scope_ref=line.scope_ref, clin=line.clin))
+            scope_ref=line.scope_ref, clin=line.clin, offer=line.offer))
     return views
 
 
@@ -162,14 +179,71 @@ def _bound_schedule(draft):
     return schedule if hasattr(schedule, "invoices") else None
 
 
-def _advance_percent(proposal, draft) -> Decimal:
+def _payment_terms(proposal, draft) -> PaymentTerms | None:
     schedule = _bound_schedule(draft)
     terms: PaymentTerms | None = schedule.terms if schedule is not None else None
     if terms is None and draft is not None and draft.pricing_model is not None:
         terms = draft.pricing_model.payment_terms
     if terms is None and proposal.payment_terms:
         terms = PaymentTerms.model_validate(proposal.payment_terms)
+    return terms
+
+
+def _advance_percent(proposal, draft) -> Decimal:
+    terms = _payment_terms(proposal, draft)
     return _dec(terms.advance_percent) if terms is not None else Decimal(0)
+
+
+def discount_refusal(proposal, draft) -> tuple[str, str] | None:
+    """(code, words) why a discount on the project cannot stand on this proposal, or None. While it cannot, nothing
+    prints or counts it and a saved export is refused (offers.export_guard); it is kept, not dropped."""
+    from app.services.commercial import is_marketplace  # deferred: a top-level import would be circular
+
+    if proposal.proposal_template != "default":
+        return "offer_invalid", "A government bid cannot carry a discount on the project."
+    terms = _payment_terms(proposal, draft)
+    if is_marketplace(proposal) or (terms is not None and terms.type in UPWORK_TYPES):
+        return "offer_invalid", ("On Upwork the amounts are set in the contract there, so a discount on the project "
+                                 "cannot be shown. Change the price instead.")
+    if _hides_prices(draft):
+        return "offer_not_showable", ("Prices are hidden on this proposal, so a discount on the project cannot be shown. "
+                                      "Discount an item instead, or show prices.")
+    return None
+
+
+def discount_percent(proposal, draft) -> Decimal | None:
+    """The percent off the project that counts and prints; None without one, or while it cannot be shown."""
+    offer = proposal.offer
+    if offer is None or offer.discount is None or discount_refusal(proposal, draft) is not None:
+        return None
+    return Decimal(offer.discount.value)
+
+
+def is_free(view: QuoteLineView) -> bool:
+    return view.offer is not None and view.offer.kind == "free"
+
+
+def _counted(view: QuoteLineView) -> bool:
+    return not view.optional and view.billing != "usage"
+
+
+def _less(amount: Decimal, percent: Decimal | None) -> Decimal:
+    return amount if percent is None else _cents(amount * (100 - percent) / 100)
+
+
+def _priced(views: list[QuoteLineView], *, offer: bool, percent: Decimal | None) -> list[QuoteLineView]:
+    """The lines as one money column counts them. A free item whose normal price is not shown counts 0 in both columns,
+    so subtracting them tells nothing; one whose price is shown is free only with the offer. The project's percent
+    comes off one-time items with no offer of their own."""
+    out = []
+    for view in views:
+        if is_free(view) and (offer or not view.offer.show_value):
+            view = replace(view, amount=ZERO, contract_value=ZERO)
+        elif offer and percent is not None and view.offer is None and view.billing == "one_time" and _counted(view):
+            amount = _less(view.amount, percent)
+            view = replace(view, amount=amount, contract_value=amount)
+        out.append(view)
+    return out
 
 
 def _labor_deposit(draft) -> Decimal:
@@ -192,11 +266,13 @@ def _labor_deposit(draft) -> Decimal:
     return _cents(sum((_dec(i.amount) for i in due), ZERO))
 
 
-def totals(proposal, draft) -> QuoteTotals:
+def totals(proposal, draft, *, offer: bool = False) -> QuoteTotals:
+    """The regular prices, or with offer=True the prices with the offer. Without an offer both are the same."""
     terms = effective_terms(proposal, draft)
     model = draft.pricing_model if draft is not None else None
-    labor_total = _cents(_dec(model.total_budget)) if model is not None else ZERO
-    stored = stored_lines(proposal, terms)
+    percent = discount_percent(proposal, draft) if offer else None
+    labor_total = _less(_cents(_dec(model.total_budget)) if model is not None else ZERO, percent)
+    stored = _priced(stored_lines(proposal, terms), offer=offer, percent=percent)
     counted = [v for v in stored if not v.optional and v.billing != "usage"]
     one_time = [v for v in counted if v.billing == "one_time"]
     recurring = [v for v in counted if v.billing in MONTHS_PER_PERIOD]
@@ -210,7 +286,7 @@ def totals(proposal, draft) -> QuoteTotals:
     term_months = max((v.term_months for v in recurring), default=terms.term_months)
 
     advance = _advance_percent(proposal, draft)
-    labor_deposit = _labor_deposit(draft)
+    labor_deposit = _less(_labor_deposit(draft), percent)
     lines_deposit = _lines_deposit(terms, advance, [v for v in one_time if v.deposit_included],
                                    [v for v in recurring if v.deposit_included])
     return QuoteTotals(
@@ -316,16 +392,194 @@ def _deposit_sentence(terms: QuoteTerms, t: QuoteTotals, one_time: list[QuoteLin
     return f"Due at signing covers {_join_phrases(parts)}." if parts else ""
 
 
+SUMMARY_LABEL = "Quote Summary"
+OFFER_HEADER = ["Offer", "Applies to", "You save"]
+FREE, INCLUDED, NOTHING_DUE = "Free", "Included", "Nothing due"
+_PERIOD_PRICE = {"monthly": "a month", "quarterly": "a quarter", "semiannual": "every 6 months", "annual": "a year"}
+
+
+@dataclass(frozen=True)
+class QuoteSummary:
+    """The money the client reads, as printed. The files, the app's Pricing page and the export check share it."""
+
+    header: list[str]  # "Quote Summary", then one column, or two: with the offer and at the regular price
+    rows: list[list[str]]
+    offers: list[list[str]]  # the rows of the offer table (OFFER_HEADER); empty when it is not printed
+    project_price: Decimal | None  # the project price with the discount; None without one
+
+
+def _shown_side(proposal) -> str | None:
+    """The one price that was agreed ("offer" or "regular"), or None while the client still has a choice."""
+    acceptance = proposal.acceptance
+    return acceptance.price if acceptance is not None else None
+
+
+def day_text(day) -> str:
+    return f"{day:%B %-d, %Y}"
+
+
+def _offer_columns(proposal) -> list[str]:
+    from app.services.commercial import printed_valid_until  # deferred: a top-level import would be circular
+
+    ends = proposal.offer.ends_on if proposal.offer is not None else None
+    if ends is None or ends == printed_valid_until(proposal):
+        return ["With this offer", "Regular price"]
+    return [f"Through {day_text(ends)}", f"After {day_text(ends)}"]
+
+
+def _free_for(view: QuoteLineView, terms: QuoteTerms) -> str:
+    """What a free recurring item costs after its first term."""
+    run = f"Free for the first {view.term_months} months"
+    if terms.renewal in ("renew", "month_to_month"):
+        return f"{run}, then {_money(view.amount)} {_PERIOD_PRICE[view.billing]}."
+    return f"Free for {view.term_months} months."
+
+
+def project_saving(proposal, draft) -> Decimal:
+    """What the percent takes off the hourly price and the one-time items it covers."""
+    percent = discount_percent(proposal, draft)
+    if percent is None:
+        return ZERO
+    regular, reduced = totals(proposal, draft), totals(proposal, draft, offer=True)
+    free = sum((v.amount for v in stored_lines(proposal, effective_terms(proposal, draft))
+                if _counted(v) and v.billing == "one_time" and is_free(v) and v.offer.show_value), ZERO)
+    return regular.one_time_total - reduced.one_time_total - free
+
+
+def _offer_rows(proposal, draft, terms: QuoteTerms, counted: list[QuoteLineView]) -> list[list[str]]:
+    rows = []
+    percent = discount_percent(proposal, draft)
+    if percent is not None and (saving := project_saving(proposal, draft)) > 0:
+        covered = ["services (hours-based)"] if totals(proposal, draft).labor_total > 0 else []
+        if any(v.offer is None and v.billing == "one_time" for v in counted):
+            covered.append("products and one-time fees")
+        what, label = f"{_number(percent)}% off the project", proposal.offer.discount.label
+        applies = _join_phrases(covered)
+        rows.append([f"{_cell(label)}: {what}" if label else what, applies[:1].upper() + applies[1:],
+                     _money(saving)])
+    for view in counted:
+        if is_free(view) and view.offer.show_value:
+            name = _cell(view.name)
+            applies = f"{name}. {_free_for(view, terms)}" if view.billing in MONTHS_PER_PERIOD else name
+            rows.append([f"{_cell(view.offer.label)}: free item" if view.offer.label else "Free item", applies,
+                         _money(view.contract_value)])
+    return rows
+
+
+def _summary_cells(t: QuoteTotals, counted: list[QuoteLineView]) -> dict[str, str]:
+    """One money column. A row whose every item was given for free says so; an unmarked item at 0 keeps its $0.00."""
+    one_time = [v for v in counted if v.billing == "one_time"]
+    recurring = [v for v in counted if v.billing in MONTHS_PER_PERIOD]
+
+    def cell(amount: Decimal, items: list[QuoteLineView]) -> str:
+        return FREE if amount == 0 and items and all(is_free(v) for v in items) else _money(amount)
+
+    everything = counted if t.labor_total == 0 else []
+    return {"services": _money(t.labor_total), "one_time": cell(t.one_time_lines, one_time),
+            "monthly": cell(t.monthly_recurring, recurring), "annual": cell(t.annual_recurring, recurring),
+            "first_year": cell(t.first_year_total, everything), "contract": cell(t.contract_value, everything),
+            "due": _money(t.due_at_signing) if t.due_at_signing > 0 else NOTHING_DUE}
+
+
+def summary(proposal, draft) -> QuoteSummary:
+    terms = effective_terms(proposal, draft)
+    counted = [v for v in stored_lines(proposal, terms) if _counted(v)]
+    regular = totals(proposal, draft)
+    side = _shown_side(proposal)
+    offers = _offer_rows(proposal, draft, terms, counted) if side != "regular" and has_offer(proposal) else []
+    percent = discount_percent(proposal, draft) if side != "regular" else None
+    if offers and side is None:
+        columns, sides = _offer_columns(proposal), [totals(proposal, draft, offer=True), regular]
+    else:
+        columns, sides = ["Amount"], [totals(proposal, draft, offer=True) if side == "offer" else regular]
+    cells = [_summary_cells(t, counted) for t in sides]
+
+    wanted = []
+    if regular.labor_total > 0:
+        wanted.append(("services", "Services (hours-based, above)"))
+    if regular.one_time_lines > 0:
+        wanted.append(("one_time", "Products and one-time fees"))
+    if any(v.billing in MONTHS_PER_PERIOD for v in counted):
+        wanted += [("monthly", "Monthly recurring"), ("annual", "Annual recurring"), ("first_year", "First-year amount"),
+                   ("contract", f"Contract value over {regular.term_months} months")]
+    if any(t.due_at_signing > 0 for t in sides):
+        wanted.append(("due", "Due at signing"))
+    rows = [[label, *(column[key] for column in cells)] for key, label in wanted]
+    if _hides_prices(draft):
+        # Beside a price that is not shown, a total of $0.00 reads as free work; a free item keeps its own row.
+        rows = [row for row in rows if any(cell != _money(ZERO) for cell in row[1:])]
+    return QuoteSummary(header=[SUMMARY_LABEL, *columns], rows=rows, offers=offers,
+                        project_price=totals(proposal, draft, offer=True).labor_total if percent is not None else None)
+
+
+def offer_dates(proposal) -> str:
+    """The sentence on how long the offer holds, beside the proposal's own last day."""
+    from datetime import timedelta
+
+    from app.services.commercial import printed_valid_until  # deferred: a top-level import would be circular
+
+    ends = proposal.offer.ends_on if proposal.offer is not None else None
+    until = printed_valid_until(proposal)
+    if ends is None:
+        return "This offer is valid for as long as this proposal."
+    if ends == until:
+        return f"This offer and this proposal are valid until {day_text(ends)}."
+    said = f"This offer applies if you accept this proposal on or before {day_text(ends)}."
+    if until is None or until < ends:
+        return f"{said} After that date, the regular prices apply."
+    first = ends + timedelta(days=1)
+    if first == until:
+        return f"{said} On {day_text(until)}, the regular prices apply."
+    since = f"{first:%B %-d}" if first.year == until.year else day_text(first)
+    return f"{said} From {since} until {day_text(until)}, the regular prices apply."
+
+
+def _offer_sentences(proposal, draft, printed: QuoteSummary, views: list[QuoteLineView]) -> list[str]:
+    """What the offer table cannot say: how the client gets the discount, what it leaves out, and how long it holds."""
+    out = []
+    percent = discount_percent(proposal, draft)
+    if percent is not None and printed.project_price is not None:
+        model = draft.pricing_model if draft is not None else None
+        if printed.project_price > 0:
+            out.append(f"With this offer, each project invoice is reduced by {_number(percent)}%. "
+                       "The milestone amounts above are before the offer."
+                       + (" The amounts shown are based on the estimate above." if model.pricing_method == "t_and_m" else ""))
+        left_out = [words for words, there in (
+            ("recurring services", any(v.billing in MONTHS_PER_PERIOD and not v.optional for v in views)),
+            ("usage-based services", any(v.billing == "usage" and not v.optional for v in views)),
+            ("options", any(v.optional for v in views)), ("ongoing support", bool(proposal.support_annual_percent))) if there]
+        if left_out:
+            out.append(f"The discount does not cover {_join_phrases(left_out)}.")
+        if model is not None and model.client_budget and printed.project_price > 0:
+            within = printed.project_price <= _cents(_dec(model.client_budget))
+            out.append(f"With this offer, the project price is {_money(printed.project_price)}, "
+                       + ("within your stated budget." if within else "still above your stated budget."))
+    if _shown_side(proposal) is None:
+        out.append(offer_dates(proposal))
+    return out
+
+
+def accepted_sentence(proposal) -> str | None:
+    acceptance = proposal.acceptance
+    if acceptance is None or acceptance.price is None:
+        return None
+    return f"Accepted {day_text(acceptance.accepted_on)} at the {acceptance.price} price."
+
+
 def quote_markdown(proposal, draft) -> str:
-    """The client-facing quote block (tables, summary, term and deposit sentences); empty when there are no lines.
+    """The client-facing quote block (tables, summary, term and deposit sentences); empty when there are no lines and no
+    discount.
 
     The draft must be the one the export path already bound (rule R10); nothing here loads or binds a draft.
-    unit_cost is never read.
+    unit_cost is never read. An offer is printed here and nowhere else: the item tables keep the regular prices.
     """
-    if proposal is None or not has_quote(proposal):
+    if proposal is None or not has_client_quote(proposal):
         return ""
+    if not has_quote(proposal) and discount_percent(proposal, draft) is None:
+        return ""  # the only thing to print is a discount that cannot be shown
     terms = effective_terms(proposal, draft)
-    t = totals(proposal, draft)
+    side = _shown_side(proposal)
+    t = totals(proposal, draft, offer=side == "offer")
     views = stored_lines(proposal, terms)
     counted = [v for v in views if not v.optional]
     recurring = [v for v in counted if v.billing in MONTHS_PER_PERIOD]
@@ -333,15 +587,21 @@ def quote_markdown(proposal, draft) -> str:
     usage = [v for v in counted if v.billing == "usage"]
     options = [v for v in views if v.optional]
 
+    def price(v: QuoteLineView) -> str:
+        return INCLUDED if is_free(v) and not v.offer.show_value else _money(v.unit_price)
+
+    def amount(v: QuoteLineView) -> str:
+        return FREE if is_free(v) and not (side == "regular" and v.offer.show_value) else _money(v.amount)
+
     sections = [ITEMS_ONLY] if _hides_prices(draft) else []
     if recurring:
-        rows = [[_item_cell(v), _number(v.quantity), _money(v.unit_price), _BILLING_LABELS[v.billing],
-                 f"{v.term_months} months", _money(v.amount)] for v in recurring]
+        rows = [[_item_cell(v), _number(v.quantity), price(v), _BILLING_LABELS[v.billing],
+                 f"{v.term_months} months", amount(v)] for v in recurring]
         sections.append("**Recurring services**\n\n" + _table(
             ["Item", "Qty", "Unit price", "Billing", "Term", "Amount per period"],
             ["---", "---:", "---:", "---", "---", "---:"], rows))
     if one_time:
-        rows = [[_item_cell(v), _number(v.quantity), _money(v.unit_price), _money(v.amount)] for v in one_time]
+        rows = [[_item_cell(v), _number(v.quantity), price(v), amount(v)] for v in one_time]
         sections.append("**Products and one-time fees**\n\n" + _table(
             ["Item", "Qty", "Unit price", "Amount"], ["---", "---:", "---:", "---:"], rows))
     if usage:
@@ -353,34 +613,28 @@ def quote_markdown(proposal, draft) -> str:
         sections.append("**Options (not included in the amounts below)**\n\n" + _table(
             ["Item", "Qty", "Unit price", "Billing"], ["---", "---:", "---:", "---"], rows))
 
-    summary = []
-    if t.labor_total > 0:
-        summary.append(["Services (hours-based, above)", _money(t.labor_total)])
-    if t.one_time_lines > 0:
-        summary.append(["Products and one-time fees", _money(t.one_time_lines)])
-    if recurring:
-        summary += [["Monthly recurring", _money(t.monthly_recurring)], ["Annual recurring", _money(t.annual_recurring)],
-                    ["First-year amount", _money(t.first_year_total)],
-                    [f"Contract value over {t.term_months} months", _money(t.contract_value)]]
-    if t.due_at_signing > 0:
-        summary.append(["Due at signing", _money(t.due_at_signing)])
-    if _hides_prices(draft):
-        # Beside a price that is not shown, a total of $0.00 reads as free work; a free item keeps its own row.
-        summary = [row for row in summary if row[1] != _money(ZERO)]
-    if summary:
-        sections.append(_table(["Quote Summary", "Amount"], ["---", "---:"], summary))
+    printed = summary(proposal, draft)
+    if printed.offers:
+        sections.append("**Your offer**\n\n" + _table(OFFER_HEADER, ["---", "---", "---:"], printed.offers))
+        sections.append(" ".join(_offer_sentences(proposal, draft, printed, views)))
+    if printed.rows:
+        sections.append(_table(printed.header, ["---", *["---:"] * (len(printed.header) - 1)], printed.rows))
+    if accepted := accepted_sentence(proposal):
+        sections.append(accepted)
 
     sentences = []
     if recurring:
         sentences.append(_term_sentence(terms, recurring))
     if t.due_at_signing > 0:
-        sentences.append(_deposit_sentence(terms, t, one_time, recurring))
+        paid = _priced(counted, offer=side == "offer", percent=None)  # an item that costs nothing is no part of what is due
+        sentences.append(_deposit_sentence(terms, t, [v for v in paid if v.billing == "one_time"],
+                                           [v for v in paid if v.billing in MONTHS_PER_PERIOD]))
     sentence = " ".join(s for s in sentences if s)
     if sentence:
         sections.append(sentence)
     if t.has_taxable:
         sections.append("Amounts exclude applicable sales tax.")
-    return "\n\n".join(sections)
+    return "\n\n".join(section for section in sections if section)
 
 
 def _fixed(value: Decimal, places: int) -> str:
@@ -396,6 +650,7 @@ def _frozen_line(view: QuoteLineView) -> dict:
         "contract_value": _fixed(view.contract_value, 2), "taxable": view.taxable,
         "deposit_included": view.deposit_included, "optional": view.optional,
         "quantity_basis": view.quantity_basis, "scope_ref": view.scope_ref, "clin": view.clin,
+        **({"offer": view.offer.model_dump(mode="json", include={"kind", "show_value", "label"})} if view.offer else {}),
     }
 
 
@@ -415,8 +670,9 @@ def frozen_content(proposal, draft, draft_run_id) -> tuple[str, str]:
     """The canonical text of a quote version and its sha256 hex: labor lines then stored lines, the terms and the totals.
 
     `draft` must be bound (rule R10) or None. Canonical JSON (sorted keys, no spaces); no row ids, so the same quote
-    hashes the same whatever its rows' ids; unit_cost is never read. prices_hidden is written only when true, so every
-    other quote keeps its hash.
+    hashes the same whatever its rows' ids; unit_cost is never read. prices_hidden, the offer, the last valid day and how
+    it was accepted are written only when used, so every other quote keeps its hash. Who granted an offer, and when, is
+    never written here: it would make a new version of the same content.
     """
     terms = effective_terms(proposal, draft)
     # By position, not insertion order; ties fall back to created_at then id, so the order is total. With distinct
@@ -432,5 +688,16 @@ def frozen_content(proposal, draft, draft_run_id) -> tuple[str, str]:
     }
     if _hides_prices(draft):
         content["prices_hidden"] = True
+    if has_offer(proposal):
+        offer = proposal.offer
+        content["offer"] = offer.model_dump(mode="json", exclude={"granted_by", "granted_at"}) if offer is not None else {}
+        content["offer_totals"] = _frozen_totals(totals(proposal, draft, offer=True))
+    if has_offer(proposal) or proposal.validity_mode == "date":
+        from app.services.commercial import printed_valid_until  # deferred: a top-level import would be circular
+
+        until = printed_valid_until(proposal)
+        content["validity"] = until.isoformat() if until is not None else None
+    if proposal.acceptance is not None:
+        content["acceptance"] = proposal.acceptance.model_dump(mode="json", include={"accepted_on", "price"})
     text = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return text, hashlib.sha256(text.encode("utf-8")).hexdigest()
