@@ -350,7 +350,7 @@ class _Work:
             if _DETAIL.fullmatch(field.path) or self.state(field.path) or field.path in self.approved:
                 continue
             if not guess and field.options and all(isinstance(option.value, dict) for option in field.options):
-                result += self._disputed(section, field)
+                result += self._disputed(section, field, paths)
             if field.options or field.status == "invalid" and not field.missing_fields:
                 continue
             # A guess, and what would replace a saved service, are shown whole to a person who then says yes to them.
@@ -389,22 +389,28 @@ class _Work:
             status="empty", confidence=field.confidence, source_ids=field.source_ids, origin=field.origin, basis=field.basis,
             evidence=value if isinstance(value, str) else field.evidence)
 
-    def _disputed(self, section, field):
+    def _disputed(self, section, field, paths):
         """What sources disagree on inside an item, one question for each detail. The rest of the item is not disputed.
-        One side alone is a price that only some sources of the item give."""
-        sides = {}
+        One side alone is what only some sources of the item give. Of a list, each entry is a detail of its own."""
+        sides, entries = {}, {}
         for option in field.options:
             for detail, value in option.value.items():
-                sides.setdefault(detail, []).append(option.model_copy(update={"value": value}))
+                if screen.listed(section.id, detail):
+                    for one in value:
+                        entries.setdefault((detail, one), set()).update(option.source_ids)
+                else:
+                    sides.setdefault(detail, []).append(option.model_copy(update={"value": value}))
         field.options = []
         if self.held.get(field.path) == "conflict":
             del self.held[field.path]
         return [SetupFieldRead(
-            path=f"{field.path}.{detail}", label=f"{field.label}: {targets.label(section, detail)}",
+            path=f"{field.path}.{detail}", label=f"{field.label}: {targets.label(section, detail.rsplit('.', 1)[-1])}",
             options=options if len(options) > 1 else [],
             proposed=options[0].value, status="empty", confidence=field.confidence, evidence=options[0].evidence,
             source_ids=sorted({key for option in options for key in option.source_ids}),
-        ) for detail, options in sides.items()]
+        ) for detail, options in sides.items()] + [
+            self._part_field(section, field, field, detail, 0, one, paths).model_copy(update={"source_ids": sorted(sources)})
+            for (detail, one), sources in entries.items()]
 
     def _asked(self, whose):
         """The sources whose question is open. One company detail that may be another business's opens it for the whole."""
@@ -421,8 +427,8 @@ class _Work:
             made = self.decisions.get(field.path)
             if made is None and field.hold == "whose":
                 open_.update(field.source_ids)
-            elif made and made["state"] == "skipped" and made.get("by") == "all" and made.get("because") == "whose":
-                left.update(field.source_ids)
+            elif made and made["state"] == "skipped" and made.get("because") == "whose" and made.get("by") in ("all", "source"):
+                (left if made["by"] == "all" else open_).update(field.source_ids)
             if field.path in self.aside and (made is None or made["state"] == "saved" and made["automatic"]):
                 open_.update(set(self.aside[field.path]["source_ids"]) - set(field.source_ids))
         for source in self.sources.values():
@@ -438,7 +444,7 @@ class _Work:
             if self.state(parent.path) is None and parent.hold == "whose":
                 return "whose"
             if (field.origin != "guess" and not set(parent.source_ids) <= set(field.source_ids)
-                    and not self._is_ours(section, field, whose)):
+                    and (self._rests_on(self.waiting, field) or not self._is_ours(section, field, whose))):
                 return "whose"  # the item is ours, and this comes from another source than the item does
             if field.options:
                 return "conflict"
@@ -1244,11 +1250,12 @@ class _Work:
         whose = self._whose(self.settings())
         paths = [field.path for section, field in self.fields() if source in field.source_ids and self.state(field.path) == "saved"
                  and self.decisions[field.path]["automatic"] and not self._is_ours(SECTIONS[section.id], field, whose)]
-        # A detail goes with its item.
-        paths = [path for path in paths if not ((part := _DETAIL.fullmatch(path)) and self._item(part[1]) in paths)]
+        # A detail goes with its item. When another source names the item too, it is taken out of it first.
+        paths = [path for path in paths if not ((part := _DETAIL.fullmatch(path)) and (item := self._item(part[1])) in paths
+                                                and gone.issuperset(self._told(self.find(item)[1])))]
         for path in self._take_out(paths):
             field = self.find(path)[1]
-            if gone.issuperset(self._told(field)):
+            if gone.issuperset(self._told(field)) or "columns" in self.decisions[path].get("undo", {}):  # a yes switches it on again
                 self.decide(path, "skipped", because="whose", by="source")
                 for _, one in self.fields():
                     if one is field or one.path.startswith(path + "."):
@@ -1258,11 +1265,12 @@ class _Work:
                 self._bring_back(path, field.proposed)
 
     def _priced_by(self, field, gone):
-        """The other sources with a price for a service: they name it too, so it stays when its own source is left out."""
+        """The other sources with a price or a detail for a service: they name it too, so it stays when its own source is
+        left out."""
         if not re.fullmatch(r"services\.offerings\[\d+\]", field.path) or not isinstance(field.proposed, dict):
             return []
-        return sorted({key for _, other in self.fields() if other.path in (f"{field.path}.pricing_table", f"{field.path}.default_billing_rate")
-                       and other.origin == "stated" for key in other.source_ids} - gone)
+        return sorted({key for _, other in self.fields() if other.path.startswith(field.path + ".") and other.origin == "stated"
+                       for key in other.source_ids} - gone)
 
     def _settle(self) -> bool:
         """What a source answered with no says is no side of a dispute any more, and what one says that still waits for

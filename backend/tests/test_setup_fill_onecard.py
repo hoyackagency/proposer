@@ -247,7 +247,7 @@ def test_a_price_of_our_list_never_brings_the_name_of_a_strangers_service(reader
     assert saved_prices(db_session) == {"Managed help desk": [60]}
 
 
-@pytest.mark.parametrize("answers", ["y1 y2", "y2 y1", "n1 y2", "y2 n1"])
+@pytest.mark.parametrize("answers", ["y1 y2", "y2 y1", "n1 y2", "y2 n1", "y1 n1 y2"])
 def test_the_same_price_in_two_files_is_not_lost_with_one_of_them(reader, db_session, answers):
     three = list(WANTED.items())[:3]
     said = {f"{name} for ${price:,}": price for name, price in three}
@@ -264,6 +264,57 @@ def test_the_same_price_in_two_files_is_not_lost_with_one_of_them(reader, db_ses
         for question in review(reader, body)["price_questions"]:
             accept(reader.client, body, *question["lists"][0]["paths"], edits=question["lists"][0]["edits"])
     assert saved_prices(db_session) == {name: [price] for name, price in WANTED.items()}
+
+
+LIST = "Acme price list\nManaged help desk: $60\nBackup watch: $45"
+LEAFLET = "Acme\nManaged help desk answers small offices on weekdays.\nYou get a monthly report and a call back within the hour.\nBackup watch looks at your copies every night."
+
+
+def described(reader, session):
+    """A price list that only names two services, and a leaflet that tells what they are."""
+    def given(text):
+        said = [quote({"name": name}, f"{name}: $") for name in ("Managed help desk", "Backup watch")] if "price list" in text else []
+        return {"offerings": said + [
+            quote({"name": "Managed help desk", "description": "Answers small offices on weekdays", "deliverables": ["a monthly report", "a call back within the hour"]},
+                  "Managed help desk answers small offices on weekdays.\nYou get a monthly report and a call back within the hour"),
+            quote({"name": "Backup watch", "description": "Looks at your copies every night"}, "Backup watch looks at your copies every night")][:2 if "on weekdays" in text else 0]}
+
+    reader.answers = {"services": given}
+    settings_store.merge_group(session, CLIENT_ORG, "commercial", lambda _: {"default_billing_rate": 90}, actor=OLIVE)
+    session.commit()
+
+
+def services(session):
+    session.expire_all()
+    return {row.name: (row.description or "", json.loads(row.default_deliverables_json or "[]"))
+            for row in session.exec(select(Campaign).where(Campaign.kind == "offering"))}
+
+
+BARE = {"Managed help desk": ("", []), "Backup watch": ("", [])}
+FULL = {"Managed help desk": ("Answers small offices on weekdays", ["a monthly report"]), "Backup watch": ("Looks at your copies every night", [])}
+
+
+@pytest.mark.parametrize("listed", ["text", "file"])
+@pytest.mark.parametrize("steps", ["y1 y2", "y2 y1", "y2", "n2 y1", "n2 y1 y2", "y1 n2", "n1 y2", "y2 n2 y1", "n1 n2 y2", "y1 y2 n2", "y2 y1 n2 y2", "y2 n2 y2"])
+def test_what_our_leaflet_says_of_a_service_that_another_source_names_too_comes_with_its_yes(reader, db_session, listed, steps):
+    described(reader, db_session)
+    first, texts = ([("list.txt", LIST)], ()) if listed == "file" else ([], [LIST])
+    body, found = read(reader, db_session, ("leaflet.txt", LEAFLET), *first, texts=texts)
+    number = {1: next(one["id"] for one in found["sources"] if one["name"] != "leaflet.txt"),
+              2: next(one["id"] for one in found["sources"] if one["name"] == "leaflet.txt")}
+    assert f"source:{number[2]}" in asking(found) and all(one["says"] for one in found["sources"] if one["asks"])
+    assert not any(field["note"] for field in fields(found).values()) and services(db_session) == (BARE if listed == "text" else {})
+    if listed == "text":  # it is ours: only the leaflet is asked about
+        steps = " ".join(step for step in steps.split() if step[1] == "2")
+    if not steps:
+        return
+    found = answer(reader, body, " ".join(f"{step[0]}{number[int(step[1])]}" for step in steps.split()))
+    last = {step[1]: step[0] for step in steps.split()}
+    wanted = FULL if last["2"] == "y" else BARE
+    assert services(db_session) == wanted and all(row.is_active for row in db_session.exec(select(Campaign).where(Campaign.kind == "offering")))
+    assert not any(field["hold"] == "replaces" for field in fields(found).values())
+    # A promise in a list still needs a yes of its own.
+    assert [field["proposed"] for path, field in fields(found).items() if state(fields(found), path) == "commitment"] == (["a call back within the hour"] if last["2"] == "y" else [])
 
 
 # ---- nothing of a file before its yes ----

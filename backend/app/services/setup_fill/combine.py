@@ -5,13 +5,14 @@ by source, with `source_ids`, `options`, `similar` and `hold` filled. It sets on
 "same_name" and "guess".
 
 A conflict over a single value holds that value. A conflict inside a service (its rate, price table or way of
-charging) takes that detail out of the service and puts it in `options`, each value as {detail: value}. The rest of
-the service is not in dispute and can be saved."""
+charging) takes that detail out of the service and puts it in `options`, each value as {detail: value}. So does a
+detail that only a source not known to be ours gives: it waits with that source. The rest of the service is not in
+dispute and can be saved."""
 import json
 import re
 
 from app.schemas.setup_fill import Finding, Option
-from app.services.setup_fill import diff, repeats, targets
+from app.services.setup_fill import diff, repeats, screen, targets
 from app.services.setup_fill.grounding import normalize, restrict, web_address
 from app.services.setup_fill.sections import ITEMS
 
@@ -204,10 +205,20 @@ def _besides_price(value):
     return {key: _form(key, part) for key, part in value.items() if not _empty(part) and key not in (*_DISPUTED, "sold_as")}
 
 
+def _more(path, item, value):
+    """What an item says that `value` lacks, each detail by its path. Not its prices, its way of charging or its client."""
+    for key, part in item.value.items():
+        if key in (*_DISPUTED, "sold_as", "client_name", "may_name_client", ITEMS[path][1]):
+            continue
+        leaves = {f"{key}.{leaf}": (one, (value.get(key) or {}).get(leaf)) for leaf, one in part.items()} if isinstance(part, dict) else {
+            key: (part, value.get(key))}
+        yield from ((detail, one) for detail, (one, now) in leaves.items() if not _empty(one) and _empty(now))
+
+
 def _merge(path, items, ours, dropped):
     """One item from several that agree: the fullest, with only its empty details filled from the others.
-    When it is not known of any source whose it is, no words go from one to another: a yes to one is no yes to both. One
-    that says the same is a source of the item too, and each price is a side of one question with the source it is from."""
+    When it is not known of any source whose it is, no words go from one to another: a yes to one is no yes to both. The
+    service is then what all of them say, its name at least. Each other detail and each price waits with its own source."""
     known = [item for item in items if ours is None or ours & set(item.source_ids)]
     trusted = known or items
     # A version whose quote was not found gives nothing to one that has its proof.
@@ -220,28 +231,30 @@ def _merge(path, items, ours, dropped):
         trusted = [item for item in trusted if set(item.source_ids) == set(base.source_ids)]
     value = dict(base.value)
     confidence, note = base.confidence, base.note
-    for item in items:
-        if any(item is other for other in others):
-            continue
-        extra = {key: part for key, part in item.value.items() if not _empty(part) and _empty(value.get(key))}
-        if known and not any(item is other for other in known):  # its price is a side of its own, below
-            extra = {key: part for key, part in extra.items() if path != _SERVICES or key not in _PRICES}
-        if not extra:
-            continue
-        if not any(item is other for other in trusted):
-            if any(item is other for other in known) or not known and set(item.source_ids) == set(base.source_ids):
-                continue
-            note = " ".join(filter(None, (note, LEFT_OUT))) if LEFT_OUT not in (note or "") else note
-            continue
-        value.update(extra)
-        confidence = min(confidence, item.confidence, key=_RANK.get)
+    for item in trusted:
+        if extra := {key: part for key, part in item.value.items() if not _empty(part) and _empty(value.get(key))}:
+            value.update(extra)
+            confidence = min(confidence, item.confidence, key=_RANK.get)
     words, ways = _besides_price(value), {way for item in trusted for way in _ways(item)}
     alike = [item for item in others if _besides_price(item.value) == words
              and (set(_ways(item)) == ways or len(_ways(item)) == len(ways) == 1)]
-    if any(_besides_price(item.value).items() - words.items() for item in others) and LEFT_OUT not in (note or ""):
+    strange = [item for item in items if known and not any(item is other for other in known)]
+    # Of the others, each detail that is missing here waits with its own source, but never one whose quote was not found.
+    more = [(detail, part, item) for item in (*others, *strange) if path != _CONTRACTS and item.confidence != "low"
+            for detail, part in _more(path, item, value)]
+    waits = {(id(item), detail.partition(".")[0]) for detail, _, item in more}
+    if any((id(item), key) not in waits and words.get(key) != part for item in (*others, *strange) for key, part in _besides_price(item.value).items()):
         note = " ".join(filter(None, (note, LEFT_OUT)))
-    voices = [*trusted, *alike]
-    sources = _sources(items if known else voices)
+    voices, naming, evidence = [*trusted, *alike], [*trusted, *others], base.evidence
+    shared = path == _SERVICES and others and all(len(_ways(item)) < 2 for item in naming)
+    for detail, part in list(_more(path, base.model_copy(update={"value": value}), {})) if shared else ():
+        who = [item for item in naming if _form(detail, dict(_more(path, item, {})).get(detail)) == _form(detail, part)]
+        if len(_sources(who)) < len(_sources(naming)):
+            value = screen.put(value, detail, None)
+            more = [*((detail, part, item) for item in who), *more]
+    if shared:
+        evidence = value[ITEMS[path][1]]  # the words of one are no proof of the others
+    sources = _sources(items if known else naming if shared else voices)
     if any(item.value.get("may_name_client") is False for item in items):
         value["may_name_client"] = False  # one source that says no is enough
     for name in sorted({item.value.get("client_name") for item in items} - {None, "", value.get("client_name")}):
@@ -249,7 +262,10 @@ def _merge(path, items, ours, dropped):
         dropped.add(name)
         if not value.get("client_name"):
             value = restrict(value, name)
-    options = []
+    sides = {}
+    for detail, part, item in more:
+        sides.setdefault((detail, _form(detail, part)), (part, []))[1].append(item)
+    options = [Option(value={detail: part}, source_ids=_sources(who), evidence=who[0].evidence) for (detail, _), (part, who) in sides.items()]
     if path == _SERVICES:
         by_item = [_ways(item) for item in voices]
         ways = {}
@@ -264,11 +280,11 @@ def _merge(path, items, ours, dropped):
             value["default_pricing_method"], = ways
         elif not ways and any(item.value.get("default_pricing_method") for item in voices):
             value["default_pricing_method"] = "auto"
-        strange = [item for item in items if known and not any(item is other for other in known)]
         for detail in _DISPUTED:
             if detail == "default_pricing_method":
                 given = [] if "sold_as" in value else [(way, item) for item, one in zip(voices, by_item, strict=True)
-                                                       for way in one]
+                                                       for way in one] or [
+                    (way, item) for item in (*others, *strange) if len(one := _ways(item)) == 1 for way in one]
             else:
                 given = [(item.value[detail], item) for item in (*trusted, *others, *strange) if not _empty(item.value.get(detail))]
             sides = {}
@@ -279,7 +295,7 @@ def _merge(path, items, ours, dropped):
                 value.pop(detail, None)
                 options.extend(Option(value={detail: part}, source_ids=_sources(who), evidence=who[0].evidence)
                                for part, who in sides.values())
-    return base.model_copy(update={"value": value, "source_ids": sources, "confidence": confidence, "note": note,
+    return base.model_copy(update={"value": value, "source_ids": sources, "confidence": confidence, "note": note, "evidence": evidence,
                                    "options": options, "hold": "conflict" if options else None})
 
 
@@ -330,7 +346,7 @@ def _split(item, taken):
     result = []
     for at, (way, name) in enumerate(zip(ways, names, strict=True)):
         one = {**value, "name": name, "default_pricing_method": way["value"]}
-        options = []
+        options = [option for option in item.options if not {"default_billing_rate", "pricing_table"} & set(option.value)]
         for detail, place in (("default_billing_rate", rate_at), ("pricing_table", table_at)):
             if at == place:
                 if not _empty(item.value.get(detail)):

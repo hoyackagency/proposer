@@ -309,6 +309,10 @@ _RESULTS = ("summary", "outcomes")  # what happened, not an offer
 _ALWAYS = {SERVICES: {"default_billing_rate": "price", "pricing_table": "price"}, PROJECTS: {"may_name_client": "permission"}}
 
 
+def listed(section, detail) -> bool:
+    return detail in _LISTS[section]
+
+
 def get(item, detail):
     for key in detail.split("."):
         item = item.get(key) if isinstance(item, dict) else None

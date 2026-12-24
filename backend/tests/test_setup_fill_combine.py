@@ -309,7 +309,9 @@ def test_projects_of_two_clients_are_two_and_one_no_forbids_the_name():
 def test_a_source_that_may_be_about_someone_else_adds_no_details():
     items = [service("Managed IT", 1), service("Managed IT", 2, description="Partner wording", deliverables=["A", "B"])]
     result, = combine(items, ours={1})
-    assert result.value == {"name": "Managed IT"} and result.source_ids == [1, 2] and result.note == LEFT_OUT
+    assert result.value == {"name": "Managed IT"} and result.source_ids == [1, 2] and result.note is None
+    # They are not lost: each waits with the source it is from.
+    assert [(side.value, side.source_ids) for side in result.options] == [({"description": "Partner wording"}, [2]), ({"deliverables": ["A", "B"]}, [2])]
     result, = combine(items)
     assert result.value["description"] == "Partner wording"
 
@@ -355,7 +357,9 @@ def test_a_clients_name_restricts_whoever_gives_it(ours, extra):
 def test_a_yes_to_one_unclear_source_is_no_yes_to_another():
     result, = combine([service("Backups", 1, description="Nightly"), service("Backups", 2, description="Nightly", deliverables=["Report"])],
                       set())
-    assert len(result.source_ids) == 1
+    # Both name it and say "Nightly". The report waits for the yes to the source that gives it.
+    assert result.value == {"name": "Backups", "description": "Nightly"} and result.source_ids == [1, 2]
+    assert [(side.value, side.source_ids) for side in result.options] == [({"deliverables": ["Report"]}, [2])]
 
 
 @pytest.mark.parametrize("one, other", [("small schools", "small shops"), ("schools in Salem", "shops in Salem")])
@@ -396,6 +400,25 @@ def test_a_price_that_only_one_of_them_gives_is_not_said_of_both():
 def test_a_list_that_says_more_keeps_its_price_as_a_side_and_not_its_words():
     result, = combine([service("Backups", 1, description="Nightly backups of every office", default_billing_rate=90),
                        service("Backups", 2, deliverables=["Report"], default_billing_rate=110)], set())
-    assert len(result.source_ids) == 1 and result.note == LEFT_OUT and {**result.value, "name": ""} in (
-        {"name": "", "description": "Nightly backups of every office"}, {"name": "", "deliverables": ["Report"]})
-    assert sorted(side.value["default_billing_rate"] for side in result.options) == [90, 110]
+    assert result.source_ids == [1, 2] and result.note is None and result.value == {"name": "Backups"} and result.evidence == "Backups"
+    assert [(side.value, side.source_ids) for side in result.options] == [
+        ({"description": "Nightly backups of every office"}, [1]), ({"deliverables": ["Report"]}, [2]),
+        ({"default_billing_rate": 90}, [1]), ({"default_billing_rate": 110}, [2])]
+
+
+def test_what_a_source_that_may_be_about_someone_else_says_differently_is_left_out_with_a_word():
+    result, = combine([service("Backups", 1, description="Nightly backups of every office", target_client_profile="small shops"),
+                       service("Backups", 2, description="Nightly backups of every office", target_client_profile="shops")], ours={1})
+    assert result.value["target_client_profile"] == "small shops" and not result.options and result.note == LEFT_OUT
+
+
+def test_a_project_and_a_way_of_charging_wait_with_their_source_too():
+    project = {"title": "New website", "summary": "Rebuilt the online shop"}
+    result, = combine([found(PROJECTS, project), found(PROJECTS, {**project, "client_name": "Birch Market", "outcomes": ["Faster"]}, 2)], ours={1})
+    assert result.value == project and result.note == LEFT_OUT  # the client's name is never a detail of its own
+    assert [(side.value, side.source_ids) for side in result.options] == [({"outcomes": ["Faster"]}, [2])]
+    result, = combine([service("Backups", 1), service("Backups", 2, default_pricing_method="t_and_m",
+                                                      match_criteria={"include_signals": ["shops"], "description": "Shops"})], ours={1})
+    assert result.value == {"name": "Backups"} and result.note is None
+    assert [side.value for side in result.options] == [{"match_criteria.include_signals": ["shops"]}, {"match_criteria.description": "Shops"},
+                                                       {"default_pricing_method": "t_and_m"}]

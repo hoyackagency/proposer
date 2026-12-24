@@ -121,7 +121,7 @@ def _proof(review, stored):
     fields = [field for section in review.sections for field in section.fields]
     for source in review.sources:
         if source.asks:
-            said = [_words(one["value"]) for field in fields for one in (
+            said = [_words(one["value"]) or field.label for field in fields for one in (
                 stored.get("aside", {}).get(field.path, {}).get("options") or [side.model_dump() for side in field.options]
                 or [{"value": field.proposed, "source_ids": field.source_ids}]) if source.id in one["source_ids"]]
             source.says = [text if len(text) <= _SAYS else text[:_SAYS].rsplit(" ", 1)[0] + "\u2026" for text in dict.fromkeys(said) if text][:3]
