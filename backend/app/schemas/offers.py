@@ -89,7 +89,15 @@ class AcceptanceWrite(_Strict):
 
     accepted_on: date | None = Field(default=None, description="The day the client accepted; omit for today.")
     price: Literal["offer", "regular"] | None = None
-    quote_version: int | None = Field(default=None, ge=1, description="The saved version the client accepted.")
+    quote_version: int | None = Field(default=None, ge=1, description="The copy the client accepted: a version that was exported or sent.")
+    current_offer: bool = Field(default=False, description=(
+        "The client accepted the offer as it is on the proposal now, not the one in the last copy."))
+
+    @model_validator(mode="after")
+    def _one_offer(self) -> "AcceptanceWrite":
+        if self.current_offer and self.quote_version is not None:
+            raise ValueError("Name the copy the client accepted or the offer as it is now, not both.")
+        return self
 
 
 class Acceptance(BaseModel):

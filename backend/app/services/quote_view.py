@@ -309,6 +309,9 @@ def draft_run_id(session: Session, proposal: Proposal) -> UUID | None:
     return run.id if run is not None else None
 
 
+CLIENT_REASONS = ("export", "status:sent")  # what left for the client; a version saved by hand did not
+
+
 def freeze(session: Session, proposal: Proposal, draft, *, reason: str, commit: bool = True) -> QuoteVersion:
     """Snapshot the quote (lines, terms, totals) into the next immutable version, or return the latest one when its
     content hash is the same. `draft` is already bound (bound_latest_draft) or None.
@@ -322,6 +325,11 @@ def freeze(session: Session, proposal: Proposal, draft, *, reason: str, commit: 
     for attempt in (1, 2):
         latest = _latest_version(session, proposal.id)
         if latest is not None and latest.content_hash == digest:
+            if reason in CLIENT_REASONS and latest.reason not in CLIENT_REASONS and proposal.acceptance_json is None:
+                latest.reason = reason  # saved by hand before; now the client holds the same content
+                session.add(latest)
+                if commit:
+                    session.commit()
             return latest
         row = QuoteVersion(proposal_id=proposal.id, number=1 if latest is None else latest.number + 1,
                            reason=reason, draft_run_id=run_id, content_json=text, content_hash=digest)
@@ -353,8 +361,10 @@ class ClientVersion:
 
 
 def client_versions(session: Session, proposal: Proposal) -> list[ClientVersion]:
-    """The saved versions the client can have accepted, newest first: not the ones that record an acceptance."""
-    held = [(row.number, json.loads(row.content_json)) for row in list_versions(session, proposal)]
+    """The saved versions the client can have accepted, newest first: exported or sent, and not the ones that record an
+    acceptance."""
+    held = [(row.number, json.loads(row.content_json)) for row in list_versions(session, proposal)
+            if row.reason in CLIENT_REASONS]
     return [ClientVersion(number, "offer" in content) for number, content in held if "acceptance" not in content]
 
 

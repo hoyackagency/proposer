@@ -21,6 +21,11 @@ from app.services.settings_store import get_org_settings
 
 SENT_LOCK = "This proposal was sent, so what it shows can't change. Set it back to Draft to change it."
 PERSON_ONLY = "A person has to grant a discount or a free item."
+PERSON_SETTLES = "This offer has ended, so a person has to record how the client accepted."
+PERSON_PICKS = "A person has to say which offer the client accepted."
+ITEMS_LOCK = "This proposal has an offer or a recorded acceptance, so a person has to change its items and terms."
+ACCEPTANCE_LOCK = "How the client accepted is recorded, so a person has to change it."
+OFFER_CHANGED = "The offer changed after the last copy. Which one did the client accept?"
 ACCEPTED_LOCK = "This proposal was accepted, so its offer can't change."
 NOTHING_ENDS = "Nothing in this offer would end on that day. Add a discount, or a free item with its normal price shown, first."
 NOTHING_REDUCED = "There is no project price and no one-time item for this discount yet."
@@ -158,15 +163,14 @@ def refuse_date_before_offer(proposal: Proposal, until: date | None) -> None:
                          "change the offer first.")
 
 
-def _restore_version(session: Session, proposal: Proposal, draft, number: int, grantor: str | None) -> None:
-    """The client accepted this saved version: its offer is the one that counts. Anything else that differs from the
-    proposal now cannot be put back here, so it is refused."""
+def _settle_version(session: Session, proposal: Proposal, draft, number: int, answer: AcceptanceWrite | None, *,
+                    grantor: str | None, person: bool) -> bool:
+    """Whether the client accepted this copy: its offer is the one that counts, and is put back when it was changed since.
+    A person says so, or that the offer as it is now holds (False). Anything else that differs from the proposal now
+    cannot be put back here, so it is refused."""
     from app.services import quote_view
 
-    try:
-        content = json.loads(quote_view.get_version(session, proposal, number).content_json)
-    except LookupError as exc:
-        raise ValueError(f"There is no saved version {number} of this proposal.") from exc
+    content = json.loads(quote_view.get_version(session, proposal, number).content_json)
     run_id = quote_view.draft_run_id(session, proposal) if draft is not None else None
     now = json.loads(quote.frozen_content(proposal, draft, run_id)[0])
 
@@ -181,23 +185,34 @@ def _restore_version(session: Session, proposal: Proposal, draft, number: int, g
     stored = content.get("offer") or {}
     kept = {key: stored.get(key) for key in ("discount", "ends_on")}
     before = proposal.offer
-    if kept != (before.model_dump(mode="json", include={"discount", "ends_on"}) if before is not None
-                else {"discount": None, "ends_on": None}):
-        proposal.offer_json = (ProposalOffer.model_validate({**kept, **_stamp(grantor)}).model_dump_json()
-                               if any(kept.values()) else None)
+    changed = kept != (before.model_dump(mode="json", include={"discount", "ends_on"}) if before is not None
+                       else {"discount": None, "ends_on": None})
     lines = sorted(proposal.quote_lines, key=lambda line: (line.position, line.created_at, str(line.id)))
     frozen = content["lines"][len(content["lines"]) - len(lines):]  # after the lines worked out from hours
-    for line, was in zip(lines, frozen):
-        offer = was.get("offer")
-        if offer != (line.offer.model_dump(mode="json", include={"kind", "show_value", "label"}) if line.offer else None):
-            line.offer_json = LineOffer(**offer, **_stamp(grantor)).model_dump_json() if offer else None
-            session.add(line)
+    marks = [(line, was.get("offer")) for line, was in zip(lines, frozen) if was.get("offer") != (
+        line.offer.model_dump(mode="json", include={"kind", "show_value", "label"}) if line.offer else None)]
+    if not changed and not marks:
+        return True
+    if answer is None or (answer.quote_version is None and not answer.current_offer):
+        raise OfferRefused("acceptance_offer_changed", OFFER_CHANGED)
+    if not person:
+        raise PermissionError(PERSON_PICKS)
+    if answer.current_offer:
+        return False
+    if changed:
+        proposal.offer_json = (ProposalOffer.model_validate({**kept, **_stamp(grantor)}).model_dump_json()
+                               if any(kept.values()) else None)
+    for line, offer in marks:
+        line.offer_json = LineOffer(**offer, **_stamp(grantor)).model_dump_json() if offer else None
+        session.add(line)
+    return True
 
 
 def accept(session: Session, proposal: Proposal, answer: AcceptanceWrite | None, *, recorder: str | None,
            person: bool) -> None:
     """Settle the price the client accepted, before the status is saved (nothing is committed here). In time, the offer
-    holds, also when it is recorded later. After its last day a person says which price holds; the server never picks."""
+    holds, also when it is recorded later. After its last day, by the server's own day, a person says which price holds,
+    and a person says which offer holds when it changed after the client's copy; the server never picks."""
     from app.services import quote_view
 
     today = workspace_today(session, proposal)
@@ -207,17 +222,22 @@ def accept(session: Session, proposal: Proposal, answer: AcceptanceWrite | None,
     held = [] if proposal.proposal_template != "default" else quote_view.client_versions(session, proposal)
     offered = quote.has_offer(proposal) or bool(held and held[0].has_offer)
     version = answer.quote_version if answer is not None else None
+    if version is not None and proposal.proposal_template == "default" and version not in [copy.number for copy in held]:
+        raise ValueError(f"Version {version} of this proposal is not a copy the client was sent.")
     if version is None and offered and held:
-        version = held[0].number  # the newest copy the client holds, not an offer changed since
+        version = held[0].number  # the newest copy the client holds
     if answer is None and not offered:
         return  # as it always was
     proposal.acceptance_json = None  # an answer given before says nothing now
     draft = quote_view.bound_latest_draft(session, proposal)
-    if version is not None and proposal.proposal_template == "default":
-        _restore_version(session, proposal, draft, version, recorder)
+    if version is not None and proposal.proposal_template == "default" and not _settle_version(
+            session, proposal, draft, version, answer, grantor=recorder, person=person):
+        version = None  # the offer as it is now, which no copy states
     price = None
     if proposal.proposal_template == "default" and quote.summary(proposal, draft).offers:
         ends, price = _ends(proposal), "offer"
+        if not person and ends is not None and ends < earliest_open_day(session, proposal):
+            raise PermissionError(PERSON_SETTLES)
         if (answer is None or answer.accepted_on is None) and ends is not None and earliest_open_day(session, proposal) <= ends < today:
             accepted_on = ends  # with no time zone set it is still the last day somewhere, so nobody is called late
         if ends is not None and accepted_on > ends:

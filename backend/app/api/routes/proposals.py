@@ -211,7 +211,12 @@ def _validity_columns(session, proposal: Proposal, choice: ValidityChoice, *, up
 
 def _settle_acceptance(session, proposal: Proposal, payload: ProposalUpdate, status_before: str, principal) -> bool:
     """Record how the client accepted, with the price that holds; forget it when the proposal is no longer accepted.
-    True when the quote has to be frozen again for it. 409 with a code when a person has to answer first."""
+    True when the quote has to be frozen again for it. 409 with a code when a person has to answer first. A recorded
+    acceptance is replaced or cleared only by a person; the version saved with it stays in the history."""
+    person, name = granting_person(principal)
+    if proposal.acceptance_json and not person and (proposal.status != "accepted" or payload.acceptance is not None):
+        session.rollback()
+        raise PermissionError(offers.ACCEPTANCE_LOCK)
     if proposal.status != "accepted":
         if payload.acceptance is not None:
             raise HTTPException(422, "Mark the proposal as accepted to record how the client accepted.")
@@ -219,7 +224,6 @@ def _settle_acceptance(session, proposal: Proposal, payload: ProposalUpdate, sta
         return False
     if status_before == "accepted" and payload.acceptance is None:
         return False
-    person, name = granting_person(principal)
     with session.no_autoflush:
         try:
             offers.accept(session, proposal, payload.acceptance, recorder=name, person=person)
@@ -231,7 +235,9 @@ def _settle_acceptance(session, proposal: Proposal, payload: ProposalUpdate, sta
 
 @router.patch("/{proposal_id}", response_model=ProposalRead, responses={409: {"description": (
     "The change cannot be made now. With the code acceptance_needs_price: the offer had ended, so say when the client "
-    "accepted and which price holds.")}})
+    "accepted and which price holds. With acceptance_offer_changed: the offer changed after the last copy, so say which one "
+    "the client accepted (quote_version or current_offer). With acceptance_version_differs: that copy had other items, "
+    "prices or text.")}})
 def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: SessionDep, principal=Caller) -> ProposalRead:
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
