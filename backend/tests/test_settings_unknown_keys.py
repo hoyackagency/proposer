@@ -8,6 +8,7 @@ import pytest
 
 from app.models import OrgSettingsRow, SettingsEvent
 from app.schemas.company_profile import ExperienceEntry
+from app.schemas.org_settings import GROUPS
 from app.services import settings_store as store
 from tests.settings_fixtures import (  # noqa: F401
     ACME, GLOBEX, OLIVE, http, make_proposal, owner_client, signed_in,
@@ -91,7 +92,7 @@ def test_a_newer_document_is_read_changed_by_the_save_route_and_still_whole(owne
     row = store.ensure_org_row(db_session, ACME)
     assert unknown_parts(row.settings) == before
     assert row.settings["commercial"]["validity_days"] == 45 and row.settings["identity"]["prepared_by"] == "Acme Desk"
-    assert all(VALUE not in str(event.changes) for event in store.history(db_session, ACME))
+    assert VALUE not in owner_client.get("/api/v1/settings/history").text
     assert "commercial.discounts" in caplog.text and "offers" in caplog.text and VALUE not in caplog.text
 
 
@@ -130,6 +131,15 @@ def test_an_entry_of_a_list_keeps_its_unknown_keys_and_takes_them_with_it_when_r
         assert [phone.get("extension") for phone in row.settings["identity"]["signature"]["phones"]] == [None, VALUE]
 
 
+def test_the_position_of_a_phone_says_nothing_once_the_list_is_shorter_or_longer(db_session):
+    """The first phone is removed and the second one edited in one save: the extension went with the first."""
+    newer_document(db_session)
+    _, second = store.get_org_settings(db_session, ACME).identity.signature.phones
+    row = store.merge_group(db_session, ACME, "identity", lambda _: {
+        "signature": {"phones": [{**second.model_dump(), "label": "Mobile"}]}}, actor=OLIVE)
+    assert row.settings["identity"]["signature"]["phones"] == [{**second.model_dump(), "label": "Mobile"}]
+
+
 def test_no_labor_rate_this_version_knows_leaves_the_roles_it_does_not_know(owner_client, db_session):
     """The pricing card sends null for the rates when none of the roles it shows has one."""
     row = newer_document(db_session)
@@ -150,6 +160,41 @@ def test_no_labor_rate_this_version_knows_leaves_the_roles_it_does_not_know(owne
     latest = owner_client.get("/api/v1/settings/history").json()[0]
     assert [change["field"] for change in latest["changes"]] == ["internal_pricing.rate_floor"]
     assert save({"labor_cost_rates": {"senior": 95}})["labor_cost_rates"] == {"senior": 95, "data_engineer": VALUE}
+
+
+def test_the_event_of_a_removal_holds_what_went_with_it_and_the_api_does_not_show_it(owner_client, db_session):
+    newer_document(db_session)
+    read = owner_client.get("/api/v1/settings").json()["settings"]
+    store.write_group(db_session, ACME, "identity", GROUPS["identity"].model_validate({**read["identity"], "signature": None}),
+                      expected_version=None, actor=OLIVE)
+    store.write_group(db_session, ACME, "writer", GROUPS["writer"].model_validate({**read["writer"], "past_performance": []}),
+                      expected_version=None, actor=OLIVE)
+
+    def old(event, field):
+        return next(change["old"] for change in event.changes if change["field"] == field)
+
+    writer, identity = store.history(db_session, ACME, 2)
+    signature = old(identity, "identity.signature")
+    assert signature["photo"] == signature["phones"][0]["extension"] == VALUE
+    assert old(writer, "writer.past_performance") == [{**read["writer"]["past_performance"][0], "case_study": VALUE}]
+    shown = owner_client.get("/api/v1/settings/history")
+    assert VALUE not in shown.text
+    assert {change["field"]: change["old"] for change in shown.json()[1]["changes"]}["identity.signature"] \
+        == read["identity"]["signature"]
+
+
+def test_recent_changes_reach_past_the_events_this_version_cannot_show(owner_client, db_session):
+    store.ensure_org_row(db_session, ACME)
+    for version in range(2, 120):
+        group, name = ("commercial", "validity_days") if version in (3, 4) else ("offers", "rules")
+        db_session.add(SettingsEvent(organization_id=ACME, version=version, actor_id="x", actor_name="X", settings_group=group,
+                                     changes=[{"field": f"{group}.{name}", "old": None, "new": version}]))
+    db_session.commit()
+
+    def versions(limit):
+        return [event["version"] for event in owner_client.get(f"/api/v1/settings/history?limit={limit}").json()]
+
+    assert versions(50) == [4, 3, 1] and versions(2) == [4, 3] and versions(1) == [4]
 
 
 def test_history_leaves_out_what_a_newer_version_recorded(owner_client, db_session):

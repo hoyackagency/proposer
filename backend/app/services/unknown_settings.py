@@ -102,10 +102,15 @@ def known_field(model: type[BaseModel], name: str, value):
     return known(_fields(model)[name] if name else model, value)[0]
 
 
+def keep_field(model: type[BaseModel], name: str, stored, value):
+    """``keep`` for the value of one field of a group."""
+    return keep(_fields(model)[name], stored, value)
+
+
 def _partners(item_type, stored: list, document: list, *, edited: bool) -> list:
     """For each entry of the list being saved, the stored entry it was; None for a new one. Entries are told apart by
     their id, key or kind. One that has none (a phone line) is the stored entry with the same content, else, when
-    `edited`, the one that stood in its place."""
+    `edited` and the list is as long as it was, the one that stood in its place."""
     model = next((arm for arm in _arms(item_type) if _is_model(arm)), None)
     if model is None:
         return [None] * len(document)
@@ -121,7 +126,7 @@ def _partners(item_type, stored: list, document: list, *, edited: bool) -> list:
         found.append(same)
         if same is not None:
             left.remove(same)
-    if edited:
+    if edited and len(document) == len(stored):  # an entry added or removed moves the others: a place then says nothing
         found = [index if index is not None else place if place in left else None for place, index in enumerate(found)]
     return [None if index is None else stored[index] for index in found]
 

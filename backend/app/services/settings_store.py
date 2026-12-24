@@ -6,8 +6,10 @@ its row's document; an organization with no row reads its starting values, which
 writes. A write creates the row first when there is none (version 1, a "created" event by the system), then bumps the
 version and records one event with each changed field's old and new value. A write that changes nothing writes nothing.
 
-A row may hold groups and keys a newer version of the app wrote (app.services.unknown_settings). A read and the change
-history leave them out, every write puts them back unchanged, and a log line only names them.
+A row may hold groups and keys a newer version of the app wrote (app.services.unknown_settings). A read leaves them out,
+every write puts them back unchanged, and a log line only names them. An event records a changed field with what this
+version does not know in it, so what goes with a removed signature or project is not lost; ``shown_history``, the
+history a caller may see, leaves it out.
 """
 
 import json
@@ -311,6 +313,14 @@ def diff_group(group: str, old: BaseModel, new: BaseModel) -> list[dict]:
             for name in GROUPS[group].model_fields if before[name] != after[name]]
 
 
+def _whole(change: dict, stored: dict, saved: dict) -> dict:
+    """The change of one field with the keys this version does not know in its old and its new value."""
+    group, _, name = change["field"].partition(".")
+    return {"field": change["field"], **{
+        side: unknown_settings.keep_field(GROUPS[group], name, document.get(group, {}).get(name), change[side])
+        for side, document in (("old", stored), ("new", saved))}}
+
+
 def _write(session: Session, organization_id: UUID | None, change: Callable[[OrgSettings], OrgSettings],
            settings_group: str, *, expected_version: int | None, actor: Actor,
            unchanged: list[dict] | None = None) -> OrgSettingsRow:
@@ -343,7 +353,8 @@ def _write(session: Session, organization_id: UUID | None, change: Callable[[Org
             document["visuals"] = row.settings["visuals"]
         else:
             document.pop("visuals")
-    row.settings = unknown_settings.keep(OrgSettings, row.settings, document)
+    stored, row.settings = row.settings, unknown_settings.keep(OrgSettings, row.settings, document)
+    changes = [_whole(item, stored, row.settings) for item in changes]
     row.version += 1
     row.updated_by = actor.id
     row.updated_at = datetime.now(timezone.utc)
@@ -538,12 +549,30 @@ def store_logo(session: Session, *, organization_id: UUID | None, variant: LogoV
     return row
 
 
-def history(session: Session, organization_id: UUID | None, limit: int = 50) -> list[SettingsEvent]:
-    """The organization's events (None: the null row's), newest first."""
+def history(session: Session, organization_id: UUID | None, limit: int = 50, *,
+            before: int | None = None) -> list[SettingsEvent]:
+    """The organization's events (None: the null row's), newest first, as they are stored; with `before`, the ones
+    older than that version. ``shown_history`` is what a caller may see."""
     where = SettingsEvent.organization_id.is_(None) if organization_id is None \
         else SettingsEvent.organization_id == organization_id
-    return list(session.exec(select(SettingsEvent).where(where).order_by(SettingsEvent.version.desc())
-                             .limit(limit)).all())
+    query = select(SettingsEvent).where(where)
+    if before is not None:
+        query = query.where(SettingsEvent.version < before)
+    return list(session.exec(query.order_by(SettingsEvent.version.desc()).limit(limit)).all())
+
+
+def shown_history(session: Session, organization_id: UUID | None,
+                  limit: int = 50) -> list[tuple[SettingsEvent, str, list[dict]]]:
+    """The newest `limit` events that have something to show, each with the group and the changes to show."""
+    found: list[tuple[SettingsEvent, str, list[dict]]] = []
+    page, before = max(limit, 50), None
+    while len(found) < limit:
+        events = history(session, organization_id, page, before=before)
+        found += [(event, *shown) for event in events if (shown := shown_changes(event)) is not None]
+        if len(events) < page:
+            break
+        before = events[-1].version
+    return found[:limit]
 
 
 def shown_changes(event: SettingsEvent) -> tuple[str, list[dict]] | None:
