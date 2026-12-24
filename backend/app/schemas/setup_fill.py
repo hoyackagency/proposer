@@ -1,6 +1,6 @@
 """Portable setup document and the common result of a proposed fill. No workspace secrets."""
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, create_model, model_validator
@@ -39,7 +39,11 @@ DetailsDraft = _partial("DetailsDraft", org.MsaFieldSettings,
                         "transition_assistance_days strategic_extension_months material_transition_percent project_manager")
 DefaultsDraft = _partial("DefaultsDraft", org.DocumentDefaults,
                          "proposal_template document_profile bidding_methodology pricing_method include_charts "
-                         "include_glance include_visuals")
+                         "include_glance include_visuals",
+                         # Free words, because a source names a kind of work in its own. kinds.py knows which one it is.
+                         document_profile=Annotated[str, Field(max_length=80, description=(
+                             "The main kind of work: msp (managed IT services), mssp (managed security services), agency or "
+                             "software_development. For any other kind, its name in a few words."))])
 TermsDraft = _partial("TermsDraft", org.MethodPaymentTerms, "hourly fixed_price subscription",
                       hourly=_partial("HourlyDraft", org.HourlyTerms, "advance_percent net_days"),
                       fixed_price=_partial("FixedPriceDraft", org.FixedPriceTerms, "deposit_percent net_days"),
@@ -214,6 +218,9 @@ class SetupFieldRead(Draft):
     similar: list[str] = Field(default_factory=list)  # paths of look-alike items, which are never merged
     hold: Hold | None = None
     decision: SetupDecision | None = None
+    # A price, a permission or the way the business works: never part of a yes to everything. Worked out when a review is
+    # sent, and never stored.
+    own_yes: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class SetupSectionRead(Draft):

@@ -10,7 +10,7 @@ from app.core import auth
 from app.models import Campaign, SetupFill
 from app.schemas.setup_fill import SetupFieldRead
 from app.services import settings_store
-from app.services.setup_fill import decide
+from app.services.setup_fill import decide, kinds
 from app.services.setup_fill.sections import SECTIONS
 from PIL import Image
 from sqlmodel import select
@@ -651,3 +651,43 @@ def test_a_0_found_in_a_source_is_never_saved_without_a_yes(batch):
     assert batch.services()["Managed IT"].default_billing_rate == 0
     batch.post("undo", paths=[detail])
     assert batch.services()["Managed IT"].default_billing_rate == 90
+
+
+# ---- the kind of work, and the planning method that comes with it (17-16, 6.1 item 1) ----
+
+KIND, METHOD, FORMAL = (f"proposal.defaults.{key}" for key in ("document_profile", "bidding_methodology", "proposal_template"))
+
+
+def chosen(batch):
+    defaults = batch.settings().document_defaults
+    return defaults.document_profile, defaults.bidding_methodology
+
+
+def test_a_kind_of_work_waits_for_one_yes_that_saves_its_method_too(batch):
+    batch.add({KIND: "software_development", METHOD: "bottom_up", FORMAL: "gov"}).save()
+    assert [batch.state(path) for path in (KIND, METHOD, FORMAL)] == ["unsure"] * 3 and chosen(batch) == ("general", "sfp")
+    assert batch.field(METHOD)["proposed"] == "story_points"  # it follows the kind, whatever a source says
+    batch.accept(KIND)
+    assert chosen(batch) == ("software_development", "story_points") and batch.state(METHOD) == "saved"
+    batch.post("undo", paths=[KIND])
+    assert chosen(batch) == ("general", "sfp") and batch.state(METHOD) == "undone"
+
+
+def test_another_kind_is_chosen_on_the_card_and_a_skip_leaves_both(batch):
+    batch.add({KIND: ("msp", {"options": [{"value": "msp", "source_ids": [1]}, {"value": "agency", "source_ids": [1]}]})}).save()
+    assert batch.state(KIND) == "conflict"
+    batch.accept(KIND, code=422, edits={KIND: "consulting"})
+    batch.accept(KIND, edits={KIND: "software_development"})
+    assert chosen(batch) == ("software_development", "story_points")
+    batch.id = None
+    batch.add({KIND: "msp", METHOD: "sfp"}).post("skip", paths=[KIND])
+    assert (batch.state(KIND), batch.state(METHOD)) == ("skipped", "skipped")
+    assert chosen(batch) == ("software_development", "story_points")
+
+
+def test_a_kind_we_do_not_have_is_said_and_one_we_have_can_be_chosen_instead(batch):
+    unknown = {"status": "invalid", "invalid_reason": kinds.NOT_YET, "default_accept": False}
+    batch.add({KIND: ("consulting", unknown)}).save()
+    assert batch.state(KIND) == "not_saved" and batch.field(KIND)["invalid_reason"] == kinds.NOT_YET
+    batch.accept(KIND, edits={KIND: "agency"})
+    assert chosen(batch) == ("agency", "sfp") and batch.field(KIND)["status"] == "empty"

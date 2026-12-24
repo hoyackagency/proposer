@@ -38,7 +38,7 @@ from app.schemas.setup_fill import (
     SourceRead,
 )
 from app.services import contract_library, file_store, offerings, settings_store
-from app.services.setup_fill import carry, diff, retention, screen, targets
+from app.services.setup_fill import carry, diff, kinds, retention, screen, targets
 from app.services.setup_fill.apply import LOGO, RATE, _check_selection, _save
 from app.services.setup_fill.apply_rows import apply_row
 from app.services.setup_fill.screen import PROJECTS, SERVICES
@@ -63,6 +63,7 @@ _LISTED = {SERVICES, PROJECTS, "contracts.library"}  # sections of items with de
 # Never saved without a yes, whatever they say and wherever they come from.
 _ALWAYS = {"facts.rules": "rule", "contracts.details": "contract", "contracts.library": "contract",
            "services.commercial": "commitment", "proposal.defaults.pricing_method": "price", RATE: "price",
+           kinds.KIND: "unsure", kinds.METHOD: "unsure", kinds.FORMAL: "unsure",
            "services.commercial.default_support_annual_percent": "price",
            "services.commercial.short_bid_budget_max": "price"}
 _SCREENED = (_COMPANY + ".footer", "facts.facts", "proposal.visual_style", _BRIEF)
@@ -206,6 +207,8 @@ class _Work:
             ContractTemplate.organization_id == self.org, ContractTemplate.archived_at.is_(None))).all()
         for section, field in self.fields():
             if self.state(field.path) != "saved" and not _DETAIL.fullmatch(field.path):
+                if field.path == kinds.METHOD and (kind := self.find(kinds.KIND)) and kinds.known(kind[1].proposed):
+                    field.proposed = kinds.method_of(kind[1].proposed, settings) or field.proposed
                 self._compare(SECTIONS[section.id], field, settings, version, services, contracts)
         for _, field in self.fields():
             if self.state(field.path) is None and (match := _DETAIL.fullmatch(field.path)):
@@ -812,8 +815,18 @@ class _Work:
 
     # ---- a yes ----
 
+    def with_method(self, paths):
+        """What is skipped or undone with the kind of work: its planning method is no question of its own."""
+        alone = kinds.KIND in paths and kinds.METHOD not in paths and self.find(kinds.METHOD)
+        return [*paths, kinds.METHOD] if alone else paths
+
     def accept(self, paths, edits):
         """Paths in the order given. Everything is checked before anything is written, because a person reads the answer."""
+        kind = self.find(kinds.KIND)
+        try:
+            paths, edits = kinds.with_method(paths, edits, kind and kind[1].proposed, self.settings())
+        except kinds.NotOffered as exc:
+            raise HTTPException(422, str(exc)) from None
         for path in [path for path in paths if _SOURCE.fullmatch(path)]:
             self.trust(path)
         items, details, changes = [], [], []
@@ -888,17 +901,22 @@ class _Work:
 
     def _chosen(self, path, edits):
         found = self.find(path)
-        if not found and path in (RATE, _NAME) and path in edits:  # no source gave it, and a card asks for it
+        # No source gave it, and a card asks for it. The planning method comes with the kind of work.
+        if not found and path in (RATE, _NAME, kinds.METHOD) and path in edits:
             settings = self.settings()
-            section = SECTIONS["services.commercial" if path == RATE else _PERSON]
+            section = SECTIONS[path.rsplit(".", 1)[0]]
             group = next((item for item in self.sections if item.id == section.id), None)
             if group is None:
                 group = SetupSectionRead(id=section.id, step=section.step, title=section.title, state="ready")
                 self.sections.append(group)
-            field = SetupFieldRead(path=path, label="Default billing rate" if path == RATE else "Name", status="empty", confidence="low",
-                                   current=_live(section, path, settings))
+            label = {RATE: "Default billing rate", _NAME: "Name"}.get(path, "Bidding methodology")
+            field = SetupFieldRead(path=path, label=label, status="empty", confidence="low", current=_live(section, path, settings))
             group.fields.append(field)
             found = section, field
+        if found and path == kinds.KIND and path in edits and found[1].status == "invalid":
+            # We do not have what the source says, and we have what the person chose instead.
+            found[1].status, found[1].invalid_reason = "empty", None
+            found[1].current = _live(found[0], path, self.settings())
         if not found or found[1].status == "invalid" and not found[1].missing_fields:
             raise HTTPException(422, CHOOSE)
         section, field = found
@@ -1424,7 +1442,7 @@ def skip(session, fill, paths, everything, principal) -> SetupFill:
     """Skip the paths, or with everything each open question and guess. Never services that wait for a rate."""
     def action(work):
         work.refresh()
-        work.skip(work.open_questions() if everything else paths, "all" if everything else "value")
+        work.skip(work.open_questions() if everything else work.with_method(paths), "all" if everything else "value")
         # A no to a source can end a dispute, and what is left of it may be safe to save.
         work.automatic() if any(map(_SOURCE.fullmatch, paths)) else work.refresh()
 
@@ -1434,7 +1452,7 @@ def skip(session, fill, paths, everything, principal) -> SetupFill:
 def undo(session, fill, paths, principal) -> tuple[SetupFill, list[NotUndone]]:
     """Put back the values from before. A value changed since stays, and is listed with the reason."""
     def action(work):
-        refused = work.undo(paths)
+        refused = work.undo(work.with_method(paths))
         work.refresh()
         return refused
 

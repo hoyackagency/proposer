@@ -21,7 +21,7 @@ from app.schemas.setup_fill import (
 )
 from app.services import file_store, offerings, settings_store
 from app.services.image_guard import logo_png
-from app.services.setup_fill import diff, jobs, retention, targets
+from app.services.setup_fill import diff, jobs, kinds, retention, targets
 from app.services.setup_fill.sections import REQUIRED, SECTIONS
 
 LOGO = retention.LOGO
@@ -253,6 +253,13 @@ def _check_rate(settings, selected):
 def apply(session, fill, accept, edits, actor) -> ApplyResult:
     if fill.status != "completed" or fill.applied_at is not None:
         raise HTTPException(409, "fill_not_ready")
+    reviewed = {field.path: field for section in jobs.read(fill).sections for field in section.fields}
+    if kinds.METHOD in reviewed and kinds.KIND in reviewed:
+        try:
+            accept, edits = kinds.with_method(accept, edits, reviewed[kinds.KIND].proposed,
+                                              settings_store.get_org_settings(session, fill.organization_id))
+        except kinds.NotOffered as exc:
+            raise HTTPException(422, str(exc)) from None
     paths = set(accept)
     if LOGO in paths and retention.expired(fill):
         raise HTTPException(409, retention.EXPIRED)

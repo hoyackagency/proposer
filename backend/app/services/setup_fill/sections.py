@@ -21,6 +21,14 @@ class Section:
     target: str
     card: str
     example: JsonValue
+    # Details that are read too, and have no example: how a business works shown as one could come back as its answer.
+    no_example: tuple[str, ...] = ()
+
+    @property
+    def shape(self):
+        """The example of one item, with every detail the section has. For the names and kinds of its details only."""
+        one = self.example[0] if isinstance(self.example, list) else self.example
+        return {**one, **dict.fromkeys(self.no_example, "")} if self.no_example else one
 
     @property
     def step(self):
@@ -91,9 +99,8 @@ SECTIONS = {item.id: item for item in (
                                         "include_by_default": False}]),
     Section("proposal.defaults", "Document defaults", "Choose the usual proposal format, pricing and visual elements.",
             "document_defaults", "document_defaults", {
-                "proposal_template": "default", "document_profile": "agency", "bidding_methodology": "bottom_up",
-                "pricing_method": "fixed_price", "include_charts": True, "include_glance": True, "include_visuals": False,
-            }),
+                "proposal_template": "default", "include_charts": True, "include_glance": True, "include_visuals": False,
+            }, ("document_profile", "bidding_methodology", "pricing_method")),
     Section("proposal.visual_style", "Cover style", "Describe the preferred look of proposal covers.",
             "visuals", "visuals", "Natural light and warm wood textures."),
     Section("proposal.brief", "First proposal brief", "Describe the work the first proposal should cover.",

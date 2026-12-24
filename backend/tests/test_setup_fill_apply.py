@@ -91,6 +91,7 @@ def test_never_apply_unknown_or_unaccepted_edits(member):
 
 def test_accepted_offers_and_contracts_and_a_failed_apply_rolls_back(member):
     url, paths = review(member)
+    paths.append("services.offerings[0]")  # it has a price, so it is never ticked for the owner
     before = member.get(SETTINGS).json()
     invalid = member.post(url, json={"accept": paths, "edits": {"proposal.brief": "a" * 4001}})
     assert invalid.status_code == 422

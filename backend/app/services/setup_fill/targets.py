@@ -135,7 +135,7 @@ def label(section, key: str | None) -> str:
     """What a person sees for one detail: the settings card's words, else the detail's own name read as words."""
     if section is None:
         return key.replace("_", " ").capitalize() if key else "This value"
-    sample = section.example[0] if isinstance(section.example, list) else section.example
+    sample = section.shape
     if key in (None, section.key) or not isinstance(sample, dict):
         return section.title  # the section itself, or one value or a list of lines with nothing else to name
     if section.id == "account.person" and key == "name":

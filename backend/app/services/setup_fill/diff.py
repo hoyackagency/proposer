@@ -10,7 +10,7 @@ from app.schemas.setup_fill import (
     SetupSectionRead,
 )
 from app.services.settings_store import NEUTRAL_SETTINGS
-from app.services.setup_fill import targets
+from app.services.setup_fill import kinds, targets
 from app.services.setup_fill.sections import ITEMS, SECTIONS, for_scope
 from app.services.setup_fill.visible import visible
 
@@ -63,6 +63,16 @@ def _values(section, settings):
     if section.id == "proposal.brief":
         return None
     return getattr(settings, section.target).model_dump(mode="json")
+
+
+def own_yes(section_id, path, value) -> bool:
+    """Whether a value needs a yes of its own, in every way of setup: a price, a term, a permission to name a client, or
+    how the business works. It is never ticked for the owner and never part of a yes to everything."""
+    if (section_id == "services.commercial" or path in kinds.ASKED
+            or path.endswith((".default_billing_rate", ".pricing_table", ".may_name_client"))):
+        return True
+    return isinstance(value, dict) and (value.get("default_billing_rate") is not None or any(
+        value.get(key) for key in ("pricing_table", "may_name_client")))
 
 
 def _field(path, label, proposed, current, seed):
@@ -188,7 +198,7 @@ def _cut(value):
 
 def _shown(section, value):
     """What was read, shown beside the reason it cannot be used: known details only, long text cut. Never applied."""
-    sample = section.example[0] if isinstance(section.example, list) else section.example
+    sample = section.shape
     if isinstance(sample, dict):
         value = {key: value[key] for key in sample if value.get(key) is not None} if isinstance(value, dict) else None
     return _cut(value) or None
@@ -292,6 +302,7 @@ def propose(document, scope, settings, offerings=(), contracts=(), *, warnings=N
     """`limits` replaces the number of items one fill may hold, per section: {"services.offerings": 60}."""
     allowed = {item.id for name in normalize_scope(scope) for item in for_scope(name)}
     sections = []
+    unknown = None
     if warnings is None:
         warnings = []
     limits = {**_LIMITS, **(limits or {})}
@@ -308,8 +319,9 @@ def propose(document, scope, settings, offerings=(), contracts=(), *, warnings=N
             sections.append(SetupSectionRead(id=section.id, step=section.step, title=section.title,
                                              state=state, fields=fields))
             continue
-        part = {"format": document["format"], "version": document["version"],
-                section.step: {section.key: group[section.key]}}
+        if section.id == "proposal.defaults":
+            value, unknown = kinds.settle(value, settings)
+        part = {"format": document["format"], "version": document["version"], section.step: {section.key: value}}
         issues = targets.validate_against(part, settings).get(section.id)
         if issues:
             fields = [SetupFieldRead(path=section.id, label=section.title, status="invalid", confidence="provided",
@@ -317,6 +329,12 @@ def propose(document, scope, settings, offerings=(), contracts=(), *, warnings=N
         else:
             clean = SetupDocument.model_validate(part).model_dump(mode="json", exclude_none=True)
             fields = list(_fields(section, clean[section.step][section.key], settings))
+        if unknown and section.id == "proposal.defaults":
+            fields.insert(0, SetupFieldRead(path=kinds.KIND, label="Document profile", status="invalid", proposed=_cut(unknown),
+                                            confidence="provided", invalid_reason=kinds.NOT_YET))
         sections.append(SetupSectionRead(id=section.id, step=section.step, title=section.title,
                                          state="invalid" if issues else "ready" if fields else "empty", fields=fields))
+    for section in sections:
+        for field in section.fields:
+            field.default_accept = field.default_accept and not own_yes(section.id, field.path, field.proposed)
     return sections

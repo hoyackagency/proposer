@@ -10,7 +10,7 @@ from pydantic import Field, create_model, model_validator
 from app.core.config import get_settings
 from app.schemas import setup_fill as schema
 from app.services import hermes_client, llm_ledger
-from app.services.setup_fill import diff, grounding, prompts, targets
+from app.services.setup_fill import diff, grounding, kinds, prompts, targets
 from app.services.setup_fill.sections import REQUIRED, SECTIONS, for_scope
 from app.services.setup_fill.suggest import Way
 
@@ -114,6 +114,8 @@ def extraction_model(group, batch=False):
         if section_id in _OBJECTS:
             quoted = {}
             for name, field in _OBJECTS[section_id].model_fields.items():
+                if f"{section_id}.{name}" == kinds.METHOD:
+                    continue  # comes with the kind of work, never from a source
                 # Draft fields are optional. Omission expresses an unknown answer.
                 value_type = get_args(field.annotation)[0]
                 quoted[name] = (Quote[value_type] | None, None)
@@ -345,9 +347,6 @@ def propose(findings, group, settings, offerings, warnings):
                 continue
             field.confidence, field.evidence, field.preview = item.confidence, item.evidence, item.preview
             field.note = " ".join(filter(None, (field.note, item.note))) or None
-            if (item.confidence == "low" or section.id in {"facts.rules", "services.commercial"}
-                    or field.path.endswith(".pricing_method") or isinstance(item.value, dict)
-                    and (item.value.get("default_billing_rate") is not None
-                         or any(item.value.get(key) for key in ("pricing_table", "may_name_client")))):
+            if item.confidence == "low" or section.id == "facts.rules" or diff.own_yes(section.id, field.path, item.value):
                 field.default_accept = False
     return sections

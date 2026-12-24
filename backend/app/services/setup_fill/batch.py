@@ -57,6 +57,7 @@ from app.services.setup_fill import (
     extractor,
     grounding,
     jobs,
+    kinds,
     parse,
     retention,
     screen,
@@ -595,14 +596,14 @@ def _malformed(finding):
     key = finding.path[len(section.id) + 1:]
     if isinstance(finding.value, dict) and "sold_as" in finding.value:
         return True  # only the assistant answers this
-    example = section.example.get(key, finding.value) if key and isinstance(section.example, dict) \
-        else section.example[0] if isinstance(section.example, list) else section.example
-    return not _fits(finding.value, example)
+    shape = section.shape
+    return not _fits(finding.value, shape.get(key, finding.value) if key and isinstance(section.example, dict) else shape)
 
 
 def _combine(found, ours, clients):
     """The combined findings, and the sources that had to be left out. What one source says can never lose the others."""
     named = set(clients)
+    found = kinds.one_kind(found)
     try:
         combined = combine.combine(found, ours=ours, dropped=named)
     except Exception as exc:  # noqa: BLE001 -- its text can hold what the sources say
@@ -754,6 +755,9 @@ def _review(combined, malformed, scope, settings, services, contracts, warnings,
         section = _section_of(one.path)
         key = one.path[len(section.id) + 1:] or None
         items = key is None and isinstance(section.example, list)
+        if one.path == kinds.KIND and kinds.known(one.value) is None:
+            refused.append((section, key, one, kinds.NOT_YET))
+            continue
         # One value that cannot be used must not take its neighbors with it. Services and the like are checked one by one.
         if (key or items and section.id not in ("services.offerings", "experience.past_performance", "contracts.library")) and (
                 why := _unusable(section, key, one.value, settings)):
@@ -801,6 +805,9 @@ def _review(combined, malformed, scope, settings, services, contracts, warnings,
     for section in sections:
         for field in section.fields:
             one = by_path.get(field.path)
+            if one is None and field.path == kinds.METHOD and kinds.KIND in by_path:
+                field.source_ids = by_path[kinds.KIND].source_ids  # it comes with the kind of work
+                continue
             if one is None:  # the parts of a section do not fit together
                 parts = [item for item in combined if _section_of(item.path).id == section.id]
                 field.source_ids = sorted({key for item in parts for key in item.source_ids})

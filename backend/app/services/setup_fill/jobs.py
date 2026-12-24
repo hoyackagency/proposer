@@ -104,6 +104,9 @@ def read(row: SetupFill) -> SetupFillRead:
     for section in review.sections if decisions else ():
         for field in section.fields:
             field.decision = decisions.get(field.path)
+    for section in review.sections:
+        for field in section.fields:
+            field.own_yes = diff.own_yes(section.id, field.path, field.proposed)
     if retention.expired(row):
         for section in review.sections:
             for field in section.fields:

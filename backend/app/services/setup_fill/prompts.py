@@ -2,6 +2,7 @@
 import json
 
 from app.schemas.setup_fill import SetupDocument
+from app.services.setup_fill import kinds
 from app.services.setup_fill.sections import STEPS, example, for_scope
 
 
@@ -73,7 +74,10 @@ _GUIDE = {
     "body_markdown": "Exact text of the supplied contract",
     "include_by_default": "Whether to include this contract on new proposals",
     "proposal_template": "Use gov for formal bids and default for standard proposals",
-    "document_profile": "Planning template key",
+    "document_profile": ("The main kind of work the business does: msp (managed IT services), mssp (managed security "
+                         "services), agency or software_development. For any other kind, its name in a few words. "
+                         "Leave it out unless it is stated"),
+    "pricing_method": "The usual way of charging, for the whole business. Leave it out unless it is stated",
     "include_glance": "Include an engagement summary",
     "include_visuals": "Include graphical covers",
     # Keyed by section where one field name means different things, or where an item cannot be saved without it.
@@ -104,9 +108,11 @@ def field_guide(scope: str, reading: bool = False) -> str:
     lines = []
     for section in for_scope(scope):
         lines.extend([f"### {section.title}", f"`{section.id}` — {section.description}"])
-        sample = section.example[0] if isinstance(section.example, list) else section.example
+        sample = section.shape
         if isinstance(sample, dict):
             for field in sample:
+                if f"{section.id}.{field}" == kinds.METHOD:
+                    continue  # comes with the kind of work, so nobody is asked for it
                 label = (_GUIDE.get(f"{section.id}.{field}")
                          or _GUIDE.get(field, field.replace("_", " ").capitalize()))
                 if reading and f"{section.id}.{field}" in _READING:
