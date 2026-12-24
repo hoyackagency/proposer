@@ -4,7 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
 
-from app.api.deps import SessionDep
+from app.api.deps import PersonIfOffered, SessionDep
 from app.models.proposal import Proposal
 from app.schemas.estimates import EstimateRead, HoursRangeUpdate, MethodEstimateRead, MethodEstimateWrite, PriceChoice
 from app.services import write_jobs
@@ -27,7 +27,7 @@ def get_estimate(proposal_id: UUID, session: SessionDep):
     return service.read(session, _proposal(session, proposal_id))
 
 
-@router.put("/prices", response_model=EstimateRead)
+@router.put("/prices", dependencies=[PersonIfOffered], response_model=EstimateRead)
 def choose_prices(proposal_id: UUID, payload: PriceChoice, session: SessionDep):
     proposal = _proposal(session, proposal_id)
     if review_in_progress(session, proposal_id) or write_jobs.job_active(session, proposal_id) or write_jobs.writer_running(session, proposal_id):
@@ -41,7 +41,7 @@ def choose_prices(proposal_id: UUID, payload: PriceChoice, session: SessionDep):
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.put("/range", response_model=EstimateRead)
+@router.put("/range", dependencies=[PersonIfOffered], response_model=EstimateRead)
 def save_range(proposal_id: UUID, payload: HoursRangeUpdate, session: SessionDep):
     try:
         return service.save_range(session, _proposal(session, proposal_id), payload)
@@ -72,7 +72,7 @@ def _free(session, proposal_id: UUID) -> Proposal:
     return proposal
 
 
-@router.put("/method", response_model=MethodEstimateRead)
+@router.put("/method", dependencies=[PersonIfOffered], response_model=MethodEstimateRead)
 def use_method_estimate(proposal_id: UUID, payload: MethodEstimateWrite, session: SessionDep):
     """Saves the estimate and puts its hours and price into the draft."""
     proposal = _free(session, proposal_id)
@@ -87,7 +87,7 @@ def use_method_estimate(proposal_id: UUID, payload: MethodEstimateWrite, session
     return methods.read(session, proposal)
 
 
-@router.delete("/method", response_model=EstimateRead)
+@router.delete("/method", dependencies=[PersonIfOffered], response_model=EstimateRead)
 def stop_method_estimate(proposal_id: UUID, session: SessionDep):
     proposal = _free(session, proposal_id)
     methods.stop(session, proposal)

@@ -389,6 +389,16 @@ def require_owner(principal: Principal | None = Caller, request: Request = None)
 Owner = Depends(require_owner)
 
 
+def granting_person(principal: Principal | None) -> tuple[bool, str | None]:
+    """(whether the caller is a person who may give money away, their name). With sign-in off every caller is allowed and
+    recorded as such. A key never is, not even one made from a person's own sign-in (it arrives as api_key)."""
+    if principal is None:
+        return True, "Sign-in is off"
+    if principal.via != "user" or principal.person is None:
+        return False, None
+    return True, principal.person.display_name
+
+
 def is_member(principal: Principal | None, request: Request, least: str = "member") -> bool:
     """Whether the caller ranks at least member, or `least`: sign-in off, or the lower of the principal's role and the
     resolved membership's role (a person's, or a membership-bound key's) is that role or a higher one."""

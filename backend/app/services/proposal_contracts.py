@@ -236,11 +236,11 @@ def field_context(session: Session, proposal: Proposal) -> tuple[dict[str, str],
     from app.services.engine_pricing import bind_standard
     from app.services.identity import identity_for, identity_scope
     from app.services.msa_fields import msa_values_and_gaps
-    from app.services.quote import has_quote
+    from app.services.quote import has_client_quote
 
     draft = document_service.latest_proposal_draft(session, proposal.id) if proposal.proposal_template != "gov" else None
     draft = bind_standard(session, proposal, draft)
-    if isinstance(draft, ProposalDraft) and has_quote(proposal):
+    if isinstance(draft, ProposalDraft) and has_client_quote(proposal):
         # The quote block's deposit reads the bound schedule, as the export does; without lines nothing changes.
         draft = engagement_binding.bind(session, proposal, draft, charts=False)
     with identity_scope(identity_for(session, proposal=proposal)):

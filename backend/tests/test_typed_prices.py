@@ -1,6 +1,7 @@
 """A person types the prices of a proposal (17-14 sections 5.2 and 5.3): the app sizes and prices nothing, the documents
 show exactly the typed items, and a low and a high for the hours change no price. Canned model answers, no network."""
 import json
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -11,18 +12,21 @@ import app.services.proposal_writer_service as pws
 from app.api.routes.dashboard import _dashboard_totals, dashboard_summary
 from app.core import auth
 from app.models import Campaign, PricingModel
+from app.models.quote import QuoteVersion
 from app.schemas.estimates import HoursRangeUpdate, PriceChoice
+from app.schemas.offers import LineOfferWrite, ProposalOfferWrite
 from app.schemas.org_settings import EstimationSettings
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.pricing import TAndMPricingRequest
-from app.services import catalog, settings_store
+from app.services import catalog, offers, settings_store
 from app.services.adversarial.packet import build_packet
-from app.services.commercial import PRICES_NOT_SHOWN, TYPED_PRICES_LINE, BillingRateMissing, draft_hides_prices, draft_types_prices
+from app.services.commercial import PRICES_NOT_SHOWN, TYPED_PRICES_LINE, BillingRateMissing, draft_hides_prices, draft_types_prices, workspace_today
 from app.services.estimates import choice, figures, listed, store
 from app.services.export_check.model import ExportBlocked
 from app.services.pricing_service import create_t_and_m_pricing
 from app.services.quote import ITEMS_ONLY
-from app.services.quote_view import read_quote
+from app.services.quote_view import bound_latest_draft, read_quote
+from tests.quote_fixtures import quote_line
 from tests.settings_fixtures import ACME, HOYACK_SETTINGS, http, make_proposal, owner_client, signed_in  # noqa: F401
 from tests.test_prices_hidden_documents import exported, items
 from tests.test_prices_hidden_writer import regenerate, workspace, write, writer  # noqa: F401
@@ -142,6 +146,45 @@ def test_the_documents_show_exactly_the_typed_items(job):
         assert ITEMS_ONLY not in text and PRICES_NOT_SHOWN not in text and "$150" not in text
     quote = read_quote(session, proposal)
     assert quote.prices_typed and quote.totals.contract_value == 7000 and quote.totals.due_at_signing == 250
+
+
+def test_an_offer_on_typed_prices_says_the_same_everywhere(job):
+    """Typed, free, hidden and no price stay different things: $1,000 less 10%, an item for free, one whose worth the client
+    is not told, and one typed at $0."""
+    session, proposal, _, out = job
+    lines = items(proposal)
+    visit = quote_line(9, "Site visit", "service", "one_time", "1", "333", proposal_id=proposal.id)
+    training = quote_line(10, "Training", "service", "one_time", "1", "700", proposal_id=proposal.id)
+    session.add_all([*lines, visit, training])
+    write(session, proposal)
+    run = pws._latest_writer_run(session, proposal.id)
+    session.refresh(proposal)
+    draft = bound_latest_draft(session, proposal)
+    ends = workspace_today(session, proposal) + timedelta(days=5)
+    offers.set_line_offer(session, proposal, draft, visit, LineOfferWrite(show_value=False), "Dana Lee")
+    offers.set_line_offer(session, proposal, draft, training, LineOfferWrite(show_value=True), "Dana Lee")
+    offers.set_project_offer(session, proposal, draft, ProposalOfferWrite(discount={"value": "10"}, ends_on=ends), "Dana Lee")
+
+    def say(text):
+        content = json.loads(run.output_json)
+        run.output_json = json.dumps({**content, "solutions_that_define_success": text})
+        session.add(run)
+        session.commit()
+        record = docs.generate_markdown(session, proposal.id, force=True, output_dir=out)
+        return [f["message"] for f in json.loads(record.check_report_json)["findings"] if f["id"] == "typed_amount_stated"]
+
+    assert say("With the offer the one-time fees are $900.00 in place of $1,700.00, and you save $100.00.") == []
+    assert len(say("The site visit is worth $333.")) == 1
+    assert say("We set up the firewall.") == []
+    for text in exported(session, proposal, out).values():
+        assert all(amount in text for amount in ("$900.00", "$1,700.00", "$100.00", "$700.00")) and "$333" not in text
+        assert TYPED_PRICES_LINE in text and PRICES_NOT_SHOWN not in text
+    quote = read_quote(session, proposal)
+    assert quote.prices_typed and quote.offers.problem is None and quote.offers.project_saving == 100
+    assert (quote.totals.one_time_total, quote.offers.totals.one_time_total) == (1700, 900)
+    copy = session.exec(select(QuoteVersion).order_by(QuoteVersion.number.desc())).first()
+    frozen = json.loads(copy.content_json)
+    assert frozen["prices_typed"] and [float(frozen[side]["contract_value"]) for side in ("totals", "offer_totals")] == [7700, 6900]
 
 
 def test_a_deposit_in_percent_is_not_lost_with_the_usual_terms(job):

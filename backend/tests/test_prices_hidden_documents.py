@@ -1,6 +1,7 @@
 """A proposal that does not show prices, as its documents, quote, contract and export checks read it."""
 import json
 import re
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -17,7 +18,7 @@ from app.services import commercial, quote
 from app.services.commercial import PRICES_NOT_SHOWN, SUPPORT_PRICE_NOT_SHOWN
 from app.services.company_profile import get_profile
 from app.services.exhibits import apply_exhibits, validate_exhibit
-from app.services.export_check import extract
+from app.services.export_check import checks, extract
 from app.services.export_check.facts import standard_facts
 from app.services.export_check.model import ExportBlocked, ExportFacts, ExportText, Section
 from app.services.export_check.runner import run
@@ -418,3 +419,11 @@ def test_the_review_packet_leaves_out_the_labor_totals_of_a_hidden_draft():
     proposal, draft = mixed_quote()
     hidden, shown = (review_document(proposal, d)["totals"] for d in (hidden_draft(), draft))
     assert set(shown) - set(hidden) == {"labor_total", "labor_deposit"} and "due_at_signing" in hidden
+
+
+def test_an_old_price_left_in_another_section_stops_the_export():
+    text = doc(("Executive Summary", "The total cost ($3,000) is within your monthly budget of $5,000."), ("Pricing", "p"))
+    facts = replace(HIDDEN, known_amounts=frozenset({5000.0}))  # the budget is the client's own number
+    hits = checks.check_hidden_price_stated(text, facts)
+    assert [hit.amount for hit in hits] == ["$3,000"] and "the text says $3,000" in hits[0].message
+    assert severities(text, facts) == {"hidden_price_stated": "block", "stray_dollars": "warn"}

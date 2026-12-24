@@ -173,6 +173,17 @@ def pricing_model(session: Session, proposal: Proposal, pricing_method: str):
         total_hours=float(hours.hours), total_budget=float(priced.price or 0), milestones=milestones, prices_hidden=not rate)
 
 
+def writer_facts(session: Session | None, proposal: Proposal) -> str:
+    """The hours of the used estimate for the writer, so no section names other ones. No price: the Pricing has it."""
+    model = pricing_model(session, proposal, HOURLY) if used(session, proposal) is not None else None
+    if model is None:
+        return ""
+    parts = "; ".join(f"{row.milestone}: {row.hours:g} hours" for row in model.milestones)
+    return (f"\nThe size of this work is settled: {model.total_hours:g} hours in all, {model.timeline_weeks} weeks at "
+            f"{model.recommended_weekly_hours:g} hours a week ({parts}). Where the text names hours or weeks of work, use these "
+            "and no others.\n")
+
+
 def comparison(session: Session, proposal: Proposal, pricing_method: str) -> str:
     """The job without and with AI, when a person ticked it. Two totals; never called a saving or a discount."""
     found = _used_to_print(session, proposal)

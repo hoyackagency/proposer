@@ -2,8 +2,13 @@
 import pytest
 
 from app.schemas.estimates import MethodEstimateWrite, PriceChoice
+from app.schemas.offers import ProposalOfferWrite
+from app.services import offers
 from app.services.estimates import choice, methods, store
+from app.services.quote import quote_markdown
+from app.services.quote_view import bound_latest_draft, read_quote
 from tests.settings_fixtures import http, owner_client, signed_in  # noqa: F401
+from tests.test_prices_hidden_documents import exported
 from tests.test_prices_hidden_writer import regenerate, workspace, write, writer  # noqa: F401
 from tests.test_typed_prices import hourly, job, types  # noqa: F401
 
@@ -158,3 +163,32 @@ def test_the_quote_shows_the_price_of_the_estimate(hourly, pricing_method, total
     amounts = {float(value) for value in (getattr(quote.totals, name) for name in type(quote.totals).model_fields) if isinstance(value, (int, float, str)) and str(value).replace(".", "", 1).isdigit()}
     assert total in amounts, (amounts, [(line.name, line.quantity, line.unit_price) for line in quote.lines])
     assert f"${total:,.2f} |" in draft.pricing
+
+
+def test_the_writer_is_told_the_hours_of_the_used_estimate(hourly, job):  # noqa: F811
+    session, proposal = hourly
+    prompts = job[2]
+    assert "The size of this work is settled" not in str(prompts)
+    methods.use(session, proposal, body())
+    write(session, proposal)
+    assert "The size of this work is settled: 120 hours in all" in str(prompts)
+
+
+def test_an_offer_on_a_used_estimate_says_the_same_everywhere_and_stays_hidden_at_a_rate_of_0(hourly, job):  # noqa: F811
+    """$18,000 from the estimate less 10%: the quote, the text and the files agree. Without a rate nothing is named."""
+    session, proposal = hourly
+    methods.use(session, proposal, body())
+    offers.set_project_offer(session, proposal, bound_latest_draft(session, proposal),
+                             ProposalOfferWrite(discount={"value": "10"}), "Dana Lee")
+    read = read_quote(session, proposal)
+    assert (read.totals.labor_total, read.offers.totals.labor_total, read.offers.project_saving) == (18000, 16200, 1800)
+    assert read.offers.problem is None
+    for text in exported(session, proposal, job[3]).values():
+        assert all(amount in text for amount in ("$18,000.00", "$16,200.00", "$1,800.00"))
+    choice.choose(session, proposal, PriceChoice(way="hidden"))
+    regenerate(session, proposal, "pricing")
+    draft, read = bound_latest_draft(session, proposal), read_quote(session, proposal)
+    assert read.prices_hidden and read.offers.problem_code == "offer_not_showable" and read.offers.project_saving == 0
+    assert draft.pricing_model.total_hours == 120 and "$" not in draft.pricing + quote_markdown(proposal, draft)
+    with pytest.raises(offers.OfferRefused):
+        exported(session, proposal, job[3])

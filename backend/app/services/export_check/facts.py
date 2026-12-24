@@ -63,10 +63,13 @@ def _typed_amounts(proposal, draft) -> frozenset[float]:
     from app.services import quote
     from app.services.price_text import amount_number, amounts
 
-    totals = quote.totals(proposal, draft)
-    known = {float(getattr(totals, name)) for name in ("one_time_total", "monthly_recurring", "annual_recurring", "first_year_total",
-                                                       "contract_value", "due_at_signing")}
+    # With an offer the app prints both prices and what the client saves.
+    known = {float(getattr(totals, name)) for totals in (quote.totals(proposal, draft), quote.totals(proposal, draft, offer=True))
+             for name in ("one_time_total", "monthly_recurring", "annual_recurring", "first_year_total", "contract_value",
+                          "due_at_signing")} | {float(quote.project_saving(proposal, draft))}
     for line in quote.stored_lines(proposal, quote.effective_terms(proposal, draft)):
+        if quote.is_free(line) and not line.offer.show_value:
+            continue  # the client is not told what this one is worth
         known |= {float(line.unit_price), float(line.amount), float(line.contract_value)}
     words = "\n".join([proposal.notes or "", *(record.answer or "" for record in proposal.qa_records)])
     known |= {number for start, end in amounts(words) if (number := amount_number(words[start:end])) is not None}
@@ -86,7 +89,7 @@ def price_choice_facts(proposal, pricing, draft) -> dict:
     if draft_types_prices(draft):
         return {"prices_hidden": True, "typed_amounts": _typed_amounts(proposal, draft)}
     if draft_hides_prices(draft):
-        return {"prices_hidden": True}
+        return {"prices_hidden": True, "known_amounts": _typed_amounts(proposal, draft)}
     if draft is None and estimate_hides_prices(pricing):
         return {"prices_hidden": True}
     if draft is not None and (getattr(draft, "engine_run_id", None) or pricing_total(pricing, draft) is None):
@@ -204,7 +207,8 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
         visual_pending=list(visual_pending),
         visual_ready=dict(visual_ready or {}),
         # Rule R10: `draft` is the one the export path bound; totals() reads its schedule and nothing is re-bound here.
-        quote_totals=quote.totals(proposal, draft) if quote.has_quote(proposal) else None,
+        quote_totals=quote.totals(proposal, draft) if quote.has_client_quote(proposal) else None,
+        quote_summary=quote.summary(proposal, draft) if quote.has_offer(proposal) else None,
         **price_choice_facts(proposal, pricing, draft),
     )
 

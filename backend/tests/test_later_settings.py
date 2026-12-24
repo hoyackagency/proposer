@@ -51,10 +51,10 @@ def test_a_document_that_does_not_use_them_is_stored_without_them(owner_client, 
     assert "estimation" not in store.ensure_null_row(db_session).settings
 
 
-def test_a_new_proposal_is_stamped_without_what_it_shows(db_session):
+def test_a_new_proposal_is_stamped_with_what_it_shows_and_the_defaults_are_not(db_session):
     proposal = make_proposal(db_session, ACME)
     defaults_snapshot.stamp_new_proposal(db_session, proposal)
-    assert "shows" not in proposal.defaults_snapshot and proposal.defaults.shows is None
+    assert proposal.defaults_snapshot["shows"] == defaults_snapshot.starting_shows(db_session, ACME)
     assert "shows" not in defaults_snapshot.current_defaults(db_session, ACME).model_dump(mode="json")
 
 
@@ -228,6 +228,7 @@ def test_a_rewrite_keeps_what_the_proposal_shows_and_what_was_chosen_while_it_ra
 def test_a_rewrite_of_an_older_proposal_does_not_give_it_a_list(db_session, status):
     proposal = make_proposal(db_session, ACME)
     defaults_snapshot.stamp_new_proposal(db_session, proposal)
+    proposal.defaults_snapshot = {key: value for key, value in proposal.defaults_snapshot.items() if key != "shows"}
     db_session.add(proposal)
     db_session.commit()
     saved_row(db_session, document_defaults={"graphs": ["cone"]})

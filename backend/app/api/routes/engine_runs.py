@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from sqlmodel import select
 
 from app.api.channel import ChannelDep
-from app.api.deps import SessionDep
+from app.api.deps import PersonIfOffered, SessionDep
 from app.models.engine_run import EngineRun
 from app.models.proposal import Proposal
 from app.services.engine_pricing import draft_run_mismatch, hours_allowance, offer_applies, offer_status, stale_reason
@@ -58,7 +58,7 @@ def get_engine_run(proposal_id: UUID, run_id: UUID, session: SessionDep) -> dict
     return _full(_call(service.get_run, session, proposal_id, run_id))
 
 
-@router.post("/proposals/{proposal_id}/engine-runs/{run_id}/adopt")
+@router.post("/proposals/{proposal_id}/engine-runs/{run_id}/adopt", dependencies=[PersonIfOffered])
 def adopt_engine_run(proposal_id: UUID, run_id: UUID, session: SessionDep, channel: ChannelDep) -> dict:
     return _full(_call(service.adopt, session, proposal_id, run_id, channel))
 
@@ -68,12 +68,12 @@ def engine_run_client_view(proposal_id: UUID, run_id: UUID, session: SessionDep)
     return service.client_view(_call(service.get_run, session, proposal_id, run_id))
 
 
-@router.put("/proposals/{proposal_id}/engine-offer")
+@router.put("/proposals/{proposal_id}/engine-offer", dependencies=[PersonIfOffered])
 def set_engine_offer(proposal_id: UUID, choice: OfferChoice, session: SessionDep, channel: ChannelDep) -> dict:
     return _call(service.set_offer, session, proposal_id, choice.run_id, choice.row_id, choice.exception_reason, channel)
 
 
-@router.delete("/proposals/{proposal_id}/engine-offer")
+@router.delete("/proposals/{proposal_id}/engine-offer", dependencies=[PersonIfOffered])
 def clear_engine_offer(proposal_id: UUID, session: SessionDep, channel: ChannelDep) -> dict:
     return _call(service.clear_offer, session, proposal_id, channel)
 

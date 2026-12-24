@@ -111,7 +111,7 @@ def proposal_binding(proposal: Proposal) -> dict:
         "updated_at", "status", "created_at", "engine_offer_json", "include_charts", "include_glance", "include_visuals",
         "source_backed", "document_profile", "planning_document_kinds_json", "bidding_methodology", "max_block_hours",
         "offering_id", "review_gate", "quote_terms_json", "organization_id", "membership_id", "defaults_snapshot",
-        "owner_membership_id", "validity_mode",
+        "owner_membership_id", "validity_mode", "offer_json", "acceptance_json",
     })
     # The name the cover prints is the company profile's; the row's own column is legacy. The key stays, so the binding of
     # every proposal whose column holds the profile's name (all but a hand-edited row) hashes as it did.
@@ -299,7 +299,7 @@ def _build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: 
         from app.services import quote
         from app.services.quote_view import review_document
 
-        if quote.has_quote(proposal):
+        if quote.has_client_quote(proposal):
             documents.append(document("quote-lines", "calculator", canonical(review_document(proposal, draft))))
     if view is not None:
         # The adopted engine offer is the authoritative price for an engine-priced draft (WS3c); the writer

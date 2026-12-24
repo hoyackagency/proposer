@@ -4,9 +4,11 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import JSONResponse
 from sqlmodel import Session, select
 
-from app.api.deps import SessionDep
+from app.api.deps import PersonIfOffered, SessionDep
+from app.core.auth import Caller, granting_person
 from app.core.tenancy import organization_of
 from app.models import GeneratedDocument, Proposal, QARecord
 from app.schemas.defaults_snapshot import SettingsDrift
@@ -24,6 +26,7 @@ from app.services.offering_binding import (PLANNING_FIELDS, bind_offering, read_
                                            resolve_offering)
 from app.services import contract_library, defaults_snapshot, proposal_contracts, proposal_sources, quote, quote_view
 from app.services.import_service import strip_nul_bytes
+from app.services import offers
 from app.services.offers import SENT_LOCK, is_draft
 from app.services.planning_documents import templates
 from app.services.proposal_service import proposal_detail
@@ -199,14 +202,50 @@ def _validity_columns(session, proposal: Proposal, choice: ValidityChoice, *, up
             raise HTTPException(422, "A marketplace proposal does not state an expiration date.")
         if choice.until < earliest_open_day(session, proposal):
             raise HTTPException(422, "Choose today or a later date.")
+        try:
+            offers.refuse_date_before_offer(proposal, choice.until)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
     return {"validity_mode": choice.mode, "valid_until": choice.until}
 
 
-@router.patch("/{proposal_id}", response_model=ProposalRead)
-def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: SessionDep) -> ProposalRead:
+# What decides the price, or what the client accepted. The campaigns carry the service and its way of charging.
+PERSON_FIELDS = {"status", "acceptance", "proposal_template", "pricing_method", "billing_rate_override", "payment_terms",
+                 "support_annual_percent", "offering_key", "campaign_ids_json", "bidding_methodology", "max_block_hours"}
+
+
+def _settle_acceptance(session, proposal: Proposal, payload: ProposalUpdate, status_before: str, principal) -> bool:
+    """Record how the client accepted, with the price that holds; forget it when the proposal is no longer accepted.
+    True when the quote has to be frozen again for it. 409 with a code when a person has to answer first. The version
+    saved with an earlier acceptance stays in the history."""
+    person, name = granting_person(principal)
+    if proposal.status != "accepted":
+        if payload.acceptance is not None:
+            raise HTTPException(422, "Mark the proposal as accepted to record how the client accepted.")
+        proposal.acceptance_json = None
+        return False
+    if status_before == "accepted" and payload.acceptance is None:
+        return False
+    with session.no_autoflush:
+        try:
+            offers.accept(session, proposal, payload.acceptance, recorder=name, person=person)
+        except (offers.OfferRefused, ValueError, PermissionError):
+            session.rollback()
+            raise
+    return True
+
+
+@router.patch("/{proposal_id}", response_model=ProposalRead, responses={409: {"description": (
+    "The change cannot be made now. With the code acceptance_needs_price: the offer had ended, so say when the client "
+    "accepted and which price holds. With acceptance_offer_changed: the offer changed after the last copy, so say which one "
+    "the client accepted (quote_version or current_offer). With acceptance_version_differs: that copy had other items, "
+    "prices or text.")}})
+def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: SessionDep, principal=Caller) -> ProposalRead:
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
+    if payload.model_fields_set & PERSON_FIELDS:
+        offers.require_person(proposal, principal)
     data = payload.model_dump(exclude_unset=True)
     contract_ids = data.pop("contract_ids", None)
     if contract_ids:
@@ -217,6 +256,7 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
         if any(key in data and data[key] != value for key, value in invariant.items()):
             raise HTTPException(422, "Private drafts use the marketplace proposal template")
     data.pop("validity", None)
+    data.pop("acceptance", None)
     if payload.validity is not None:
         mark = data.get("upwork_safe")
         data.update(_validity_columns(session, proposal, payload.validity,
@@ -269,7 +309,15 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
         setattr(proposal, key, value)
     proposal.updated_at = datetime.now(timezone.utc)
     session.add(proposal)
-    if proposal.status != status_before and proposal.status in ("sent", "accepted"):
+    try:
+        settled = _settle_acceptance(session, proposal, payload, status_before, principal)
+    except offers.OfferRefused as refused:
+        return JSONResponse(status_code=409, content={"detail": str(refused), "code": refused.code})
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    if settled or proposal.status != status_before and proposal.status in ("sent", "accepted"):
         # The quote is frozen in the same transaction as the status. With stored lines a failed freeze keeps the old
         # status (409); with none the freeze is best-effort and never blocks the owner's status change.
         has_lines = quote.has_quote(proposal)
@@ -306,7 +354,7 @@ def _freeze_for_status(session, proposal, has_lines: bool) -> None:
         _freeze_failed(session, proposal, has_lines, exc)
 
 
-@router.delete("/{proposal_id}")
+@router.delete("/{proposal_id}", dependencies=[PersonIfOffered])
 def delete_proposal(proposal_id: UUID, session: SessionDep) -> dict:
     """Refuse while a review worker holds the evidence, then one delete that the database cascades to every child row
     (WS15), one commit, and only then the files. The file paths are collected as plain values before the delete: the

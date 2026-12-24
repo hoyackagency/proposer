@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from app.models.quote import QuoteLine
     from app.models.transcript import Transcript
     from app.schemas.defaults_snapshot import DefaultsSnapshot
+    from app.schemas.offers import Acceptance, ProposalOffer
     from app.schemas.quote import QuoteTerms
     from app.models.visual import ProposalVisualCandidate, ProposalVisualRequest, ProposalVisualSlot
 
@@ -104,6 +105,16 @@ class Proposal(SQLModel, table=True):
         return QuoteTerms.model_validate_json(self.quote_terms_json) if self.quote_terms_json else None
 
     @property
+    def offer(self) -> "ProposalOffer | None":
+        from app.schemas.offers import ProposalOffer
+        return ProposalOffer.model_validate_json(self.offer_json) if self.offer_json else None
+
+    @property
+    def acceptance(self) -> "Acceptance | None":
+        from app.schemas.offers import Acceptance
+        return Acceptance.model_validate_json(self.acceptance_json) if self.acceptance_json else None
+
+    @property
     def defaults(self) -> "DefaultsSnapshot | None":
         from app.schemas.defaults_snapshot import DefaultsSnapshot
         from app.services.unknown_settings import known
@@ -131,6 +142,9 @@ class Proposal(SQLModel, table=True):
     engine_offer_json: str | None = Field(default=None, sa_type=Text)
     # Quote terms (term, renewal, deposit basis) for a standard proposal's priced lines; null follows the defaults.
     quote_terms_json: str | None = Field(default=None, sa_type=Text)
+    # A discount on the project and the day the offer ends (ProposalOffer, 17-11), and how the client accepted (Acceptance).
+    offer_json: str | None = Field(default=None, sa_type=Text)
+    acceptance_json: str | None = Field(default=None, sa_type=Text)
     # The organization defaults the proposal was written with (DefaultsSnapshot, spec 7.5); null until stamped.
     defaults_snapshot: dict | None = Field(default=None, sa_column=Column(SNAPSHOT_JSON, nullable=True))
     # {"pinned": [...], "excluded": [...]} past performance ids (WS1).

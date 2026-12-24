@@ -10,6 +10,7 @@ from app.services.document_profiles import GOV_SECTIONS
 from app.services.exhibits import THIRD_PARTY_TITLE_RE
 from app.services.export_check.model import ExportFacts, ExportText, Hit, Section, excerpt
 from app.services.export_check.patterns import CONTACT_PATTERNS, address_pattern
+from app.services.quote import OFFER_HEADER, SUMMARY_LABEL
 from app.services.price_text import FREE_WORDING_RE, amount_number, amounts, is_client_budget, our_amounts
 
 ALL_FORMATS = frozenset({"md", "docx", "pdf"})
@@ -122,7 +123,6 @@ def _amount(value: str) -> float:
     return float(value.replace(",", ""))
 
 
-QUOTE_SUMMARY_HEADER = ["Quote Summary", "Amount"]
 QUOTE_LINE_TABLE_FIRST_CELL = "Item"
 
 
@@ -137,14 +137,19 @@ def _is_separator(cells: list[str]) -> bool:
     return all(re.fullmatch(r":?-{3,}:?", cell) for cell in cells)
 
 
+def _is_summary_header(cells: list[str]) -> bool:
+    """One money column, or two while the client still has an offer to take."""
+    return cells[0] == SUMMARY_LABEL and len(cells) in (2, 3)
+
+
 def _is_quote_header(cells: list[str] | None) -> bool:
-    return cells is not None and (cells == QUOTE_SUMMARY_HEADER or (cells[0] == QUOTE_LINE_TABLE_FIRST_CELL and "Unit price" in cells))
+    return cells is not None and (_is_summary_header(cells) or cells == OFFER_HEADER or (cells[0] == QUOTE_LINE_TABLE_FIRST_CELL and "Unit price" in cells))
 
 
 def _quote_tables(text: str) -> list[tuple[list[str], list[list[str]], tuple[int, int]]]:
     """The quote block's tables in `text`: (header cells, body rows, (first line, last line + 1)).
 
-    A table is the Quote Summary or one of the three line tables (and the options table), which all open with an
+    A table is the Quote Summary, the offer table or one of the three line tables (and the options table), which all open with an
     "Item" header cell and a "Unit price" cell; it runs until the first line that is not a row of the same width, or the next quote table's header.
     """
     lines = text.split("\n")
@@ -237,7 +242,7 @@ def _summary_hits(section: Section, rows: list[list[str]], totals, where: str) -
 
 def _where_summary(sections: list[Section], totals, where: str, missing: str) -> list[Hit]:
     """Check the Quote Summary found in `sections`; one finding when there is none."""
-    found = [(section, rows) for section in sections for header, rows, _span in _quote_tables(section.text) if header == QUOTE_SUMMARY_HEADER]
+    found = [(section, rows) for section in sections for header, rows, _span in _quote_tables(section.text) if _is_summary_header(header)]
     if not found:
         if where == "Pricing":  # the first authored section is usually the Executive Summary; the gap belongs to Pricing
             return [Hit(next((s.heading for s in sections if PRICING_SECTION_RE.search(s.heading)), "Pricing"), missing)]
@@ -245,11 +250,50 @@ def _where_summary(sections: list[Section], totals, where: str, missing: str) ->
     return [hit for section, rows in found for hit in _summary_hits(section, rows, totals, where)]
 
 
+# The app's own sentence on the client's budget. It follows a sentence on the milestones, so total_mismatch leaves it alone.
+OFFER_PRICE_RE = re.compile(r"With this offer, the project price is \$(\d[\d,]*\.\d{2})")
+
+
+def _offer_hits(sections: list[Section], want, where: str) -> list[Hit]:
+    """With an offer every printed figure is checked: both money columns, "Free", and what each offer saves."""
+    tables = [(section, header, rows) for section in sections for header, rows, _span in _quote_tables(section.text)]
+    pricing = next((s.heading for s in sections if PRICING_SECTION_RE.search(s.heading)), sections[0].heading if sections else "Pricing")
+    hits = []
+    summaries = [(section, header, rows) for section, header, rows in tables if _is_summary_header(header)]
+    if want.rows and not summaries:
+        hits.append(Hit(pricing, f"The Quote Summary table is missing in {where}"))
+    for section, header, rows in summaries:
+        if header != want.header:
+            hits.append(Hit(section.heading, f"Quote Summary in {where} has the columns {', '.join(header[1:])}; the offer needs {', '.join(want.header[1:])}"))
+            continue
+        shown = {cells[0]: cells[1:] for cells in rows}
+        for label, *cells in want.rows:
+            if shown.get(label) != cells:
+                hits.append(Hit(section.heading, f"Quote Summary row '{label}' in {where} shows {' and '.join(shown.get(label) or ['nothing'])}; "
+                                f"the offer computes {' and '.join(cells)}", label))
+        hits += [Hit(section.heading, f"Quote Summary row '{label}' in {where} is not part of the quote", label)
+                 for label in shown if label not in {row[0] for row in want.rows}]
+    saved = [[row[-1] for row in rows] for _section, header, rows in tables if header == OFFER_HEADER]
+    if any(rows != [row[-1] for row in want.offers] for rows in saved) or bool(saved) != bool(want.offers):
+        hits.append(Hit(pricing, f"The offer table in {where} does not match the offer on the proposal"))
+    for section in sections:
+        for match in OFFER_PRICE_RE.finditer(section.text):
+            if want.project_price is None or Decimal(match.group(1).replace(",", "")) != want.project_price:
+                hits.append(Hit(section.heading, f"The price with the offer, ${match.group(1)}, is not the one the offer computes",
+                                excerpt(section.text, match.start(), match.end())))
+    return hits
+
+
 def check_quote_total_mismatch(text: ExportText, facts: ExportFacts) -> list[Hit]:
     """The Quote Summary rows must equal the computed quote totals (within a cent), in Pricing and, when the Statement of Work is part of the export, there too."""
     totals = facts.quote_totals
     if totals is None:
         return []
+    if facts.quote_summary is not None:
+        authored = _authored(text)
+        hits = _offer_hits([s for s in authored if not s.in_contract], facts.quote_summary, "Pricing")
+        sow = [s for s in authored if s.in_sow]
+        return hits + (_offer_hits(sow, facts.quote_summary, "the Statement of Work") if sow else [])
     shown = any((totals.labor_total, totals.one_time_lines, totals.annual_recurring, totals.due_at_signing))
     if not shown:  # nothing but usage lines or options: the block prints no summary
         return []
@@ -488,8 +532,9 @@ PRICED_HEADING_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|schedule|append
 def check_stray_dollars(text: ExportText, facts: ExportFacts) -> list[Hit]:
     if facts.typed_amounts is not None:  # typed_amount_stated asks about them
         return []
-    if facts.prices_hidden:
-        return _amounts_beside_hidden_prices(text, facts)
+    if facts.prices_hidden:  # hidden_price_stated stops the ones that nobody knows
+        return [hit for hit in _amounts_beside_hidden_prices(text, facts)
+                if facts.known_amounts is None or amount_number(hit.amount) in facts.known_amounts]
     sections = [s for s in _authored(text) if not s.in_sow and not PRICED_HEADING_RE.search(s.heading) and not PRICED_HEADING_RE.search(s.top)
                 and not THIRD_PARTY_TITLE_RE.search(s.heading) and not THIRD_PARTY_TITLE_RE.search(s.top)]
     hits = []
@@ -548,7 +593,10 @@ def check_hidden_price_stated(text: ExportText, facts: ExportFacts) -> list[Hit]
         return []
     pricing = [replace(s, text=_without_quote_tables(s.text)) for s in text.sections if s.top == "Pricing" and not s.in_contract]
     return [Hit(s.heading, "Prices are hidden on this proposal, but Pricing states one. Remove it, add it as a quote item, or set a rate.",
-                excerpt(s.text, start, end)) for s in pricing for start, end in our_amounts(s.text)]
+                excerpt(s.text, start, end)) for s in pricing for start, end in our_amounts(s.text)] + [
+        replace(hit, message=f"Prices are hidden on this proposal, but the text says {' '.join(hit.amount.split())}. Change the text, or show prices.")
+        for hit in (_amounts_beside_hidden_prices(text, facts) if facts.known_amounts is not None else ())
+        if amount_number(hit.amount) not in facts.known_amounts]
 
 
 def check_hidden_price_wording(text: ExportText, facts: ExportFacts) -> list[Hit]:
@@ -733,7 +781,7 @@ REGISTRY: dict[str, Check] = {
     "engine_stale": Check(check_engine_stale, "block", "The proposal's engine offer is stale or no longer resolves; re-run or re-adopt the engines"),
     "delivery_block_too_large": Check(check_delivery_block_too_large, "block", "A priced delivery block exceeds the proposal's hour cap; decompose it explicitly"),
     "budget_unstated": Check(check_budget_unstated, "warn", "The client's stated budget, monthly band or overage is not named in Pricing and the Executive Summary"),
-    "hidden_price_stated": Check(check_hidden_price_stated, "block", "An amount in Pricing, outside the quote items, on a proposal that does not show prices"),
+    "hidden_price_stated": Check(check_hidden_price_stated, "block", "A price in the text, outside the quote items, on a proposal that does not show prices"),
     "hidden_price_wording": Check(check_hidden_price_wording, "warn", "Wording that says something is free, on a proposal that does not show prices"),
     "typed_price_missing": Check(check_typed_price_missing, "block", "A proposal whose prices you type, without a price"),
     "typed_amount_stated": Check(check_typed_amount_stated, "block", "An amount you did not type, on a proposal whose prices you type"),
