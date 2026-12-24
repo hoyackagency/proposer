@@ -1652,10 +1652,7 @@ def _regenerate_pricing_section(
         llm_config = _resolve_llm_config(writer_request, role="pricing", session=session)
         model_used = _llm_model_used(llm_config)
     except Exception:
-        target_budget = writer_request.target_budget or (pricing.total_project_budget if pricing else 0)
-        if billing_rate == 0:
-            target_budget = 0  # prices are not shown: a budget or an older estimate says nothing about the hours
-        cost_model = _fallback_cost_model(target_budget, billing_rate, commercial.weekly_pace_hours,
+        cost_model = _fallback_cost_model(_fallback_budget(writer_request, pricing, billing_rate), billing_rate, commercial.weekly_pace_hours,
                                           internal=auth.is_internal(proposal.organization_id))
     method = effective_pricing_method(writer_request, proposal, _proposal_campaigns(proposal))
     normalized = _normalize_writer_pricing(cost_model, billing_rate, writer_request, method, session,
@@ -2824,6 +2821,20 @@ Discovery record:
     return context + (f"\n{engine_facts.strip()}\n" if engine_facts else "")
 
 
+def _fallback_budget(request: ProposalWriterRequest, pricing: PricingModel | None, billing_rate: float) -> float:
+    """What a draft written without the AI is priced at: the budget the request names, else the saved price. A saved AI
+    estimate keeps its hours, at the resolved rate; its total may come from a rate the AI named. 0 when there is neither,
+    and at a rate of 0, where a budget or an older estimate says nothing about the hours."""
+    if billing_rate == 0:
+        return 0
+    if request.target_budget or pricing is None:
+        return request.target_budget or 0
+    if pricing.model_type == "ai_cost_model" and (hours := pricing.estimated_hours or 0) > 0 \
+            and abs(hours * pricing.hourly_rate - pricing.total_project_budget) < 1:
+        return round(hours * billing_rate, 2)
+    return pricing.total_project_budget
+
+
 def _fallback_draft(
     qa_records: list[QARecord],
     pricing: PricingModel | None,
@@ -2838,9 +2849,7 @@ def _fallback_draft(
     `billing_rate` is the run's resolved rate. It wins over a saved pricing record's, which an earlier AI reply may have
     set. At 0 the draft shows no price: neither the saved record nor the budget is read, and the hours are one week's."""
     hidden = billing_rate == 0
-    if hidden:
-        pricing = None
-    budget = 0 if hidden else request.target_budget or (pricing.total_project_budget if pricing else 0)
+    budget = _fallback_budget(request, pricing, billing_rate)
     budget_text = f"${budget:,.0f}" if budget else "the approved first-phase budget"
     constraints_note = request.adversarial_constraints.strip() if request.adversarial_constraints else ""
     cost_model = _fallback_cost_model(budget, billing_rate, commercial.weekly_pace_hours, internal=internal)

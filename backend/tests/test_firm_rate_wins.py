@@ -2,8 +2,6 @@
 
 The AI answers at $125 an hour in every test. With the firm's $100, 120 hours are $12,000, not $15,000."""
 
-from types import SimpleNamespace
-
 import pytest
 from sqlmodel import select
 
@@ -90,11 +88,31 @@ def test_the_figures_filled_in_for_a_fixed_price_use_it():
     assert (model.total_budget, model.weekly_burn, [m.estimate for m in model.milestones]) == (12000, 1500, [8000, 4000])
 
 
-def test_a_draft_written_without_the_ai_uses_it_over_an_older_saved_price():
-    """The saved price may hold a rate an earlier AI reply set."""
-    saved = SimpleNamespace(hourly_rate=125, total_project_budget=12000)
-    draft = pws._fallback_draft([], saved, ProposalWriterRequest(), billing_rate=100, commercial=HOYACK_SETTINGS.commercial)
-    assert (draft.pricing_model.billing_rate, draft.pricing_model.total_hours, draft.pricing_model.total_budget) == (100, 120, 12000)
+@pytest.mark.parametrize("saved, budget, expected", [
+    # An AI estimate saved at $125 keeps its 120 hours; one saved while prices were hidden has hours and no total.
+    (dict(model_type="ai_cost_model", hourly_rate=125, estimated_hours=120, total_project_budget=15000), None, (100, 120, 12000)),
+    (dict(model_type="ai_cost_model", hourly_rate=0, estimated_hours=40, total_project_budget=0), None, (100, 40, 4000)),
+    # A total that is no product of hours, a person's own estimate and the budget sent with the write stay as they are.
+    (dict(model_type="value_based", hourly_rate=125, estimated_hours=None, total_project_budget=12000), None, (100, 120, 12000)),
+    (dict(model_type="t_and_m", hourly_rate=125, estimated_hours=80, total_project_budget=10000), None, (100, 100, 10000)),
+    (dict(model_type="ai_cost_model", hourly_rate=125, estimated_hours=120, total_project_budget=15000), 9000, (100, 90, 9000)),
+])
+def test_a_draft_written_without_the_ai_keeps_the_saved_hours_not_the_ais_rate(saved, budget, expected):
+    draft = pws._fallback_draft([], PricingModel(**saved), ProposalWriterRequest(target_budget=budget), billing_rate=100, commercial=HOYACK_SETTINGS.commercial)
+    model = draft.pricing_model
+    assert (model.billing_rate, model.total_hours, model.total_budget) == expected
+
+
+def test_pricing_regenerated_while_the_ai_is_away_keeps_the_hours_too(writer, workspace, monkeypatch):  # noqa: F811
+    session, proposal, _, replies = writer
+    replies.append(reply_at_125())
+    workspace(125)
+    write(session, proposal)
+    workspace(100)
+    monkeypatch.setattr(pws, "_run_pricing_modeler", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("the model is away")))
+    run = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing"))
+    model = pws.ProposalDraft.model_validate_json(run.output_json).pricing_model
+    assert (run.model_used, *priced(model)[:3]) == ("deterministic-pricing-fallback", 100, 120, 12000)
 
 
 # Another section rewritten after the rate changed
