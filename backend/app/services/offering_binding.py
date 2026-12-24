@@ -9,7 +9,7 @@ from uuid import UUID
 from sqlmodel import Session, select
 
 from app.core.tenancy import campaign_for_proposal
-from app.models import Campaign, Proposal
+from app.models import Campaign, PlanningDocument, Proposal
 from app.schemas.org_settings import CommercialSettings
 from app.services import offerings
 from app.services.planning_documents import service as planning
@@ -32,16 +32,20 @@ def bind_offering(session: Session, proposal: Proposal, key: str, *, explicit: s
     """Set the owning offering and apply its planning to fields the caller did not send.
 
     Planning is applied only while the proposal still has default settings (general / sfp, or the organization's
-    document defaults and implicit planning choices), so settings the owner already chose are never overwritten. A disabled
-    offering planning leaves the settings alone.
+    document defaults and implicit planning choices) or what its previous offering put there, so settings the owner already
+    chose are never overwritten. Once the proposal has planning documents, nothing changes by itself. A disabled offering
+    planning leaves the settings alone.
     """
     campaign = resolve_offering(session, key)
+    previous = campaign_for_proposal(session, proposal, proposal.offering_id)
     _set_campaign(proposal, campaign)
     session.add(proposal)
     session.commit()
     session.refresh(proposal)
 
-    options = _planning_options(session, proposal, campaign, explicit)
+    if session.exec(select(PlanningDocument.id).where(PlanningDocument.proposal_id == proposal.id).limit(1)).first():
+        return proposal
+    options = _planning_options(session, proposal, campaign, explicit, previous)
     if not options:
         return proposal
     return planning.update_settings(session, proposal.id, **options)
@@ -64,7 +68,8 @@ def _set_campaign(proposal: Proposal, campaign: Campaign) -> None:
     proposal.campaign_ids_json = json.dumps([str(campaign.id), *[item for item in ids if str(item) != str(campaign.id)]])
 
 
-def _planning_options(session: Session, proposal: Proposal, campaign: Campaign, explicit: set[str]) -> dict:
+def _planning_options(session: Session, proposal: Proposal, campaign: Campaign, explicit: set[str],
+                      previous: Campaign | None = None) -> dict:
     planning_profile = offerings.offering_profile(campaign).planning
     if not planning_profile.enabled:
         return {}
@@ -80,6 +85,16 @@ def _planning_options(session: Session, proposal: Proposal, campaign: Campaign, 
         "bidding_methodology": proposal.bidding_methodology in ("sfp", organization.bidding_methodology),
         "max_block_hours": proposal.max_block_hours in (None, cap),
     }
+    if previous is not None and (before := offerings.offering_profile(previous).planning).enabled:
+        # So is a field that still holds what the previous offering put there.
+        defaults = {
+            "document_profile": defaults["document_profile"] or proposal.document_profile == before.document_profile,
+            "planning_document_kinds": (defaults["planning_document_kinds"]
+                                        or proposal.planning_document_kinds == before.kinds),
+            "bidding_methodology": (defaults["bidding_methodology"]
+                                    or proposal.bidding_methodology == before.methodology),
+            "max_block_hours": defaults["max_block_hours"] or proposal.max_block_hours == before.max_block_hours,
+        }
     open_fields = [field for field in PLANNING_FIELDS if field not in explicit]
     if not all(defaults[field] for field in open_fields):
         return {}
