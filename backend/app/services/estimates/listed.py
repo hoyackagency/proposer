@@ -92,6 +92,24 @@ def with_words(notes: str, said: str) -> str:
     return f"{said}. {notes}" if notes else said
 
 
+def restated(notes: str, said: str, amount: str) -> str:
+    """The notes with `said` in the place of what they say of the price and how often it is due, or in front where they
+    say neither. The other words of the person stay."""
+    spans = [found.span() for found in _OF_PRICE.finditer(notes)]
+    for found in re.finditer(_AMOUNT, notes, re.IGNORECASE):
+        end = found.end()
+        while step := _PER.match(notes, end):
+            end = step.end()
+        spans.append((found.start(), end))
+    if not spans:
+        return f"{said}. {notes}" if notes.strip() else said
+    start, end = min(spans)
+    for next_start, next_end in sorted(spans):
+        if next_start <= end:
+            end = max(end, next_end)
+    return notes[:start] + said + re.sub(_AMOUNT, lambda _: amount, notes[end:], flags=re.IGNORECASE)
+
+
 def _unit(notes: str) -> str:
     """What the price is for one of: "$25 per user per month" is for a user."""
     found = re.search(_AMOUNT, notes, re.IGNORECASE)
@@ -113,6 +131,7 @@ class Row:
     unit: str
     billing: str | None
     timed: bool  # it says its hours, so by the hour it is in the hours already
+    at: int  # where it stands in the table
 
 
 def read(table, service: str) -> list[Row]:
@@ -123,7 +142,7 @@ def read(table, service: str) -> list[Row]:
         except ValueError:
             table = []
     out = []
-    for row in table if isinstance(table, list) else []:
+    for at, row in enumerate(table if isinstance(table, list) else []):
         amount = row.get("estimate") if isinstance(row, dict) else None
         if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not 0 < amount < 1_000_000_000:
             continue
@@ -134,7 +153,7 @@ def read(table, service: str) -> list[Row]:
         if (_amounts(notes) - {None, float(price)} or _TIME.search(name) or OPEN.search(name) or _BY_THE_HOUR.search(scope)
                 or OPEN.search(scope)):
             billing = None
-        out.append(Row(name, scope, price, _unit(notes), billing, bool(row.get("hours"))))
+        out.append(Row(name, scope, price, _unit(notes), billing, bool(row.get("hours")), at))
     return out
 
 
@@ -151,7 +170,7 @@ def add_lines(session, proposal, offering: Campaign, held_names: Collection[str]
     said = price_items.answer(offering)
     if said.says == "no" or not types_prices(proposal, session):
         return []
-    held, out = {*held_names, *said.names}, []
+    held, out = {*held_names, *said.prices}, []
     for row in read(offering.default_pricing_table_json, offering.name):
         if row.billing is None or row.name.casefold() in held:
             continue

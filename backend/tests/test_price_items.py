@@ -93,6 +93,53 @@ def test_what_the_person_changes_or_leaves_out_on_the_question_is_what_counts(ap
     assert _lines(db_session, proposal.id) == [("Backup watch", 199.5, "each", "annual"), FIRM[1]]
 
 
+def _set_table(api, row, table):
+    assert api.patch(f"/api/v1/offerings/{row.offering_key}", json={"default_pricing_table_json": json.dumps(table)}).status_code == 200
+
+
+def _new_lines(session, row):
+    proposal = make_proposal(session, row.organization_id)
+    catalog.apply_offering_items(session, proposal, row)
+    session.commit()
+    return _lines(session, proposal.id)
+
+
+def test_a_price_that_is_corrected_after_a_yes_is_asked_about_again(api, db_session, service):
+    row, url = service
+    api.post(url, json={"prices": api.get(url).json()["prices"]})
+    item = db_session.exec(select(CatalogItem).where(CatalogItem.name == "Help desk")).one()
+    assert api.patch(f"/api/v1/catalog/items/{item.id}", json={"unit_price": 30}).status_code == 200
+    assert api.get(url).json()["prices"] == []  # changed by hand on the item, not in the table
+    corrected = ("Backup watch", 220, "each", "monthly")
+    _set_table(api, row, [{**TABLE[0], "estimate": 220, "notes": "$220 per month"}, *TABLE[1:]])
+    asked = api.get(url).json()
+    assert asked["answer"] == "yes" and _rows(asked["prices"]) == [corrected]
+    assert api.post(url, json={"prices": asked["prices"]}).json()["prices"] == []
+    assert _new_lines(db_session, row) == [corrected, ("Help desk", 30, "user", "monthly"), *FIRM[2:]]
+    _set_table(api, row, TABLE)
+    assert api.post(url, json={"prices": []}).json()["prices"] == []  # a no to the changed price leaves the others
+    assert _new_lines(db_session, row) == [("Help desk", 30, "user", "monthly"), *FIRM[2:]]
+
+
+@pytest.mark.parametrize(("rows", "billing", "result"), [
+    ([{"milestone": "Backup watch", "estimate": 180, "notes": "Includes a restore test. Not for firms above 50 people."}], "monthly",
+     [(180, "$180 per month. Includes a restore test. Not for firms above 50 people.")]),
+    ([{"milestone": "Support", "scope": "Small", "estimate": 100}, {"milestone": "Support", "scope": "Large", "estimate": 300, "notes": "Up to 40 seats"}],
+     "monthly", [(100, "$100 per month"), (300, "Up to 40 seats")]),
+    ([{"milestone": "Phones", "estimate": 25, "notes": "$25 per user per month, with voicemail"}], "annual", [(25, "$25 per user per year, with voicemail")])])
+def test_how_often_a_price_is_due_changes_only_its_own_row_and_keeps_the_note(api, db_session, service, rows, billing, result):
+    row, url = service
+    _set_table(api, row, rows)
+    price, = api.get(url).json()["prices"]
+    assert api.post(url, json={"prices": [{**price, "billing": billing}]}).json()["prices"] == []
+    db_session.refresh(row)
+    table = json.loads(row.default_pricing_table_json)
+    assert [(one["estimate"], one["notes"]) for one in table] == result
+    assert _rows([one.model_dump() for one in price_items.offered(table, row.name)[0]])[0] == (price["name"], price["unit_price"], price["unit"], billing)
+    item = db_session.exec(select(CatalogItem)).one()
+    assert (item.billing, item.description) == (billing, rows[0].get("scope", ""))
+
+
 def test_an_item_that_another_service_shares_keeps_its_price_there(api, db_session, service):
     row, url = service
     shared = make(api, name="Backup watch", unit_price=150)
@@ -176,6 +223,27 @@ def test_a_no_in_setup_keeps_the_table_and_without_an_answer_the_service_asks(ba
     batch.add({S % 0: {"name": "Phones", "pricing_table": TABLE[:1]}}).save()
     batch.accept(PRICES)
     assert [one.name for one in price_items.question(batch.session, batch.services()["Phones"]).prices] == ["Backup watch"]
+
+
+def test_a_no_to_a_newer_price_list_takes_the_earlier_prices_off_quotes_and_undo_puts_them_back(batch):
+    rated(batch).add(ONE).save()
+    batch.post("apply", accept=[PRICES], quotes={PRICES: _question(batch)["quotes"][0]["prices"]})
+    assert _new_proposal(batch) == FIRM
+    row = batch.services()["Network care"]
+    by_hand = batch.session.exec(select(CatalogItem).where(CatalogItem.name == "Domain")).one()
+    by_hand.unit_price = 45
+    row.default_pricing_table_json = json.dumps([{**TABLE[0], "estimate": 220, "notes": "$220 per month"}, *TABLE[1:]])
+    batch.session.commit()
+    made = json.loads(json.dumps(price_items.refuse(batch.session, row)))  # as setup keeps it
+    batch.session.commit()
+    kept = ("Domain", 45, "each", "annual")
+    assert _new_proposal(batch) == [kept] and price_items.question(batch.session, row).prices == []
+    price_items.take_back(batch.session, row, made)
+    batch.session.commit()
+    assert _new_proposal(batch) == [*FIRM[:2], kept, FIRM[3]] and price_items.answer(row).says == "yes"
+    price_items.put(batch.session, row, price_items.offered(row.default_pricing_table_json, row.name)[0][:1])  # the others without a tick
+    batch.session.commit()
+    assert _new_proposal(batch) == [("Backup watch", 220, "each", "monthly"), kept]
 
 
 def test_prices_of_a_service_that_waits_for_the_hourly_rate_come_with_it(batch):

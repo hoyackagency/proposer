@@ -137,7 +137,7 @@ def answer_table_prices(key: str, payload: TablePricesAnswer, session: SessionDe
     open_ = {price.name.casefold() for price in price_items.question(session, offering).prices}
     if payload.prices and not {price.name.casefold() for price in payload.prices} <= open_:
         raise HTTPException(status_code=409, detail="These prices have changed. Look at them again.")
-    price_items.answered(session, offering, payload.prices)
+    price_items.answered(session, offering, payload.prices, open_)
     session.commit()
     session.refresh(offering)
     return price_items.question(session, offering)
