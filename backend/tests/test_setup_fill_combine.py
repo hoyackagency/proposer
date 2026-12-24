@@ -3,7 +3,7 @@ import pytest
 
 from app.schemas.setup_fill import Finding
 from app.services.settings_store import NEUTRAL_SETTINGS
-from app.services.setup_fill import diff
+from app.services.setup_fill import diff, grounding
 from app.services.setup_fill.combine import LEFT_OUT, combine
 
 NAME, LEGAL = "business.identity.prepared_by", "business.identity.legal_name"
@@ -247,6 +247,12 @@ def test_an_ordinary_word_in_a_sentence_about_the_business_names_no_service(name
     result = combine([service(name), service("Projects"), found(WAYS, sold(("t_and_m", sentence)), evidence=sentence)])
     assert [item.value for item in result if item.path == USUAL] == (["t_and_m"] if whole else [])
     assert result[0].value.get("default_pricing_method") == (None if whole else "t_and_m")
+
+
+@pytest.mark.parametrize("quote, way", [("Billed by the month", "subscription"), ("Sold by the year", "subscription"),
+                                        ("Charged by the hour", "t_and_m"), ("Done in the month of May", None)])
+def test_what_a_quote_says_of_the_way_of_charging(quote, way):
+    assert [each for each in grounding.WAYS if grounding._WAYS[each].search(grounding.normalize(quote))] == ([way] if way else [])
 
 
 def test_the_way_of_the_business_stays_beside_those_of_its_services():
