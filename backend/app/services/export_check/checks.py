@@ -7,9 +7,10 @@ from decimal import Decimal
 from typing import Callable, Literal
 
 from app.services.document_profiles import GOV_SECTIONS
-from app.services.exhibits import CURRENCY_RE, THIRD_PARTY_TITLE_RE
+from app.services.exhibits import THIRD_PARTY_TITLE_RE
 from app.services.export_check.model import ExportFacts, ExportText, Hit, Section, excerpt
 from app.services.export_check.patterns import CONTACT_PATTERNS, address_pattern
+from app.services.price_text import FREE_WORDING_RE, amounts, is_client_budget, our_amounts
 from app.services.visuals.slots import BY_KEY as VISUAL_SLOTS
 
 ALL_FORMATS = frozenset({"md", "docx", "pdf"})
@@ -425,13 +426,13 @@ PRICED_HEADING_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|schedule|append
 
 
 def check_stray_dollars(text: ExportText, facts: ExportFacts) -> list[Hit]:
-    """With prices hidden, an estimate and a sentence comparing our price with the budget are reported too: either could
-    state the price."""
+    if facts.prices_hidden:
+        return _amounts_beside_hidden_prices(text, facts)
     sections = [s for s in _authored(text) if not s.in_sow and not PRICED_HEADING_RE.search(s.heading) and not PRICED_HEADING_RE.search(s.top)
                 and not THIRD_PARTY_TITLE_RE.search(s.heading) and not THIRD_PARTY_TITLE_RE.search(s.top)]
     hits = []
     for section in sections:
-        spans = [] if facts.prices_hidden else [m.span() for m in BUDGET_SENTENCE_RE.finditer(section.text)]
+        spans = [m.span() for m in BUDGET_SENTENCE_RE.finditer(section.text)]
         for match in DOLLAR_RE.finditer(section.text):
             if any(start <= match.start() < end for start, end in spans):
                 continue
@@ -440,7 +441,7 @@ def check_stray_dollars(text: ExportText, facts: ExportFacts) -> list[Hit]:
             start = before[-1].end() if before else 0
             after = re.search(r"[.!?](?:\s|$)|\n", section.text[match.end():])
             end = match.end() + after.start() if after else len(section.text)
-            if not facts.prices_hidden and PROVISIONAL_RE.search(section.text[start:end]):
+            if PROVISIONAL_RE.search(section.text[start:end]):
                 continue
             amount = match.group(0).replace("$", "").replace(",", "").strip()
             try:
@@ -453,16 +454,39 @@ def check_stray_dollars(text: ExportText, facts: ExportFacts) -> list[Hit]:
     return hits
 
 
-FREE_WORDING_RE = re.compile(r"(?i)\b(?:free of charge|no (?:additional |extra )?charge|at no (?:additional |extra )?cost|complimentary)\b")
+OTHERS_WORK_RE = re.compile(r"(?i)\brelevant experience\b|\bpast (?:performance|projects?)\b|\bcase stud(?:y|ies)\b")
+
+
+def _amounts_beside_hidden_prices(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    """The stray amounts of a draft that hides its prices, in any wording and under any heading: an estimate, or a price
+    under "Investment", states the price too. Pricing has its own check (hidden_price_stated). The contract, past
+    projects and third-party estimates state other prices, and the client's budget may be named as their budget."""
+    budgets = [v for v in (facts.client_budget, facts.client_monthly_budget) if v is not None]
+    hits = []
+    for section in _authored(text):
+        names = (section.heading, section.top)
+        if section.in_sow or section.top == "Pricing" or any(
+                OTHERS_WORK_RE.search(name) or THIRD_PARTY_TITLE_RE.search(name) for name in names):
+            continue
+        for start, end in amounts(section.text):
+            amount = " ".join(section.text[start:end].split())
+            digits = re.sub(r"[^\d.]", "", amount).strip(".")
+            known = digits.count(".") < 2 and digits != "" and any(abs(float(digits) - v) < 0.5 for v in budgets)
+            if known and is_client_budget(section.text, start, end, known=True):
+                continue
+            hits.append(Hit(section.heading, f"{'Dollar amount' if amount.startswith('$') else 'Amount'} {amount} outside Pricing and the contract",
+                            excerpt(section.text, start, end)))
+    return hits
 
 
 def check_hidden_price_stated(text: ExportText, facts: ExportFacts) -> list[Hit]:
-    """An amount in the proposal's own Pricing section, outside the quote tables. The contract repeats that section."""
+    """An amount in the proposal's own Pricing section, outside the quote tables, in any wording; the client's own ones
+    (an approval limit, a backlog) are not the price. The contract repeats that section."""
     if not facts.prices_hidden:
         return []
     pricing = [replace(s, text=_without_quote_tables(s.text)) for s in text.sections if s.top == "Pricing" and not s.in_contract]
-    return _finditer(pricing, [CURRENCY_RE], lambda m: "Prices are hidden on this proposal, but Pricing states one. "
-                                                       "Remove it, add it as a quote item, or set a rate.")
+    return [Hit(s.heading, "Prices are hidden on this proposal, but Pricing states one. Remove it, add it as a quote item, or set a rate.",
+                excerpt(s.text, start, end)) for s in pricing for start, end in our_amounts(s.text)]
 
 
 def check_hidden_price_wording(text: ExportText, facts: ExportFacts) -> list[Hit]:

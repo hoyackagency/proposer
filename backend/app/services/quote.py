@@ -364,6 +364,9 @@ def quote_markdown(proposal, draft) -> str:
                     [f"Contract value over {t.term_months} months", _money(t.contract_value)]]
     if t.due_at_signing > 0:
         summary.append(["Due at signing", _money(t.due_at_signing)])
+    if _hides_prices(draft):
+        # Beside a price that is not shown, a total of $0.00 reads as free work; a free item keeps its own row.
+        summary = [row for row in summary if row[1] != _money(ZERO)]
     if summary:
         sections.append(_table(["Quote Summary", "Amount"], ["---", "---:"], summary))
 
