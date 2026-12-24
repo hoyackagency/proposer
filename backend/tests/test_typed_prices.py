@@ -5,20 +5,20 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
-from sqlmodel import select
+from sqlmodel import delete, select
 
 import app.services.document_service as docs
 import app.services.proposal_writer_service as pws
 from app.api.routes.dashboard import _dashboard_totals, dashboard_summary
 from app.core import auth
 from app.models import Campaign, PricingModel
-from app.models.quote import QuoteVersion
+from app.models.quote import OfferingItem, QuoteVersion
 from app.schemas.estimates import HoursRangeUpdate, PriceChoice
 from app.schemas.offers import LineOfferWrite, ProposalOfferWrite
 from app.schemas.org_settings import EstimationSettings
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.pricing import TAndMPricingRequest
-from app.services import catalog, offers, settings_store
+from app.services import catalog, offers, price_items, settings_store
 from app.services.adversarial.packet import build_packet
 from app.services.commercial import PRICES_NOT_SHOWN, TYPED_PRICES_LINE, BillingRateMissing, draft_hides_prices, draft_types_prices, workspace_today
 from app.services.estimates import choice, figures, listed, store
@@ -398,6 +398,17 @@ def test_a_services_listed_prices_become_quote_items_where_prices_are_typed(job,
     session.refresh(proposal)
     assert [(line.name, line.unit_price, line.billing, line.unit) for line in proposal.quote_lines] == [
         ("Backup watch", 180, "monthly", "each"), ("Laptop setup", 95, "one_time", "each"), ("Help desk", 25, "monthly", "user")]
+    prices, _ = price_items.offered(rows, offering.name)
+    price_items.put(session, offering, prices)  # a yes: now they are items, and still come once
+    another = make_proposal(session, proposal.organization_id)
+    for this, count in ((proposal, 0), (another, 3), (another, 0)):
+        lines = catalog.apply_offering_items(session, this, offering)
+        session.commit()
+        assert len(lines) == count and all(line.item_id for line in lines)
+    price_items.refuse(session, offering)
+    session.exec(delete(OfferingItem))
+    assert catalog.apply_offering_items(session, make_proposal(session, proposal.organization_id), offering) == []
+    offering.thunderstaff_defaults_json = "{}"
     types(False)
     other = make_proposal(session, proposal.organization_id)
     assert catalog.apply_offering_items(session, other, offering) == []  # by the hour they go on guiding the writer

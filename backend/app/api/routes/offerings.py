@@ -14,9 +14,10 @@ from app.schemas.offer_template import (INTEGER_MAX, CloneRequest, CommercialAtt
                                          SimulateRequest)
 from app.services.offer_templates import Refusal, lifecycle, quoting, samples
 from app.schemas.offering import OfferingCreate, OfferingRead, OfferingUpdate
-from app.schemas.quote import CatalogItemRead, OfferingItemDetail, OfferingItemWrite
+from app.schemas.quote import CatalogItemRead, OfferingItemDetail, OfferingItemWrite, TablePrices, TablePricesAnswer
 from app.services import catalog as catalog_service
 from app.services import offerings as service
+from app.services import price_items
 from app.services.settings_store import actor_of
 from app.services.variants import registry
 
@@ -114,6 +115,32 @@ def delete_offering_item(key: str, item_id: UUID, session: SessionDep) -> Respon
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return Response(status_code=204)
+
+
+@router.get("/{key}/table-prices", response_model=TablePrices)
+def get_table_prices(key: str, session: SessionDep) -> TablePrices:
+    """The firm prices of the service's price table that nobody has said yes or no to: "Put these prices on quotes?"."""
+    try:
+        return price_items.question(session, service.get_offering(session, key))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/{key}/table-prices", response_model=TablePrices)
+def answer_table_prices(key: str, payload: TablePricesAnswer, session: SessionDep) -> TablePrices:
+    """A yes makes each price an item of the service, for new proposals. No proposal that is there changes."""
+    try:
+        offering = service.get_offering(session, key)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    session.refresh(offering, with_for_update=True)  # two answers at once make no item twice
+    open_ = {price.name.casefold() for price in price_items.question(session, offering).prices}
+    if payload.prices and not {price.name.casefold() for price in payload.prices} <= open_:
+        raise HTTPException(status_code=409, detail="These prices have changed. Look at them again.")
+    price_items.answered(session, offering, payload.prices)
+    session.commit()
+    session.refresh(offering)
+    return price_items.question(session, offering)
 
 
 @router.get("/{key}/commercial", response_model=OfferingCommercialRead, dependencies=[OfferTemplates, Member])

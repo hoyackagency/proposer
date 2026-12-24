@@ -63,7 +63,7 @@ def test_decisions_reach_decide_and_only_for_a_batch(member, monkeypatch):
                         calls.append((paths, everything)) or fill)
     monkeypatch.setattr(decide, "undo", lambda session, fill, paths, principal:
                         (fill, [{"path": paths[0], "message": "This was changed since. Edit it in Settings."}]))
-    monkeypatch.setattr(decide, "accept", lambda session, fill, paths, edits, principal:
+    monkeypatch.setattr(decide, "accept", lambda session, fill, paths, edits, principal, quotes=None:
                         calls.append((paths, edits)) or ApplyResult())
     url = f"{ROOT}/{fill.id}"
     assert member.post(url + "/save-stated").json()["id"] == str(fill.id)

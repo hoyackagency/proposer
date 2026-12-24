@@ -9,7 +9,7 @@ from app.schemas import org_settings as org
 from app.schemas.company_profile import ExperienceEntry
 from app.schemas.contract import ContractCreate
 from app.schemas.offering import OfferingMatchCriteria
-from app.schemas.quote import QuoteTerms
+from app.schemas.quote import QuoteTerms, TablePrice
 
 SETUP_FORMAT = "northstar-setup"
 SETUP_VERSION = 1
@@ -243,6 +243,14 @@ class SetupSectionRead(Draft):
     fields: list[SetupFieldRead] = Field(default_factory=list)
 
 
+class ServicePrices(Draft):
+    """What one service of a list can have as quote items. `left_out`: its rows that stay a guide."""
+    path: str  # of its price table
+    service: str
+    prices: list[TablePrice]
+    left_out: list[str] = Field(default_factory=list)
+
+
 class PriceList(Draft):
     """The prices of one source that wait for a yes. A yes is an apply with these paths and edits."""
     source_id: int
@@ -250,6 +258,7 @@ class PriceList(Draft):
     replaces: int = 0  # how many of its paths hold a saved price that is different
     paths: list[str]
     edits: dict[str, JsonValue] = Field(default_factory=dict)  # its own values, where another list says something else
+    quotes: list[ServicePrices] = Field(default_factory=list)  # to ask "Put these prices on quotes?"
 
 
 class PriceQuestion(Draft):
@@ -276,8 +285,12 @@ class SetupFillRead(Draft):
 
 
 class ApplyRequest(Draft):
+    """`quotes`, for a batch: the answer to "Put these prices on quotes?" for each price table in `accept`, with the prices
+    as the person saw them. An empty list is a no. A table that is not in it is saved without an answer, and the service
+    asks later."""
     accept: list[str] = Field(max_length=1000)
     edits: dict[str, JsonValue] = Field(default_factory=dict, max_length=1000)
+    quotes: dict[str, Annotated[list[TablePrice], Field(max_length=200)]] = Field(default_factory=dict, max_length=1000)
 
 
 class SkipRequest(Draft):

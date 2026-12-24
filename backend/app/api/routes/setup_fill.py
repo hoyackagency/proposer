@@ -150,7 +150,7 @@ def apply_fill(fill_id: UUID, data: ApplyRequest, session: SessionDep,
 
     fill = jobs.get(session, fill_id)
     if fill.path == "batch":
-        return decide.accept(session, fill, data.accept, data.edits, principal)
+        return decide.accept(session, fill, data.accept, data.edits, principal, data.quotes)
 
     def rate():
         return get_org_settings(session, organization_of(session)).commercial.default_billing_rate

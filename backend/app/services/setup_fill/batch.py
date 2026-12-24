@@ -6,6 +6,8 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
 - reads: how many model reads the row counts as.
 - decisions: {path: {"state", "automatic", "at", and whatever decide.py keeps to undo}}. "source:2" is a path too.
   Only decide.py writes it. jobs.read puts the three named keys on the field with that path.
+- quotes: {path of a price table: {"prices": what a yes put on quotes, [] after a no, "key": its service, "made": what
+  taking that back needs}}. A saved decision with "quote" says what it is to be (decide.py).
 - about: what decide.py needs once the texts are gone, per source id as a string:
   {"2": {"domain": host of a web address or None, "structured": a block found in an uploaded file,
          "business": [business and legal names the source gives],
@@ -557,6 +559,7 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
     found = [one for one in found if _by_site(one, stored)] + kept
     if any(section.id == "services.offerings" for name in row.scope for section in for_scope(name)):
         found, unpriced = price_lines.add(found, read, {key: text for key, text in plain.items() if key not in refused})
+        found = price_lines.with_words(found, plain)
         for one in every:
             if one.id in unpriced:
                 one.message = " ".join(filter(None, (one.message, price_lines.message(unpriced[one.id]))))

@@ -183,6 +183,45 @@ class OfferingItemDetail(OfferingItemRead):
     item: CatalogItemRead
 
 
+class TablePrice(StrictModel):
+    """One firm price of a service's price table, as the price item it becomes."""
+
+    name: str = Field(min_length=1, max_length=200)
+    unit_price: float = Field(gt=0, lt=1_000_000_000, allow_inf_nan=False)
+    unit: str = Field(default="each", min_length=1, max_length=40)
+    billing: Literal["one_time", "monthly", "quarterly", "annual"]
+
+
+class TablePrices(StrictModel):
+    """The question "Put these prices on quotes?" for one service. Without `prices` there is nothing to ask. `left_out`:
+    the rows that stay a guide, by the hour or not one firm price. `answer`: what was said before."""
+
+    answer: Literal["yes", "no"] | None = None
+    prices: list[TablePrice] = []
+    left_out: list[str] = []
+
+
+class TablePricesAnswer(StrictModel):
+    """`prices` are the ones to put on quotes, as the person saw them. An empty list is a no."""
+
+    prices: list[TablePrice] = Field(max_length=200)
+
+
+class OfferedItem(StrictModel):
+    name: str
+    quantity: float
+    unit: str
+    billing: Billing
+    unit_price: float
+
+
+class OfferedItems(StrictModel):
+    """What "Add offering items" would put on this quote now. Nothing is added by reading it."""
+
+    service: str | None = None
+    items: list[OfferedItem] = []
+
+
 class QuoteLineCreate(StrictModel):
     """A line from a catalog item (item_id plus optional overrides) or from the full field set; scope_ref is
     required in both forms."""

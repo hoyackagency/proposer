@@ -175,15 +175,27 @@ def delete_offering_item(session: Session, key: str, item_id: UUID) -> None:
 
 
 def apply_offering_items(session: Session, proposal, offering: Campaign) -> list[QuoteLine]:
-    """Add a line for each active, required item the offering maps and the proposal has no line for yet.
+    """Add the lines of `offering_lines` to the session. They are not committed: the caller owns the transaction."""
+    lines = offering_lines(session, proposal, offering)
+    session.add_all(lines)
+    return lines
 
-    Each line snapshots its item; the mapping may override the price and the term. The lines are added to the session
-    but not committed: the caller owns the transaction. Returns only the lines added by this call. Where the person types
-    the prices, the prices in the service's own price table come along too (app.services.estimates.listed).
+
+def offering_lines(session: Session, proposal, offering: Campaign) -> list[QuoteLine]:
+    """A line for each active, required item the offering maps and the proposal has no line for yet.
+
+    Each line snapshots its item; the mapping may override the price and the term. Nothing is added to the session.
+    Where the person types the prices, the prices in the service's own price table that nobody answered about come along
+    too (app.services.estimates.listed).
     """
     if offering.organization_id != proposal.organization_id:
         raise LookupError("Offering unavailable")
-    held = set(session.exec(select(QuoteLine.item_id).where(QuoteLine.proposal_id == proposal.id)).all())
+    basis = f"offering:{offering.offering_key}"
+    there = session.exec(select(QuoteLine.item_id, QuoteLine.name, QuoteLine.quantity_basis)
+                         .where(QuoteLine.proposal_id == proposal.id)).all()
+    held = {item_id for item_id, _, _ in there}
+    # A price that came along from its table before it was an item, or from an item that another one has replaced.
+    own = {name.casefold() for _, name, of in there if of == basis}
     last = session.exec(select(func.max(QuoteLine.position)).where(QuoteLine.proposal_id == proposal.id)).one()
     position = 0 if last is None else last + 1
     rows = session.exec(
@@ -193,14 +205,14 @@ def apply_offering_items(session: Session, proposal, offering: Campaign) -> list
                CatalogItem.organization_id == proposal.organization_id)
         .order_by(OfferingItem.position, OfferingItem.created_at)
     ).all()
-    added: list[QuoteLine] = []
+    lines: list[QuoteLine] = []
     for mapping, item in rows:
-        if not item.active or item.id in held:
+        if not item.active or item.id in held or item.name.casefold() in own:
             continue
-        line = QuoteLine(
+        lines.append(QuoteLine(
             proposal_id=proposal.id,
             item_id=item.id,
-            position=position,
+            position=position + len(lines),
             name=item.name,
             description=item.description,
             kind=item.kind,
@@ -212,12 +224,9 @@ def apply_offering_items(session: Session, proposal, offering: Campaign) -> list
             taxable=item.taxable,
             term_months=mapping.term_months if mapping.term_months is not None else item.default_term_months,
             deposit_included=item.deposit_included,
-            quantity_basis=f"offering:{offering.offering_key}",
+            quantity_basis=basis,
             scope_ref=mapping.scope_note.strip() or f"{offering.name}: {item.name}",
-        )
-        session.add(line)
+        ))
         held.add(item.id)
-        added.append(line)
-        position += 1
-    names = set(session.exec(select(func.lower(QuoteLine.name)).where(QuoteLine.proposal_id == proposal.id)).all())
-    return added + listed.add_lines(session, proposal, offering, names, position)
+    names = {name.casefold() for _, name, _ in there} | {line.name.casefold() for line in lines}
+    return lines + listed.add_lines(session, proposal, offering, names, position + len(lines))

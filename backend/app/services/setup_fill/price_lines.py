@@ -10,6 +10,7 @@ import re
 import unicodedata
 
 from app.schemas.setup_fill import Finding
+from app.services.estimates import listed
 from app.services.setup_fill import diff, grounding, screen
 
 LOG = logging.getLogger(__name__)
@@ -184,6 +185,26 @@ def add(found: list[Finding], read: list[Finding], texts):
         if names:
             left[source] = names
     return found, left
+
+
+def with_words(found: list[Finding], texts) -> list[Finding]:
+    """The findings with what the source says around each price in its notes: a reader can keep the number and lose
+    "from", or "per month". A price can go on quotes, and there those words are what it means."""
+    result = []
+    for one in found:
+        table = one.value.get("pricing_table") if one.path == SERVICES and one.confidence != "provided" and isinstance(one.value, dict) else None
+        if isinstance(table, list):
+            text = "\n".join(texts.get(key, "") for key in one.source_ids)
+            rows = [{**row, "notes": notes} if isinstance(row, dict) and _is_amount(row.get("estimate")) and (notes := listed.with_words(
+                        str(row.get("notes") or ""), listed.said_of(float(row["estimate"]), str(row.get("milestone") or one.value.get("name") or ""), text)))
+                    else row for row in table]
+            one = one.model_copy(update={"value": {**one.value, "pricing_table": rows}})
+        result.append(one)
+    return result
+
+
+def _is_amount(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
 
 
 def message(names):

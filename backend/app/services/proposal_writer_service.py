@@ -28,6 +28,7 @@ from app.core.config import get_settings
 from app.core.db import session_of
 from app.models.client import CLIENT_INTERNAL_FIELDS
 from app.models import AgentConfig, AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
+from app.models.quote import QuoteLine
 from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
 from app.schemas.payment_terms import PaymentTerms, ResolvedTerms, TermsSource, upwork_terms
 from app.schemas.proposal_writer import (
@@ -3078,7 +3079,7 @@ def _proposal_context(
     private = proposal.membership_id is not None
     campaign_text = "" if private else _campaign_context_block(  # nothing written on a service that is switched off
         [campaign for campaign in campaigns if campaign.is_active], rate_approved=bool(request.billing_rate_override or proposal.billing_rate_override), hidden=hidden,
-        typed=typed)
+        typed=typed, quote_lines=proposal.quote_lines)
     pricing_method = _selected_pricing_method(request, proposal)
     # A planning request is one path: the Hoyack rules carry it even when the
     # proposal's campaign names another variant (a retired variant).
@@ -4219,11 +4220,12 @@ def _typed_price_rules(rules: str) -> str:
 
 
 def _campaign_context_block(campaigns: list[Campaign], *, rate_approved: bool = False, hidden: bool = False,
-                            typed: bool = False) -> str:
+                            typed: bool = False, quote_lines: Sequence[QuoteLine] = ()) -> str:
     """Render selected campaigns as readable, labeled guidance for the LLM (not raw JSON). With rate_approved (the
     request or the proposal carries an approved billing rate) a campaign's default rate is left out: the approved
     rate, stated once in the context, is then the only rate the writer reads. `hidden` (prices are not shown) also leaves
-    out the pricing schema and the default table's Estimate column and amounts."""
+    out the pricing schema and the default table's Estimate column and amounts. A row of that table that is a quote line
+    of the proposal (`quote_lines`) is left out: its price is on the quote, so it is in no hours."""
     if not campaigns:
         return "No campaign selected for this proposal."
     blocks: list[str] = []
@@ -4257,7 +4259,10 @@ def _campaign_context_block(campaigns: list[Campaign], *, rate_approved: bool = 
             lines.append("Pricing schema:")
             lines.extend(f"- {key}: {value}" for key, value in pricing_schema.items())
 
-        pricing_table = [] if typed else _loads_list(campaign.default_pricing_table_json)
+        quoted = {line.name.casefold() for line in quote_lines if line.quantity_basis == f"offering:{campaign.offering_key}"}
+        pricing_table = [] if typed else [
+            row for row in _loads_list(campaign.default_pricing_table_json)
+            if not (isinstance(row, dict) and " ".join(str(row.get("milestone") or campaign.name).split()).casefold() in quoted)]
         if pricing_table and hidden:
             lines.append("Default milestones (starting point — adapt to scope and constraints):")
             lines.extend(["| Milestone | Scope | Hours | Notes |", "| --- | --- | --- | --- |"])
