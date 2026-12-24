@@ -39,6 +39,10 @@ class ReplayResult:
     differences: list[str] = field(default_factory=list)
 
 
+# The constants before the published range of software estimates got its second source (17-15 section 2.4): the labels
+# changed, not one value, so a run saved with them is still reproduced exactly.
+SAME_VALUES_SHA256 = "31a2257c5a5322ed66d77ee3a8f673f2bfd87c4bd0a2d9f8f2dd19bd0f93560b"
+
 def _matches(recorded: str, *payloads: str | None) -> bool:
     """True when the JSON payload(s) parse and hash to ``recorded``; a payload that no longer parses does not match."""
     try:
@@ -122,7 +126,7 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
             return _not_replayable(str(exc))
         except (RegistryError, yaml.YAMLError, ValueError) as exc:
             return _not_replayable(f"the run's archived constants do not load: {type(exc).__name__}")
-    elif versions.get("constants_sha256") == constants_hash():
+    elif versions.get("constants_sha256") in (constants_hash(), SAME_VALUES_SHA256):
         reg, basis = registry(), "legacy_constants_hash_match"
     else:
         return _not_replayable("legacy run: constants were not archived and have changed since")

@@ -87,7 +87,7 @@ def _null_rows(session: Session) -> list[OrgSettingsRow]:
 
 
 # The keys added to a group after it was first released, each with the value that says it is not used.
-LATER: dict[str, dict] = {"commercial": {"validity_off": False, "time_zone": None}, "document_defaults": {"graphs": None}}
+LATER: dict[str, dict] = {"commercial": {"validity_off": False, "time_zone": None}, "document_defaults": {"graphs": None, "notes": None}}
 _NO_ESTIMATION = EstimationSettings().model_dump(mode="json")
 
 

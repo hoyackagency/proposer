@@ -17,6 +17,8 @@ from app.core.config import get_settings
 from app.models import Client, GeneratedDocument
 from app.services.commercial import (earliest_open_day, last_day_there, printed_valid_until, stamp_valid_until,
                                      unstamped_on_failure, workspace_today)
+from app.services.charts import choices as chart_choices
+from app.services.layout.repair import TEXT_RULE
 from app.services.offers import export_guard
 from app.services.document_profiles import GOV_SECTIONS, GOV_BY_ID
 
@@ -289,7 +291,7 @@ def export(session, proposal, draft, format, *, force=False, output_dir=None, pe
         return finish(session, proposal_id=proposal.id, document_id=document_id, fmt=format, path=path, filename=filename, version=draft.cover["version"],
                       text=text, facts=gov_facts(proposal, client, format, pricing_total=engine_fee, engine_stale=engine_stale,
                                         payment_terms=terms, engine_run_changed=draft_run_mismatch(session, proposal, draft),
-                                        chart_omissions=(_charts(draft) or {}).get("omitted", []),
+                                        chart_omissions=chart_choices.export_notes(proposal, (_charts(draft) or {}).get("omitted", []), TEXT_RULE),
                                         msa_placeholders=msa_placeholders,
                                         attachments=draft.contract_attachments if draft.attach_msa else (),
                                         own_validity=own_validity,

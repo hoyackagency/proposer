@@ -235,6 +235,7 @@ def test_a_defaults_snapshot_of_a_newer_version_opens_and_its_proposal_shows_non
     known = deepcopy(proposal.defaults_snapshot)
     newer = {**deepcopy(known), "discounts": VALUE}
     newer["quote_terms"]["price_lock"] = VALUE
+    newer["shows"]["later"] = VALUE
     proposal.defaults_snapshot = newer
     db_session.add(proposal)
     db_session.commit()
@@ -242,7 +243,9 @@ def test_a_defaults_snapshot_of_a_newer_version_opens_and_its_proposal_shows_non
     assert proposal.defaults.model_dump(mode="json") == known
     assert owner_client.get(f"/api/v1/proposals/{proposal.id}/settings-drift").status_code == 200
     detail = owner_client.get(f"/api/v1/proposals/{proposal.id}")
-    assert detail.status_code == 200 and VALUE not in detail.text and detail.json()["defaults_snapshot"] == known
+    # What the proposal shows is its own choice, not a default: it has a route of its own.
+    defaults = {key: value for key, value in known.items() if key != "shows"}
+    assert detail.status_code == 200 and VALUE not in detail.text and detail.json()["defaults_snapshot"] == defaults
     # A redraft that fails puts the newer version's snapshot back as it was.
     previous = defaults_snapshot.refresh_for_redraft(db_session, proposal.id)
     defaults_snapshot.restore_snapshot(db_session, proposal.id, previous)
@@ -265,6 +268,7 @@ def test_a_redraft_takes_todays_defaults_and_keeps_the_rest_of_the_snapshot(db_s
     # The proposal's own choice of graphs (17-15). Without it the proposal reads as an old one.
     newer = {**deepcopy(proposal.defaults_snapshot), "shows": {"v": 1, "graphs": [VALUE]}}
     newer["quote_terms"]["price_lock"] = VALUE
+    newer["shows"]["later"] = VALUE
     proposal.defaults_snapshot = newer
     db_session.add(proposal)
     db_session.commit()

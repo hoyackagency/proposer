@@ -32,7 +32,6 @@ from app.services.settings_store import get_org_settings
 
 LOGGER = logging.getLogger(__name__)
 
-NO_SIGNER = "No signer yet"
 NO_BLOCK = "No signature block"
 NOT_SHOWN = "Prices are not shown"
 ITEMS_SHOWN = "The price of the work is not shown. Your quote items show theirs."
@@ -109,11 +108,11 @@ def _signed_by(session: Session, proposal: Proposal, draft: ProposalDraft) -> Dr
     if proposal.membership_id is not None:
         return DraftUse(value="The applicant")
     signature = current_identity().settings.signature
-    today = signature.name if signature is not None else NO_SIGNER
+    today = signature.name if signature is not None else NO_BLOCK
     text = _upwork_safe_text(draft.executive_summary, proposal, session.get(Client, proposal.client_id))
     printed = _signer_in(text)
     if printed is None and signature is None and _signer_in(draft.executive_summary) is not None:
-        printed = NO_SIGNER  # the block it was written with is left out of a file while the workspace has no signer
+        printed = NO_BLOCK  # the block it was written with is left out of a file while the workspace has no signer
     if printed is None:  # no block of ours: nobody signed it, or it closes in its own words
         never = proposal.upwork_safe and (draft.short_bid or draft.short_upwork_summary)  # a short bid never has one
         return DraftUse(value=NO_BLOCK if _unsigned(text) else None,

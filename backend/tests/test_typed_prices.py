@@ -286,6 +286,15 @@ def test_a_low_and_a_high_are_saved_and_change_no_price(hourly):
     assert [(s["low"], s["likely"], s["high"]) for s in drawn["steps"]] == [("20", "24", "30"), ("32", "40", "58")]
 
 
+def test_the_cone_reads_the_typed_low_and_high(hourly):
+    from app.services.charts import ranges
+
+    session, proposal = hourly
+    assert ranges.own(session, proposal) is None
+    choice.save_range(session, proposal, HoursRangeUpdate(kind="each", rows=rows(m1=(20, 30), m2=(12, 28))))
+    assert ranges.own(session, proposal) == figures.own_range(session, proposal) != None  # noqa: E711
+
+
 def test_one_range_for_the_whole_job_is_spread_by_the_expected_hours(hourly):
     session, proposal = hourly
     choice.save_range(session, proposal, HoursRangeUpdate(kind="whole", rows=rows(whole=(30, 60))))

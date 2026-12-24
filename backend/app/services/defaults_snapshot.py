@@ -158,6 +158,17 @@ def settings_version_entry(session: Session, proposal: Proposal) -> dict:
     return {"settings_version": settings_version(session, settings_store.organization_for(session, proposal))}
 
 
+def starting_shows(session: Session, organization_id: UUID | None) -> dict:
+    """What a new proposal of the organization shows: its list in Settings, else the list every workspace starts with.
+    Only a new proposal gets it: an older one, redrafted or filled in, keeps printing what it printed."""
+    from app.services.charts import choices
+
+    chosen = settings_store.get_org_settings(session, organization_id).document_defaults
+    graphs = choices.starting(organization_id) if chosen.graphs is None else list(chosen.graphs)
+    shows = {"v": 1, "drawings": "new", "graphs": graphs, "cover": None}
+    return shows if chosen.notes is None else {**shows, "notes": list(chosen.notes)}
+
+
 def stamp_new_proposal(session: Session, proposal: Proposal) -> None:
     """Stamp a proposal that is about to be added with the defaults that apply today. A snapshot already present is kept.
 
@@ -167,7 +178,8 @@ def stamp_new_proposal(session: Session, proposal: Proposal) -> None:
     """
     if proposal.defaults_snapshot is None:
         organization_id = settings_store.organization_for(session, proposal.organization_id)
-        proposal.defaults_snapshot = current_defaults(session, organization_id).model_dump(mode="json")
+        proposal.defaults_snapshot = {**current_defaults(session, organization_id).model_dump(mode="json"),
+                                      "shows": starting_shows(session, organization_id)}
 
 
 def _snapshot(proposal: Proposal) -> DefaultsSnapshot | None:

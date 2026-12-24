@@ -21,7 +21,8 @@ def test_chart_missing_warns() -> None:
     assert REGISTRY["chart_missing"].default == "warn"
     report = run(ExportText(sections=[Section(heading="Pricing", top="Pricing", text="x")]),
                  ExportFacts(format="md", chart_omissions=[("heatmap", "only one team size is available")]))
-    assert [f.id for f in report.findings] == ["chart_missing"] and "heatmap" in report.findings[0].message
+    assert [f.id for f in report.findings] == ["chart_missing"]
+    assert report.findings[0].message == 'The graph "Team size and finish" was left out: only one team size is available'
     assert not report.blocking
 
 

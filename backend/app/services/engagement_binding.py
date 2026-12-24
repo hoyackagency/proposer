@@ -11,7 +11,7 @@ import logging
 from app.services.engine_pricing_render import chart_marker
 
 log = logging.getLogger("app.engagement")
-PRICING_KINDS = ("phases", "hours")  # the schedule charts that sit in Pricing; investment sits on the glance page
+PRICING_KINDS = ("phases", "hours", "uncertainty_cone")  # the schedule charts that sit in Pricing; investment sits on the glance page
 
 
 def _is_table_row(line: str) -> bool:
@@ -41,6 +41,7 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
     from app.schemas.proposal_writer import ProposalDraft
     from app.services import charts as chart_service
     from app.services import engagement
+    from app.services.charts import choices, ranges
     from app.services.company_profile import get_profile
     from app.services.engine_pricing import engine_offer_view, payment_terms_text, standard_template
     from app.services.proposal_writer_service import _structured_payment_terms
@@ -53,7 +54,7 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
 
     block_specs = advisory_specs(draft)
     if block_specs is not None:
-        if not charts or not chart_service.wanted(session, proposal, draft):
+        if not charts or "advisory" not in (choices.graphs_of(proposal) or ["advisory"]) or not chart_service.wanted(session, proposal, draft):
             return draft
         images, omitted = {}, []
         masked = []
@@ -113,8 +114,12 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
         from app.services.document_service import glance_wanted
 
         kinds = tuple(k for k in chart_service.kinds_for(basis, schedule) if k in chart_service.data.SCHEDULE_KINDS
+                      and choices.allows(proposal, k)
                       and (k != "investment" or glance_wanted(proposal, draft)))  # investment prints only on the glance page
-        resolved = chart_service.resolve(schedule=schedule, kinds=kinds, mask=mask)
+        if basis == "model" and choices.allows(proposal, "uncertainty_cone"):  # the engine path draws its own, in Pricing
+            kinds += ("uncertainty_cone",)
+        resolved = chart_service.resolve(schedule=schedule, kinds=kinds, mask=mask, cone=lambda: ranges.for_proposal(
+            session, proposal, None, terms=terms, prices_hidden=schedule.prices_hidden))
         base = draft.engine_charts or {"images": {}, "omitted": []}
         update["engine_charts"] = {"images": {**base["images"], **resolved["images"]},
                                    "omitted": [*base["omitted"], *resolved["omitted"]]}
