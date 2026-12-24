@@ -295,8 +295,15 @@ def _merge(path, items, ours, dropped):
                 value.pop(detail, None)
                 options.extend(Option(value={detail: part}, source_ids=_sources(who), evidence=who[0].evidence)
                                for part, who in sides.values())
+    said = [item.model_dump(mode="json", include={"value", "source_ids", "evidence", "confidence"}) for item in items]
     return base.model_copy(update={"value": value, "source_ids": sources, "confidence": confidence, "note": note, "evidence": evidence,
-                                   "options": options, "hold": "conflict" if options else None})
+                                   "options": options, "hold": "conflict" if options else None,
+                                   "said": said if path != _CONTRACTS and len(_sources(items)) > 1 else []})
+
+
+def again(path, said, ours):
+    """One item from what is left of `said`, after some of its sources were answered with no."""
+    return _merge(path, [Finding(path=path, **one) for one in said], ours, set())
 
 
 def _clusters(path, items):
@@ -322,7 +329,8 @@ def _apart(path, items, taken):
         forms = {normalize(name) for name in names}
         if (all(audience and len(audience) <= _AUDIENCE for audience in audiences) and len(forms) == len(items)
                 and not forms & taken and all(len(name) <= _NAME for name in names)):
-            return [item.model_copy(update={"value": {**item.value, "name": name}})
+            return [item.model_copy(update={"value": {**item.value, "name": name}, "said": [
+                one if _empty(one["value"].get(_FOR[path])) else {**one, "value": {**one["value"], "name": name}} for one in item.said]})
                     for item, name in zip(items, names, strict=True)]
     return [items[0], *(item.model_copy(update={"hold": "same_name"}) for item in items[1:])]
 
@@ -354,7 +362,23 @@ def _split(item, taken):
                 options.extend(option for option in item.options if detail in option.value)
         hold = item.hold if item.hold != "conflict" else None
         result.append(item.model_copy(update={"value": one, "evidence": way["evidence"] or item.evidence, "options": options,
-                                              "hold": hold or ("conflict" if options else None)}))
+                                              "hold": hold or ("conflict" if options else None),
+                                              "said": _said_of(item, way["value"], name, at == 0)}))
+    return result
+
+
+def _said_of(item, way, name, first):
+    """What each source says of one of the services that an item was split into. One that does not tell them apart names
+    the first of them."""
+    result = []
+    for one in item.said:
+        ways, value = _ways(Finding(path=item.path, **one)), one["value"]
+        if len(ways) > 1 and way in ways:
+            value = {key: part for key, part in value.items() if key not in ("sold_as", *_DISPUTED)} | {
+                "name": name, "default_pricing_method": way}
+        elif len(ways) > 1 or (way not in ways if ways else not first):
+            continue
+        result.append({**one, "value": value})
     return result
 
 

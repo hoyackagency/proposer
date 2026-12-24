@@ -573,13 +573,14 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
             warnings.append(warning)
     if _refused(session, row, lock=True) != refused:  # answered in the meantime. From here on, an answer waits.
         return _finish(session, row, texts)
-    sections = _review(combined, malformed, row.scope, settings, services, contracts, warnings, work["site"])
+    said = {}
+    sections = _review(combined, malformed, row.scope, settings, services, contracts, warnings, work["site"], said)
     if work["logo"] and work["logo"]["from"] in refused:
         row.attachment = row.attachment_type = None  # it must not take the place of the picture of the earlier read
     elif work["logo"]:
         _add_logo(sections, work["logo"], settings, version)
     row.result_json = {**stored, "sources": [one.model_dump(mode="json") for one in every], "about": about,
-                       "near": _near(found, known, plain, about), "clients": sorted(clients)}
+                       "near": _near(found, known, plain, about), "clients": sorted(clients), "said": said}
     jobs.complete(session, row, sections, list(dict.fromkeys(warnings)))
     _carry_on(session, row)
 
@@ -894,9 +895,10 @@ def _unusable(section, key, value, settings):
     return issues and targets.together(issues.problems)
 
 
-def _review(combined, malformed, scope, settings, services, contracts, warnings, site):
+def _review(combined, malformed, scope, settings, services, contracts, warnings, site, said):
     """The combined findings as the sections of a review, through the same checks as a pasted answer. `malformed` ones
-    are only shown, with the reason why they cannot be used."""
+    are only shown, with the reason why they cannot be used. `said` is given what each source says of an item that
+    several of them name, by the path of the item."""
     document, by_path, places, refused = {"format": SETUP_FORMAT, "version": SETUP_VERSION}, {}, {}, []
     for at, one in enumerate(combined):
         if not _in_scope(one, scope):
@@ -963,6 +965,9 @@ def _review(combined, malformed, scope, settings, services, contracts, warnings,
                 continue
             field.confidence, field.evidence, field.origin, field.hold = one.confidence, one.evidence, one.origin, one.hold
             field.source_ids, field.basis, field.options = one.source_ids, one.basis, one.options
+            if one.said:
+                said[field.path] = {"by": one.said, "whole": {
+                    "value": field.proposed, "source_ids": one.source_ids, "evidence": one.evidence, "confidence": one.confidence}}
             field.similar = [places[other] for other in one.similar if other in places]
             field.note = " ".join(dict.fromkeys(filter(None, (field.note, one.note)))) or None
             field.default_accept = field.default_accept and one.origin == "stated"

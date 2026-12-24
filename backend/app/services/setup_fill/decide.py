@@ -12,6 +12,7 @@ import json
 import logging
 import re
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -39,7 +40,7 @@ from app.schemas.setup_fill import (
     SourceRead,
 )
 from app.services import contract_library, file_store, offerings, settings_store
-from app.services.setup_fill import carry, diff, kinds, repeats, retention, screen, targets
+from app.services.setup_fill import carry, combine, diff, kinds, repeats, retention, screen, targets
 from app.services.setup_fill.apply import LOGO, RATE, _check_selection, _save
 from app.services.setup_fill.apply_rows import apply_row
 from app.services.setup_fill.screen import PROJECTS, SERVICES
@@ -154,6 +155,7 @@ class _Work:
         self.sources = {item["id"]: SourceRead.model_validate(item) for item in stored.get("sources", [])}
         self.about, self.near = stored.get("about", {}), stored.get("near", {})
         self.aside = stored.get("aside", {})  # path: a disputed value as it was before a source was answered with no
+        self.said = stored.get("said", {})  # path of an item that several sources name: what each of them says of it
         self.clients = stored.get("clients", ())  # named by a source, but in no project that was kept
         self.decisions = stored.get("decisions", {})
         self.approved = stored.get("approved", {})  # a yes that waits for the hourly rate: {path: status at that time}
@@ -186,7 +188,7 @@ class _Work:
         result = {**self.fill.result_json, "sections": [item.model_dump(mode="json") for item in self.sections],
                   "sources": [item.model_dump(mode="json") for item in self.sources.values()],
                   "decisions": self.decisions, "approved": self.approved, "problems": self.problems,
-                  "held": self.held, "names": self.names, "aside": self.aside, "waiting": sorted(self.waiting),
+                  "held": self.held, "names": self.names, "aside": self.aside, "said": self.said, "waiting": sorted(self.waiting),
                   "confirmed_contract_defaults": self.confirmed}
         if result != self.fill.result_json:
             self.fill.result_json = result
@@ -376,8 +378,7 @@ class _Work:
         parent = lambda field: (match := _DETAIL.fullmatch(field.path)) and match[1] or field.path  # noqa: E731
         group.fields = sorted(result, key=lambda field: (order[parent(field)], bool(_DETAIL.fullmatch(field.path))))
 
-    @staticmethod
-    def _part_field(section, field, owner, detail, at, value, paths):
+    def _part_field(self, section, field, owner, detail, at, value, paths):
         path = f"{owner.path}.{detail}"
         if at is not None:
             while f"{path}[{at}]" in paths:
@@ -386,8 +387,15 @@ class _Work:
         paths.add(path)
         return SetupFieldRead(
             path=path, label=f"{owner.label}: {targets.label(section, detail.rsplit('.', 1)[-1])}", proposed=value,
-            status="empty", confidence=field.confidence, source_ids=field.source_ids, origin=field.origin, basis=field.basis,
-            evidence=value if isinstance(value, str) else field.evidence)
+            status="empty", confidence=field.confidence, source_ids=self._who_says(field, detail, value), origin=field.origin,
+            basis=field.basis, evidence=value if isinstance(value, str) else field.evidence)
+
+    def _who_says(self, field, detail, value):
+        """The sources that give a detail of an item. Another one may only name the item."""
+        given = [(screen.get(one["value"], detail), one["source_ids"]) for one in self.said.get(field.path, {}).get("by", ())]
+        same = [ids for part, ids in given if part == value or isinstance(part, list) and value in part]
+        found = {key for ids in same or [ids for part, ids in given if not _empty(detail, part)] for key in ids}
+        return sorted(found & set(field.source_ids)) or field.source_ids
 
     def _disputed(self, section, field, paths):
         """What sources disagree on inside an item, one question for each detail. The rest of the item is not disputed.
@@ -517,7 +525,8 @@ class _Work:
 
     def _told(self, field):
         """Every source that said something for this place, also a side that was set aside."""
-        return {*field.source_ids, *self.aside.get(field.path, {}).get("source_ids", ())}
+        said = [key for one in self.said.get(field.path, {}).get("by", ()) for key in one["source_ids"]]
+        return {*field.source_ids, *self.aside.get(field.path, {}).get("source_ids", ()), *said}
 
     def _of(self, field):
         return [self.sources[key] for key in field.source_ids if key in self.sources]
@@ -1076,7 +1085,11 @@ class _Work:
         self.waiting.discard(source.id)
         self._ask_again(source.id)
         self._settle()
+        self._read_again()
         off, gone = [], self._refused()
+        for path, entry in self.said.items():
+            if "off" in entry and self.state(path) is None and path not in self.approved and (found := self.find(path)):
+                off.append((*found, entry.pop("off")))
         for section, field in self.fields():
             made = self.decisions.get(field.path, {})
             # Left out only because the source was unclear. What was skipped by itself stays out.
@@ -1117,10 +1130,12 @@ class _Work:
         for section, field, undo in off:
             self._compare(section, field, settings, None, services, ())
             row = self.service(field.current["key"]) if field.status == "duplicate" else None
-            if row and all(_columns(row)[name] == pair[1] for name, pair in undo["columns"].items()):
+            if row and not self._if_new(section, field) and all(_columns(row)[name] == pair[1] for name, pair in undo["columns"].items()):
                 items.append((section, field, field.proposed))
             else:
                 self._bring_back(field.path, field.proposed)
+                if field.path in self.said:
+                    self.said[field.path]["off"] = undo
         for path in self.write(items, automatic=True):
             self._as_one(self.decisions[path]["undo"], before[path])
 
@@ -1227,6 +1242,8 @@ class _Work:
                 self.waiting.discard(source)
                 self._settle()  # the side of another file is there again
                 gone = self._refused()
+                self._take_back(source, gone, details=True)
+                self._read_again()
                 for _, field in self.fields():
                     if (source in field.source_ids and (self.state(field.path) is None or self._put_off(field.path)) and self._rests_on(gone, field)
                             and not self._priced_by(field, gone)):
@@ -1244,16 +1261,16 @@ class _Work:
     def _refused(self):
         return {int(key[7:]) for key in self.decisions if key.startswith("source:") and self.state(key) == "skipped"}
 
-    def _take_back(self, source, gone):
+    def _take_back(self, source, gone, details=False):
         """What was saved without a yes, only because this source seemed to be about the business. A yes of a person stays,
-        and so does what was changed since."""
+        and so does what was changed since. With `details`, only what was added to items that stay."""
         whose = self._whose(self.settings())
-        paths = [field.path for section, field in self.fields() if source in field.source_ids and self.state(field.path) == "saved"
+        paths = [field.path for section, field in self.fields() if source in self._told(field) and self.state(field.path) == "saved"
                  and self.decisions[field.path]["automatic"] and not self._is_ours(SECTIONS[section.id], field, whose)]
         # A detail goes with its item. When another source names the item too, it is taken out of it first.
         paths = [path for path in paths if not ((part := _DETAIL.fullmatch(path)) and (item := self._item(part[1])) in paths
                                                 and gone.issuperset(self._told(self.find(item)[1])))]
-        for path in self._take_out(paths):
+        for path in self._take_out([path for path in paths if _DETAIL.fullmatch(path)] if details else paths):
             field = self.find(path)[1]
             if gone.issuperset(self._told(field)) or "columns" in self.decisions[path].get("undo", {}):  # a yes switches it on again
                 self.decide(path, "skipped", because="whose", by="source")
@@ -1263,6 +1280,164 @@ class _Work:
             else:  # another source says it too, and whose that one is has to be asked
                 del self.decisions[path]
                 self._bring_back(path, field.proposed)
+
+    # ---- an item that several sources name, without those that were answered with no ----
+
+    def _read_again(self):
+        """Such an item is what the sources without a no say of it, worked out from their own words after each answer, so
+        that the order of the answers makes no difference. What a person said yes to or changed since stays."""
+        gone, whose = self._refused(), self._whose(self.settings())
+        self._said_before(whose)
+        ours = {source.id for source in self.sources.values() if source.id not in self.waiting and whose.ours(source)}
+        for path, entry in self.said.items():
+            section, field = self.find(path) or (None, None)
+            left = [{**one, "source_ids": keys} for one in entry["by"] if (keys := [key for key in one["source_ids"] if key not in gone])]
+            if (not field or not left or path in self.approved
+                    or self.state(path) == "saved" and not self.decisions[path]["automatic"]):
+                continue
+            now = entry["whole"]
+            if len(left) < len(entry["by"]) or gone & set(now["source_ids"]):
+                now = combine.again(section.id, left, ours).model_dump(mode="json")
+            elif not entry.get("less"):
+                continue  # nothing was taken out of it
+            entry["less"] = now is not entry["whole"]
+            self._say(section, field, entry, now, gone)
+
+    def _said_before(self, whose):
+        """A read from before it was kept what each source says. The words of an item are then those of the sources that
+        were ours without a question, and the others only name it."""
+        asked = replace(whose, yes=frozenset(), no=frozenset())
+        for group, field in self.fields():
+            if (group.id not in (SERVICES, PROJECTS) or field.path in self.said or field.origin == "guess" or len(field.source_ids) < 2
+                    or _DETAIL.fullmatch(field.path) or not isinstance(field.proposed, dict)):
+                continue
+            naming = ITEMS[group.id][1]
+            known = {one.id for one in self._of(field) if asked.ours(one.model_copy(update={"ours": False}))} or set(field.source_ids)
+            whole = {"value": self._own(field), "source_ids": field.source_ids, "evidence": field.evidence, "confidence": field.confidence}
+            self.said[field.path] = {"whole": whole, "by": [
+                {**whole, "source_ids": [key]} if key in known else
+                {"value": {naming: self.names.get(field.path) or field.proposed.get(naming)}, "source_ids": [key], "evidence": None,
+                 "confidence": field.confidence} for key in field.source_ids]}
+
+    def _parts(self, path):
+        """The details that were added to an item, each with a decision of its own."""
+        return [part for made in self.decisions.values() if made["state"] == "saved" and made.get("undo", {}).get("parent") == path
+                for part in made["undo"]["parts"]]
+
+    def _own(self, field):
+        """An item without the details that were added to it."""
+        return _without(field.proposed, self._parts(field.path))
+
+    def _say(self, section, field, entry, now, gone):
+        """Put `now` in the place of what an item says, in the review and where it is saved."""
+        path, group = field.path, next(one for one in self.sections if one.id == section.id)
+        self._forget_details(group, entry)
+        document = {"format": SETUP_FORMAT, "version": SETUP_VERSION, section.step: {section.key: [now["value"]]}}
+        read = diff.propose(document, [section.id], self.settings(), (), ())[0].fields[0]
+        value = {key: part for key, part in (read.proposed or {}).items() if key != "id"}
+        for one in group.fields:  # what has a question of its own is asked there
+            if (match := _DETAIL.fullmatch(one.path)) and match[1] == path and not gone.issuperset(one.source_ids):
+                value = _without(value, [_part(match[2], one.proposed, entry=match[3] is not None)])
+        before, undo = self._own(field), self.decisions.get(path, {}).get("undo") or entry.get("off") or {}
+        field.proposed, field.missing_fields = value, read.missing_fields
+        field.source_ids, field.evidence, field.confidence = now["source_ids"], now["evidence"], now["confidence"]
+        shown = field.status == "duplicate" and not (undo.get("created") or "entry" in undo)  # whole, as in `_divide`
+        if not shown or section.id == SERVICES:
+            settings = self.settings()
+            names = self._names_in(section, path, self._names(settings, self.services(), self._whose(settings)))
+            divided = screen.divide(section.id, value, names, texts=not shown)
+            field.proposed = value = divided.item
+            for detail, at, part, _ in divided.held:
+                self._ask_detail(section, group, field, entry, detail, at, part)
+        self.names[path] = value.get(ITEMS[section.id][1]) or self.names.get(path)
+        why = self._if_new(section, field) if self.state(path) == "saved" else None
+        if not why or section.id == SERVICES:
+            self._swap(section, path, undo, before, value)
+        for part in self._parts(path):
+            more = list(dict.fromkeys([*(screen.get(field.proposed, part["detail"]) or ()), part["value"]])) if part["entry"] else part["value"]
+            field.proposed = screen.put(field.proposed, part["detail"], more)
+        if why and self._take_out([path]):  # as it is now it is not saved without a yes
+            if why == "whose":
+                self.decide(path, "skipped", because="whose", by="source")
+            else:
+                del self.decisions[path]
+                self._bring_back(path, field.proposed)
+                if "columns" in undo:
+                    entry["off"] = undo
+
+    def _if_new(self, section, field):
+        """Why an item would not be saved without a yes if it were not there yet. The rate is there: it was saved once."""
+        settings = self.settings()
+        whose, new = self._whose(settings), {"status": "invalid" if field.missing_fields else "new_item", "current": None}
+        why = self._hold(section, field.model_copy(update=new), settings, whose, self._names(settings, self.services(), whose))
+        return None if why == "rate_needed" else why
+
+    def _forget_details(self, group, entry):
+        """The questions that an earlier answer made go, and those that they took the place of come back. One that a
+        person answered stays."""
+        for path in entry.pop("made", ()):
+            made = self.decisions.get(path)
+            if made and not (made["state"] == "saved" and made["automatic"] and self.undo_one(path) is None) and (
+                    made.get("by") not in ("source", "item")):
+                continue
+            self.decisions.pop(path, None)
+            group.fields = [one for one in group.fields if one.path != path]
+        there, instead = {one.path for one in group.fields}, entry.get("instead", {})
+        for path in [path for path in instead if path not in there]:
+            field, made = instead.pop(path)
+            self._add_detail(group, SetupFieldRead.model_validate(field))
+            if made:
+                self.decisions[path] = made
+
+    def _ask_detail(self, section, group, field, entry, detail, at, value):
+        """A question for a detail that needs one. It takes the place of that of a refused source for the same detail."""
+        path = f"{field.path}.{detail}"
+        if at is None and (old := next((one for one in group.fields if one.path == path), None)):
+            if self.state(path) == "saved":
+                return  # a person said yes to that one
+            entry.setdefault("instead", {})[path] = [old.model_dump(mode="json"), self.decisions.pop(path, None)]
+            group.fields.remove(old)
+        new = self._part_field(section, field, field, detail, at, value, {one.path for one in group.fields})
+        self._add_detail(group, new)
+        entry.setdefault("made", []).append(new.path)
+
+    @staticmethod
+    def _add_detail(group, new):
+        item = _DETAIL.fullmatch(new.path)[1]
+        group.fields.insert(1 + max(at for at, one in enumerate(group.fields) if one.path == item or one.path.startswith(item + ".")), new)
+
+    def _swap(self, section, path, undo, old, new):
+        """Give an item that this read saved, or switched off again, the details of `new` in the place of those of `old`.
+        What is not as this read wrote it was changed by hand, and stays."""
+        row = self.service(undo["key"]) if undo.get("created") else None
+        entry = self._entry(undo["id"]) if "entry" in undo and self.state(path) == "saved" else None
+        if not row and not entry:
+            return
+        parts = []
+        for detail in dict.fromkeys(f"{key}.{leaf}" if leaf else key for item in (old, new) for key, part in item.items()
+                                    for leaf in (part if isinstance(part, dict) else (None,))):
+            was, will = screen.get(old, detail), screen.get(new, detail)
+            now = _service_value(row, detail) if row else entry[detail]
+            if was == will:
+                continue
+            if screen.listed(section.id, detail) or detail == "offerings":
+                gone = set(was or ()) - set(will or ())
+                if detail == "offerings":
+                    gone |= {one.offering_key for one in self.services() if one.name in gone}
+                will = [*(will or ()), *(one for one in now or () if one not in gone and one not in (will or ()))]
+            elif now != was and not (_empty(detail, now) and _empty(detail, was)):
+                continue
+            elif will is None and detail != "client_name":
+                will = _EMPTY.get(detail, "")
+            parts.append({**_part(detail, now), "before": will})
+        if entry:
+            self._change_entry(path, lambda one: {**one, **{part["detail"]: part["before"] for part in parts}}, strict=False)
+        elif parts:
+            before = _columns(row)
+            self._undo_saved_parts(section, {"parts": parts, "item": undo})
+            now = _columns(self.service(undo["key"]))
+            for name, pair in undo["columns"].items():  # `_switch_on` asks whether anybody changed it since
+                pair[1] = now[name] if pair[1] == before[name] else pair[1]
 
     def _priced_by(self, field, gone):
         """The other sources with a price or a detail for a service: they name it too, so it stays when its own source is
@@ -1544,10 +1719,9 @@ class _Work:
         return refused
 
     def _undo_saved_parts(self, section, undo):
-        parent, parts = undo["parent"], undo["parts"]
-        made = self.decisions[parent]
+        parts, item = undo["parts"], undo.get("item") or self.decisions[undo["parent"]]["undo"]
         if section.id == SERVICES:
-            row = self.service(made["undo"]["key"])
+            row = self.service(item["key"])
             if row is None:
                 return CHANGED_SERVICE
             columns, rows = {}, {row.offering_key: _columns(row)}
@@ -1571,7 +1745,7 @@ class _Work:
             self._update_service(row, columns)
             self._follow_services(rows)
             return None
-        entry = self._entry(made["undo"]["id"])
+        entry = self._entry(item["id"])
         if entry is None or any(part["value"] not in entry[part["detail"]] if part["entry"] else entry[part["detail"]] != part["value"]
                                 for part in parts):
             return CHANGED
@@ -1579,7 +1753,7 @@ class _Work:
             return CHANGED  # a detail the project cannot be without
         back = {part["detail"]: [item for item in entry[part["detail"]] if item != part["value"]] if part["entry"]
                 else _EMPTY.get(part["detail"]) if part.get("before") is None else part["before"] for part in parts}
-        self._change_entry(parent, lambda now: {**now, **back}, strict=False)
+        self._change_entry(undo["parent"], lambda now: {**now, **back}, strict=False)
         return None
 
 
