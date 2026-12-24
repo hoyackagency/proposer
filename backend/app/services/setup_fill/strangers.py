@@ -1,0 +1,126 @@
+"""The names in a text that are not known to be ours, seen by their capitals. By code only.
+
+A file is read as ours without a question only when nobody else is named in it: a client's request or a supplier's quote
+carries our name too, and only the other name in it says who wrote it. Rough on purpose. A place, a brand or a heading
+can look like a name, and then a person is asked once about the file. Worked out while the text is there (batch._about)."""
+import re
+
+from app.services.setup_fill import diff, heading, people, price_lines, screen
+
+_MOST = 20  # names kept. One is enough to ask.
+_ACRONYM = 4  # letters
+_OURS = "\0"  # stands where a known name stood
+_SMALL = frozenset((  # words that open a sentence or join words, and are never a part of a name
+    "a an the this that these those we i you he she it they our my your his her its their us who what when where why how which and or but "
+    "if so as at by for from in into of off on onto out over per to up with within without about after all also any are be been before "
+    "both can could did do does each every few had has have here is may more most no not now only once one other please should since some "
+    "such than then there three two under until very was were while will would yes ask call choose contact find get let meet need read "
+    "send see visit write").split())
+_CALENDAR = frozenset(("monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september "
+                       "october november december spring summer autumn fall winter english spanish french german").split())
+_ORDINARY = _SMALL | _CALENDAR | heading.BEFORE | people._TITLES | (people._FIRM - diff._LEGAL)
+_LEGAL = diff._LEGAL - {"co", "company", "sa", "ag", "lp", "nv"} | {"gmbh"}
+_LEADS = frozenset(("from", "by", "at", "with", "for", "to", "between"))  # one capital word after these can be a name
+_SHORTENED = frozenset(("dr", "mr", "mrs", "ms", "st"))
+_EDGE = "\"'()[]{}<>*_,;:.!?#=~+-"
+_STREET = re.compile(r"\d{1,6}[A-Za-z]?(?: [A-Z][\w'.-]*){1,4}(?:,|$)")
+_MAIL = re.compile(r"@([\w-]+(?:\.[\w-]+)+)")
+
+
+def _pattern(names):
+    """Known names, as they may be written on one line, with a legal form after them."""
+    forms = [r"[^\w\n]{1,3}".join(map(re.escape, core)) for name in names if (core := diff._known_by(name, False))]
+    legal = "|".join(sorted(diff._LEGAL, key=len, reverse=True))
+    return re.compile(rf"(?<!\w)(?:{'|'.join(sorted(set(forms), key=len, reverse=True))})(?:,? (?:{legal})\b\.?)?(?!\w)", re.IGNORECASE) if forms else None
+
+
+def _address(line, before):
+    """The line without a street address and what follows it, and whether it held one. The town may stand on the next line."""
+    if before and (re.search(r"\d", line) or " " not in line):
+        return "", False
+    for match in re.finditer(r"(?:^|, |\| )(?=\d)", line):
+        if _STREET.match(line, match.end()):
+            return line[:match.start()], True
+    return line, False
+
+
+def _runs(line):
+    """[(words written in capitals side by side, the word before them)]"""
+    run, before = [], ""
+    for token in [*line.split(), "."]:
+        word = token.strip(_EDGE)
+        word = re.sub(r"'s?$", "", word)
+        if word[:1].isupper():
+            run.append(word)
+            if token[-1] not in ".!?:,;)|" or token[-1] == "." and (len(word) == 1 or word.casefold() in _SHORTENED):
+                continue
+        elif token == "&" and run:
+            continue
+        if run:
+            yield run, before
+        run = []
+        before = _OURS if token == _OURS else word.casefold()
+
+
+def _is_name(run, before, lower, alone):
+    """Two capital words side by side, a firm's legal form, or one word where a name stands."""
+    legal = any(word.replace(".", "").casefold() in _LEGAL for word in run)
+    words = [word for word in run if word.replace(".", "").casefold() not in diff._LEGAL]
+    while words and words[0].casefold() in _SMALL:
+        del words[0]
+    while words and words[-1].casefold() in _SMALL:
+        words.pop()
+
+    def own(word):  # a word that is no ordinary one
+        plain = word.casefold()
+        return (not (word.isupper() and len(word) <= _ACRONYM) and len(word) > 1 and plain not in _ORDINARY
+                and (len(words) > 1 and before in _LEADS or not {plain, plain.rstrip("s"), plain + "s"} & lower))
+
+    if not any(map(own, words)):
+        return False
+    if len(words) > 1 or legal and before != _OURS:
+        return True
+    return before in _LEADS or alone
+
+
+def names(text, known, services=(), own_domain=lambda domain: False) -> list[str]:
+    """The names of persons and firms in a text that are not `known`: our own, and our street. A service the reader found
+    is a known one too, but not where a sender stands, in the first and last lines: a stranger's name was taken for one."""
+    lines = people.bare_lines(text)
+    ours, offered = _pattern(known), _pattern(services)
+    lower = {word for line in lines for word in re.findall(r"[^\W\d_]+", line) if word.islower()}
+    filled = [at for at, line in enumerate(lines) if line]
+    edge, last = {*filled[:heading.TOP], *filled[-3:]}, {*filled[-3:]}
+    result, street = {}, False
+    for at in filled:
+        line = lines[at]
+        for domain in _MAIL.findall(line) if "@" in line else ():
+            if not own_domain(domain):
+                result[domain] = None
+        line = " ".join(word for word in line.split() if "@" not in word and "://" not in word)
+        line = ours.sub(f" {_OURS} ", line) if ours else line
+        if offered and (at not in edge or price_lines.has_amount(line)):
+            line = offered.sub(" . ", line)
+        line, street = _address(line, street)
+        for run, before in _runs(line):
+            if _is_name(run, before, lower, at in last and line.split() == run):
+                result[" ".join(run)] = None
+        if len(result) >= _MOST:
+            break
+    return list(result)[:_MOST]
+
+
+def signed(text, people_known, street, own_domain) -> bool:
+    """Whether a text holds something that is ours beside our name: our mail domain, our saved address, or the owner's or
+    the saved signer's name."""
+    if any(own_domain(domain) for domain in _mail_domains(text)):
+        return True
+    if any(diff.names_client(name, text) for name in people_known if "@" not in name):
+        return True
+    words, line = diff.address_words([text]), diff.address_words(street[:1])
+    return len(line) > 1 and any(words[at:at + len(line)] == line for at in range(len(words)))
+
+
+def _mail_domains(text):
+    return {domain for word in text.split() if "@" in word for domain in _MAIL.findall(word)
+            if domain.casefold().rstrip(".") not in screen.MAIL_HOSTS}
