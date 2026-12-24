@@ -38,6 +38,30 @@ def test_all_expands_reviewed_paths_and_explicit_list_is_unchanged():
     assert not client.calls
 
 
+def test_all_never_takes_a_price_or_the_kind_of_work_along():
+    client = FakeClient()
+    server = build_server(client)
+    uid, name, rate = str(uuid4()), "business.identity.legal_name", "services.commercial.default_billing_rate"
+    fields = [{"path": name, "status": "empty"}, {"path": rate, "label": "Default billing rate", "status": "empty", "proposed": 0,
+                                                  "own_yes": True}]
+    client.get = lambda url: {"status": "completed", "sections": [{"fields": fields}]}
+    answer, _ = call(server, "apply_setup_fill", {"fill_id": uid, "accept": "all", "edits": {rate: 90}})
+    assert client.calls == [("POST", f"/setup/autofill/{uid}/apply", None, {"accept": [name], "edits": {}})]
+    assert "left_out" in answer[0].text and rate in answer[0].text
+    client.calls.clear()
+    del fields[0]
+    answer, _ = call(server, "apply_setup_fill", {"fill_id": uid, "accept": "all"})
+    assert "Ask the owner about each of these" in answer[0].text and not client.calls
+    call(server, "apply_setup_fill", {"fill_id": uid, "accept": [rate]})
+    assert client.calls[-1][-1] == {"accept": [rate], "edits": {}}
+
+
+def test_a_question_that_was_passed_over_is_named():
+    client = FakeClient()
+    call(build_server(client), "next_setup_question", {"passed_over": ["services", "contracts"]})
+    assert client.calls == [("GET", "/setup/interview/next", {"passed_over": ["services", "contracts"]}, None)]
+
+
 def test_approved_all_can_confirm_seeded_term():
     client = FakeClient()
     server = build_server(client)

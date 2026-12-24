@@ -115,6 +115,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         writer along with the attached campaign(s). target_budget caps pricing; adversarial_constraints
         are objections/budget signals applied as controlling facts. Set force_llm=true to require the
         LLM path (otherwise a deterministic fallback may be used). Returns a background write job (id, status), not the draft: poll get_write_job until completed or failed.
+        billing_rate_override: the hourly rate of this draft. 0 means "do not show prices". It is not the same as no
+        rate: send 0 only when the person says so themselves.
         engagement_kind=greenfield|brownfield|audit prices a fixed-price planning engagement from the planning
         catalog (pricing_method is forced to fixed_price; the draft contains no implementation price).
         planning_tier forces poc|sprint|program; planning_scope_override hands the counts in directly
@@ -178,6 +180,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         Use this after the interview is complete (and optionally cross-examination / pain-chain).
         Returns a background write job (id, status): poll get_write_job until completed or failed.
+        billing_rate_override: the hourly rate of this draft. 0 means "do not show prices". It is not the same as no
+        rate: send 0 only when the person says so themselves.
         hermes_profile names the Hermes gateway profile that writes the draft (default: the proposal_writer agent
         config's profile, proposal-writer). Hermes owns the model and reasoning settings; Proposer has no direct model provider.
         The finished run is the pre-review draft: every new

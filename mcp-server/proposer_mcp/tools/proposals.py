@@ -67,6 +67,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         Omit pricing_method and it stays auto: the writer then uses an attached campaign's or the offering's method,
         else the organization's default pricing method. Omit msa_template and the organization's default MSA applies;
         send "none" for no MSA.
+        billing_rate_override: the hourly rate of this proposal. Leave it out and the client's rate applies, else the
+        organization's. 0 means "do not show prices". It is not the same as no rate: send 0 only when the person says
+        so themselves.
         proposal_template: default or gov. Gov is usable for public or private bids. Omit upwork_safe,
         hide_scope_limitations and proposal_template to use the organization's defaults.
         bid_context supplies optional buyer instructions, requirements, and verified experience.
@@ -139,6 +142,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         status must be one of: draft, sent, pending, accepted, declined.
         campaign_ids replaces the attached campaign set.
+        billing_rate_override: 0 means "do not show prices". It is not the same as no rate: send 0 only when the
+        person says so themselves.
         include_charts: draw up to five charts on standard proposals (default true).
         include_glance: print the one-page Engagement at a Glance summary on standard proposals (default true).
         include_visuals: place the approved cover picture in standard documents (default true).
