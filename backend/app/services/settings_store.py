@@ -32,7 +32,8 @@ from app.core.tenancy import organization_of
 from app.models import AgentConfig, OrgSettingsRow, Proposal, SettingsEvent
 from app.schemas.company_profile import CompanyProfile
 from app.schemas.org_settings import (
-    GROUPS, CommercialSettings, HourlyTerms, IdentitySettings, OrgSettings, PlanningTemplatesSettings, VisualsSettings, from_profile,
+    GROUPS, CommercialSettings, EstimationSettings, HourlyTerms, IdentitySettings, OrgSettings, PlanningTemplatesSettings,
+    VisualsSettings, from_profile, zone_names,
 )
 from app.services import file_store, unknown_settings
 from app.services.org_settings_seed import (
@@ -85,8 +86,21 @@ def _null_rows(session: Session) -> list[OrgSettingsRow]:
                              .order_by(OrgSettingsRow.updated_at, OrgSettingsRow.id)).all())
 
 
+# The keys added to a group after it was first released, each with the value that says it is not used.
+LATER: dict[str, dict] = {"commercial": {"validity_off": False, "time_zone": None}, "document_defaults": {"graphs": None}}
+_NO_ESTIMATION = EstimationSettings().model_dump(mode="json")
+
+
+def _without_unused(document: dict) -> dict:
+    """The document without the later keys and the later group that are not used, so an older version can read it."""
+    return {group: {key: value for key, value in values.items() if key not in LATER[group] or value != LATER[group][key]}
+            if group in LATER else values
+            for group, values in document.items() if group != "estimation" or values != _NO_ESTIMATION}
+
+
 def _created(session: Session, organization_id, settings: dict) -> OrgSettingsRow:
     """A new row at version 1 and its "created" event by the system; the caller commits."""
+    settings = _without_unused(settings)
     row = OrgSettingsRow(organization_id=organization_id, settings=settings, version=1, updated_by=SYSTEM_ACTOR_ID)
     session.add(row)
     session.add(SettingsEvent(organization_id=organization_id, version=1, actor_id=SYSTEM_ACTOR_ID,
@@ -221,8 +235,13 @@ _reported: set[tuple] = set()  # what _known_document has logged, so a read does
 
 def _known_document(row: OrgSettingsRow) -> dict:
     """The row's document without what a newer version of the app added. The names of the keys left out are logged,
-    once per organization in a process; their values never are."""
+    once per organization in a process; their values never are. A time zone this server has no data for is refused when
+    it is saved, and reads as none: a stored one must not close the settings."""
     document, unknown = unknown_settings.known(OrgSettings, row.settings)
+    zone = document.get("commercial", {}).get("time_zone")
+    if zone is not None and zone not in zone_names():
+        document["commercial"] = {**document["commercial"], "time_zone": None}
+        unknown = [*unknown, "commercial.time_zone"]
     if unknown and (seen := (row.organization_id, *unknown)) not in _reported:
         _reported.add(seen)
         LOGGER.warning("org_settings.unknown_keys_kept organization_id=%s keys=%s", row.organization_id or "none",
@@ -250,6 +269,7 @@ def starting_settings(session: Session, organization_id: UUID) -> OrgSettings:
         initial = resolved_settings(null) if null else DEFAULT_SETTINGS.model_copy(deep=True)
         # Workspace-authored guidance is never inherited from an installation's unscoped settings.
         initial.planning_templates = PlanningTemplatesSettings()
+        initial.estimation = EstimationSettings()
         if initial.document_defaults.document_profile.startswith("ws_"):
             initial.document_defaults.document_profile = "general"
         return initial
@@ -346,13 +366,20 @@ def _write(session: Session, organization_id: UUID | None, change: Callable[[Org
     if not changes:
         session.rollback()
         return row
-    document = new.model_dump(mode="json")
+    document = _without_unused(new.model_dump(mode="json"))
     # A change to a different group must not silently migrate a legacy cover preference.
     if settings_group != "visuals" and old.visuals == new.visuals:
         if "visuals" in row.settings:
             document["visuals"] = row.settings["visuals"]
         else:
             document.pop("visuals")
+    # Not changed: it stays exactly as stored, with all that this version does not read in it.
+    if "estimation" in row.settings and old.estimation == new.estimation:
+        document["estimation"] = row.settings["estimation"]
+    # A stored zone this server does not know was read as none: it stays until another one is chosen.
+    zone = row.settings.get("commercial", {}).get("time_zone")
+    if zone is not None and old.commercial.time_zone is None and new.commercial.time_zone is None:
+        document["commercial"]["time_zone"] = zone
     stored, row.settings = row.settings, unknown_settings.keep(OrgSettings, row.settings, document)
     changes = [_whole(item, stored, row.settings) for item in changes]
     row.version += 1
@@ -437,6 +464,9 @@ def write_group(session: Session, organization_id: UUID | None, group: str, valu
             if patch:
                 return _merged_group(old, group, lambda _: patch)
             return old.model_copy(update={"visuals": _default_visuals(organization_id)})
+        if group in LATER:  # an older app does not send the later keys: they stay as they are
+            kept = {key: getattr(getattr(old, group), key) for key in LATER[group] if key not in value.model_fields_set}
+            return old.model_copy(update={group: replacement.model_copy(update=kept)})
         updated = carry_identity_history(old.identity, replacement) if group == "identity" else replacement
         return old.model_copy(update={group: updated})
 

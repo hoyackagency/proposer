@@ -51,6 +51,26 @@ def test_missing_client_details_warn_and_never_block(setup) -> None:
     assert "msa_missing" not in {f["id"] for f in findings}
 
 
+def test_a_successful_export_answers_with_its_warnings(setup, bound, monkeypatch) -> None:
+    """The web reads check_report.findings, the same items a blocked export lists (walk 2026-12-23, B4)."""
+    http, s, proposal = setup
+    draft = bound[3].model_copy(update={"issues_you_face": "The new setup is designed for 99.9% uptime.\n\n"
+                                                           "The move has zero impact on your patient schedule."})
+    monkeypatch.setattr(docs_module, "latest_proposal_draft", lambda _session, _proposal_id: draft)
+    response = http.post(f"/api/v1/proposals/{proposal.id}/documents/markdown")
+    assert response.status_code == 200 and response.json()["filename"]
+    report = response.json()["check_report"]
+    assert report["forced"] is False
+    warnings = [f for f in report["findings"] if f["id"] == "warranty_language" and f["section"] == "Issues You Face"]
+    assert [f["message"] for f in warnings] == [
+        "This promises an uptime figure. Keep it only if your scope or your rules say so.",
+        "This promises no impact or no downtime. Keep it only if your scope or your rules say so."]
+    assert all(set(f) == {"id", "severity", "section", "message", "excerpt"} and f["severity"] == "warn" for f in warnings)
+    assert "99.9% uptime" in warnings[0]["excerpt"] and "zero impact" in warnings[1]["excerpt"]
+    listed = http.get(f"/api/v1/proposals/{proposal.id}/documents").json()
+    assert [row["check_report"] for row in listed] == [report]  # the saved export keeps them
+
+
 def test_force_exports_and_returns_the_report(setup, tmp_path) -> None:
     http, s, proposal = setup
     add_unfillable_field(tmp_path / "MSA-2026.md")
@@ -80,7 +100,7 @@ EXPECTED_CHECKS = {
     "engine_stale": "block", "delivery_block_too_large": "block", "budget_unstated": "warn",
     "hidden_price_stated": "block", "hidden_price_wording": "warn", "price_choice_proposal": "block",
     "price_choice_default": "warn", "contract_without_price": "warn",
-    "internal_wording": "warn", "engine_run_changed": "warn", "chart_missing": "warn", "visual_unapproved": "warn",
+    "internal_wording": "warn", "engine_run_changed": "warn", "chart_missing": "warn", "proposal_expired": "warn", "visual_unapproved": "warn",
 }
 
 
@@ -94,4 +114,5 @@ def test_export_check_descriptions_name_no_vendor_and_keep_ids_and_defaults(api)
     by_id = {row["id"]: row["description"] for row in checks}
     assert "contact details" in by_id["upwork_leak"] and "Upwork-safe" in by_id["upwork_leak"]
     assert by_id["warranty_language"].startswith("Warranty or guarantee language")
+    assert "uptime" in by_id["warranty_language"] and "no downtime" in by_id["warranty_language"]
     assert "Gov" not in by_id["internal_wording"] and "Q&A" not in by_id["internal_wording"]

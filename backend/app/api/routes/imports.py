@@ -63,9 +63,9 @@ def extract_text(file: UploadFile = File(...)) -> dict:
 
 @router.post("/scan-proposal")
 def scan_proposal(file: UploadFile = File(...)) -> dict:
-    """Scan a normalized proposal into an importable report. Writes nothing.
+    """Scan a normalized proposal into a report. Writes nothing.
 
-    Review the report before posting it to /proposals/import -- in particular
+    Review the report before using its text -- in particular
     ``flagged_figures`` (money restated in narrative prose, which will contradict
     recomputed pricing) and ``unmapped`` (headings the scanner did not recognize).
     """

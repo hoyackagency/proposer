@@ -283,7 +283,7 @@ def test_finalised_fixed_price_stores_and_prints_milestone_terms(session):  # no
     d = finalize(session, seed(session), model_380(), method="fixed_price")
     assert d.pricing_model.payment_terms == PaymentTerms(type="net", advance_percent=20, net_days=30)
     assert FIXED_DEPOSIT_SENTENCE in d.pricing and d.pricing.count("Payment terms:") == 1
-    assert "| Fixed price | $66,500 |" in d.pricing and "| Pace | 15 hrs/week |" in d.pricing
+    assert "| Fixed price | $66,500 |" in d.pricing and "| Pace | 14.62 hrs/week |" in d.pricing
     assert "Recommended weekly burn" not in d.pricing and "| Total estimated budget |" not in d.pricing
 
 
@@ -302,7 +302,7 @@ def test_finalised_subscription_prints_the_monthly_fee(session):  # noqa: F811
 def test_finalised_t_and_m_keeps_todays_rows_and_adds_the_asked_ceiling(session):  # noqa: F811
     d = finalize(session, seed(session), model_380(), method="t_and_m", answers=["Please propose a monthly cap."])
     assert d.pricing_model.payment_terms == PaymentTerms(type="deposit_monthly", advance_percent=20, monthly_ceiling=11400)
-    assert CEILING_SENTENCE in d.pricing and "| Recommended weekly burn | 15 hrs/week ($2,625/week) |" in d.pricing
+    assert CEILING_SENTENCE in d.pricing and "| Recommended weekly burn | 14.62 hrs/week ($2,558/week) |" in d.pricing
 
 
 def test_monthly_fee_is_dropped_off_subscription(session):  # noqa: F811

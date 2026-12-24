@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Callable, Literal
 from uuid import UUID, uuid4
-from datetime import date, datetime
+from datetime import datetime
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -35,8 +35,10 @@ from app.services.design_tokens import HOYACK, PLAIN, Theme
 from app.services import engagement, greeting
 from app.services.engagement import GLANCE_HEADING, OUT_OF_SCOPE_POINTER, glance_markdown
 from app.services import exhibits as exhibits_service
-from app.services.commercial import (PRICES_NOT_SHOWN, SUPPORT_PRICE_NOT_SHOWN, draft_hides_prices, estimate_hides_prices,
-                                     stamp_valid_until, unstamped_on_failure, validity_sentence)
+from app.services.commercial import (PRICES_NOT_SHOWN, SUPPORT_PRICE_NOT_SHOWN, draft_hides_prices, earliest_open_day,
+                                     estimate_hides_prices, stamp_valid_until, unstamped_on_failure, validity_sentence, workspace_now,
+                                     workspace_today)
+from app.services.offers import export_guard
 from app.services.company_profile import get_profile, prepared_by
 from app.services.export_check import extract
 from app.services.engine_pricing import bind_standard, draft_run_mismatch, stale_reason
@@ -272,6 +274,13 @@ def _gov_export_context(session: Session, proposal_id: UUID):
     return None
 
 
+def _date_export(session: Session, proposal: Proposal) -> None:
+    """Before a saved export is written: refuse a chosen date that has passed, then stamp the workspace's default."""
+    today = workspace_today(session, proposal)
+    export_guard(proposal, open_day=earliest_open_day(session, proposal))
+    stamp_valid_until(session, proposal, today=today)
+
+
 @with_export_identity
 @proposal_contracts.with_render_contracts
 @unstamped_on_failure
@@ -285,7 +294,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
     if proposal is None:
         raise ValueError("Proposal not found")
     if persist:
-        stamp_valid_until(session, proposal, today=date.today())
+        _date_export(session, proposal)
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
@@ -412,7 +421,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
 
         heading("Executive Summary", "Executive Summary" not in compact_headings)
         if draft:
-            _add_multiline_text(doc, _upwork_safe_text(draft.executive_summary, proposal, client), figures=figures("Executive Summary"))
+            _add_multiline_text(doc, _upwork_safe_text(_letter(draft), proposal, client), figures=figures("Executive Summary"))
         else:
             _add_deterministic_executive_summary(doc, client, qa, proposal)
 
@@ -527,7 +536,7 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
     if proposal is None:
         raise ValueError("Proposal not found")
     if persist:
-        stamp_valid_until(session, proposal, today=date.today())
+        _date_export(session, proposal)
     directory = proposal_directory(Path(output_dir or get_settings().generated_documents_dir), proposal)
     document_id = uuid4()
     proposal, client, pricing, draft, path, visuals = _write_markdown_file(session, proposal_id, directory, document_id, chart_links=True)
@@ -555,7 +564,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
     if proposal is None:
         raise ValueError("Proposal not found")
     if persist:
-        stamp_valid_until(session, proposal, today=date.today())
+        _date_export(session, proposal)
     directory = proposal_directory(Path(output_dir or get_settings().generated_documents_dir), proposal)
     directory.mkdir(parents=True, exist_ok=True)
     document_id = uuid4()
@@ -791,7 +800,7 @@ def _render_markdown(
     # glance_always prints the glance page whatever include_glance says (the review packet, so the switch is review-neutral).
     # prepared_at pins the cover and version-history date (the review packet uses the draft's
     # creation time so its content hash never changes when the calendar day changes).
-    stamp = prepared_at or datetime.now()
+    stamp = prepared_at or workspace_now(proposal)
     author = prepared_by(proposal)
     client_name = client.company_name if client else "Client"
     identity = current_identity()
@@ -895,7 +904,7 @@ def _render_markdown(
 
     lines.extend(["", "# Executive Summary", ""])
     if draft:
-        lines.append(_upwork_safe_text(draft.executive_summary, proposal, client))
+        lines.append(_upwork_safe_text(_letter(draft), proposal, client))
     else:
         lines.append(_upwork_safe_text(_deterministic_executive_summary_markdown(client, qa, proposal), proposal, client))
 
@@ -981,7 +990,7 @@ def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing
         *([(EXPERIENCE_SECTION_HEADING, _experience_markdown(draft))] if _experience_markdown(draft) else []),
         (SCOPE_SECTION_HEADING, scope_text),
         ("Pricing", pricing_text),
-        ("Executive Summary", draft.executive_summary if draft else ""),
+        ("Executive Summary", _letter(draft) if draft else ""),
     ]
     body_exhibits = _body_exhibits(proposal, draft)
     if body_exhibits:
@@ -2253,6 +2262,11 @@ def _experience_markdown(draft) -> str:
     return "\n".join(f"- **{entry.title}**: {entry.text}" for entry in entries)
 
 
+def _letter(draft: ProposalDraft) -> str:
+    """The Executive Summary. An older draft's sentence about the monthly budget names the figure Pricing names."""
+    return engagement.with_plan_pace(draft.executive_summary, getattr(draft, "pricing_model", None))
+
+
 def _pricing_text(proposal: Proposal | None, draft: ProposalDraft) -> str:
     """The draft's Pricing section, the quote tables, the optional ongoing-support offer (computed from the draft's
     total, or without a price when the draft hides its prices), and last the validity sentence of a proposal stamped
@@ -2267,7 +2281,8 @@ def _pricing_text(proposal: Proposal | None, draft: ProposalDraft) -> str:
     elif (terms := support_terms(proposal, draft)) and "Ongoing support (optional):" not in draft.pricing:
         support = pricing_paragraph(terms)
     added = [part for part in (quote_markdown(proposal, draft), support, validity_sentence(proposal)) if part]
-    return "\n\n".join([draft.pricing.rstrip(), *added]) if added else draft.pricing
+    pricing = engagement.with_plan_pace(draft.pricing, getattr(draft, "pricing_model", None))
+    return "\n\n".join([pricing.rstrip(), *added]) if added else pricing
 
 
 def _hidden_estimate(proposal: Proposal | None, pricing: PricingModel | None) -> str | None:
@@ -2561,7 +2576,7 @@ def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None, co
                               client_logo=export_logo(client_logo) if client_logo and client_logo.exists() else None,
                               lines=[f"Prepared by: {prepared_by(proposal)}",
                                      *cover_lines(identity, upwork_safe=proposal.upwork_safe)], url_line=url,
-                              date_line=f"Prepared {datetime.now().strftime('%B %-d, %Y')}",
+                              date_line=f"Prepared {workspace_now(proposal).strftime('%B %-d, %Y')}",
                               attention=client.contact_name if client else None)
     docx_theme.add_cover_foot(doc, left=url, right=f"Confidential · Prepared for {client_name}")
     doc.add_page_break()
@@ -2589,7 +2604,7 @@ def _add_version_history(doc: Document, proposal: Proposal) -> None:
     for cell, value in zip(table.rows[0].cells, ["Date", "Version", "Author", "Description"], strict=True):
         cell.text = value
     row = table.add_row().cells
-    row[0].text = datetime.now().strftime("%-m/%-d/%Y")
+    row[0].text = workspace_now(proposal).strftime("%-m/%-d/%Y")
     row[1].text = proposal.version
     row[2].text = prepared_by(proposal)
     row[3].text = "Initial Draft"

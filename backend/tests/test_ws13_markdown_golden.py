@@ -22,7 +22,7 @@ from sqlmodel import select
 
 import app.services.document_service as docs
 from app.models import AgentRun, Client, PricingModel, QARecord
-from app.services import engagement_binding
+from app.services import commercial, engagement_binding
 from app.services.engine_pricing import bind_standard
 from tests.defaults_snapshot_modes import MODES, apply_mode
 from tests.test_charts_binding import fake_render  # noqa: F401
@@ -152,6 +152,7 @@ def _fixture(request, name, monkeypatch, tmp_path):
     request.getfixturevalue("fake_render")
     pair = FIXTURES[name](request)
     monkeypatch.setattr(docs, "datetime", _PinnedDatetime)
+    monkeypatch.setattr(commercial, "datetime", _PinnedDatetime)  # workspace_now: the day a file says it was prepared
     logo = tmp_path / "pinned-assets" / "logo-light.png"
     logo.parent.mkdir()
     logo.write_bytes(b"logo")

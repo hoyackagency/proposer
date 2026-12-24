@@ -373,3 +373,58 @@ def test_matching_monthly_writer_terms_reach_pricing_schedule_glance_and_export(
     glance = document_service._glance_body(proposal, bound)
     assert "Monthly invoice" in glance and "Payment terms:" not in glance
     assert bound.engagement["terms_text"] == _structured_payment_terms(requested)
+
+
+# A plan under a month has a deposit and one final invoice, so its words name no monthly invoice.
+def short_model(weeks: int = 3, **more) -> PricingCostModel:
+    return PricingCostModel.model_validate({**PRE_RC3_MODEL, "timeline_weeks": weeks, **more})
+
+
+ONE_INVOICE = ("Payment terms: Hoyack will invoice 20% of the approved project budget up front as a project deposit. After "
+               "kickoff, Hoyack will send one final invoice when the work ends, based on time accrued.")
+
+
+@pytest.mark.parametrize("weeks, planned, monthly", [
+    (1, None, False), (4, None, False), (5, None, True), (12, None, True),
+    (5, 4.2, False),  # the printed weeks are rounded up; the schedule runs to 4.2 weeks and has no monthly invoice
+    (5, 4.6, True),
+])
+def test_only_a_plan_with_a_monthly_invoice_promises_monthly_invoices(weeks, planned, monthly):
+    from app.services.engagement import from_pricing_model
+
+    milestones = [{**m, "start_week": 0, "end_week": planned} for m in PRE_RC3_MODEL["milestones"]] if planned else PRE_RC3_MODEL["milestones"]
+    model = short_model(weeks, milestones=milestones)
+    pricing = pws._render_pricing_model_markdown(model, HOURLY_SENTENCE)
+    terms = terms_from_pricing_text(pricing)
+    assert terms == PaymentTerms(type="deposit_monthly", advance_percent=20)  # both wordings read back
+    labels = [invoice.label for invoice in from_pricing_model(model, terms).invoices]
+    assert ("Month 1" in labels) is monthly and labels[-1] == "Final"
+    assert (HOURLY_SENTENCE in pricing) is monthly and (ONE_INVOICE in pricing) is not monthly
+    assert ("monthly" in pricing) is monthly
+
+
+@pytest.mark.parametrize("terms", [
+    PaymentTerms(type="deposit_monthly", advance_percent=a, review_days=r, net_days=n, monthly_ceiling=c)
+    for a in (0, 25) for r in (None, 5) for n in (None, 15) for c in (None, 11400)])
+def test_one_final_invoice_round_trips(terms):
+    pricing = pws._render_pricing_model_markdown(short_model(), _structured_payment_terms(terms))
+    assert "onthly" not in pricing and "one final invoice when the work ends" in pricing
+    assert ("The final invoice will not exceed $11,400." in pricing) is (terms.monthly_ceiling is not None)
+    assert terms_from_pricing_text(pricing) == terms
+
+
+@pytest.mark.parametrize("terms", [PaymentTerms(type="net", advance_percent=20, net_days=30),
+                                   PaymentTerms(type="substantial_completion", advance_percent=0, net_days=30),
+                                   PaymentTerms(type="monthly_fee", advance_percent=0, monthly_amount=36000, term_months=1)])
+def test_a_short_plan_keeps_every_other_kind_of_terms(terms):
+    text = _structured_payment_terms(terms)
+    assert text in pws._render_pricing_model_markdown(short_model(), text)
+
+
+def test_one_final_invoice_speaks_in_the_firms_voice():
+    from app.services.identity import ExportIdentity, identity_scope
+    from app.services.settings_store import NEUTRAL_SETTINGS
+
+    with identity_scope(ExportIdentity(NEUTRAL_SETTINGS.identity, None)):
+        pricing = pws._render_pricing_model_markdown(short_model(), hourly_terms_sentence(HOYACK_SETTINGS.commercial))
+    assert "After kickoff, we will send one final invoice when the work ends, based on time accrued." in pricing

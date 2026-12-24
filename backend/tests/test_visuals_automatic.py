@@ -14,13 +14,13 @@ def test_finalized_proposal_queues_once_and_holds_export(visual_db, monkeypatch)
     monkeypatch.setattr(get_settings(), "visuals_auto_cover_since", db.proposal.created_at - timedelta(seconds=1))
     monkeypatch.setattr(get_settings(), "visuals_worker_enabled", True)
     monkeypatch.setattr(service, "judge_eligible", lambda *args: True)
-    assert automatic.export_hold(db.session, db.proposal) == "cover generation pending"
+    assert automatic.export_hold(db.session, db.proposal) == automatic.COVER_WAITING
     automatic.queue_one(db.engine)
     automatic.queue_one(db.engine)
     requests = db.session.exec(select(ProposalVisualRequest)).all()
     assert len(requests) == 1
     assert requests[0].draft_run_id is not None
-    assert automatic.export_hold(db.session, db.proposal) == "cover generation pending"
+    assert automatic.export_hold(db.session, db.proposal) == automatic.COVER_WAITING
     service.update_slot(db.session, db.proposal, "cover", skipped=True, actor="owner")
     assert automatic.export_hold(db.session, db.proposal) is None
 

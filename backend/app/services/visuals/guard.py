@@ -87,9 +87,11 @@ def check_scene(text: str | None, client, *, workspace=None) -> list[str]:
         problems.append("the scene contains quotation marks or backticks")
     if _ADDRESS.search(value):
         problems.append("the scene contains a web address or email")
-    for term in name_terms(client, workspace):
-        if _mentions(value, term):
-            problems.append(f"the scene names {term!r}")
+    named = [term for term in name_terms(client, workspace) if _mentions(value, term)]
+    for i, term in enumerate(named):
+        # One line per name: not the last name again beside the full one, nor a name the client and the contact share.
+        if not any(_mentions(other, term) and (not _mentions(term, other) or j < i) for j, other in enumerate(named) if j != i):
+            problems.append(f"Leave {term} out of the scene: a cover names no client and no company")
     return problems
 
 

@@ -13,6 +13,7 @@ from app.services.setup_fill.visible import plain, visible
 COMPANY = "business.identity."
 PERSON = "account.person."
 BUSINESS_NAMES = ("prepared_by", "legal_name")
+NAMES_OF_BUSINESS = tuple(COMPANY + key for key in BUSINESS_NAMES)
 # A mailbox here says nothing about who owns the site of the same name.
 MAIL_HOSTS = frozenset(("gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com",
                          "me.com", "aol.com", "proton.me", "protonmail.com", "gmx.com", "gmx.de", "web.de", "mail.com",
@@ -103,6 +104,19 @@ _PROMISED = re.compile(rf"{_SPEED}[^.!?;\n]{{0,40}}?{_WHEN}|{_WHEN}[^.!?;\n]{{0,
 TOO_LONG = 5_000  # characters, more than any field that is looked at holds. Such a text waits, and no pattern reads it.
 
 
+_CONTACT = re.compile(
+    r"[\w.+-]+@[\w-]+\.\w|\b(?:phones?|tel|telephone|mobile|cell|fax|call|ring|reach us|text us)\b(?: (?:us|at|on|number|no|is)\b)*[\s:.]*"
+    r"\+?(?=(?:[\s().-]{0,3}\d){6})\(?\d|\+\d[\d\s().-]{7,}\d|(?<!\d)\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?!\d)"
+    r"|(?<![\d-])0\d{2,4}[\s-]\d{3,4}[\s-]?\d{3,4}(?!\d)|\(0\)\s?\d{2,4}[\s-]?\d{4}"
+    # 555-0147, but not 250-1000 square feet
+    r"|(?<![\d-])(?!(?:(?:19|20)\d\d|\d{3}-\d000|\d{3}-(?:19|20)\d\d) [a-z])[2-9]\d\d-\d{4}(?![\d-])")
+
+
+def contact(text: str) -> bool:
+    """Whether a text holds a phone number or an email address. It waits for a yes like the same detail on its own card."""
+    return _found((_CONTACT,), text)
+
+
 def _ways(text):
     """A text as it is, and a plain copy in which no letter only looks like another."""
     return {grounding.normalize(text), grounding.normalize(plain(text))}
@@ -186,8 +200,11 @@ def _unclear_names(text):
 
 
 def _is(name, other):
-    """The same name, with or without a legal ending on either side."""
-    return names_client(name, other, whole=True) or names_client(other, name, whole=True)
+    """The same name, with the same legal ending in any way of writing it, or with one on one side only."""
+    if not isinstance(name, str) or not isinstance(other, str):
+        return False
+    return (bool(diff._known_by(name, False)) and diff.company_words(name) == diff.company_words(other)
+            or names_client(name, other, whole=True) or names_client(other, name, whole=True))
 
 
 # Often left out when a company is spoken of: "Birch Market" for Birch Market Group.
@@ -322,6 +339,13 @@ def asks(section, path, value) -> bool:
     return any(wording(text, result=result) for text, result in _texts(section, path, value))
 
 
+def also_promises(path, value) -> bool:
+    """Whether what waits as a price holds a promise or an offer as well, in any of its texts."""
+    if isinstance(value, (dict, list)):
+        return any(also_promises(path, part) for part in (value.values() if isinstance(value, dict) else value))
+    return isinstance(value, str) and commitment(value, result=path.partition("].")[2].partition("[")[0] in _RESULTS)
+
+
 def names_any(section, path, value, clients) -> bool:
     """Whether a text of a value names one of these clients."""
     return any(mentions(client, text, Names()) for text, _ in _texts(section, path, value) if text for client in clients)
@@ -419,13 +443,31 @@ class Whose:
             return False  # a document that carries our format asks to be trusted, so a person must say yes
         if source.ours or source.kind == "paste" or self._own_site(source):
             return True
-        names = [*about.get("business", ()), *(() if source.kind == "url" else about.get("mentions", ()))]
+        written = about.get("written_to")  # not known of a read from before this was kept: then a person says it
+        if source.kind != "url" and (written is None or any(to and self.business_is(name) for name, to in written.items())):
+            return False  # it is written to the business, and so by somebody else
+        names = about.get("business", ())
+        if source.kind != "url":
+            if about.get("requests") or any(it and self.business_is(name) for name, it in about.get("unclear", {}).items()):
+                return False  # our name on top does not say who writes to whom
+            # A client's or a supplier's paper names the business too. So a file is ours only when it names nobody else.
+            if not all(map(self._longer_name, names)) or any(not self._longer_name(name) and not self.person_is(name)
+                                                             for name in about.get("others", ())):
+                return False
+            # Our name on top is not enough without something else that is ours.
+            if about.get("signed") and any(headed and self.business_is(name) for name, headed in about.get("headed", {}).items()):
+                return True
         return any(map(self.business_is, names))
+
+    def _longer_name(self, name):
+        """The business's name, or one that starts with it: Harbor Lane Technology LLC for Harbor Lane."""
+        words = diff._words(name, False)
+        return self.business_is(name) or any(core and words[:len(core)] == core for core in (diff._known_by(own, False) for own in self.business))
 
     def company(self, item, sources) -> bool:
         """Whether a company detail is about the business: in one of its sources, it stands beside a known name of the
         business wherever it stands, and never beside the name of another one. It could be either's then."""
-        if item.path in [COMPANY + key for key in BUSINESS_NAMES] and self.business_is(item.proposed or ""):
+        if item.path in NAMES_OF_BUSINESS and self.business_is(item.proposed or ""):
             return any(source.id not in self.no for source in sources)
         for source in sources:
             if source.id in self.no:
@@ -435,7 +477,7 @@ class Whose:
             if source.kind == "url":
                 if any(map(self.business_is, self._about(source).get("business", ()))):
                     return True
-            elif item.path not in [COMPANY + key for key in BUSINESS_NAMES]:  # another name beside ours is not ours
+            elif item.path not in NAMES_OF_BUSINESS:  # another name beside ours is not ours
                 places = self._places(item.path, source)
                 if places and all(names and all(map(self.business_is, names)) for names in places):
                     return True

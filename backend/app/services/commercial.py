@@ -5,15 +5,20 @@ the organization's default billing rate (Settings, Proposals, Commercial). An em
 that is set decides, and a rate of 0 means the owner does not show prices. When none of them applies the request is
 refused with BILLING_RATE_MISSING: no writer ever picks a rate of its own.
 
-A proposal's validity date is stamped once, at its first persisted export, when the organization sets a validity
-period; a preview, an export that is not persisted, a later export and a later change of the setting leave it as it is.
+A proposal's validity date (its valid_until, by validity_mode) is one of three: "default" is stamped once, at its first
+persisted export, when the organization sets a validity period, and a preview, an export that is not persisted, a later
+export and a later change of the setting leave it as it is; "date" is a day a person chose, which no export changes;
+"off" states none, ever. A marketplace proposal states none either. "Today" is the workspace's day everywhere. Without a
+time zone it is the server's, and a last valid day is over only once it has ended everywhere (earliest_open_day).
 """
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 from typing import Callable, Literal, TypeVar
+from zoneinfo import ZoneInfo
 
+from sqlalchemy.orm import object_session
 from sqlmodel import Session
 
 from app.models import Client, Proposal
@@ -23,6 +28,8 @@ from app.services.pricing.planning import PlanningPricingError
 from app.services.settings_store import get_org_settings, organization_for
 
 T = TypeVar("T")
+
+LAST_PLACE = timezone(timedelta(hours=-12))  # where on Earth a day ends last
 
 PriceChoiceLevel = Literal["proposal", "client", "workspace"]
 
@@ -156,15 +163,108 @@ def planning_deposit_fraction(commercial: CommercialSettings) -> float:
     return commercial.payment_terms.fixed_price.deposit_percent / 100
 
 
+def today_for(commercial: CommercialSettings) -> date:
+    """The day it is for the workspace (Settings, Commercial: time zone); the server's day while it has no zone."""
+    return datetime.now(ZoneInfo(commercial.time_zone)).date() if commercial.time_zone else date.today()
+
+
+def workspace_today(session: Session, owner) -> date:
+    return today_for(get_org_settings(session, owner).commercial)
+
+
+def open_day_for(commercial: CommercialSettings) -> date:
+    """The earliest last valid day that still counts: today in the workspace's zone. While it has none, the day it still
+    is somewhere, so no one's last day is cut short: at 7 pm in Chicago the server's day is already the next one."""
+    return datetime.now(ZoneInfo(commercial.time_zone) if commercial.time_zone else LAST_PLACE).date()
+
+
+def earliest_open_day(session: Session, owner) -> date:
+    return open_day_for(get_org_settings(session, owner).commercial)
+
+
+def _zone_of(proposal: Proposal) -> str | None:
+    session = object_session(proposal)
+    return get_org_settings(session, proposal).commercial.time_zone if session is not None else None
+
+
+def workspace_now(proposal: Proposal) -> datetime:
+    """The moment a file's cover and version history state, in the workspace's zone. While it has none it is the server's,
+    but not yet the day after the file's own last valid day while that one is still open (last_day_there)."""
+    if zone := _zone_of(proposal):
+        return datetime.now(ZoneInfo(zone))
+    now, there = datetime.now(), datetime.now(LAST_PLACE)
+    return now - timedelta(days=1) if last_day_there(proposal, now.date().isoformat(), there.date().isoformat()) else now
+
+
+def last_day_there(proposal: Proposal, server_day: str, open_day: str) -> date | None:
+    """The last valid day the files state, when `server_day` is the day after it, `open_day` (the earliest day it still was
+    somewhere at that moment) is not, and the workspace has no time zone: it may well be that day where the person is, so a
+    file says it was prepared then. None otherwise. The days are YYYY-MM-DD."""
+    last = printed_valid_until(proposal)
+    if last is None or open_day > last.isoformat() or server_day != (last + timedelta(days=1)).isoformat() or _zone_of(proposal):
+        return None
+    return last
+
+
+def is_marketplace(proposal: Proposal) -> bool:
+    """The one test for a proposal sent through a freelance marketplace, which has its own terms, dates and payments.
+    A job-finder bid always carries the marketplace-safe mark; a private draft is one by definition."""
+    return bool(getattr(proposal, "upwork_safe", False) or getattr(proposal, "membership_id", None))
+
+
+def own_validity(proposal: Proposal) -> str:
+    """What a formal bid says itself of how long it holds. A draft written with it prints it instead of our date."""
+    if proposal.proposal_template != "gov":
+        return ""
+    return str(proposal.bid_context.get("validity_period") or "").strip()
+
+
+def default_validity_days(commercial: CommercialSettings) -> int | None:
+    """The days the workspace gives a proposal; None while it sets none or has switched expiration off."""
+    return None if commercial.validity_off else commercial.validity_days
+
+
+def printed_valid_until(proposal: Proposal | None) -> date | None:
+    """The last valid day the client's files state; None when they state none."""
+    if proposal is None or is_marketplace(proposal) or getattr(proposal, "validity_mode", "default") == "off":
+        return None
+    return getattr(proposal, "valid_until", None)
+
+
+def planned_valid_until(commercial: CommercialSettings, proposal: Proposal, *, today: date) -> date | None:
+    """The date the files state if the proposal is exported today."""
+    if proposal.valid_until is not None or proposal.validity_mode != "default" or is_marketplace(proposal):
+        return printed_valid_until(proposal)
+    days = default_validity_days(commercial)
+    return None if days is None else today + timedelta(days=days)
+
+
+def is_expired(proposal: Proposal, *, open_day: date) -> bool:
+    """After its last valid day, which counts whole (`open_day`: earliest_open_day). An accepted proposal does not
+    expire."""
+    last = printed_valid_until(proposal)
+    return last is not None and last < open_day and proposal.status != "accepted"
+
+
+def passed_date(proposal) -> date | None:
+    """The proposal's expiration date, once it has passed; None otherwise. A saved export with a chosen date does not
+    get as far as its check (offers.export_guard), so for that one only a dry run says it."""
+    if not isinstance(proposal, Proposal) or printed_valid_until(proposal) is None:
+        return None
+    session = object_session(proposal)
+    open_day = earliest_open_day(session, proposal) if session is not None else datetime.now(LAST_PLACE).date()
+    return proposal.valid_until if is_expired(proposal, open_day=open_day) else None
+
+
 def stamp_valid_until(session: Session, proposal: Proposal, *, today: date) -> date | None:
-    """The proposal's validity date. When it has none and its organization sets a validity period (Settings,
+    """The proposal's validity date. When it is on the workspace default, has none and its organization sets a validity period (Settings,
     Proposals, Commercial), it becomes `today` plus that many days, set and flushed but not committed: the export's
     save (export_check.gate.finish) commits it with the document row, and an export that is blocked or fails takes it
     back (unstamped_on_failure). Otherwise nothing changes."""
     if proposal.valid_until is None:
-        days = get_org_settings(session, proposal).commercial.validity_days
-        if days is not None:
-            proposal.valid_until = today + timedelta(days=days)
+        planned = planned_valid_until(get_org_settings(session, proposal).commercial, proposal, today=today)
+        if planned is not None:
+            proposal.valid_until = planned
             session.add(proposal)
             session.flush()
     return proposal.valid_until
@@ -177,7 +277,7 @@ def unstamped_on_failure(export: Callable[..., T]) -> Callable[..., T]:
     @wraps(export)
     def wrapper(session: Session, target, *args, **kwargs) -> T:
         proposal = target if isinstance(target, Proposal) else session.get(Proposal, target)
-        unstamped = proposal is not None and proposal.valid_until is None
+        unstamped = proposal is not None and proposal.valid_until is None and proposal.validity_mode == "default"
         try:
             return export(session, target, *args, **kwargs)
         except BaseException:
@@ -200,5 +300,5 @@ def _take_back_stamp(session: Session, proposal: Proposal) -> None:
 
 def validity_sentence(proposal: Proposal | None) -> str | None:
     """The sentence a stamped proposal's pricing ends on, or None when it has no validity date."""
-    day = getattr(proposal, "valid_until", None)
+    day = printed_valid_until(proposal)
     return None if day is None else f"This proposal is valid until {day:%B %-d, %Y}."

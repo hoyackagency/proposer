@@ -18,6 +18,7 @@ from app.schemas.gov import (
 )
 from app.schemas.proposal_writer import PricingCostModel, ProposalWriterRequest
 from app.services import hermes_client, llm_ledger
+from app.services.engagement import plan_pace
 from app.services.pricing.planning import PlanningPricesHidden
 from app.services.document_profiles import (
     GOV_BY_ID, GOV_MODEL_SECTION_IDS, GOV_RULES, GOV_SECTIONS, TABLE_CELL_BUDGET_CHARS, parse_draft,
@@ -424,7 +425,7 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
         record = pws._save_ai_cost_model(session, proposal.id, cost)
         snapshot = {"cost_model": cost.model_dump()}
         rows = _hourly_rows(cost)
-        duration = _explicit_duration(context) or f"Proposed duration: {cost.timeline_weeks} weeks at {cost.recommended_weekly_hours:g} hours/week."
+        duration = _explicit_duration(context) or f"Proposed duration: {cost.timeline_weeks} weeks at {plan_pace(cost):g} hours/week."
         content = f"Pricing basis: {'time and materials estimate' if method in {'auto', 't_and_m'} else 'fixed price'}. Total: ${cost.total_budget:,.2f}. {duration}\n\n{terms}"
         source = str(record.id)
     labels = context.price_items
@@ -556,6 +557,7 @@ def _recorded_request(payload):
 
 def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, run):
     from app.services import proposal_writer_service as pws
+    from app.services.commercial import earliest_open_day, workspace_today
     evidence = _evidence(proposal, client, qa, campaigns, request)
     payload = pws.with_definition_snapshot(
         run, {**_recorded_request(request.model_dump()), "template_key": "gov", "template_version": 1, "evidence": evidence})
@@ -626,7 +628,8 @@ def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, r
             bid_context=context, pricing_snapshot={**snapshot, "section": price.model_dump()}, pricing_source=source,
             commercial_variant=variant, engagement_kind=request.engagement_kind or "implementation",
             cover={"title": proposal.title, "buyer": context.buyer_name or (client.company_name if client else ""),
-                   "version": proposal.version, "date": datetime.now(timezone.utc).date().isoformat()},
+                   "version": proposal.version, "date": workspace_today(session, proposal).isoformat(),
+                   "open_day": earliest_open_day(session, proposal).isoformat()},
             attach_msa=proposal.gov_attach_msa, msa_template=proposal.msa_template, msa_text=msa_text,
             msa_placeholders=msa_placeholders, contract_attachments=attachments,
         )
@@ -686,6 +689,13 @@ def update_gov_draft(session, proposal_id, latest, update):
     return _save(session, proposal_id, draft, {**_recorded_request(payload), "edited_from_run_id": str(latest.id)}, latest.model_used)
 
 
+def _draft_now(session, proposal_id, read):
+    """The run and the draft a new section goes into: a person can have saved an edit while the model worked."""
+    from app.services import proposal_writer_service as pws
+    newest = pws.newest_draft_run(session, proposal_id, read)
+    return newest, parse_draft(json.loads(newest.output_json))
+
+
 def regenerate_gov_section(session, proposal_id, latest, request):
     from app.services import proposal_writer_service as pws
     if request.section_key not in GOV_BY_ID:
@@ -712,6 +722,7 @@ def regenerate_gov_section(session, proposal_id, latest, request):
         if request.instruction:
             evidence["pricing_instruction"] = request.instruction
         price, snapshot, source, variant = _price(session, proposal, client, qa, pws._proposal_campaigns(proposal), None, writer_request, evidence)
+        latest, draft = _draft_now(session, proposal_id, latest)
         draft.pricing_snapshot = {**snapshot, "section": price.model_dump()}
         draft.pricing_source = source
         draft.commercial_variant = variant
@@ -723,6 +734,7 @@ def regenerate_gov_section(session, proposal_id, latest, request):
         result = _generate_narrative(
             payload["evidence"], price, writer_request, request.section_key, request.instruction, session=session, outline=draft.outline
         )
+        latest, draft = _draft_now(session, proposal_id, latest)
         if draft.outline is None:  # a draft from before the outline: keep the one this section was written to
             draft.outline = result.outline
         # The section was written through the gov profile, so the new run carries that label.

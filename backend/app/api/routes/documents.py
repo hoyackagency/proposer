@@ -21,6 +21,7 @@ from app.services.adversarial.service import delivery_guard
 from app.services.export_check import gate
 from app.services.visuals.automatic import export_hold
 from app.services.export_check.model import ExportBlocked
+from app.services.offers import OfferRefused
 
 LOGGER = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ router = APIRouter(prefix="/proposals/{proposal_id}/documents", tags=["documents
 GENERATORS = {"markdown": generate_markdown, "docx": generate_docx, "pdf": generate_pdf}
 
 
-def _export(proposal_id: UUID, session, kind: str, force: bool):
+def _export(proposal_id: UUID, session, kind: str, force: bool, without_cover: bool = False):
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
@@ -47,14 +48,16 @@ def _export(proposal_id: UUID, session, kind: str, force: bool):
     token = gate.check_timing.set(timing)
     try:
         review_settled(session, proposal_id)
-        if kind in {"pdf", "docx"} and (hold := export_hold(session, proposal)):
-            raise HTTPException(status_code=409, detail=hold)
+        if kind in {"pdf", "docx"} and not without_cover and (hold := export_hold(session, proposal)):
+            return JSONResponse(status_code=409, content={"detail": hold, "code": "cover_not_ready"})
         return GENERATORS[kind](session, proposal_id, force=force)
     except ExportBlocked as blocked:
         return JSONResponse(status_code=422, content={"detail": "export blocked", "check_report": blocked.report.model_dump(mode="json")})
     except FileExistsError as exc:
         LOGGER.error("documents.export format=%s proposal=%s %s", kind, proposal_id, exc)
         raise HTTPException(status_code=500, detail="artifact name collision") from exc
+    except OfferRefused as refused:  # with its code (`proposal_expired`), so a page can offer the way out beside the sentence
+        return JSONResponse(status_code=409, content={"detail": str(refused), "code": refused.code})
     except DraftUnavailable as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
@@ -70,8 +73,8 @@ def _export(proposal_id: UUID, session, kind: str, force: bool):
 
 
 @router.post("/docx", response_model=GeneratedDocumentRead)
-def create_docx(proposal_id: UUID, session: SessionDep, force: bool = False):
-    return _export(proposal_id, session, "docx", force)
+def create_docx(proposal_id: UUID, session: SessionDep, force: bool = False, without_cover: bool = False):
+    return _export(proposal_id, session, "docx", force, without_cover)
 
 
 @router.post("/markdown", response_model=GeneratedDocumentRead)
@@ -80,8 +83,8 @@ def create_markdown(proposal_id: UUID, session: SessionDep, force: bool = False)
 
 
 @router.post("/pdf", response_model=GeneratedDocumentRead)
-def create_pdf(proposal_id: UUID, session: SessionDep, force: bool = False):
-    return _export(proposal_id, session, "pdf", force)
+def create_pdf(proposal_id: UUID, session: SessionDep, force: bool = False, without_cover: bool = False):
+    return _export(proposal_id, session, "pdf", force, without_cover)
 
 
 @router.post("/check")
@@ -92,7 +95,7 @@ def check_document(proposal_id: UUID, session: SessionDep, format: Literal["mark
     directory = Path(tempfile.mkdtemp(prefix="export-check-"))
     try:
         record = GENERATORS[format](session, proposal_id, output_dir=directory, persist=False)
-    except DraftUnavailable as exc:
+    except (DraftUnavailable, OfferRefused) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -131,7 +134,7 @@ def preview_document(proposal_id: UUID, session: SessionDep, fonts: Literal["url
         if _etag_matches(if_none_match, etag):
             return Response(status_code=304, headers=headers)
         return HTMLResponse(html, headers=headers)
-    except DraftUnavailable as exc:
+    except (DraftUnavailable, OfferRefused) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

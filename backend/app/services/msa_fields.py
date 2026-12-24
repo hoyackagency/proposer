@@ -6,6 +6,7 @@ from app.core.config import get_settings
 from app.models import Client, Proposal
 from app.schemas.defaults_snapshot import MsaFieldDefaults
 from app.schemas.proposal_writer import EngagementTerm, Exhibit, ProposalDraft
+from app.services.commercial import validity_sentence
 from app.services.quote import quote_markdown
 
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_\\]+)\s*\}\}")
@@ -224,6 +225,7 @@ def sow_term_sentence(term: EngagementTerm | None) -> str | None:
 
 def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> dict[str, str]:
     from app.services.commercial import draft_hides_prices
+    from app.services.engagement import with_plan_pace
 
     schedules = sow_schedules(draft.exhibits)
     scope = (
@@ -236,7 +238,7 @@ def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> di
         "out in Section 2.4 and in the incorporated proposal."
     )
     contract = getattr(draft, "engine_contract", None) or {}
-    fees = _without_chart_markers(contract.get("fees") or draft.pricing).strip()
+    fees = _without_chart_markers(contract.get("fees") or with_plan_pace(draft.pricing, getattr(draft, "pricing_model", None))).strip()
     if contract.get("schedule"):
         schedule = f"{schedule}\n\n{contract['schedule']}"
     block = quote_markdown(proposal, draft)
@@ -244,6 +246,8 @@ def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> di
         fees = f"{fees}\n\n{block}"
     if proposal.upwork_safe:
         fees = f"{fees}\n\n{UPWORK_PAYMENT_CLAUSE}"
+    if sentence := validity_sentence(proposal):
+        fees = f"{fees}\n\n{sentence}"
     additional = ""
     if draft.scope_limitations and not proposal.hide_scope_limitations:
         additional = "Exclusions and conditions:\n\n" + "\n".join(f"- {_scalar(item)}" for item in draft.scope_limitations)

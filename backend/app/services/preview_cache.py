@@ -28,7 +28,7 @@ Files (size and modification time; the render may fetch them from the bucket, so
 Code and time:
   13. ``CACHE_SCHEMA`` (this module), charts ``RENDER_VERSION`` and ``STATIC_VERSION``, and ``PROPOSER_GIT_COMMIT`` (the
       image's commit), so a release never serves HTML an older build rendered.
-  14. the UTC date (validity dates and the cover date), and the ``fonts`` mode (``url`` or ``data``).
+  14. the workspace's day and the UTC date (validity dates and the cover date), and the ``fonts`` mode (``url`` or ``data``).
 
 Anything missed is bounded by ``preview_cache_ttl_seconds`` (30 minutes by default): an older entry is rendered again
 and logged ``stale``. Entries live under ``<preview_cache_dir or client_assets_dir/preview>/<organization>/<proposal>/
@@ -67,6 +67,7 @@ from app.models.engine_run import EngineRun
 from app.models.org_settings import OrgSettingsRow
 from app.models.quote import QuoteLine, QuoteVersion
 from app.models.visual import ProposalVisualCandidate, ProposalVisualRequest, ProposalVisualSlot
+from app.services.commercial import workspace_today
 
 LOGGER = logging.getLogger(__name__)
 
@@ -209,7 +210,7 @@ def _parts(session: Session, proposal_id: UUID) -> tuple[Proposal, str, list]:
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise ValueError("Proposal not found")
-    return proposal, _digest(_database_part(session, proposal)), _files_part(session, proposal)
+    return proposal, _digest([_database_part(session, proposal), workspace_today(session, proposal).isoformat()]), _files_part(session, proposal)
 
 
 def fingerprint(session: Session, proposal_id: UUID, fonts: Fonts = "url") -> str:

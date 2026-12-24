@@ -56,7 +56,7 @@ WAYS = {
                    r"|fixed(?=\W*$|\s*[,;:.)/|])|one price"
                    r"|lump sum|per project|by the project|project price",
     "subscription": r"subscriptions?|retainers?|monthly|per month|a month|each month|every month|/ ?mo|/ ?month|yearly"
-                    r"|annual(?:ly)?|per year|a year|quarterly|weekly|per week|recurring",
+                    r"|annual(?:ly)?|per year|a year|quarterly|weekly|per week|recurring|by the (?:week|month|quarter|year)",
     "license": r"licen[cs](?:e|es|ed|ing)",
     "value_pricing": r"value[ -](?:based|pricing|priced)|(?:outcome|performance|results?)[ -]based"
                      r"|based on (?:the )?(?:value|outcomes?|results?)|(?:success|performance) fee",

@@ -25,9 +25,9 @@ def test_registry_ids_and_defaults() -> None:
     assert list(REGISTRY) == ["placeholder", "msa_missing", "msa_placeholder", "upwork_leak", "raw_markdown", "total_mismatch", "quote_total_mismatch",
                               "payment_conflict", "warranty_language", "stray_dollars", "internal_leak", "layout_overflow", "engine_stale", "delivery_block_too_large", "budget_unstated",
                               "hidden_price_stated", "hidden_price_wording", "price_choice_proposal", "price_choice_default", "contract_without_price",
-                              "internal_wording", "engine_run_changed", "chart_missing", "visual_unapproved"]
+                              "internal_wording", "engine_run_changed", "chart_missing", "proposal_expired", "visual_unapproved"]
     warn = {k for k, c in REGISTRY.items() if c.default == "warn"}
-    assert warn == {"budget_unstated", "hidden_price_wording", "price_choice_default", "contract_without_price", "internal_wording", "msa_placeholder", "warranty_language", "stray_dollars", "layout_overflow", "engine_run_changed", "chart_missing", "visual_unapproved"}
+    assert warn == {"budget_unstated", "hidden_price_wording", "price_choice_default", "contract_without_price", "internal_wording", "msa_placeholder", "warranty_language", "stray_dollars", "layout_overflow", "engine_run_changed", "chart_missing", "proposal_expired", "visual_unapproved"}
 
 
 def test_delivery_block_cap_blocks_only_oversized_priced_blocks() -> None:
@@ -190,6 +190,57 @@ def test_warranty_language_still_hits_offers(text) -> None:
     assert ids(run(doc(("Solutions That Define Success", text)), ExportFacts(format="pdf"))) == ["warranty_language"]
 
 
+# Walk 2026-12-23 (B4): the export said nothing about these promises, which nobody gave.
+@pytest.mark.parametrize("text", [
+    "The new setup is designed for 99.9% uptime.", "We keep availability at 99.95 percent.", "Email is available 99.9% of the time.",
+    "You get an uptime of 100%.", "The move has zero impact on your patient schedule.", "We migrate with zero downtime.",
+    "There will be no downtime.", "The switch happens without any disruption.", "Expect a zero-downtime migration.",
+    "The work has no impact on your patients.", "Our plan: no lost mail, no downtime and one contact.",
+    "Your site will be up 99.9% of the time.", "Your clinic will never be offline.", "The move brings zero data loss.",
+    "Nothing will be lost in the move.", "We migrate without interrupting your patients.", "Plan a downtime-free migration.",
+    "There is no loss of service.", "You get 99,9% uptime.",
+    # What the client asked for does not excuse our own promise in the same sentence.
+    "You asked for 99.9% uptime, and we deliver it.", "Your goal is zero downtime, which our plan gives you.",
+    "Your current site moves with zero downtime.",
+])
+def test_uptime_figures_and_zero_impact_are_promises(text) -> None:
+    report = run(doc(("Solutions That Define Success", text)), ExportFacts(format="pdf"))
+    assert ids(report) == ["warranty_language"] and report.findings[0].severity == "warn"
+    assert report.findings[0].message.endswith("Keep it only if your scope or your rules say so.")
+
+
+@pytest.mark.parametrize("text", [
+    "We do not promise zero downtime.", "This is no promise of zero downtime.", "There is no 99.9% uptime commitment here.", "I can't promise 99.9% uptime.", "No uptime figure is agreed.", "Plan for some downtime.",
+    "About 95% of your orders are typed twice.", "The team is available 3 days a week and 95% of orders are in scope.",
+    "This has no impact on the price.", "The impact on your schedule is small.", "Downtime costs you half a day.",
+    "Your goal is zero downtime.", "You asked for 99.9% uptime.", "You reported no outages last year.",
+    "Your current provider promised 99.9% uptime and missed it.", "The uptime was 99.9% last year.",
+    "Hosting uptime of 99.9% is excluded.", "We answer 95% of the time by email.", "Lost data is not in scope.",
+    "Each failed row waits for a person to handle, so nothing is lost.",
+])
+def test_other_words_about_impact_and_uptime_pass(text) -> None:
+    assert ids(run(doc(("Solutions That Define Success", text)), ExportFacts(format="pdf"))) == []
+
+
+def test_a_past_project_may_state_its_uptime() -> None:
+    facts = ExportFacts(format="pdf")
+    assert ids(run(doc(("Relevant Experience", "Moved a clinic with zero downtime and 99.9% uptime since.")), facts)) == []
+    assert ids(run(doc(("Relevant Experience", "We guarantee the same for you.")), facts)) == ["warranty_language"]
+
+
+def test_each_promise_is_named_once_and_a_guarantee_names_its_whole_sentence() -> None:
+    text = "We guarantee 99.9% uptime with no downtime. It is built for 99.9% uptime and has zero impact on your day."
+    report = run(doc(("Solutions That Define Success", text)), ExportFacts(format="pdf"))
+    assert [f.message.split(".")[0] for f in report.findings] == [
+        "This promises a guarantee or a warranty", "This promises an uptime figure", "This promises no impact or no downtime"]
+
+
+def test_the_promise_message_is_true_for_a_firm_without_a_policy() -> None:
+    messages = [f.message for f in run(doc(("Pricing", "Each release carries a 30-day warranty. We run at 99.9% uptime.")),
+                                       ExportFacts(format="pdf")).findings]
+    assert len(messages) == 2 and not any("policy" in m or "conflict" in m for m in messages)
+
+
 def test_stray_dollars_warns_outside_pricing_sections() -> None:
     facts = ExportFacts(format="pdf")
     assert ids(run(doc(("Executive Summary", "for $48,000 you get")), facts)) == ["stray_dollars"]
@@ -240,15 +291,15 @@ def test_gov_facts_skip_payment_and_totals() -> None:
 
 
 def test_visual_unapproved_names_the_ready_count() -> None:
-    """§3.12 OI-ALT: the warn names how many candidates wait; without counts the message is today's."""
+    """§3.12 OI-ALT: the warn names how many pictures wait; with none ready the cover is still being made."""
     text = doc(("Pricing", "x"))
     (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover"], visual_ready={"cover": 2}))
-    assert hit.message == ("Visuals waiting for a pick: Cover: 2 candidates ready, none picked. Pick or skip them in the Visuals "
-                           "panel, or turn visuals off.")
-    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover", "concept_2"], visual_ready={"cover": 1}))
-    assert "Cover: 1 candidate ready, none picked; Concept 2." in hit.message
-    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover", "concept_2"]))
-    assert "Cover, Concept 2" in hit.message
+    assert hit.message == ("No cover is picked: 2 pictures are ready. Pick one or choose no cover under Advanced options, Cover artwork, or turn "
+                           "covers off.")
+    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover"], visual_ready={"cover": 1}))
+    assert hit.message.startswith("No cover is picked: 1 picture is ready.")
+    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover"]))
+    assert hit.message == "The cover picture is still being made, so this file has none."
 
 
 def test_budget_unstated_fires_and_stays_silent() -> None:

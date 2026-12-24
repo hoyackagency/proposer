@@ -64,16 +64,6 @@ def test_create_with_an_offering_is_stamped(store_api):
     assert row.defaults == current_defaults(s, row.organization_id)
 
 
-def test_import_stamps_the_snapshot(store_api):
-    http, s, client_id = store_api
-    response = http.post("/api/v1/proposals/import", json={"client_id": str(client_id), "report": {"title": "Scanned"},
-                                                           "msa_template": "none"})
-    assert response.status_code == 200, response.text
-    s.expire_all()
-    row = s.get(Proposal, UUID(response.json()["id"]))
-    assert row.defaults is not None and row.defaults == current_defaults(s, row.organization_id)
-
-
 def test_sales_handoff_stamps_with_the_signed_organization(api, engine):  # noqa: F811
     created = receive(api, brief(organization_id=ORGANIZATION_ID))
     assert created.status_code == 202, created.text

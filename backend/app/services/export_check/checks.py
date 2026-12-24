@@ -11,7 +11,6 @@ from app.services.exhibits import THIRD_PARTY_TITLE_RE
 from app.services.export_check.model import ExportFacts, ExportText, Hit, Section, excerpt
 from app.services.export_check.patterns import CONTACT_PATTERNS, address_pattern
 from app.services.price_text import FREE_WORDING_RE, amounts, is_client_budget, our_amounts
-from app.services.visuals.slots import BY_KEY as VISUAL_SLOTS
 
 ALL_FORMATS = frozenset({"md", "docx", "pdf"})
 RENDERED_FORMATS = frozenset({"docx", "pdf"})
@@ -60,6 +59,13 @@ def check_msa_placeholder(text: ExportText, facts: ExportFacts) -> list[Hit]:
     return [Hit("Master Services Agreement",
                 f"MSA field '{key}' is printed as the generic '{CLIENT_GENERICS.get(key, '')}'; fill it on the client record before signature.", key)
             for key in facts.msa_placeholders]
+
+
+def check_proposal_expired(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    if facts.expired_on is None:
+        return []
+    day = f"{facts.expired_on:%B %-d, %Y}"
+    return [Hit("Proposal", f"This proposal expired on {day}. Choose a new date or remove it before you send.", day)]
 
 
 def check_upwork_leak(text: ExportText, facts: ExportFacts) -> list[Hit]:
@@ -362,11 +368,62 @@ WARRANTY_RE = re.compile(r"(?i)\b(?:SLA guarantee|warrant(?:y|ies)|(?:we|hoyack|
 # A negation within three words before the match, inside its clause (a word never carries . ; or :).
 NEGATION_RE = re.compile(r"(?i)\b(?:no|not|without|never|neither|nor|cannot|\w+n't)\s+(?:[^\s.;:]+\s+){0,3}$")
 NON_GUARANTEED_PREFIX_RE = re.compile(r"(?i)(?<![\w-])non-$")
+_HIGH_PERCENT = r"\b(?:9\d(?:[.,]\d+)?|100(?:\.0+)?)\s?(?:%|percent\b)"
+UPTIME_RE = re.compile(rf"(?i){_HIGH_PERCENT}\s+(?:(?:[\w-]+\s+){{0,2}}?(?:uptime|up-time|availability|SLA)|available)\b"
+                       rf"|\b(?:uptime|up-time|availability)\b:?\s+(?:[\w-]+\s+){{0,4}}?{_HIGH_PERCENT}"
+                       rf"|\b(?:available|up|online)\s+(?:(?:for|at|least|over|about|up|to)\s+){{0,2}}{_HIGH_PERCENT}")
+NO_IMPACT_RE = re.compile(r"(?i)\bzero[- ](?:[\w-]+\s+){0,2}?(?:impact|downtime|disruptions?|interruptions?|outages?)\b"
+                          r"|\bno\s+(?:[\w-]+\s+)?(?:downtime|disruptions?|interruptions?|outages?)\b"
+                          r"|\bwithout\s+(?:any\s+)?(?:downtime|disruptions?|interruptions?|outages?|interrupting|disrupting)\b"
+                          r"|\bdowntime-free\b|\bnever\s+(?:be|go|goes|is)\s+(?:offline|down)\b|\bnothing\s+will\s+be\s+lost\b"
+                          r"|\b(?:zero|no)\s+(?:data\s+loss|loss\s+of\s+(?:data|service|e?mail))\b"
+                          r"|\bno\s+impact\s+(?:on|to)\b(?!\s+(?:(?:the|your|our|my)\s+)?(?:total\s+)?"
+                          r"(?:pric|cost|fee|budget|scope|timeline|estimate|hours))")
+# "We do not promise 99.9% uptime" promises nothing; "no lost mail, no downtime" is a list of promises, so a bare "no"
+# counts only right before the match, and a comma ends the reach.
+PROMISE_NEGATION_RE = re.compile(r"(?i)\b(?:(?:not|never|neither|nor|cannot|\w+n't|no\s+(?:promise|guarantee|commitment|claim)s?)"
+                                 r"\s+(?:[^\s.,;:]+\s+){0,3}|no\s+)$")
+# What the client wants or was told by others, a figure of the past, and what is out of scope: no promise, unless the
+# sentence also says what we do.
+NOT_OURS_RE = re.compile(r"(?i)^\W*(?:you\s+(?:asked|told|said|reported)\b|your\s+(?:goal|aim|wish)\s+(?:is|was)\b"
+                         r"|your\s+(?:current|previous|existing|last)\s+(?:[\w-]+\s+){1,3}?(?:promise[sd]|had)\b)"
+                         r"|\b(?:uptime|availability)\s+(?:was|were)\b|\b(?:is|are)\s+(?:excluded|not\s+included|out\s+of\s+scope)\b")
+OURS_RE = re.compile(r"(?i)\b(?:we|our|us|I|will)\b")
+KEEP_PROMISE = "Keep it only if your scope or your rules say so."
+WARRANTY_MESSAGE = f"This promises a guarantee or a warranty. {KEEP_PROMISE}"
+SERVICE_PROMISES = ((UPTIME_RE, f"This promises an uptime figure. {KEEP_PROMISE}"),
+                    (NO_IMPACT_RE, f"This promises no impact or no downtime. {KEEP_PROMISE}"))
+
+
+def _sentence_span(text: str, start: int, end: int) -> tuple[int, int]:
+    """The sentence around text[start:end]. Boundaries ignore decimal points and keep newline-separated table and prose
+    rows apart."""
+    before = list(re.finditer(r"[.!?](?:\s|$)|\n", text[:start]))
+    after = re.search(r"[.!?](?:\s|$)|\n", text[end:])
+    return before[-1].end() if before else 0, end + after.start() if after else len(text)
+
+
+def _service_promises(section: Section, guaranteed: set[tuple[int, int]]) -> list[Hit]:
+    """Uptime figures and promises of no impact: each kind once per sentence, and none in a sentence that is already
+    named for its guarantee. What a past project reached is a fact about it, not a promise."""
+    if OTHERS_WORK_RE.search(section.heading) or OTHERS_WORK_RE.search(section.top):
+        return []
+    found = {}
+    for pattern, message in SERVICE_PROMISES:
+        for match in pattern.finditer(section.text):
+            sentence = _sentence_span(section.text, match.start(), match.end())
+            words = section.text[slice(*sentence)]
+            if sentence in guaranteed or PROMISE_NEGATION_RE.search(section.text[max(0, match.start() - 60):match.start()]) or (
+                    NOT_OURS_RE.search(words) and not OURS_RE.search(words)):
+                continue
+            found.setdefault((sentence, message), Hit(section.heading, message, excerpt(section.text, match.start(), match.end())))
+    return list(found.values())
 
 
 def check_warranty_language(text: ExportText, facts: ExportFacts) -> list[Hit]:
     hits = []
     for section in _authored(text):
+        guaranteed = set()
         for match in WARRANTY_RE.finditer(section.text):
             prefix = section.text[max(0, match.start() - 60):match.start()]
             if NEGATION_RE.search(prefix):
@@ -376,8 +433,9 @@ def check_warranty_language(text: ExportText, facts: ExportFacts) -> list[Hit]:
             # Keep double negatives such as "not non-guaranteed" conservative.
             if match.group(0).lower() == "guaranteed" and compound and not NEGATION_RE.search(prefix[:compound.start()]):
                 continue
-            hits.append(Hit(section.heading, "Warranty or guarantee language conflicts with the no-warranty policy",
-                            excerpt(section.text, match.start(), match.end())))
+            hits.append(Hit(section.heading, WARRANTY_MESSAGE, excerpt(section.text, match.start(), match.end())))
+            guaranteed.add(_sentence_span(section.text, match.start(), match.end()))
+        hits += _service_promises(section, guaranteed)
     return hits
 
 
@@ -436,11 +494,7 @@ def check_stray_dollars(text: ExportText, facts: ExportFacts) -> list[Hit]:
         for match in DOLLAR_RE.finditer(section.text):
             if any(start <= match.start() < end for start, end in spans):
                 continue
-            # Sentence boundaries ignore decimal points and preserve newline-separated table/prose rows.
-            before = list(re.finditer(r"[.!?](?:\s|$)|\n", section.text[:match.start()]))
-            start = before[-1].end() if before else 0
-            after = re.search(r"[.!?](?:\s|$)|\n", section.text[match.end():])
-            end = match.end() + after.start() if after else len(section.text)
+            start, end = _sentence_span(section.text, match.start(), match.end())
             if PROVISIONAL_RE.search(section.text[start:end]):
                 continue
             amount = match.group(0).replace("$", "").replace(",", "").strip()
@@ -616,16 +670,12 @@ def check_chart_missing(text: ExportText, facts: ExportFacts) -> list[Hit]:
 def check_visual_unapproved(text: ExportText, facts: ExportFacts) -> list[Hit]:
     if not facts.visual_pending:
         return []
-    counted = any(key in facts.visual_ready for key in facts.visual_pending)
-    items = []
-    for key in facts.visual_pending:
-        label = VISUAL_SLOTS[key].label if key in VISUAL_SLOTS else key
-        if key in facts.visual_ready:
-            n = facts.visual_ready[key]
-            label += f": {n} candidate{'s' if n != 1 else ''} ready, none picked"
-        items.append(label)
-    labels = ("; " if counted else ", ").join(items)
-    return [Hit("Visuals", f"Visuals waiting for a pick: {labels}. Pick or skip them in the Visuals panel, or turn visuals off.")]
+    ready = sum(facts.visual_ready.get(key, 0) for key in facts.visual_pending)
+    if not ready:
+        return [Hit("Cover artwork", "The cover picture is still being made, so this file has none.")]
+    pictures = "1 picture is" if ready == 1 else f"{ready} pictures are"
+    return [Hit("Cover artwork", f"No cover is picked: {pictures} ready. Pick one or choose no cover under Advanced options, Cover artwork, "
+                                 "or turn covers off.")]
 
 
 REGISTRY: dict[str, Check] = {
@@ -637,7 +687,7 @@ REGISTRY: dict[str, Check] = {
     "total_mismatch": Check(check_total_mismatch, "block", "A stated total that differs from the priced total"),
     "quote_total_mismatch": Check(check_quote_total_mismatch, "block", "Quote Summary amounts that differ from the totals computed from the quote lines, or quote lines not shown in Pricing"),
     "payment_conflict": Check(check_payment_conflict, "block", "Payment wording that contradicts the structured payment terms or Upwork escrow"),
-    "warranty_language": Check(check_warranty_language, "warn", "Warranty or guarantee language, which the default rules do not offer"),
+    "warranty_language": Check(check_warranty_language, "warn", "Warranty or guarantee language, uptime figures, and promises of zero impact or no downtime"),
     "stray_dollars": Check(check_stray_dollars, "warn", "Dollar amounts outside Pricing, the schedules and the contract"),
     "internal_leak": Check(check_internal_leak, "block", "Margins, cost rates, utilization, gross-up, platform fees or rate floors in client text"),
     "layout_overflow": Check(check_layout_overflow, "warn", "A one-page PDF section spilled onto extra pages", frozenset({"pdf"})),
@@ -652,5 +702,6 @@ REGISTRY: dict[str, Check] = {
     "internal_wording": Check(check_internal_wording, "warn", "Internal working notes in client text: bid-team notes, intake deferrals, record ids or section ids"),
     "engine_run_changed": Check(check_engine_run_changed, "warn", "The draft was written for an earlier engine run than the current offer"),
     "chart_missing": Check(check_chart_missing, "warn", "A chart was left out of the document"),
-    "visual_unapproved": Check(check_visual_unapproved, "warn", "Generated visuals that are still waiting for the owner's pick"),
+    "proposal_expired": Check(check_proposal_expired, "warn", "The expiration date the workspace gave the proposal has passed"),
+    "visual_unapproved": Check(check_visual_unapproved, "warn", "A cover picture that is still being made or waits for someone to pick it"),
 }

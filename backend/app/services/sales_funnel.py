@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import time
+from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
 
@@ -16,8 +17,10 @@ from sqlmodel import Session, select
 
 from app.core.config import get_settings
 from app.models import Campaign, Client, GeneratedDocument, Proposal, SalesFunnelHandoff, WriteJob
-from app.services import defaults_snapshot, generation_usage, offering_binding, offerings, owners, proposal_contracts, write_jobs
-from app.services.commercial import BillingRateMissing, apply_support_default, resolve_billing_rate
+from app.services import (catalog, defaults_snapshot, generation_usage, offering_binding, offerings, owners,
+                          proposal_contracts, write_jobs)
+from app.services.commercial import (BillingRateMissing, apply_support_default, earliest_open_day, own_validity,
+                                     resolve_billing_rate, validity_sentence)
 from app.services.creation_defaults import apply_creation_defaults
 from app.services.settings_store import get_org_settings
 from app.services.adversarial.service import IN_PROGRESS, delivery_guard
@@ -26,6 +29,7 @@ from app.services.preview_cache import preview_html
 from app.services import file_store
 from app.services.document_storage import resolve
 from app.services.export_check.model import ExportBlocked
+from app.services.offers import OfferRefused, export_guard
 
 LOGGER = logging.getLogger(__name__)
 MAX_HANDOFF_BYTES = 300 * 1024
@@ -282,6 +286,8 @@ def receive(session: Session, raw: bytes, idempotency_key: str, brief: Discovery
     session.add(proposal)
     session.flush()
     proposal_contracts.seed_contracts(session, proposal, contracts)
+    if offering is not None and proposal.proposal_template == "default":
+        catalog.apply_offering_items(session, proposal, offering)  # the service's price items, as on the web
     try:
         job = write_jobs.enqueue(
             session,
@@ -317,6 +323,20 @@ def receive(session: Session, raw: bytes, idempotency_key: str, brief: Discovery
         raise SalesFunnelRejected(409, "This discovery revision was already received") from None
 
 
+_STATED_DATE = re.compile(r"This proposal is valid until [A-Z][a-z]+ \d{1,2}, \d{4}\.")
+
+
+def _states_another_date(markdown: str, document: GeneratedDocument, proposal: Proposal) -> bool:
+    """Whether a saved file names an expiration date the proposal no longer has, or none where it now has one. Only a
+    file older than the proposal's last change counts, so a file is written again once and not at every question."""
+    def utc(moment: datetime) -> datetime:
+        return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+    stated = _STATED_DATE.search(markdown)
+    return ((stated.group(0) if stated else "") != (validity_sentence(proposal) or "")
+            and utc(document.created_at) < utc(proposal.updated_at))
+
+
 def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
     job = session.get(WriteJob, handoff.write_job_id)
     proposal = session.get(Proposal, handoff.proposal_id)
@@ -336,6 +356,8 @@ def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
         raise
 
     try:
+        if not own_validity(proposal):  # a saved file must not outlive the date it states
+            export_guard(proposal, open_day=earliest_open_day(session, proposal))
         markdown_document = session.exec(
             select(GeneratedDocument)
             .where(
@@ -351,6 +373,9 @@ def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
         if not file_store.materialize(markdown_path):
             return {**base, "status": "failed", "error": ROOM_ERROR}
         markdown = markdown_path.read_text(encoding="utf-8")
+        if _states_another_date(markdown, markdown_document, proposal):  # the page below states the date it has now
+            markdown_path = resolve(generate_markdown(session, proposal.id).storage_key, proposal)
+            markdown = markdown_path.read_text(encoding="utf-8")
         html, _etag, _state = preview_html(session, proposal.id, "url")  # the cached preview, URL fonts (FB-32)
         documents = session.exec(
             select(GeneratedDocument)
@@ -360,8 +385,10 @@ def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
             )
             .order_by(GeneratedDocument.created_at)
         ).all()
-    except ExportBlocked:
-        return {**base, "status": "failed", "error": ROOM_ERROR}
+    except (ExportBlocked, OfferRefused):
+        # A person can clear this in the app. "failed" would make the room stop asking for good, so it keeps waiting.
+        LOGGER.warning("sales_funnel.export_waits proposal_id=%s", proposal.id)
+        return {**base, "status": "generating", "error": None}
     except (OSError, RuntimeError, ValueError):
         LOGGER.exception("sales_funnel.render_failed proposal_id=%s", proposal.id)
         return {**base, "status": "failed", "error": ROOM_ERROR}

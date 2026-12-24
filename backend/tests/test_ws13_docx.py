@@ -25,6 +25,7 @@ from tests.test_engagement_binding import standard_bound  # noqa: F401
 from tests.test_engine_pricing_standard import offered  # noqa: F401
 from tests.test_gov import generate, seed, session  # noqa: F401
 from tests.test_msa_2026 import api, bound  # noqa: F401
+from tests.test_validity import frozen_at
 from tests.visual_fixtures import visual_db  # noqa: F401
 
 
@@ -253,24 +254,16 @@ GOV_DOCUMENT_SHA = "2c0e4a1960aac54d727376e60ed011f8bfe9197bdaf4aee39066eb086f77
 GOV_STYLES_SHA = "ff6fe2b8a99a02a50e45e23f7f1adf2952483996705b6fd99901caba26e9297b"
 GOV_MSA_DOCUMENT_SHA = "f48779e05f04cf2b48fecfe953816316df903d0767e78456b50bfe803e834e8d"
 
-# The Gov cover prints the draft's run date, which the writer stamps from the UTC clock (gov_writer_service:
-# datetime.now(timezone.utc)). The hashes above were taken on 2026-10-22, so on any other day they only hold if the
+# The Gov cover prints the draft's run date, which the writer stamps from the workspace's clock (commercial:
+# workspace_today). The hashes above were taken on 2026-10-22, so on any other day they only hold if the
 # writer runs on that day: the two tests below freeze its clock there. Nothing else in the hashed parts reads the
 # clock (gov_document_service prints draft.cover["date"]).
 GOV_HASHES_TAKEN_ON = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
 
 
-class _FrozenClock(datetime):
-    @classmethod
-    def now(cls, tz=None):
-        return GOV_HASHES_TAKEN_ON.astimezone(tz) if tz is not None else GOV_HASHES_TAKEN_ON.replace(tzinfo=None)
-
-
 @pytest.fixture
 def pinned_day(monkeypatch) -> None:
-    from app.services import gov_writer_service
-
-    monkeypatch.setattr(gov_writer_service, "datetime", _FrozenClock)
+    frozen_at(monkeypatch, GOV_HASHES_TAKEN_ON)
 
 
 def _gov_docx(session, proposal):

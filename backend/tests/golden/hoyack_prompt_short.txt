@@ -30,6 +30,8 @@ none provided
 Discovery record:
 - What do they need to accomplish?: Automate manual intake and reporting.
 
+Promises: never write a guarantee, a warranty, an uptime or availability figure, or words such as "zero impact" or "no downtime", unless the agreed scope, the supplied facts or the firm's own rules say that the firm gives it. What the client asks or hopes for may be named as their goal, never as a promise.
+
 Writing rules:
 - Preserve Hoyack's founder-led, practical style.
 - If a campaign is selected, follow its guidance: write in the campaign's voice & tone, lead with its win themes, frame the work for its target client profile, and default scope to its deliverables and exclusions unless the discovery record explicitly overrides them.
@@ -45,7 +47,7 @@ Writing rules:
 - Use the client's blended billing rate for cost calculations unless constraints explicitly override it.
 - If a proposal-level billing_rate_override is present, use it as the blended billing rate.
 - Use the selected pricing method. If it is auto, choose the method that best fits the campaign, constraints, and scope.
-- Open with the pace the app sets (15 hours per week by default). Never raise the pace to meet a date; the app adds a faster option to Pricing when the default misses the client's date, and the prose may mention it.
+- Open with the pace the app sets (15 hours per week by default). In prose, name only the weekly pace the pricing model holds. Never raise the pace to meet a date; the app adds a faster option to Pricing when the default misses the client's date, and the prose may mention it.
 - Hoyack can internally deliver in 100-hour/two-week sprint windows; the client-facing opening pace is the default from context.
 - Explicit In Scope, required, critical, must include, or most important items are protected scope.
 - Do not move protected scope into exclusions, scope limitations, or deferred items unless the user explicitly removes it.

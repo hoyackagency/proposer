@@ -210,6 +210,64 @@ def planned_weeks_valid(model: PricingCostModel) -> bool:
     return bool(model.milestones) and all(ok(m) for m in model.milestones)
 
 
+def plan_weeks(model: PricingCostModel) -> float:
+    """The weeks the schedule runs: to the last planned week, else the model's own timeline."""
+    return max(float(m.end_week) for m in model.milestones) if planned_weeks_valid(model) else float(model.timeline_weeks)
+
+
+def weeks_named(model: PricingCostModel) -> int:
+    """The whole weeks the client is told."""
+    weeks = plan_weeks(model)
+    return max(1, math.ceil(weeks)) if math.isfinite(weeks) else 1
+
+
+def plan_pace(model: PricingCostModel) -> float:
+    """The weekly hours the plan really holds: its hours over the weeks it names, so the two multiply to its total.
+
+    `recommended_weekly_hours` is the most the business works in a week. It places the weeks and sets limits (an Upwork
+    contract's weekly limit, a monthly ceiling), and is not the pace of a plan that runs longer than it needs to. A
+    monthly fee keeps the pace it buys, unless the plan's weeks are not the ones that pace needs."""
+    stored, hours, weeks = float(model.recommended_weekly_hours), float(model.total_hours), weeks_named(model)
+    if not _finite_positive(stored) or not _finite_positive(hours) or plan_weeks(model) <= 0:
+        return stored  # a model that names no pace, or no plan to work one out from
+    if model.monthly_fee and model.term_months and 0 <= weeks - hours / stored <= 1:
+        return stored
+    return round(hours / weeks, 2)
+
+
+def plan_burn(model: PricingCostModel) -> float:
+    """What a week of the plan costs at `plan_pace`; 0 when prices are hidden."""
+    if model.prices_hidden:
+        return 0.0
+    if plan_pace(model) == float(model.recommended_weekly_hours):
+        return float(model.weekly_burn)
+    return round(float(model.total_budget) / weeks_named(model), 2)
+
+
+def as_stated(model: PricingCostModel) -> PricingCostModel:
+    """The model as a writer or reviewer reads it: the pace is the plan's. Never saved; the stored pace is the limit."""
+    return model.model_copy(update={"recommended_weekly_hours": plan_pace(model), "weekly_burn": plan_burn(model)})
+
+
+def pace_rows(hours: float, burn: float) -> tuple[str, str]:
+    """Pricing's two ways to print the pace: alone, and with its weekly cost."""
+    return f"| Pace | {hours:g} hrs/week |", f"| Recommended weekly burn | {hours:g} hrs/week (${burn:,.0f}/week) |"
+
+
+def with_plan_pace(pricing: str, model: PricingCostModel | None) -> str:
+    """Stored Pricing text, or the letter, with the pace row and the monthly budget sentence an earlier version printed
+    from the limit. Only those exact words change; what somebody edited stays."""
+    if model is None or not pricing:
+        return pricing
+    from app.services.proposal_writer_service import with_plan_budget
+
+    pricing = with_plan_budget(pricing, model)
+    old = pace_rows(model.recommended_weekly_hours, model.weekly_burn)
+    new = pace_rows(plan_pace(model), plan_burn(model))
+    swap = dict(zip(old, new))
+    return "\n".join(swap.get(line, line) for line in pricing.split("\n"))
+
+
 def blackout_week_bounds(start: date, window: DateRange) -> tuple[float, float]:
     """Inclusive client dates as half-open working-week offsets, shared by charts and validation.
 
@@ -241,8 +299,7 @@ def from_pricing_model(model: PricingCostModel, terms: PaymentTerms | None) -> E
     only; a total of 0 without that choice is still degenerate.
     """
     validate_monthly_payment_terms(model, terms)
-    planned = planned_weeks_valid(model)
-    weeks = max(float(m.end_week) for m in model.milestones) if planned else float(model.timeline_weeks)
+    planned, weeks = planned_weeks_valid(model), plan_weeks(model)
     hidden = model.prices_hidden
     total_hours, total_price = float(model.total_hours), 0.0 if hidden else _cents(float(model.total_budget)) / 100
     if not model.milestones or weeks < 1 or not (_finite_positive(total_hours) and (hidden or _finite_positive(total_price))):
@@ -265,10 +322,10 @@ def from_pricing_model(model: PricingCostModel, terms: PaymentTerms | None) -> E
             price = float(m.estimate) if math.isfinite(float(m.estimate)) and not hidden else 0.0
             phases.append(Phase(m.milestone, m.milestone, h, price, begin, end, None, None))
             begin = end
-    weekly_burn = 0.0 if hidden else float(model.weekly_burn)
+    weekly_burn = plan_burn(model)
     invoices = _model_invoices(terms, phases, _cents(total_price), weeks) if terms and not hidden else []
     rate = 0.0 if hidden else float(model.billing_rate)
-    return EngagementSchedule("model", None, total_hours, total_price, weekly_hours, weekly_burn, weeks, phases, invoices, terms, None,
+    return EngagementSchedule("model", None, total_hours, total_price, plan_pace(model), weekly_burn, weeks, phases, invoices, terms, None,
                               billing_rate=rate if _finite_positive(rate) else None,
                               phase_basis="planned" if planned else "derived", bands=_bands(model, weeks), prices_hidden=hidden)
 
@@ -328,9 +385,22 @@ _DEPOSIT = re.compile(r"invoice (\d+(?:\.\d+)?)% of the approved project budget 
 _DAYS_AFTER = re.compile(r"payment due (\d+) days after")
 _DUE_WITHIN = re.compile(r"[Ii]nvoices are due within (\d+) days")
 _MONTHLY_FEE = re.compile(r"invoice a flat monthly fee of \$([\d,]+(?:\.\d+)?) at the start of each month for (\d+) months?")
-_CEILING = re.compile(r"Monthly invoices will not exceed \$([\d,]+(?:\.\d+)?)\.")
+_CEILING = re.compile(r"(?:Monthly invoices|The final invoice) will not exceed \$([\d,]+(?:\.\d+)?)\.")
 _REVIEW = re.compile(r"(\d+) business days to review")
 _UPWORK_HOURLY = re.compile(r"bills? the hours worked each week through an Upwork hourly contract(?:, with a weekly limit of (\d+) hours)?")
+
+
+MONTHLY_WORDS = "invoice monthly based on time accrued"
+ONE_INVOICE_WORDS = "send one final invoice when the work ends, based on time accrued"
+
+
+def terms_words_for_plan(text: str, model: PricingCostModel) -> str:
+    """The terms sentence as this plan's schedule bills it: a plan of a month or less has no monthly invoice
+    (_model_invoices gives the deposit and one final row), so its words promise none. Any other terms stay as they are."""
+    if MONTHLY_WORDS not in text or not 0 < plan_weeks(model) <= WEEKS_PER_MONTH:  # 0: a model that names no length
+        return text
+    return (text.replace(MONTHLY_WORDS, ONE_INVOICE_WORDS)
+            .replace("Monthly invoices will not exceed", "The final invoice will not exceed"))
 
 
 def pricing_terms_paragraph(text: str) -> str | None:
@@ -353,7 +423,8 @@ LEGACY_TERMS_SENTENCES: tuple[str, ...] = (
 def terms_from_pricing_text(text: str) -> PaymentTerms | None:
     """The terms Proposer itself wrote into a Pricing section, read back from its own template sentences.
 
-    Only the vocabulary of `_structured_payment_terms` (the hourly sentence the settings generate included), `_escrow_text`,
+    Only the vocabulary of `_structured_payment_terms` (the hourly sentence the settings generate included, in both of its
+    wordings, `terms_words_for_plan`), `_escrow_text`,
     `LEGACY_TERMS_SENTENCES` and the free-text parser's templates is recognised; a reworded or hand-written sentence
     gives None (no terms, no payment table)."""
     sentence = pricing_terms_paragraph(text)
@@ -383,7 +454,7 @@ def terms_from_pricing_text(text: str) -> PaymentTerms | None:
         kind = "substantial_completion"
     elif "on acceptance of each milestone" in sentence:
         kind = "net"
-    elif "invoice monthly based on time accrued" in sentence:
+    elif MONTHLY_WORDS in sentence or ONE_INVOICE_WORDS in sentence:
         kind = "deposit_monthly"
         due = _DUE_WITHIN.search(sentence)
         net_days = int(due.group(1)) if due else None
@@ -504,12 +575,18 @@ def _invoice_money(schedule: EngagementSchedule, value: float) -> str:
     return _whole_money(value)
 
 
+def weeks_shown(schedule: EngagementSchedule) -> int:
+    """The weeks as the basis' own Pricing table counts them: part of a week is a week on the model basis."""
+    weeks = schedule.timeline_weeks
+    return max(math.ceil(weeks) if schedule.basis == "model" else round(weeks), 1)
+
+
 def _summary(schedule: EngagementSchedule) -> str:
     from app.services.engine_pricing_render import day
 
     count = len(schedule.phases)
     noun = "milestone" if count == 1 else "milestones"
-    weeks = max(round(schedule.timeline_weeks), 1)
+    weeks = weeks_shown(schedule)
     # The weekly figure prints only on the model basis, where Pricing states it; engine Pricing states the team's pace.
     weekly = (f" at roughly {pricing_hours(schedule, schedule.weekly_hours)} hours a week"
               if schedule.basis == "model" and _finite_positive(schedule.weekly_hours) else "")
@@ -531,7 +608,7 @@ def glance_tiles(schedule: EngagementSchedule) -> list[tuple[str, str]]:
     it), duration, pace, milestones."""
     from app.services.engine_pricing_render import day
 
-    weeks = max(round(schedule.timeline_weeks), 1)
+    weeks = weeks_shown(schedule)
     tiles: list[tuple[str, str]] = [] if schedule.prices_hidden else [("Total price", _price(schedule, schedule.total_price))]
     tiles.append(("Duration", f"{weeks} {'week' if weeks == 1 else 'weeks'}"))
     if schedule.basis == "engine":

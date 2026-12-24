@@ -8,7 +8,12 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
   Only decide.py writes it. jobs.read puts the three named keys on the field with that path.
 - about: what decide.py needs once the texts are gone, per source id as a string:
   {"2": {"domain": host of a web address or None, "structured": a block found in an uploaded file,
-         "business": [business and legal names the source gives], "mentions": [known names found in its text],
+         "business": [business and legal names the source gives],
+         "written_to": {each business name of the read: whether the text is written to it}, "mentions": [known names found in its text. They do not say whose it is],
+         "headed": {the same names: whether it is a paper headed with that name and written to nobody (heading.py)},
+         "requests": whether it asks for something, "unclear": {the same names: whether it stands in the first lines of a letter or
+         a quote that it does not sign}, "others": [names in its text of persons and firms that were not known to be ours
+         (strangers.py)], "signed": whether it holds our mail domain, our saved address or our signer,
          "digest": tells the same source again in a later read, "warnings": those of `row.warnings` it caused}}.
   Known names are the workspace, the saved company and signer, the owner, and every business name in the read.
 - near: {path: [{"source_id", "value", "names": [names of businesses, or of people, within 500 characters]}]} for the
@@ -18,7 +23,7 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
 - moved: on an earlier read, the id of the one that carries it on (carry.py). It takes no more decisions.
 - work: only while the read runs, removed with the source text (jobs._finish).
   {"windows": [{"page": bool, "parts": [[source id, start, end]]}], "done": [[window, group]] read so far, "found": the
-  Findings so far, "known": {"business", "people", "email"}, "site": {source id: {"originals": the colors
+  Findings so far, "known": {"business", "people", "email", "address"}, "site": {source id: {"originals": the colors
   as the site gives them}}, "logo": the first site's, "spent": seconds of reading so far, "started": how much was
   done when the worker last began, "last": True when it may only finish with what is there}.
 """
@@ -30,6 +35,7 @@ import re
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import PureWindowsPath
 from time import monotonic
 from urllib.parse import urlsplit
@@ -56,12 +62,16 @@ from app.services.setup_fill import (
     diff,
     extractor,
     grounding,
+    heading,
     jobs,
     kinds,
     parse,
+    people,
+    price_lines,
     retention,
     screen,
     sources,
+    strangers,
     suggest,
     targets,
     website,
@@ -94,6 +104,7 @@ UNREADABLE = "We could not read this one. Try again, or paste the text instead."
 NOT_USED = "We could not use what this one says. Try it on its own."
 NOT_REACHED = f"We read up to {MAX_CHARS:,} characters at once, and what came before this one used them. Try it on its own."
 IDENTITY_ONLY = "Only your company details could be read from this site."
+REFUSED = decide.REFUSED
 _COMPANY, _PERSON = "business.identity.", "account.person."
 _STAND_IN = "Name Surname"  # a signer's other details are checked beside a name, whether or not one was found
 _OPEN = ("queued", "waiting", "running")
@@ -108,6 +119,13 @@ _PARTY = re.compile(r"(?m)\b(?i:from|sender|sent by|on behalf of|company|client|
 _SIGNED = re.compile(r"(?m)\b(?i:regards|best wishes|sincerely|yours truly|yours faithfully|thank you|thanks)[ \t]*[,.!]?[ \t]*"
                      r"\n\s*((?:[^\n]{2,60}(?:\n|\Z)){1,3})")
 _MAIL_DOMAIN = re.compile(r"@([\w-]+(?:\.[\w-]+)+)")
+_CALLED = frozenset(("dear", "attn", "attention", "hi", "hello", "ask", "asks", "asking"))
+_TO = _CALLED | {"to", "for"}
+_BETWEEN = frozenset(("the", "our", "all", "everyone", "team", "friends", "people", "staff", "colleagues", "at", "of"))  # "Dear friends at Acme"
+_SENT = frozenset(("addressed", "prepared", "submitted", "sent", "written", "request", "quote", "quotation", "estimate", "invoice",
+                   "bill", "letter", "message", "proposal"))  # to or for
+# A line that opens with "To", or a label. A line that goes on with a small "to" is the middle of a sentence.
+_LABEL = re.compile(r"(?m)^[^\S\n]*T[Oo]\b([^\n]{0,200})|\b(?i:to|for|client|customer|recipient)[^\S\n]*:([^\n]{0,200})")
 
 
 class _Taken:
@@ -155,7 +173,7 @@ def start(session, principal, membership_id, *, files, texts, urls, scope) -> Se
         taken.append(_Taken(len(taken) + 1, "paste", f"Pasted text {number}", hashlib.sha256(content).hexdigest()))
         data[taken[-1].read.id] = content
     for url in urls:
-        taken.append(_Taken(len(taken) + 1, "url", _host(url), hashlib.sha256(b"url " + url.strip().encode()).hexdigest()))
+        taken.append(_Taken(len(taken) + 1, "url", _host(url), hashlib.sha256(b"url " + url.strip().rstrip("/").encode()).hexdigest()))
         data[taken[-1].read.id] = url
     digest = hashlib.sha256(json.dumps([[one.digest for one in taken], scope]).encode()).hexdigest()
     if same := _being_read(session, principal, membership_id, digest):
@@ -255,11 +273,12 @@ def _no_room(windows):
 
 def _known(session, principal):
     """Who the business and its owner are. The worker has no signed-in person to ask."""
-    person, signer = principal.person, get_org_settings(session, principal.organization_id).identity.signature
+    person, identity = principal.person, get_org_settings(session, principal.organization_id).identity
+    signer = identity.signature
     people = [getattr(person, "display_name", None), getattr(person, "email", None), signer and signer.name, signer and signer.email]
     return {"business": list(decide.business_names(session, principal.organization_id)),
             "people": [value for value in dict.fromkeys(people) if value and value.strip()],
-            "email": getattr(person, "email", None)}
+            "email": getattr(person, "email", None), "address": list(identity.address_lines)}
 
 
 def _sentence(exc):
@@ -514,8 +533,8 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
     stored, warnings = row.result_json, list(row.warnings)
     work, known = stored["work"], stored["work"]["known"]
     plain = {key: item["text"] for key, item in texts.items()}
-    clients = set()
-    found = [_visible(Finding.model_validate(item)) for item in work["found"]]
+    clients, refused = set(), _refused(session, row)
+    found = [_visible(one) for item in work["found"] if (one := _besides(Finding.model_validate(item), refused))]
     malformed = [one for one in found if _malformed(one)]
     found = [one for one in found if not any(one is other for other in malformed)]
     found = [*(one for one in found if _by_site(one, stored)),
@@ -524,7 +543,19 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
                                        if one.path == _COMPANY + "address_lines" and isinstance(one.value, list) else one)]
     every = [SourceRead.model_validate(item) for item in stored["sources"]]
     found = zero.only_said(found, every, plain, row.scope)
-    about = _about(stored, found, known, plain)
+    for one in every:
+        if one.id in refused:
+            one.state, one.message, one.ours = "read", REFUSED, False
+    read = [one for one in map(Finding.model_validate, work["found"]) if not _by_site(one, stored)]
+    kept, persons = people.without([one for one in found if not _by_site(one, stored)], read, plain, known["business"], known["people"])
+    found = [one for one in found if _by_site(one, stored)] + kept
+    if any(section.id == "services.offerings" for name in row.scope for section in for_scope(name)):
+        found, unpriced = price_lines.add(found, read, {key: text for key, text in plain.items() if key not in refused})
+        for one in every:
+            if one.id in unpriced:
+                one.message = " ".join(filter(None, (one.message, price_lines.message(unpriced[one.id]))))
+    found, products = _without_products(found, known, plain)
+    about = _about(stored, found, known, plain, {key: [*persons.get(key, ()), *products.get(key, ())] for key in plain})
     whose = screen.Whose(business=tuple(known["business"]), people=tuple(known["people"]), email=known["email"], about=about)
     combined, unused = _combine(found, {one.id for one in every if whose.ours(one)}, clients)
     for one in every:
@@ -533,13 +564,17 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
     settings, version = review_snapshot(session, row.organization_id)
     services, contracts = jobs.saved(session, row.organization_id, {"services": 1, "contracts": 1})
     if profile:
-        guesses, warning = suggest.suggest(combined, list(texts.values()), profile=profile, scope=row.scope, settings=settings,
+        guesses, warning = suggest.suggest(combined, [text for key, text in texts.items() if key not in refused], profile=profile, scope=row.scope, settings=settings,
                                            offerings=[item.name for item in services], blocked=sorted(clients), deadline=deadline)
         combined += zero.only_said(map(_visible, guesses), (), {}, row.scope)
         if warning:
             warnings.append(warning)
+    if _refused(session, row, lock=True) != refused:  # answered in the meantime. From here on, an answer waits.
+        return _finish(session, row, texts)
     sections = _review(combined, malformed, row.scope, settings, services, contracts, warnings, work["site"])
-    if work["logo"]:
+    if work["logo"] and work["logo"]["from"] in refused:
+        row.attachment = row.attachment_type = None  # it must not take the place of the picture of the earlier read
+    elif work["logo"]:
         _add_logo(sections, work["logo"], settings, version)
     row.result_json = {**stored, "sources": [one.model_dump(mode="json") for one in every], "about": about,
                        "near": _near(found, known, plain, about), "clients": sorted(clients)}
@@ -547,19 +582,39 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
     _carry_on(session, row)
 
 
-def _carry_on(session, row):
-    """The lock makes this wait for a decision on the earlier read, and a later decision find that it has moved."""
-    old = session.exec(select(SetupFill).where(
+def _ended_before(row):
+    return select(SetupFill).where(
         SetupFill.organization_id == row.organization_id, SetupFill.membership_id == row.membership_id,
         SetupFill.path == "batch", SetupFill.status == "completed", SetupFill.id != row.id,
-    ).order_by(SetupFill.finished_at.desc(), SetupFill.id.desc()).limit(1).with_for_update()
-        .execution_options(populate_existing=True)).first()
+    ).order_by(SetupFill.finished_at.desc(), SetupFill.id.desc()).limit(1).execution_options(populate_existing=True)
+
+
+def _refused(session, row, lock=False):
+    """The ids of the sources that the person has said are not about the business when they were read before. What they
+    say is in the earlier read, for the day the person changes their mind."""
+    ended = _ended_before(row)
+    old = session.exec(ended.with_for_update() if lock else ended).first()  # no lock before the suggestions: they take a while
+    if old is None or old.result_json.get("moved"):
+        return set()
+    no = carry.refused(old.result_json)
+    return {int(key) for key, about in row.result_json["about"].items() if about.get("digest") in no}
+
+
+def _besides(one, refused):
+    """A finding without the sources that were refused, or None when no other one gives it."""
+    left = [key for key in one.source_ids if key not in refused]
+    return one if left == one.source_ids else one.model_copy(update={"source_ids": left}) if left else None
+
+
+def _carry_on(session, row):
+    """The lock makes this wait for a decision on the earlier read, and a later decision find that it has moved."""
+    old = session.exec(_ended_before(row).with_for_update()).first()
     if old is None or old.result_json.get("moved"):
         return
     ended = old.finished_at if old.finished_at.tzinfo else old.finished_at.replace(tzinfo=UTC)  # SQLite drops it
     before = old.result_json
     again = carry.read_again(row.result_json, before)
-    if not (again or carry.is_open(before) or datetime.now(UTC) - ended < CARRY):
+    if not (again or carry.is_open(before) or carry.refused(before) or datetime.now(UTC) - ended < CARRY):
         return
     picture = old.attachment if not retention.expired(old) else None
     decided = retention.LOGO in before.get("decisions", {})
@@ -641,7 +696,27 @@ def _by_site(finding, stored):
         item["id"] in finding.source_ids and item["kind"] == "url" for item in stored["sources"])
 
 
-def _about(stored, found, known, plain):
+def _without_products(found, known, plain):
+    """In a paper headed with a known name of the business, something it sells is no other name of it. The findings
+    without those names, and the names per source: one can also be the name of a stranger that was taken for a service."""
+    gone = {}
+    for source, text in plain.items():
+        if any(heading.headed(known["business"], text).values()):
+            given = [one.value for one in found if one.path in screen.NAMES_OF_BUSINESS and one.source_ids == [source] and isinstance(one.value, str)]
+            services = _services_of(found, source)
+            gone[source] = heading.products(given, known["business"], services, text)
+    return [one for one in found if one.path not in screen.NAMES_OF_BUSINESS or len(one.source_ids) != 1
+            or not isinstance(one.value, str) or one.value not in gone.get(one.source_ids[0], ())], gone
+
+
+def _services_of(found, source):
+    return [one.value["name"] for one in found if one.path == screen.SERVICES and source in one.source_ids
+            and isinstance(one.value, dict) and isinstance(one.value.get("name"), str)]
+
+
+def _about(stored, found, known, plain, left_out):
+    """What decide.py needs of each source. `left_out` are names it gave as the business's that are not offered. They stay
+    as names of others: a stranger's paper that names us does not become ours because its own name was left out."""
     about = {key: dict(value) for key, value in stored["about"].items()}
     for one in found:
         if one.path.removeprefix(_COMPANY) in screen.BUSINESS_NAMES and one.origin == "stated" and isinstance(one.value, str):
@@ -652,7 +727,50 @@ def _about(stored, found, known, plain):
                            *(name for name in known["people"] if "@" not in name)])
     for source, text in plain.items():
         about[str(source)]["mentions"] = [name for name in names if diff.names_client(name, text)]
+        businesses = list(dict.fromkeys([*known["business"], *(name for item in about.values() for name in item["business"])]))
+        about[str(source)]["written_to"] = _written_to(businesses, text)
+        about[str(source)]["headed"] = heading.headed(businesses, text)
+        about[str(source)]["requests"] = heading.requests(text)
+        about[str(source)]["unclear"] = heading.unclear(businesses, text)
+        ours, street = partial(_own_domain, known=known), known.get("address", [])
+        people_known = [name for name in known["people"] if "@" not in name]
+        written = [line for one in found if one.path == _COMPANY + "address_lines" and source in one.source_ids
+                   and isinstance(one.value, list) for line in one.value if isinstance(line, str)]
+        about[str(source)]["others"] = list(dict.fromkeys([*left_out.get(source, ()), *strangers.names(
+            text, [*known["business"], *people_known, *street, *written], _services_of(found, source), ours)]))
+        about[str(source)]["signed"] = strangers.signed(text, known["people"], street, ours)
     return about
+
+
+def _written_to(names, text):
+    """{name: whether the text is written to that business}. One place is enough: "Dear Acme", "Finch asks the Acme team",
+    a line "To Acme", "Quote for Acme". So is a text that names it only after "to" or "for". Worked out for every name of
+    the read, because the text is gone when the owner says which of them is theirs."""
+    # hello@acme.example greets nobody
+    found, text = dict.fromkeys(names, False), "\n".join(" ".join(word for word in line.split() if "@" not in word) for line in text.splitlines())
+    for umlauts in (False, True):  # as diff.names_client does
+        words, places = diff._words(text, umlauts), {}
+        for at, word in enumerate(words):
+            places.setdefault(word, []).append(at)
+        labels = [diff._words(match[1] or match[2] or "", umlauts) for match in _LABEL.finditer(text)]
+        for name in found:
+            if core := diff._known_by(name, umlauts):
+                found[name] = found[name] or _calls(core, words, places.get(core[0], ()), labels)
+    return found
+
+
+def _calls(core, words, places, labels):
+    size, before = len(core), []
+    for line in labels:
+        first = next((at for at, word in enumerate(line[:6]) if word not in _BETWEEN), 0)
+        if any(line[at:at + size] == core for at in range(first + 1)):
+            return True
+    for at in (at for at in places if words[at:at + size] == core):
+        at = next((back for back in range(at - 1, max(at - 6, -1), -1) if words[back] not in _BETWEEN), None)
+        before.append(None if at is None or words[at] == "to" and at and words[at - 1] == "welcome" else words[at])
+        if before[-1] in _CALLED or before[-1] in _TO and at and words[at - 1] in _SENT:
+            return True
+    return bool(before) and all(word in _TO for word in before)
 
 
 def _spots(path, value):

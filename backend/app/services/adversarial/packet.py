@@ -6,6 +6,7 @@ import json
 import re
 from pathlib import Path
 from uuid import UUID
+from pydantic import ValidationError
 from sqlmodel import Session, func, select
 from app.models.client import CLIENT_INTERNAL_FIELDS
 from app.models import (
@@ -16,8 +17,10 @@ from app.models import (
     Proposal,
     Transcript,
 )
+from app.schemas.proposal_writer import PricingCostModel
 from app.services.commercial import draft_hides_prices
 from app.services.document_profiles import parse_draft
+from app.services.engagement import as_stated
 from app.services.settings_store import get_org_settings
 
 
@@ -41,6 +44,15 @@ def hides_prices(raw: dict) -> bool:
     """draft_hides_prices for a stored draft's JSON: the marker only, never a total of 0."""
     model = raw.get("pricing_model")
     return isinstance(model, dict) and model.get("prices_hidden") is True
+
+
+def with_stated_pace(model: dict) -> dict:
+    """The cost model with the pace the document states; the stored one is the most worked in a week."""
+    try:
+        stated = as_stated(PricingCostModel.model_validate(model))
+    except ValidationError:
+        return model
+    return {**model, "recommended_weekly_hours": stated.recommended_weekly_hours, "weekly_burn": stated.weekly_burn}
 
 
 def hours_only(model: dict) -> dict:
@@ -94,7 +106,7 @@ def proposal_binding(proposal: Proposal) -> dict:
         "updated_at", "status", "created_at", "engine_offer_json", "include_charts", "include_glance", "include_visuals",
         "source_backed", "document_profile", "planning_document_kinds_json", "bidding_methodology", "max_block_hours",
         "offering_id", "review_gate", "quote_terms_json", "organization_id", "membership_id", "defaults_snapshot",
-        "owner_membership_id",
+        "owner_membership_id", "validity_mode",
     })
     # The name the cover prints is the company profile's; the row's own column is legacy. The key stays, so the binding of
     # every proposal whose column holds the profile's name (all but a hand-edited row) hashes as it did.
@@ -274,7 +286,8 @@ def _build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: 
         if hidden and key in ("pricing_snapshot", "subscription_pricing"):
             continue
         if raw.get(key) and not (view is not None and key in ("pricing_model", "pricing_snapshot")):
-            value = hours_only(raw[key]) if hidden and key == "pricing_model" else raw[key]
+            value = with_stated_pace(raw[key]) if key == "pricing_model" else raw[key]
+            value = hours_only(value) if hidden and key == "pricing_model" else value
             documents.append(
                 document(key.replace("_", "-"), "calculator", canonical(value))
             )
