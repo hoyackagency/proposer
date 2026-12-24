@@ -408,6 +408,15 @@ def test_analysis_only_uses_latest_and_limits_excerpts(http, proposal_id):
         assert len(record["answer"]) <= 6002
 
 
+def test_an_analysis_says_only_what_the_transcript_says(http, proposal_id):
+    """Notes that named two products once gave eleven answers written for one other client."""
+    url = f"{API}/proposals/{proposal_id}/transcripts"
+    line = "Kelly keeps the pencil copies in a spreadsheet and types them into QuickBooks."
+    assert http.post(url, data={"content": line}).status_code == 200
+    records = http.post(url + "/analyze").json()
+    assert records and {record["answer"] for record in records} == {line}
+
+
 def test_body_never_resolves_logo_paths_or_renders_raw_paragraphs(monkeypatch, tmp_path):
     from app.services import document_service as docs
 
