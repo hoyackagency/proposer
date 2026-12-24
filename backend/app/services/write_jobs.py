@@ -48,7 +48,7 @@ from app.models import write_job as write_job_model
 from app.models.write_job import ACTIVE, RESERVATION_TTL, RESERVED, WRITE_KINDS, WriteJob, occupies_a_slot
 from app.schemas.planning_document import PlanningGenerateRequest
 from app.schemas.proposal_writer import ProposalWriterInputRequest, ProposalWriterRequest
-from app.services import defaults_snapshot, generation_usage, llm_ledger, proposal_writer_service
+from app.services import defaults_snapshot, engine_pricing, generation_usage, llm_ledger, proposal_writer_service
 from app.services.offering_letter import offering_letter_structure
 from app.services.hermes_client import redact
 from app.services.import_service import strip_nul_bytes
@@ -117,6 +117,7 @@ def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayloa
             request = payload
         else:
             request = ProposalWriterRequest.model_validate(payload) if payload else None
+        _refuse_ignored_rate(session, proposal_id, request)
         return _with_offering_structure(session, proposal_id, request), None
     if kind == "planning_documents":
         request = (payload if isinstance(payload, PlanningGenerateRequest)
@@ -126,6 +127,7 @@ def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayloa
         raise ValueError(f"unknown write kind {kind!r}")
     request = (payload if isinstance(payload, ProposalWriterInputRequest)
                else ProposalWriterInputRequest.model_validate(payload or {}))
+    _refuse_ignored_rate(session, proposal_id, request)
     from app.services.proposal_writer_service import RC3_REQUEST_FIELDS
 
     writer_request = ProposalWriterRequest(
@@ -174,6 +176,13 @@ def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayloa
         else:
             chain = ChainResult(status="skipped", reason="sync_request")
     return Prepared(_with_offering_structure(session, proposal_id, writer_request), definition, chain)
+
+
+def _refuse_ignored_rate(session: Session, proposal_id: UUID, request) -> None:
+    """The routes answer this before anything is queued; a job asks again, for an offer chosen while it waited."""
+    proposal = session.get(Proposal, proposal_id)
+    if request is not None and proposal is not None:
+        engine_pricing.refuse_ignored_rate(session, proposal, request.billing_rate_override)
 
 
 def _refuse_retired_variant(session: Session, proposal: Proposal | None, writer_request: ProposalWriterRequest) -> None:

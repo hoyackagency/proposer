@@ -7,11 +7,13 @@ import re
 from uuid import uuid4
 
 import pytest
+from docx import Document
+from sqlmodel import select
 
 from app.core import auth
-from app.models import Client, Proposal
+from app.models import Client, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalWriterRequest
-from app.services import proposal_writer_service as pws
+from app.services import document_service as docs, proposal_writer_service as pws
 from app.services.identity import ExportIdentity, identity_scope
 from app.services.variants.hoyack import render_writing_rules
 from tests.identity_fixtures import other_identity
@@ -85,7 +87,9 @@ def test_the_draft_made_without_the_ai(rate):
     options = {"billing_rate": rate, "commercial": HOYACK_SETTINGS.commercial}
     with identity_scope(ExportIdentity(other_identity(), CLIENT_ORG)):  # the payment terms name the firm
         neutral = pws._fallback_draft([], None, ProposalWriterRequest(), internal=False, **options)
-    assert not OURS.search(json.dumps(neutral.model_dump(mode="json")))
+    text = json.dumps(neutral.model_dump(mode="json"))
+    assert not OURS.search(text)
+    assert not re.search(r"with you|will be checked|approved (?:first-phase )?budget|fallback", text, re.IGNORECASE)  # no promise, no budget nobody gave
     [stage] = neutral.pricing_model.milestones
     assert [task.task for task in stage.tasks] == ["Confirm needs", "Agree the plan", "Do the work", "Review", "Hand over"]
     assert round(sum(task.hours for task in stage.tasks), 1) == round(stage.hours, 1)
@@ -104,3 +108,57 @@ def test_a_failed_write_in_a_client_workspace_gives_the_neutral_draft(writer, wo
     draft = pws.ProposalDraft.model_validate_json(run.output_json)
     app_words = json.dumps([draft.pricing, draft.scope_limitations, draft.executive_summary.split("\n\n-")[0]])
     assert not re.search(r"automat|harness|proof.of.concept|production integration", app_words, re.IGNORECASE)
+
+
+# The document of a proposal that has no draft yet
+
+ANSWERS = {"what_is_your_pain": "Pencil Copies are typed twice.", "how_will_this_solve": "A researcher assistant fills the Pencil Copy.",
+           "why_should_you_do_this": "Finishing Touches protects the creative design process."}
+
+
+def no_draft_text(session, org, answers) -> str:
+    """The Markdown and the Word document, which must say the same."""
+    seed_hoyack_settings(session, org)
+    proposal = make_proposal(session, org)
+    session.add_all(QARecord(proposal_id=proposal.id, section="s", question_key=key, question="q", answer=answer) for key, answer in answers.items())
+    session.commit()
+    client = session.get(Client, proposal.client_id)
+    client.contact_name = "Pat Lee"
+    records = [*session.exec(select(QARecord).where(QARecord.proposal_id == proposal.id))]
+    document = Document()
+    docs._add_deterministic_executive_summary(document, client, records, proposal)
+    letter = docs._deterministic_executive_summary_markdown(client, records, proposal)
+    word = "\n\n".join(paragraph.text.strip() for paragraph in document.paragraphs)
+    assert [line for line in word.splitlines() if line] == [line for line in letter.splitlines() if line]
+    return "\n".join([letter, docs._default_scope_intro(proposal), *docs._default_scope_items(proposal)])
+
+
+@pytest.mark.parametrize("answers", [{}, ANSWERS])
+def test_a_client_workspaces_document_without_a_draft_has_neutral_words(db_session, answers):
+    text = no_draft_text(db_session, CLIENT_ORG, answers)
+    assert not re.search(r"automat|harness|QuickBooks|catalog|smallest useful|Phase 1|workflow|integration|guarantee", text, re.IGNORECASE)
+    assert "Pat,\n\nThank you for the opportunity to provide this proposal." in text
+    assert "This proposal covers the work described here, within these limits:" in text
+    for answer in answers.values():
+        assert answer in text  # the client's own words, never a text written for another client
+
+
+def test_the_internal_document_without_a_draft_is_unchanged(db_session):
+    text = no_draft_text(db_session, ACME, ANSWERS)
+    assert "the Pencil Copies process depends on manual catalog research" in text and "an agentic AI harness" in text
+    assert "we can evaluate additional automation, integration, reporting, or product work as separate approved scope." in text
+    assert docs.SCOPE_INTRO in text and "Defer downstream automation" in text
+
+
+@pytest.mark.parametrize("org, intro", [(CLIENT_ORG, "This proposal covers the work described here, within these limits:"),
+                                        (ACME, "Phase 1 covers the smallest useful version of the work:")])
+def test_the_scope_section_of_an_export_opens_with_the_workspaces_words(db_session, tmp_path, org, intro):
+    seed_hoyack_settings(db_session, org)
+    proposal = make_proposal(db_session, org)
+    markdown = docs._render_markdown(proposal, db_session.get(Client, proposal.client_id), [], None, None, tmp_path)
+    assert intro in markdown and ("Defer downstream automation" in markdown) is (org == ACME)
+
+
+def test_a_budget_the_firm_gave_is_named_without_the_ai():
+    draft = pws._fallback_draft([], None, ProposalWriterRequest(target_budget=9000), internal=False, billing_rate=100, commercial=HOYACK_SETTINGS.commercial)
+    assert draft.scope_limitations[0] == "Keep the first stage to work that fits within $9,000."

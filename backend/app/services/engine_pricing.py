@@ -50,19 +50,39 @@ def refuse_pricing_edit(session, proposal, draft) -> None:
         raise ConflictError(PRICING_FROM_OFFER)
 
 
-def _typed_rate_reason(typed: float | None, priced_at: str | None) -> str | None:
-    """Why a firm's offer is out of date because of the hourly rate, or None.
+def _priced(rate: str | None) -> str:
+    return f"at ${float(rate):,g} an hour" if rate is not None else "without your hourly rate"
+
+
+def _typed_rate_reason(typed: float | None, priced_at: str | None, *, bid: bool = False) -> str | None:
+    """Why a firm's offer is out of date because of the hourly rate, or None. A formal bid (`bid`) needs its price
+    schedule, so at 0 its way out is another one.
 
     Only a rate typed on the proposal counts, a typed 0 included. The client's or the workspace's rate may change after an
     offer is made, and an offer made before firms were priced at their own rate has none: both stay as they were priced."""
     if typed is None or (priced_at is not None and Decimal(str(typed)) == Decimal(priced_at)):
         return None
-    was = f"at ${float(priced_at):,g} an hour" if priced_at is not None else "without your hourly rate"
+    again = "run the estimate again and choose its new price"
     if typed == 0:
-        return (f"this price was worked out {was}, and the rate on this proposal is now 0, which means prices are not shown; "
-                "clear the offer and regenerate Pricing, or enter an hourly rate and run the estimate again")
-    return (f"this price was worked out {was}, and the rate on this proposal is now ${typed:,g} an hour; "
-            "run the estimate again")
+        way_out = (f"enter an hourly rate, {again}, or clear the offer and give each price item an amount" if bid else
+                   f"clear the offer and regenerate Pricing, or enter an hourly rate, {again}")
+        return (f"this price was worked out {_priced(priced_at)}, and the rate on this proposal is now 0, which means prices "
+                f"are not shown; {way_out}")
+    return f"this price was worked out {_priced(priced_at)}, and the rate on this proposal is now ${typed:,g} an hour; {again}"
+
+
+def refuse_ignored_rate(session, proposal, sent: float | None) -> None:
+    """A client workspace's write that sends an hourly rate to a proposal its offer prices at another one: the offer's price
+    would win and the rate would be dropped in silence, so the write is refused and says so. A 0 goes on, since the price of
+    a chosen offer is never hidden; without a usable offer the writer prices the draft at the rate sent."""
+    if not sent or auth.is_internal(proposal.organization_id) or (view := engine_offer_view(session, proposal)) is None:
+        return
+    if view.approved_rate is not None and Decimal(str(sent)) == Decimal(view.approved_rate):
+        return
+    raise ConflictError(
+        f"This proposal takes its price from its offer, which was worked out {_priced(view.approved_rate)}, so the ${sent:,g} an "
+        f"hour sent with this write would change nothing. Leave the rate out to keep the offer's price, or clear the offer to "
+        f"use ${sent:,g}.")
 
 
 def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
@@ -95,7 +115,8 @@ def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
     firm = not auth.is_internal(proposal.organization_id)
     if firm:
         current.pop("approved_rate", None)
-        reason = _typed_rate_reason(proposal.billing_rate_override, stamped.pop("approved_rate", None))
+        reason = _typed_rate_reason(proposal.billing_rate_override, stamped.pop("approved_rate", None),
+                                    bid=proposal.proposal_template == "gov")
         if reason is not None:
             return None, reason
     changed = sorted(key for key in current.keys() | stamped.keys() if str(current.get(key)) != str(stamped.get(key)))

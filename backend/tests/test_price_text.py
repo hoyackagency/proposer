@@ -6,6 +6,7 @@ from app.services.price_text import (
     name_without_price,
     our_amounts,
     without_prices,
+    without_stale_prices,
 )
 
 PRICES = ["$3,600", "3,600 US dollars", "six thousand dollars", "6 thousand dollars", "€3,600", "3,600 EUR", "£3,600", "CAD 3,600",
@@ -64,3 +65,21 @@ def test_wording_that_says_the_work_is_free(text):
 @pytest.mark.parametrize("text", ["free of defects", "You are free to stop.", "no fee is due for this work until then", "Free up two people."])
 def test_other_uses_of_free_and_no_fee(text):
     assert not FREE_WORDING_RE.search(text)
+
+
+AT_150 = (150, 2250, 18000, 12000, 8000)  # an hour, a week, the total, a milestone, the total over the client's budget
+
+
+@pytest.mark.parametrize(("text", "kept"), [
+    ("At $150 an hour the work costs $18,000, which is $8,000 above your budget.", ""),
+    ("It covers three clinics at $150 an hour.", "It covers three clinics."),
+    ("The work needs 120 hours; at our $150 rate that is $18,000.", "The work needs 120 hours."),
+    ("Total of $18,000 exceeds the $10,000 budget because three clinics are included. Travel is not included.", "Travel is not included."),
+    ("$18k for 120 hours.", ""), ("The $18,000 estimate includes testing.", ""), ("Estimate assumes $150/hr.", ""),
+    ("The clinics add $4,000.", ""), ("Intake form, $12,000", "Intake form"),
+    ("Includes a $500 allowance for licences.", "Includes a $500 allowance for licences."),
+    ("Hosting costs about $200 a month, paid by you.", "Hosting costs about $200 a month, paid by you."),
+    ("Your budget of $18,000 covers the first site only.", "Your budget of $18,000 covers the first site only."),
+    ("Three clinics.\nTwo sites.", "Three clinics.\nTwo sites.")])
+def test_a_price_that_no_longer_holds_is_cut_and_other_amounts_stay(text, kept):
+    assert without_stale_prices(text, AT_150) == kept

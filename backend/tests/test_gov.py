@@ -2,6 +2,7 @@
 import json
 import logging
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 from docx import Document
@@ -893,3 +894,69 @@ def test_gov_attach_without_selection_fails_clearly(session):
     session.commit()
     with pytest.raises(ValueError, match="Include at least one contract on this bid before attaching contracts"):
         generate(session, proposal)
+
+
+# The firm's rate prices a bid, never a rate the AI wrote
+
+def _ai_estimate(rate=150, **over):
+    """120 hours as the AI prices them at `rate`, with its own price in the notes."""
+    return PricingCostModel.model_validate({"billing_rate": rate, "recommended_weekly_hours": 15, "weekly_burn": 15 * rate, "timeline_weeks": 8, "total_hours": 120, "total_budget": 120 * rate, "milestones": [
+        {"milestone": "Build", "scope": "Read the attachments.", "hours": 80, "estimate": 80 * rate, "notes": f"One mailbox. 80 hours at ${rate} an hour."},
+        {"milestone": "Train", "scope": "One session.", "hours": 40, "estimate": 40 * rate, "notes": f"The ${40 * rate:,} covers the guide."}], **over})
+
+
+def _bid(session, rate, **request):
+    proposal = session.exec(select(Proposal)).one()
+    client = session.get(Client, proposal.client_id)
+    client.billing_rate = rate
+    session.commit()
+    newest = session.exec(select(PricingModel).order_by(PricingModel.created_at.desc())).first()
+    price, snapshot, source, _ = gov._price(session, proposal, client, [], [], newest, ProposalWriterRequest(**request), {})
+    return price, snapshot, session.get(PricingModel, UUID(source))
+
+
+def test_a_fresh_bid_estimate_keeps_no_price_the_ai_wrote(session, monkeypatch):
+    seed(session)
+    monkeypatch.setattr(gov, "_call_json", lambda *a, **k: _ai_estimate())
+    price, _, _ = _bid(session, 100, billing_rate_override=100)
+    assert [(r["Amount"], r["Assumptions"]) for r in price.table.rows] == [("$8,000.00", "One mailbox."), ("$4,000.00", "")]
+
+
+def _save(session, cost, model_type="ai_cost_model"):
+    return pws._save_ai_cost_model(session, session.exec(select(Proposal)).one().id, cost)
+
+
+def test_a_bid_prices_the_hours_of_a_saved_ai_estimate_at_the_firms_rate(session, monkeypatch):
+    """The saved row holds the $150 an earlier AI reply named. It asks no model again: the hours stay."""
+    seed(session)
+    monkeypatch.setattr(gov, "_call_json", _no_llm)
+    old = _save(session, _ai_estimate())
+    price, snapshot, record = _bid(session, 100)
+    assert [(r["Quantity / unit"], r["Rate / unit price"], r["Amount"]) for r in price.table.rows] == [
+        ("80 hours", "$100.00 / hour", "$8,000.00"), ("40 hours", "$100.00 / hour", "$4,000.00")]
+    assert "$12,000.00" in price.content and "$150" not in price.model_dump_json() and "$18,000" not in price.model_dump_json()
+    assert snapshot["cost_model"]["total_budget"] == 12000
+    assert record.id != old.id and (record.hourly_rate, record.total_project_budget) == (100, 12000)
+    # Generated again after the client's rate changed, it follows the rate.
+    price, _, record = _bid(session, 120)
+    assert "$14,400.00" in price.content and record.hourly_rate == 120
+
+
+def test_a_saved_price_nobody_worked_out_at_an_ai_rate_stays(session, monkeypatch):
+    """The owner's own amounts, an estimate already at the firm's rate, and a rate of 0, which hides no saved estimate."""
+    from app.services.commercial import BillingRateMissing
+
+    seed(session)
+    monkeypatch.setattr(gov, "_call_json", _no_llm)
+    assert "$18,000.00" in _bid(session, 100)[0].content  # the T&M estimate a person saved at $150
+    saved = _save(session, _ai_estimate(100))
+    price, snapshot, record = _bid(session, 100)
+    assert record.id == saved.id and "record" in snapshot and "$100 an hour" in price.table.rows[0]["Assumptions"]
+    def no_rate(*_):
+        raise BillingRateMissing()
+    for resolved in (lambda *_: 0.0, no_rate):
+        with monkeypatch.context() as patched:
+            patched.setattr("app.services.commercial.resolve_billing_rate", resolved)
+            assert _bid(session, None)[2].id == saved.id
+    explicit = _save(session, _ai_estimate(150, constraint_rationale=gov.EXPLICIT_AMOUNTS_RATIONALE))
+    assert _bid(session, 100)[2].id == explicit.id

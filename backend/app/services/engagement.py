@@ -610,7 +610,7 @@ def _rate_and_pace(schedule: EngagementSchedule) -> str | None:
     """The rate and weekly pace in the words and formats Pricing prints them; None when Pricing states neither."""
     if schedule.basis == "engine":
         return f"Team: {schedule.team}." if schedule.team else None
-    rate = f"${schedule.billing_rate:,.0f}/hr" if schedule.billing_rate else None
+    rate = f"${schedule.billing_rate:,.2f}/hr".replace(".00/", "/") if schedule.billing_rate else None
     pace = f"{schedule.weekly_hours:g} hrs/week" if _finite_positive(schedule.weekly_hours) else None
     if rate and pace:
         return f"Blended billing rate of {rate}, at a recommended {pace}."

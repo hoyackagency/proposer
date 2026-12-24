@@ -49,7 +49,7 @@ from app.services.variants import registry as variant_registry
 from app.services import exhibits as exhibits_service
 from app.services import greeting
 from app.services import quote as quote_service
-from app.services.price_text import name_without_price, without_prices
+from app.services.price_text import name_without_price, without_prices, without_stale_prices
 from app.services.support_pricing import support_line
 from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks, private_runtime, runtime_resolver
 from app.services.commercial import (
@@ -330,11 +330,52 @@ class PricingChecks:
     billing_rate: float | None = None  # the caller's approved rate on the fixed-price path; the model's own rate never wins
     fallback_rate: float | None = None  # the resolved billing rate (app.services.commercial): it wins over a rate the reply names
     default_pace: float | None = None  # the organization's weekly pace, for a reply that names none
+    stated_rate: float | None = None  # the one the owner's words name: it wins when the reply names it too
+
+    def resolved_rate(self, named: float | None) -> float | None:
+        """The resolved billing rate for a reply that names `named`."""
+        return _followed_rate(self.stated_rate, named, self.fallback_rate)
+
+    def price_rate(self, named: float | None) -> float | None:
+        """The rate that prices a reply that names `named`; its own only when no rate is known."""
+        return self.billing_rate or self.resolved_rate(named) or named
 
     @property
     def hidden(self) -> bool:
         """The resolved rate is 0: the owner does not show prices, so the reply is checked for hours and dates only."""
         return self.fallback_rate == 0
+
+
+_HOURLY = r"\s*(?:/|per|an?)\s*(?:billable\s+)?(?:hours?|hr|h)\b"
+_RATE = r"(\d[\d,]*(?:\.\d+)?)"
+STATED_RATE_RE = re.compile(
+    rf"(?:\$|\bUSD)\s*{_RATE}(?:\s*(?:USD|dollars))?{_HOURLY}|(?<![\d.,$]){_RATE}\s*(?:USD|dollars){_HOURLY}"
+    rf"|\b(?:hourly|billing)\s+rate\s*(?:(?:of|is|to|at)\b|[:=])?\s*\$\s*{_RATE}", re.I)
+# "$30-$60 an hour", "from $30 to $60": the other end of a range beside the rate.
+_RANGE_BEFORE_RE, _RANGE_AFTER_RE = re.compile(r"\d\s*(?:[-–—]|to|and|or)\s*$", re.I), re.compile(r"\s*(?:[-–—]|to|and|or)\s*\$?\d", re.I)
+SECTION_INSTRUCTION = "\n\nSection regeneration instruction for "
+
+
+def _stated_rate(request: ProposalWriterRequest | None, proposal: Proposal | None, resolved: float | None) -> float | None:
+    """The one hourly rate the owner's words name ("Charge this client $90 an hour."), the newest words first; None when
+    they name none, a range or several. A rate given as a number, with the write or on the proposal, wins over words, and
+    so does the choice to show no prices."""
+    if (request is None or not resolved or request.billing_rate_override is not None
+            or getattr(proposal, "billing_rate_override", None) is not None):
+        return None
+    for words in reversed((request.adversarial_constraints or "").split(SECTION_INSTRUCTION)):
+        found = list(STATED_RATE_RE.finditer(words))
+        if found:
+            rates = {float(next(filter(None, match.groups())).replace(",", "")) for match in found}
+            in_a_range = any(_RANGE_BEFORE_RE.search(words, 0, match.start()) or _RANGE_AFTER_RE.match(words, match.end()) for match in found)
+            return None if in_a_range or len(rates) > 1 else rates.pop() or None
+    return None
+
+
+def _followed_rate(stated: float | None, named: float | None, resolved: float | None) -> float | None:
+    """The resolved rate, or the one the owner's words name when the AI priced its reply at it: the prompt tells the AI to
+    follow such words, and any other rate it names is its own."""
+    return stated if stated and named is not None and abs(named - stated) < .005 else resolved
 
 
 NO_PRICED_WORK_PROBLEM = "no milestone or task carries hours above 0"
@@ -413,7 +454,7 @@ def _pricing_checks(request, proposal, *, pace: float | None = None, today: date
     approved_rate = float(override) if override and _fixed_price_path(request, proposal) else None
     return PricingChecks(request.target_budget or None, request.target_monthly_budget or None, pace,
                          request.start_date, tuple(request.blackouts), method, today or date.today(), approved_rate,
-                         billing_rate, default_pace)
+                         billing_rate, default_pace, _stated_rate(request, proposal, billing_rate))
 
 
 def _fixed_price_path(request: ProposalWriterRequest, proposal: Proposal | None) -> bool:
@@ -1378,9 +1419,9 @@ def update_latest_proposal_draft(
 
 def _keep_price_choice(session: Session, proposal: Proposal, current: ProposalDraft,
                        writer_request: ProposalWriterRequest) -> None:
-    """Regenerating a section other than Pricing keeps the draft's own choice to show prices or not: the new text must
-    match the Pricing that stays. A hidden draft is rewritten at 0; a priced one, once the live choice is 0, at the
-    draft's own rate. An engine-priced draft is left alone, since its price is never hidden."""
+    """Regenerating a section other than Pricing keeps the draft's own rate, and so its choice to show prices or not: the
+    new text must match the Pricing that stays, whatever the rate is now. A hidden draft is rewritten at 0. An
+    engine-priced draft is left alone, since the offer sets its price, and a planning one keeps its own table."""
     if current.engine_run_id:
         return
     if draft_hides_prices(current):
@@ -1388,8 +1429,24 @@ def _keep_price_choice(session: Session, proposal: Proposal, current: ProposalDr
         return
     rate = current.pricing_model.billing_rate if current.pricing_model is not None else 0
     sent = writer_request.billing_rate_override
-    if rate > 0 and (sent == 0 or (sent is None and hides_prices_now(session, proposal))):
+    if rate > 0 and (not _is_planning_request(writer_request) or sent == 0 or (sent is None and hides_prices_now(session, proposal))):
         writer_request.billing_rate_override = rate
+
+
+def _match_kept_pricing(session: Session, proposal: Proposal, merged: ProposalDraft, regenerated: ProposalDraft,
+                        section_key: str) -> ProposalDraft:
+    """A section other than Pricing was rewritten by a run that estimated the work again (`regenerated`). Where its
+    figures differ from the Pricing that stays, the letter's budget sentence follows the Pricing, and so does the newest
+    saved price, which later writes read. A price that comes from an engine offer is the offer's in both drafts."""
+    kept, rewritten = merged.pricing_model, regenerated.pricing_model
+    if merged.engine_run_id or regenerated.engine_run_id or kept is None or (rewritten is not None and all(
+            getattr(kept, key) == getattr(rewritten, key)
+            for key in ("billing_rate", "total_hours", "total_budget", "weekly_burn", "monthly_fee"))):
+        return merged
+    _save_ai_cost_model(session, proposal.id, kept)
+    if section_key != "executive_summary":
+        return merged
+    return ensure_budget_statement(merged, previous=rewritten, include_signature=proposal.membership_id is None)
 
 
 @with_export_identity
@@ -1415,7 +1472,7 @@ def regenerate_proposal_section(
     current = ProposalDraft.model_validate_json(latest_run.output_json)
     writer_request = _writer_request_from_run(latest_run)
     if request.instruction:
-        note = f"\n\nSection regeneration instruction for {section_key}: {request.instruction}"
+        note = f"{SECTION_INSTRUCTION}{section_key}: {request.instruction}"
         writer_request.adversarial_constraints = (writer_request.adversarial_constraints or "") + note
     planning = _is_planning_request(writer_request)
     if not planning:
@@ -1464,6 +1521,8 @@ def regenerate_proposal_section(
             # The merged draft keeps its previous table, so it keeps the row that table was saved as.
             planning_fields = {"pricing_model_id": _loads_dict(latest_run.input_json).get("pricing_model_id")}
     merged = ProposalDraft.model_validate(data)
+    if not planning:
+        merged = _match_kept_pricing(session, session.get(Proposal, proposal_id), merged, regenerated, section_key)
     # The fresh run's guard judged the fresh draft, not this merge: a stray figure in the
     # merged section would otherwise be saved as a clean run, and a flag on a field that
     # was not merged would wrongly carry over. Check the draft that is actually saved.
@@ -1634,19 +1693,18 @@ def _regenerate_pricing_section(
         llm_config = _resolve_llm_config(writer_request, role="pricing", session=session)
         model_used = _llm_model_used(llm_config)
     except Exception:
-        target_budget = writer_request.target_budget or (pricing.total_project_budget if pricing else 0)
-        if billing_rate == 0:
-            target_budget = 0  # prices are not shown: a budget or an older estimate says nothing about the hours
-        cost_model = _fallback_cost_model(target_budget, billing_rate, commercial.weekly_pace_hours,
+        cost_model = _fallback_cost_model(_fallback_budget(writer_request, pricing, billing_rate), billing_rate, commercial.weekly_pace_hours,
                                           internal=auth.is_internal(proposal.organization_id))
     method = effective_pricing_method(writer_request, proposal, _proposal_campaigns(proposal))
+    billing_rate = _followed_rate(_stated_rate(writer_request, proposal, billing_rate), cost_model.billing_rate, billing_rate)
     normalized = _normalize_writer_pricing(cost_model, billing_rate, writer_request, method, session,
                                            commercial=commercial)
     if normalized:
         normalized = normalized.model_copy(update={"engagement_term": getattr(current.pricing_model, "engagement_term", None)})
         normalized = _apply_calendar(normalized, writer_request, today=today, max_pace=commercial.max_pace_hours)
     normalized, resolved, method = _terms_for_draft(normalized, writer_request, proposal, session, qa_records=qa_records)
-    data = current.model_dump()
+    # The new Pricing is not an engine offer's: an offer that is still set, and out of date, stops the export itself.
+    data = {**current.model_dump(), "engine_run_id": None}
     if normalized:
         normalized = normalized.model_copy(update={"client_budget": writer_request.target_budget or None, "client_monthly_budget": writer_request.target_monthly_budget or None, "pricing_method": method})
         data["pricing_model"] = normalized.model_dump()
@@ -2393,12 +2451,12 @@ def _checked_pricing_reply(model: PricingCostModel, text: str, problems: list[st
     if checks is not None and checks.billing_rate:
         checked = checked.model_copy(update={"billing_rate": checks.billing_rate})
     if checks is not None:
-        checked = _normalize_pricing_model(_method_fields(checked, checks.method), checks.fallback_rate,
-                                           default_pace=checks.default_pace)
+        rate = checks.resolved_rate(checked.billing_rate)
+        checked = _normalize_pricing_model(_method_fields(checked, checks.method), rate, default_pace=checks.default_pace)
         pace = checks.pace
         if pace is None and checks.method == "subscription":
             pace = fee_pace(checked) or checks.default_pace
-        checked = _normalize_pricing_model(checked, checks.fallback_rate, pace=pace, default_pace=checks.default_pace)
+        checked = _normalize_pricing_model(checked, rate, pace=pace, default_pace=checks.default_pace)
     # Serialize the accepted representation on first success and after correction alike.
     return checked, checked.model_dump_json() if checked is not model else text
 
@@ -2423,8 +2481,10 @@ def _priced_cost_model(raw: str, checks: PricingChecks | None = None) -> tuple[P
     data.pop("prices_hidden", None)  # the owner's choice, never the model's
     if checks is not None and checks.hidden:
         data = _hidden_figures(data)
-    elif checks is not None and checks.method == "fixed_price":
-        data = _figures_from_milestone_hours(data, checks)
+    elif checks is not None:
+        data = without_reply_prices(data, checks.price_rate(_number(data.get("billing_rate"))), checks.target_budget)
+        if checks.method == "fixed_price":
+            data = _figures_from_milestone_hours(data, checks)
     problems = _unpriced_figures(data, checks)
     if checks is not None and checks.method == "fixed_price" and _no_priced_data(data):
         problems = [*problems, NO_PRICED_WORK_PROBLEM]
@@ -2467,6 +2527,42 @@ def _hidden_figures(data: dict) -> dict:
     return fixed
 
 
+def without_reply_prices(data: dict, rate: float | None, budget: float | None = None) -> dict:
+    """A reply that prices the work at another rate than `rate`, the one the draft uses, without what its texts say of that
+    price. The figures are worked out again, but its sentences would still tell the client the old ones."""
+    hours, total = _number(data.get("total_hours")) or 0, _number(data.get("total_budget")) or 0
+    named = _number(data.get("billing_rate")) or (total / hours if hours > 0 else 0)
+    if not rate or named <= 0 or abs(named - rate) < .005:
+        return data
+    milestones = data.get("milestones") if isinstance(data.get("milestones"), list) else []
+    figures = [named, named * hours, total, total - (budget or total), *(_number(data.get(key)) or 0 for key in ("weekly_burn", "monthly_fee")),
+               *(_number(m.get("estimate")) or 0 for m in milestones if isinstance(m, dict))]
+    figures = [figure for figure in figures if figure > 0]
+
+    def cleaned(item, **rules):
+        """The item with each named text cleaned; a reply with another shape is left to the checks that follow."""
+        return {**item, **{key: rule(item[key]) for key, rule in rules.items() if isinstance(item.get(key), str)}} if isinstance(item, dict) else item
+
+    def text(value: str) -> str:
+        return without_stale_prices(value, figures)
+
+    def milestone(item, number: int):
+        name = name_without_price(str(item.get("milestone") or ""), f"Milestone {number}") if isinstance(item, dict) else ""
+        fixed = cleaned(item, milestone=lambda _: name, scope=lambda value: text(value) or name, notes=text)
+        if isinstance(fixed, dict) and isinstance(fixed.get("tasks"), list):
+            fixed["tasks"] = [cleaned(task, task=lambda value, at=at: name_without_price(value, f"Task {at}"), notes=text)
+                              for at, task in enumerate(fixed["tasks"], 1)]
+        return fixed
+
+    fixed = cleaned(data, budget_gap_reason=text, constraint_rationale=text)
+    if milestones:
+        fixed["milestones"] = [milestone(item, number) for number, item in enumerate(milestones, 1)]
+    if isinstance(data.get("deferred_items"), list):
+        fixed["deferred_items"] = [left for item in data["deferred_items"]
+                                   if (left := name_without_price(item, "") if isinstance(item, str) else item)]
+    return fixed
+
+
 def _figures_from_milestone_hours(data: dict, checks: PricingChecks) -> dict:
     """A fixed-price reply whose milestones carry hours, with totals the model left zero, null or missing.
 
@@ -2475,7 +2571,7 @@ def _figures_from_milestone_hours(data: dict, checks: PricingChecks) -> dict:
     milestones = data.get("milestones")
     if not isinstance(milestones, list) or not all(isinstance(m, dict) for m in milestones):
         return data
-    rate = checks.billing_rate or checks.fallback_rate or _number(data.get("billing_rate"))
+    rate = checks.price_rate(_number(data.get("billing_rate")))
     if rate is None or rate <= 0:
         return data
     repaired, hours = [], []
@@ -2555,21 +2651,28 @@ def _unpriced_figures(data: dict, checks: PricingChecks | None = None) -> list[s
         total = data.get("total_budget")
         if fee is not None and months is not None and isinstance(total, (int, float)) and abs(fee * months - total) > 1:
             problems.append(f"monthly_fee × term_months is ${fee * months:,.0f}, not total_budget ${total:,.0f}")
-    if checks and isinstance(data.get("total_budget"), (int, float)):
-        # The client's budget is compared with the price at the firm's rate, which is what the draft will say.
-        named, firm = _number(data.get("billing_rate")), checks.billing_rate or checks.fallback_rate
-        at_firm_rate = firm / named if firm and named and named > 0 else 1
-        total = round(data["total_budget"] * at_firm_rate, 2)
-        monthly = _number(data.get({"subscription": "monthly_fee", "t_and_m": "weekly_burn"}.get(checks.method)))
-        if monthly is not None:
-            monthly = round(monthly * at_firm_rate, 2)
-            if checks.method == "t_and_m":
-                monthly = math.ceil(monthly * 52 / 12)
+    if checks and (priced := _priced_reply(data, checks, pace=checks.pace)) is not None:
+        # The client's budget is compared with the price the draft will show: the hours at the firm's rate.
+        total = priced.total_budget
+        monthly = {"subscription": priced.monthly_fee, "t_and_m": math.ceil(priced.weekly_burn * 52 / 12)}.get(checks.method)
         over = ((checks.target_budget and total > checks.target_budget)
                 or (checks.target_monthly_budget and monthly is not None and monthly > checks.target_monthly_budget))
         if over and not str(data.get("budget_gap_reason") or "").strip():
             problems.append(f"{BUDGET_GAP_PROBLEM} although the price exceeds the client's budget")
     return problems
+
+
+def _priced_reply(data: dict, checks: PricingChecks, *, pace: float | None = None) -> PricingCostModel | None:
+    """The reply's hours at the rate the draft will use; None for null or malformed figures, which are the full model
+    validator's responsibility."""
+    try:
+        model = PricingCostModel.model_validate(data)
+    except ValidationError:
+        return None
+    if checks.billing_rate:
+        model = model.model_copy(update={"billing_rate": checks.billing_rate})
+    return _normalize_pricing_model(_method_fields(model, checks.method), checks.resolved_rate(model.billing_rate), pace=pace,
+                                    default_pace=checks.default_pace or PricingCostModel().recommended_weekly_hours)
 
 
 def _pace_week_problem(hours: float, pace: float, last: float) -> str | None:
@@ -2595,12 +2698,7 @@ def _planned_week_problems(data: dict, milestones: list, checks: PricingChecks) 
     if problems or len(spans) != len(milestones):
         return [PLANNED_WEEKS_PROBLEM + problem for problem in problems]
     # Validate against the same normalized hours and subscription money that finalisation uses.
-    # Null/malformed figures remain the full model validator's responsibility.
-    try:
-        normalized = _normalize_pricing_model(_method_fields(PricingCostModel.model_validate(data), checks.method),
-                                              checks.fallback_rate, default_pace=checks.default_pace)
-    except ValidationError:
-        normalized = None
+    normalized = _priced_reply(data, checks)
     pace = checks.pace
     if pace is None and checks.method == "subscription":
         fee = normalized.monthly_fee if normalized else data.get("monthly_fee")
@@ -2767,6 +2865,20 @@ Discovery record:
     return context + (f"\n{engine_facts.strip()}\n" if engine_facts else "")
 
 
+def _fallback_budget(request: ProposalWriterRequest, pricing: PricingModel | None, billing_rate: float) -> float:
+    """What a draft written without the AI is priced at: the budget the request names, else the saved price. A saved AI
+    estimate keeps its hours, at the resolved rate; its total may come from a rate the AI named. 0 when there is neither,
+    and at a rate of 0, where a budget or an older estimate says nothing about the hours."""
+    if billing_rate == 0:
+        return 0
+    if request.target_budget or pricing is None:
+        return request.target_budget or 0
+    if pricing.model_type == "ai_cost_model" and (hours := pricing.estimated_hours or 0) > 0 \
+            and abs(hours * pricing.hourly_rate - pricing.total_project_budget) < 1:
+        return round(hours * billing_rate, 2)
+    return pricing.total_project_budget
+
+
 def _fallback_draft(
     qa_records: list[QARecord],
     pricing: PricingModel | None,
@@ -2781,14 +2893,12 @@ def _fallback_draft(
     `billing_rate` is the run's resolved rate. It wins over a saved pricing record's, which an earlier AI reply may have
     set. At 0 the draft shows no price: neither the saved record nor the budget is read, and the hours are one week's."""
     hidden = billing_rate == 0
-    if hidden:
-        pricing = None
-    budget = 0 if hidden else request.target_budget or (pricing.total_project_budget if pricing else 0)
+    budget = _fallback_budget(request, pricing, billing_rate)
     budget_text = f"${budget:,.0f}" if budget else "the approved first-phase budget"
     constraints_note = request.adversarial_constraints.strip() if request.adversarial_constraints else ""
     cost_model = _fallback_cost_model(budget, billing_rate, commercial.weekly_pace_hours, internal=internal)
     if not internal:
-        return _neutral_fallback_draft(qa_records, cost_model, f"${budget:,.0f}" if budget else "the approved budget",
+        return _neutral_fallback_draft(qa_records, cost_model, budget,
                                        _payment_terms_for_request(request, commercial), constraints_note)
     return ProposalDraft(
         overview_objectives=_answer(qa_records, "what_need_to_accomplish")
@@ -2827,33 +2937,33 @@ def _fallback_draft(
     )
 
 
-NEUTRAL_STAGE = "Confirm what is needed, agree the plan, do the work, review it with you and hand it over."
+NEUTRAL_STAGE = "Confirm what is needed, agree the plan, do the work, review it and hand it over."
 NEUTRAL_TASKS = (("Confirm needs", .10), ("Agree the plan", .15), ("Do the work", .50), ("Review", .15), ("Hand over", .10))
 
 
-def _neutral_fallback_draft(qa_records: list[QARecord], cost_model: PricingCostModel, budget_text: str, payment_terms: str,
+def _neutral_fallback_draft(qa_records: list[QARecord], cost_model: PricingCostModel, budget: float, payment_terms: str,
                             constraints_note: str) -> ProposalDraft:
     """The draft a client workspace gets when the AI gave none. It promises nothing and names no kind of work."""
     hidden = cost_model.prices_hidden
     return ProposalDraft(
         overview_objectives=_answer(qa_records, "what_need_to_accomplish")
-        or "The first stage confirms what is needed and how the finished work will be checked.",
+        or "The first step is to confirm what is needed.",
         issues_you_face=_answer(qa_records, "what_is_your_pain")
-        or "The need behind this work is confirmed with you before anything else starts.",
+        or "The need behind this work is still to be confirmed.",
         solutions_that_define_success=_answer(qa_records, "how_will_this_solve")
-        or "The work is done in stages, and each stage is checked with you before the next one starts.",
+        or "The work follows the scope agreed in this proposal.",
         scope_limitations=[
-            "Keep the first stage to the work agreed in this proposal." if hidden else f"Keep the first stage to work that fits within {budget_text}.",
+            f"Keep the first stage to work that fits within ${budget:,.0f}." if budget else "Keep the first stage to the work agreed in this proposal.",
             "Work outside the stated scope needs written approval before it starts.",
         ],
         pricing=("" if hidden else  # the finished draft's Pricing is rendered from the cost model
             "| Milestone | Scope | Hours | Estimate | Notes |\n"
             "| --- | --- | ---: | ---: | --- |\n"
-            f"| First stage | {NEUTRAL_STAGE} | {cost_model.milestones[0].hours:g} | {budget_text} | |\n\n"
+            f"| First stage | {NEUTRAL_STAGE} | {cost_model.milestones[0].hours:g} | {_money(cost_model.total_budget)} | |\n\n"
             f"{payment_terms}\n\n"
         ) + "Additional work should be approved in writing before it starts.",
         executive_summary=("Thank you for the opportunity to provide this proposal. The first step is to confirm what you need and "
-                           "agree the plan. The work then follows in stages, and I review each one with you before I hand it over."),
+                           "agree the plan. The work then follows the agreed scope."),
         adversarial_estimate_notes=[
             "Check the scope against the time and the budget that are available.",
             constraints_note or "No constraints were given.",
@@ -2881,6 +2991,8 @@ def _fallback_cost_model(budget: float, billing_rate: float, weekly_hours: float
             "tasks": [{"task": task, "hours": round(total_hours * share, 2), "notes": "Internal estimate."} for task, share in NEUTRAL_TASKS],
         }],
         "deferred_items": ["Work outside the stated scope is agreed separately."],
+        "constraint_rationale": ("Written without the AI: one week at the usual pace, and no price is shown." if rate == 0 else
+                                 "Written without the AI: the budget or the saved estimate, at the hourly rate that applies."),
     }
     return PricingCostModel(**{**dict(
         billing_rate=rate,
@@ -3120,6 +3232,8 @@ def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, r
         commercial = get_org_settings(session, proposal).commercial
     if billing_rate is None:
         billing_rate = _effective_billing_rate(commercial, client, request or ProposalWriterRequest(), proposal)
+    if draft.pricing_model is not None:  # its rate is one the checks accepted
+        billing_rate = _followed_rate(_stated_rate(request, proposal, billing_rate), draft.pricing_model.billing_rate, billing_rate)
     pricing_model = _normalize_writer_pricing(draft.pricing_model, billing_rate, request, method, session,
                                               commercial=commercial)
     if pricing_model and session is not None:
@@ -3245,7 +3359,7 @@ def _summary_rows(cost_model: PricingCostModel, method: str) -> list[str]:
         return [f"| Total estimated hours | {cost_model.total_hours:g} |",
                 f"| Pace | {cost_model.recommended_weekly_hours:g} hrs/week |",
                 f"| Estimated timeline | {cost_model.timeline_weeks} weeks |"]
-    rows = [f"| Blended billing rate | ${cost_model.billing_rate:,.0f}/hr |",
+    rows = [f"| Blended billing rate | {_money(cost_model.billing_rate)}/hr |",
             f"| Total estimated hours | {cost_model.total_hours:g} |"]
     rows.append(f"| {'Fixed price' if method == 'fixed_price' else 'Total estimated budget'} | ${cost_model.total_budget:,.0f} |")
     if method == "subscription" and cost_model.monthly_fee and cost_model.term_months:
