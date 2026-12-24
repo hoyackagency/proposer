@@ -5,6 +5,9 @@ has one ``SettingsEvent``. A read resolves the organization (a proposal's, the o
 its row's document; an organization with no row reads its starting values, which depend on its kind, and reading never
 writes. A write creates the row first when there is none (version 1, a "created" event by the system), then bumps the
 version and records one event with each changed field's old and new value. A write that changes nothing writes nothing.
+
+A row may hold groups and keys a newer version of the app wrote (app.services.unknown_settings). A read and the change
+history leave them out, every write puts them back unchanged, and a log line only names them.
 """
 
 import json
@@ -29,7 +32,7 @@ from app.schemas.company_profile import CompanyProfile
 from app.schemas.org_settings import (
     GROUPS, CommercialSettings, HourlyTerms, IdentitySettings, OrgSettings, PlanningTemplatesSettings, VisualsSettings, from_profile,
 )
-from app.services import file_store
+from app.services import file_store, unknown_settings
 from app.services.org_settings_seed import (
     NEUTRAL_PROFILE, neutral_contract, neutral_identity, seed_commercial, seed_contract, seed_document_defaults,
     seed_identity, seed_settings, signature_visuals,
@@ -42,6 +45,9 @@ CREATED_GROUP = "created"  # settings_group of the event that records a row's fi
 SYSTEM_ACTOR_ID = "system"
 SYSTEM_ACTOR_NAME = "System"
 PROFILE_GROUP = "company_profile"  # settings_group of the event of a whole-profile write
+UPGRADE_GROUP = "settings_upgrade"  # settings_group of the events alembic 0028 recorded
+# Settings this version no longer has, in events recorded before they went (alembic 0027): still history.
+RETIRED_FIELDS = frozenset({"commercial.default_payment_terms"})
 _ATTEMPTS = 3
 
 
@@ -208,12 +214,26 @@ def _default_visuals(organization_id: UUID | None) -> VisualsSettings:
     return signature_visuals() if default_visual_preset(organization_id) == "signature" else VisualsSettings()
 
 
+_reported: set[tuple] = set()  # what _known_document has logged, so a read does not repeat it
+
+
+def _known_document(row: OrgSettingsRow) -> dict:
+    """The row's document without what a newer version of the app added. The names of the keys left out are logged,
+    once per organization in a process; their values never are."""
+    document, unknown = unknown_settings.known(OrgSettings, row.settings)
+    if unknown and (seen := (row.organization_id, *unknown)) not in _reported:
+        _reported.add(seen)
+        LOGGER.warning("org_settings.unknown_keys_kept organization_id=%s keys=%s", row.organization_id or "none",
+                       ",".join(unknown))
+    return document
+
+
 def resolved_settings(row: OrgSettingsRow) -> OrgSettings:
     """Resolve the old generic seed without modifying stored JSON, versions or history.
     An explicit direction distinguishes an owner's deliberate Neutral selection from a legacy default.
     A customized legacy style keeps its palette with neutral direction.
     """
-    settings = OrgSettings.model_validate(row.settings)
+    settings = OrgSettings.model_validate(_known_document(row))
     if "scene_direction" not in settings.visuals.model_fields_set and settings.visuals == VisualsSettings():
         settings.visuals = _default_visuals(row.organization_id)
     return settings
@@ -323,7 +343,7 @@ def _write(session: Session, organization_id: UUID | None, change: Callable[[Org
             document["visuals"] = row.settings["visuals"]
         else:
             document.pop("visuals")
-    row.settings = document
+    row.settings = unknown_settings.keep(OrgSettings, row.settings, document)
     row.version += 1
     row.updated_by = actor.id
     row.updated_at = datetime.now(timezone.utc)
@@ -524,3 +544,24 @@ def history(session: Session, organization_id: UUID | None, limit: int = 50) -> 
         else SettingsEvent.organization_id == organization_id
     return list(session.exec(select(SettingsEvent).where(where).order_by(SettingsEvent.version.desc())
                              .limit(limit)).all())
+
+
+def shown_changes(event: SettingsEvent) -> tuple[str, list[dict]] | None:
+    """An event's group and changes as this version may show them, without the settings and keys a newer version of the
+    app recorded; None for an event that then has nothing left to show. An event of a group this version does not have
+    is shown under the group of its first change that it does."""
+    shown = []
+    for change in event.changes:
+        group, _, name = change["field"].partition(".")
+        model = GROUPS.get(group)
+        if change["field"] in RETIRED_FIELDS:
+            shown.append(change)
+        elif model is not None and (not name or name in model.model_fields):
+            old, new = (unknown_settings.known_field(model, name, change[side]) for side in ("old", "new"))
+            if old != new or change["old"] == change["new"]:  # a new logo under the same name is recorded as no change
+                shown.append({"field": change["field"], "old": old, "new": new})
+    if event.changes and not shown:
+        return None
+    if event.settings_group in {*GROUPS, CREATED_GROUP, PROFILE_GROUP, UPGRADE_GROUP}:
+        return event.settings_group, shown
+    return (shown[0]["field"].partition(".")[0], shown) if shown else None

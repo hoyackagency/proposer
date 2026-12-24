@@ -35,6 +35,7 @@ from app.services.settings_store import (
     get_org_settings,
     history,
     resolved_settings,
+    shown_changes,
     store_logo,
     write_group,
 )
@@ -178,9 +179,9 @@ def read_visual_presets(response: Response, principal: Principal | None = Caller
 @router.get("/history", response_model=list[SettingsEventRead])
 def read_settings_history(session: SessionDep, limit: int = Query(50, ge=1, le=200),
                           principal: Principal | None = HistoryReader) -> list[SettingsEventRead]:
-    events = history(session, _organization(principal), limit)
+    events = [(event, shown_changes(event)) for event in history(session, _organization(principal), limit)]
     return [SettingsEventRead(version=event.version, at=event.at, actor_id=event.actor_id, actor_name=event.actor_name,
-                              group=event.settings_group, changes=event.changes) for event in events]
+                              group=shown[0], changes=shown[1]) for event, shown in events if shown is not None]
 
 
 @router.patch("/{group}", response_model=SettingsDocument, responses={409: {"model": SettingsConflict}})
