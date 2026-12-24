@@ -510,3 +510,23 @@ def test_a_project_that_still_names_its_client_may_not_name_it(summary, client):
     left = {"value": {"title": "Shop network", "client_type": "Grocer", "summary": summary}, "source_ids": [2], "evidence": None, "confidence": "high"}
     value = combine.again("experience.past_performance", [left], {2}, ["Birch Market"]).value
     assert value.get("client_name") == client and not value.get("may_name_client")
+
+
+def test_answers_from_two_tabs(reader, db_session):
+    """A tab that was opened before the no still shows all, and each answer can come twice."""
+    before = start(reader, db_session, "one.txt", "two.txt")
+    found = answer(reader, answer(reader, before, "n1"), "y2")
+    end = end_state(db_session, found)
+    assert end_state(db_session, answer(reader, answer(reader, before, "n1"), "y2")) == end == end_state(db_session, answer(reader, before, "y2 n1"))
+    raw, copy = db_session.connection().connection.driver_connection, sqlite3.connect(":memory:")
+    db_session.rollback()
+    raw.backup(copy)
+    for path in fields(before):  # what the older tab offers: a yes, a no and an undo of each
+        for do, data in (("apply", {"accept": [path], "edits": {}}), ("skip", {"paths": [path]}), ("undo", {"paths": [path]})):
+            assert reader.client.post(f"{ROOT}/{before['id']}/{do}", json=data).status_code < 500, (path, do)
+            now = end_state(db_session, review(reader, before))
+            for one in ONLY["n1"] if do != "apply" else ():
+                assert one not in json.dumps([now["services"], now["projects"]]), (path, do, one)
+            db_session.rollback()
+            db_session.expire_all()
+            copy.backup(raw)
