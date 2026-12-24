@@ -190,6 +190,47 @@ def test_warranty_language_still_hits_offers(text) -> None:
     assert ids(run(doc(("Solutions That Define Success", text)), ExportFacts(format="pdf"))) == ["warranty_language"]
 
 
+# Walk 2026-12-23 (B4): the export said nothing about these promises, which nobody gave.
+@pytest.mark.parametrize("text", [
+    "The new setup is designed for 99.9% uptime.", "We keep availability at 99.95 percent.", "Email is available 99.9% of the time.",
+    "You get an uptime of 100%.", "The move has zero impact on your patient schedule.", "We migrate with zero downtime.",
+    "There will be no downtime.", "The switch happens without any disruption.", "Expect a zero-downtime migration.",
+    "The work has no impact on your patients.", "Our plan: no lost mail, no downtime and one contact.",
+])
+def test_uptime_figures_and_zero_impact_are_promises(text) -> None:
+    report = run(doc(("Solutions That Define Success", text)), ExportFacts(format="pdf"))
+    assert ids(report) == ["warranty_language"] and report.findings[0].severity == "warn"
+    assert report.findings[0].message.endswith("Keep it only if your scope or your rules say so.")
+
+
+@pytest.mark.parametrize("text", [
+    "We do not promise zero downtime.", "This is no promise of zero downtime.", "There is no 99.9% uptime commitment here.", "I can't promise 99.9% uptime.", "No uptime figure is agreed.", "Plan for some downtime.",
+    "About 95% of your orders are typed twice.", "The team is available 3 days a week and 95% of orders are in scope.",
+    "This has no impact on the price.", "The impact on your schedule is small.", "Downtime costs you half a day.",
+])
+def test_other_words_about_impact_and_uptime_pass(text) -> None:
+    assert ids(run(doc(("Solutions That Define Success", text)), ExportFacts(format="pdf"))) == []
+
+
+def test_a_past_project_may_state_its_uptime() -> None:
+    facts = ExportFacts(format="pdf")
+    assert ids(run(doc(("Relevant Experience", "Moved a clinic with zero downtime and 99.9% uptime since.")), facts)) == []
+    assert ids(run(doc(("Relevant Experience", "We guarantee the same for you.")), facts)) == ["warranty_language"]
+
+
+def test_each_promise_is_named_once_and_a_guarantee_names_its_whole_sentence() -> None:
+    text = "We guarantee 99.9% uptime with no downtime. It is built for 99.9% uptime and has zero impact on your day."
+    report = run(doc(("Solutions That Define Success", text)), ExportFacts(format="pdf"))
+    assert [f.message.split(".")[0] for f in report.findings] == [
+        "This promises a guarantee or a warranty", "This promises an uptime figure", "This promises no impact or no downtime"]
+
+
+def test_the_promise_message_is_true_for_a_firm_without_a_policy() -> None:
+    messages = [f.message for f in run(doc(("Pricing", "Each release carries a 30-day warranty. We run at 99.9% uptime.")),
+                                       ExportFacts(format="pdf")).findings]
+    assert len(messages) == 2 and not any("policy" in m or "conflict" in m for m in messages)
+
+
 def test_stray_dollars_warns_outside_pricing_sections() -> None:
     facts = ExportFacts(format="pdf")
     assert ids(run(doc(("Executive Summary", "for $48,000 you get")), facts)) == ["stray_dollars"]

@@ -457,7 +457,7 @@ def test_accept_kit_source_quote_reason_carries_the_quote() -> None:
 def test_accept_kit_text_rule_decline_carries_an_excerpt() -> None:
     line = PullLine(section=OV, text="We guarantee the queue in eight weeks.")
     _, declined = accept(kit(pull_lines=[line, KEEP_ALIVE]))
-    assert declined == [Declined(item=f"pull line {OV}", reason="Warranty or guarantee language conflicts with the no-warranty policy",
+    assert declined == [Declined(item=f"pull line {OV}", reason="This promises a guarantee or a warranty. Keep it only if your scope or your rules say so.",
                                  excerpt="We guarantee the queue in eight weeks.")]
 
 
