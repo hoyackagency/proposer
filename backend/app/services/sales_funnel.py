@@ -22,6 +22,7 @@ from app.services import (catalog, defaults_snapshot, generation_usage, offering
 from app.services.commercial import (BillingRateMissing, apply_support_default, earliest_open_day, own_validity,
                                      resolve_billing_rate, validity_sentence)
 from app.services.creation_defaults import apply_creation_defaults
+from app.services.estimates.store import workspace_types_prices
 from app.services.settings_store import get_org_settings
 from app.services.adversarial.service import IN_PROGRESS, delivery_guard
 from app.services.document_service import generate_markdown
@@ -256,8 +257,10 @@ def receive(session: Session, raw: bytes, idempotency_key: str, brief: Discovery
     # default, as in a new client workspace) the draft would fail at once while the prospect is told it is being
     # prepared. Refuse instead, so Sales-Funnel-Hub shows the owner a failed delivery and retries it; the same delivery
     # is accepted once the owner sets a rate. No rate is invented here.
+    # A workspace whose owner types the prices needs none: its draft waits for them, and says so.
     try:
-        resolve_billing_rate(get_org_settings(session, brief.organization_id).commercial, client, None)
+        if not workspace_types_prices(session, brief.organization_id):
+            resolve_billing_rate(get_org_settings(session, brief.organization_id).commercial, client, None)
     except BillingRateMissing as exc:
         session.rollback()
         LOGGER.warning("sales_funnel.handoff_refused organization=%s source_id=%s reason=billing_rate_missing",

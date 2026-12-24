@@ -10,6 +10,7 @@ from sqlmodel import select
 from app.core import auth
 from app.models import Campaign, ContractTemplate, SetupFill
 from app.schemas.contract import CONTRACT_KINDS, TITLE_MAX_CHARS
+from app.schemas.org_settings import TYPED_PRICES
 from app.schemas.setup_fill import SETUP_FORMAT, SETUP_VERSION
 from app.services.industries import renamed
 from app.services.industries.resolve import industry_of
@@ -132,7 +133,7 @@ def status(session, organization_id, can_set_up=True):
         "account": {"Signer name": signer and signer.name.strip(), "Signer email": signer and signer.email},
         "business": {"Business name": identity.prepared_by.strip() and identity.prepared_by != neutral.identity.prepared_by,
                      "Legal name": identity.legal_name.strip() and identity.legal_name != neutral.identity.legal_name},
-        "services": {"Hourly rate": current.commercial.default_billing_rate is not None, "An offering": services},
+        "services": {"Hourly rate": current.commercial.default_billing_rate is not None or current.estimation.default == TYPED_PRICES, "An offering": services},
         "experience": {"A past project": current.writer.past_performance},
         "facts": {"A writing rule or fact": current.writer.policies or current.writer.facts},
         "contracts": {"A contract or its details": contract_ready},

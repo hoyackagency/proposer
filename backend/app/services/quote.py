@@ -125,13 +125,23 @@ def effective_terms(proposal, draft) -> QuoteTerms:
         return QuoteTerms(term_months=term.initial_months, renewal=term.then)
     from app.services.defaults_snapshot import snapshot_quote_terms  # deferred: a top-level import would be circular
 
-    return snapshot_quote_terms(proposal)
+    terms = snapshot_quote_terms(proposal)
+    if _types_prices(draft) and terms.deposit_basis == "labor_only":
+        # There is no hourly price a deposit could be a part of: the workspace's percent counts for the one-time items.
+        return terms.model_copy(update={"deposit_basis": "one_time_percent"})
+    return terms
 
 
 def _hides_prices(draft) -> bool:
     from app.services.commercial import draft_hides_prices  # deferred: a top-level import would be circular
 
     return draft_hides_prices(draft)
+
+
+def _types_prices(draft) -> bool:
+    from app.services.commercial import draft_types_prices
+
+    return draft_types_prices(draft)
 
 
 def labor_lines(draft) -> list[QuoteLineView]:
@@ -205,7 +215,7 @@ def discount_refusal(proposal, draft) -> tuple[str, str] | None:
     if is_marketplace(proposal) or (terms is not None and terms.type in UPWORK_TYPES):
         return "offer_invalid", ("On Upwork the amounts are set in the contract there, so a discount on the project "
                                  "cannot be shown. Change the price instead.")
-    if _hides_prices(draft):
+    if _hides_prices(draft) and not _types_prices(draft):  # typed prices are the items, and those are shown
         return "offer_not_showable", ("Prices are hidden on this proposal, so a discount on the project cannot be shown. "
                                       "Discount an item instead, or show prices.")
     return None
@@ -593,7 +603,8 @@ def quote_markdown(proposal, draft) -> str:
     def amount(v: QuoteLineView) -> str:
         return FREE if is_free(v) and not (side == "regular" and v.offer.show_value) else _money(v.amount)
 
-    sections = [ITEMS_ONLY] if _hides_prices(draft) else []
+    # Where the person types the prices the items are the price of the work, so the sentence would not be true.
+    sections = [ITEMS_ONLY] if _hides_prices(draft) and not _types_prices(draft) else []
     if recurring:
         rows = [[_item_cell(v), _number(v.quantity), price(v), _BILLING_LABELS[v.billing],
                  f"{v.term_months} months", amount(v)] for v in recurring]

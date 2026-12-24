@@ -1,6 +1,7 @@
 # ruff: noqa: F811 -- pytest fixtures
 """What a batch saves without a yes, and how a value is accepted, skipped and undone (17-08, 5.2 to 5.4)."""
 import io
+import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
@@ -556,7 +557,7 @@ def test_a_yes_to_a_source_reopens_only_what_was_left_out_for_its_sake(batch):
     assert [batch.state(path) for path in facts] == ["skipped", "saved", "rule"]
 
 
-def test_a_yes_to_a_guess_or_a_replacement_is_no_yes_to_its_price(batch):
+def test_a_yes_to_a_guess_is_no_yes_to_its_price_and_a_yes_to_a_replacement_is(batch):
     rated(batch).add({S % 0: {"name": "Managed IT"}}).save()
     table = [{"milestone": "Start", "estimate": 1200}]
     more = {"default_billing_rate": 150, "pricing_table": table}
@@ -568,7 +569,9 @@ def test_a_yes_to_a_guess_or_a_replacement_is_no_yes_to_its_price(batch):
         assert set(batch.field(path)["proposed"]) <= {"name", "description"}
     batch.accept(S % 0, S % 1, P % 0)
     rows = batch.services()
-    assert rows["Managed IT"].description == "New" and {row.default_billing_rate for row in rows.values()} == {90}
+    # The card of a replacement shows the new prices, so they are saved with it. A guess still asks for each price.
+    assert (rows["Managed IT"].description, rows["Managed IT"].default_billing_rate) == ("New", 150)
+    assert json.loads(rows["Managed IT"].default_pricing_table_json) == table and rows["Audits"].default_billing_rate == 90
     assert not projects(batch)["Shop network"].may_name_client and batch.state(ALLOW) == "permission"
     batch.accept(S % 1 + ".default_billing_rate")
     assert batch.services()["Audits"].default_billing_rate == 150

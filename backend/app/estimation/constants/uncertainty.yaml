@@ -3,14 +3,14 @@ defaults:
   disclosure: client
   client_facing_allowed: false
 constants:
-  - {id: cone.ic.low, value: "0.25", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
-  - {id: cone.ic.high, value: "4.0", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
-  - {id: cone.apd.low, value: "0.50", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
-  - {id: cone.apd.high, value: "2.0", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
-  - {id: cone.rc.low, value: "0.67", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
-  - {id: cone.rc.high, value: "1.5", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
-  - {id: cone.uid.low, value: "0.80", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
-  - {id: cone.uid.high, value: "1.25", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
+  - {id: cone.ic.low, value: "0.25", class: RESEARCH, verification: verified_secondary, secondary_source: "McConnell, Software Development's Cone of Uncertainty, Construx Software, version 1, January 2010, Figure 1", client_facing_allowed: true, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
+  - {id: cone.ic.high, value: "4.0", class: RESEARCH, verification: verified_secondary, secondary_source: "McConnell, Software Development's Cone of Uncertainty, Construx Software, version 1, January 2010, Figure 1", client_facing_allowed: true, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
+  - {id: cone.apd.low, value: "0.50", class: RESEARCH, verification: verified_secondary, secondary_source: "McConnell, Software Development's Cone of Uncertainty, Construx Software, version 1, January 2010, Figure 1", client_facing_allowed: true, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
+  - {id: cone.apd.high, value: "2.0", class: RESEARCH, verification: verified_secondary, secondary_source: "McConnell, Software Development's Cone of Uncertainty, Construx Software, version 1, January 2010, Figure 1", client_facing_allowed: true, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
+  - {id: cone.rc.low, value: "0.67", class: RESEARCH, verification: verified_secondary, secondary_source: "McConnell, Software Development's Cone of Uncertainty, Construx Software, version 1, January 2010, Figure 1", client_facing_allowed: true, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
+  - {id: cone.rc.high, value: "1.5", class: RESEARCH, verification: verified_secondary, secondary_source: "McConnell, Software Development's Cone of Uncertainty, Construx Software, version 1, January 2010, Figure 1", client_facing_allowed: true, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
+  - {id: cone.uid.low, value: "0.80", class: RESEARCH, verification: verified_secondary, secondary_source: "McConnell, Software Development's Cone of Uncertainty, Construx Software, version 1, January 2010, Figure 1", client_facing_allowed: true, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
+  - {id: cone.uid.high, value: "1.25", class: RESEARCH, verification: verified_secondary, secondary_source: "McConnell, Software Development's Cone of Uncertainty, Construx Software, version 1, January 2010, Figure 1", client_facing_allowed: true, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
   - {id: z.p70, value: "0.5244005", class: DERIVED, verification: verified_primary, client_facing_allowed: true, locator: "NORM.S.INV(0.70)"}
   - {id: z.p80, value: "0.8416212", class: DERIVED, verification: verified_primary, client_facing_allowed: true, locator: "NORM.S.INV(0.80)"}
   - {id: z.p90, value: "1.2815516", class: DERIVED, verification: verified_primary, client_facing_allowed: true, locator: "NORM.S.INV(0.90)"}

@@ -11,7 +11,7 @@ from app.services.exhibits import THIRD_PARTY_TITLE_RE
 from app.services.export_check.model import ExportFacts, ExportText, Hit, Section, excerpt
 from app.services.export_check.patterns import CONTACT_PATTERNS, address_pattern
 from app.services.quote import OFFER_HEADER, SUMMARY_LABEL
-from app.services.price_text import FREE_WORDING_RE, amounts, is_client_budget, our_amounts
+from app.services.price_text import FREE_WORDING_RE, amount_number, amounts, is_client_budget, our_amounts
 
 ALL_FORMATS = frozenset({"md", "docx", "pdf"})
 RENDERED_FORMATS = frozenset({"docx", "pdf"})
@@ -530,6 +530,8 @@ PRICED_HEADING_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|schedule|append
 
 
 def check_stray_dollars(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    if facts.typed_amounts is not None:  # typed_amount_stated asks about them
+        return []
     if facts.prices_hidden:
         return _amounts_beside_hidden_prices(text, facts)
     sections = [s for s in _authored(text) if not s.in_sow and not PRICED_HEADING_RE.search(s.heading) and not PRICED_HEADING_RE.search(s.top)
@@ -579,14 +581,14 @@ def _amounts_beside_hidden_prices(text: ExportText, facts: ExportFacts) -> list[
             if known and is_client_budget(section.text, start, end, known=True):
                 continue
             hits.append(Hit(section.heading, f"{'Dollar amount' if amount.startswith('$') else 'Amount'} {amount} outside Pricing and the contract",
-                            excerpt(section.text, start, end)))
+                            excerpt(section.text, start, end), amount))
     return hits
 
 
 def check_hidden_price_stated(text: ExportText, facts: ExportFacts) -> list[Hit]:
     """An amount in the proposal's own Pricing section, outside the quote tables, in any wording; the client's own ones
     (an approval limit, a backlog) are not the price. The contract repeats that section."""
-    if not facts.prices_hidden:
+    if not facts.prices_hidden or facts.typed_amounts is not None:
         return []
     pricing = [replace(s, text=_without_quote_tables(s.text)) for s in text.sections if s.top == "Pricing" and not s.in_contract]
     return [Hit(s.heading, "Prices are hidden on this proposal, but Pricing states one. Remove it, add it as a quote item, or set a rate.",
@@ -594,11 +596,39 @@ def check_hidden_price_stated(text: ExportText, facts: ExportFacts) -> list[Hit]
 
 
 def check_hidden_price_wording(text: ExportText, facts: ExportFacts) -> list[Hit]:
-    if not facts.prices_hidden:
+    if not facts.prices_hidden or facts.typed_amounts is not None:
         return []
     sections = [replace(s, text=_without_quote_tables(s.text)) for s in text.sections if not s.in_contract]
     return _finditer(sections, [FREE_WORDING_RE],
                      lambda m: "Prices are hidden, but this text says something is free. Check that you mean it.")
+
+
+def check_typed_price_missing(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    if facts.typed_amounts is None or facts.quote_totals is not None:
+        return []
+    return [Hit("Pricing", "This proposal has no price yet. Add a price, or choose to hide prices.")]
+
+
+def check_typed_amount_stated(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    """An amount the person did not type and the client did not name, where the person sets the prices."""
+    if facts.typed_amounts is None:
+        return []
+    pricing = [replace(s, text=_without_quote_tables(s.text)) for s in text.sections if s.top == "Pricing" and not s.in_contract]
+    found = [Hit(s.heading, "", excerpt(s.text, start, end), s.text[start:end]) for s in pricing for start, end in our_amounts(s.text)]
+    return [replace(hit, message=f"The text says {' '.join(hit.amount.split())}. You did not type that price. Change the text, or add the price as an item.")
+            for hit in found + _amounts_beside_hidden_prices(text, facts)
+            if amount_number(hit.amount) not in facts.typed_amounts]
+
+
+WORK_HOURS_RE = re.compile(r"(?i)(?<!within )(?<![\d-])\b\d[\d,.]*(?:\s*(?:-|to)\s*\d[\d,.]*)?\s+(?:billable |working |estimated )?hours\b(?! a day| per day| of notice)")
+
+
+def check_typed_hours_stated(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    """Hours of work in a proposal whose prices are typed. A warning: hours of cover or of an answer are ordinary."""
+    if facts.typed_amounts is None:
+        return []
+    sections = [s for s in _authored(text) if not s.in_sow and not OTHERS_WORK_RE.search(s.top)]
+    return _finditer(sections, [WORK_HOURS_RE], lambda m: f"The text says {m.group(0)}. You set the prices yourself, so check that you want to state hours.")
 
 
 STILL_PRICED = "This draft still shows prices. Regenerate Pricing to hide them."
@@ -620,7 +650,7 @@ def check_price_choice_default(text: ExportText, facts: ExportFacts) -> list[Hit
 
 def check_contract_without_price(text: ExportText, facts: ExportFacts) -> list[Hit]:
     contract = next((s for s in text.sections if s.in_contract), None)
-    if not facts.prices_hidden or contract is None:
+    if not facts.prices_hidden or facts.typed_amounts is not None or contract is None:
         return []
     return [Hit(contract.top, "The attached contract has no price for this work. Check its fees section before you send it for signature.")]
 
@@ -714,7 +744,10 @@ class Check:
 
 
 def check_chart_missing(text: ExportText, facts: ExportFacts) -> list[Hit]:
-    return [Hit("Pricing", f"Chart {kind} was left out: {reason}") for kind, reason in facts.chart_omissions]
+    from app.services.charts import choices
+
+    return [Hit("Pricing", f"The graph \"{choices.LABELS.get(choices.NAME_OF.get(kind), 'Advisory hours')}\" was left out: {reason}")
+            for kind, reason in facts.chart_omissions]
 
 
 def check_visual_unapproved(text: ExportText, facts: ExportFacts) -> list[Hit]:
@@ -746,6 +779,9 @@ REGISTRY: dict[str, Check] = {
     "budget_unstated": Check(check_budget_unstated, "warn", "The client's stated budget, monthly band or overage is not named in Pricing and the Executive Summary"),
     "hidden_price_stated": Check(check_hidden_price_stated, "block", "An amount in Pricing, outside the quote items, on a proposal that does not show prices"),
     "hidden_price_wording": Check(check_hidden_price_wording, "warn", "Wording that says something is free, on a proposal that does not show prices"),
+    "typed_price_missing": Check(check_typed_price_missing, "block", "A proposal whose prices you type, without a price"),
+    "typed_amount_stated": Check(check_typed_amount_stated, "block", "An amount you did not type, on a proposal whose prices you type"),
+    "typed_hours_stated": Check(check_typed_hours_stated, "warn", "Hours of work, on a proposal whose prices you type"),
     "price_choice_proposal": Check(check_price_choice_proposal, "block", "A draft that still shows prices after this proposal's own rate was set to 0"),
     "price_choice_default": Check(check_price_choice_default, "warn", "A draft that still shows prices after the client's or the workspace's rate was set to 0"),
     "contract_without_price": Check(check_contract_without_price, "warn", "A contract attached to a proposal that does not show prices"),

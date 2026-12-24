@@ -24,6 +24,7 @@ from app.core.config import get_settings
 from app.models import Campaign, ContractTemplate, SetupFill
 from app.schemas.company_profile import MAX_FACTS, ExperienceEntry
 from app.schemas.offering import OfferingMatchCriteria, OfferingUpdate
+from app.schemas.org_settings import TYPED_PRICES
 from app.schemas.setup_fill import (
     SETUP_FORMAT,
     SETUP_VERSION,
@@ -63,6 +64,7 @@ _PERSON, _COMPANY, _BRIEF = "account.person", "business.identity", "proposal.bri
 _NAME = _PERSON + ".full_name"
 _DETAIL = re.compile(r"((?:services\.offerings|experience\.past_performance)\[\d+\])\.([a-z_]+(?:\.[a-z_]+)?)(?:\[(\d+)\])?")
 _SOURCE = re.compile(r"source:(\d{1,4})")
+_PRICES = ("pricing_table", "default_billing_rate")  # details of a service
 _LISTED = {SERVICES, PROJECTS, "contracts.library"}  # sections of items with details
 # Never saved without a yes, whatever they say and wherever they come from.
 _ALWAYS = {"facts.rules": "rule", "contracts.details": "contract", "contracts.library": "contract",
@@ -92,6 +94,11 @@ def business_names(session, organization_id) -> tuple[str, ...]:
 
 def _now():
     return datetime.now(UTC).isoformat()
+
+
+def _rate_open(settings):
+    """Whether a service has to wait for the hourly rate. Nobody asks for one where the prices are typed."""
+    return settings.commercial.default_billing_rate is None and settings.estimation.default != TYPED_PRICES
 
 
 def _same(one, other):
@@ -517,7 +524,7 @@ class _Work:
                 return "not_saved"
             if any(path == one or one.startswith(section.id) and _same(self.names.get(one), self.names.get(path)) for one in self.again):
                 return "unsure"  # a no took it out, and only a yes to it saves it
-        if (section.id == SERVICES and settings.commercial.default_billing_rate is None
+        if (section.id == SERVICES and _rate_open(settings)
                 and field.proposed.get("default_billing_rate") is None):
             return "rate_needed"
         return None
@@ -957,7 +964,7 @@ class _Work:
         for path in [path for path in paths if _SOURCE.fullmatch(path)]:
             self.trust(path)
         items, details, changes = [], [], []
-        for path in dict.fromkeys(paths):
+        for path in dict.fromkeys([*paths, *self._prices_with(paths)]):
             if _SOURCE.fullmatch(path):
                 continue
             section, field, value = self._chosen(path, edits)
@@ -985,10 +992,10 @@ class _Work:
             raise HTTPException(422, targets.SIGNER_NEEDED)
         first = [item for item in items if item[0].target == "commercial"]
         saved = self.write(first, automatic=False)
-        rate = self.settings().commercial.default_billing_rate
+        rate_open = _rate_open(self.settings())
         rest = []
         for section, field, value in (item for item in items if item not in first):
-            if (section.id == SERVICES and rate is None and (field.status != "duplicate" or self._is_off(section, field))
+            if (section.id == SERVICES and rate_open and (field.status != "duplicate" or self._is_off(section, field))
                     and value.get("default_billing_rate") is None):
                 self.approved[field.path] = field.status
                 self._row(section, field.path, "needs_rate", WAITS)
@@ -1636,6 +1643,14 @@ class _Work:
             target = self.find(parent)[1]
             target.proposed = _without(target.proposed, parts)
         return refused
+
+    def _prices_with(self, paths):
+        """The new prices of saved services that are replaced: their card shows them, so its yes is a yes to them too.
+        One that sources disagree on, or that is a guess, keeps its own question."""
+        return [field.path for section, field in self.fields() if section.id == SERVICES and (match := _DETAIL.fullmatch(field.path))
+                and match[1] in paths and match[2] in _PRICES and self.find(match[1])[1].status == "duplicate"
+                and self.state(match[1]) is None and self.state(field.path) is None and not field.options and field.origin != "guess"
+                and field.proposed is not None]
 
     def _undo_saved_parts(self, section, undo):
         parent, parts = undo["parent"], undo["parts"]

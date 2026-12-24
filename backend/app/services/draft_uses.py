@@ -22,8 +22,9 @@ from app.schemas.payment_terms import UPWORK_TYPES, PaymentTerms
 from app.schemas.proposal import DraftUse, DraftUses
 from app.schemas.proposal_writer import ProposalDraft, ProposalWriterRequest
 from app.services import engine_pricing
-from app.services.commercial import PRICES_NOT_SHOWN, level_rates
+from app.services.commercial import PRICES_NOT_SHOWN, draft_types_prices, level_rates
 from app.services.engagement import pricing_terms_paragraph, terms_from_pricing_text
+from app.services.estimates.store import types_prices
 from app.services.identity import current_identity, identity_for, identity_scope
 from app.services.layout.overrides import is_signature_start
 from app.services.quote import has_quote
@@ -31,11 +32,11 @@ from app.services.settings_store import get_org_settings
 
 LOGGER = logging.getLogger(__name__)
 
-NO_SIGNER = "No signer yet"
 NO_BLOCK = "No signature block"
 NOT_SHOWN = "Prices are not shown"
 ITEMS_SHOWN = "The price of the work is not shown. Your quote items show theirs."
 AUTOMATIC = "An automatic price"
+TYPED = "The prices you type"
 BID_PRICES = "The bid’s price schedule"
 MARKETPLACE_TERMS = "The marketplace’s own terms"
 NO_TERMS_SHOWN = "Not stated while prices are not shown"
@@ -107,11 +108,11 @@ def _signed_by(session: Session, proposal: Proposal, draft: ProposalDraft) -> Dr
     if proposal.membership_id is not None:
         return DraftUse(value="The applicant")
     signature = current_identity().settings.signature
-    today = signature.name if signature is not None else NO_SIGNER
+    today = signature.name if signature is not None else NO_BLOCK
     text = _upwork_safe_text(draft.executive_summary, proposal, session.get(Client, proposal.client_id))
     printed = _signer_in(text)
     if printed is None and signature is None and _signer_in(draft.executive_summary) is not None:
-        printed = NO_SIGNER  # the block it was written with is left out of a file while the workspace has no signer
+        printed = NO_BLOCK  # the block it was written with is left out of a file while the workspace has no signer
     if printed is None:  # no block of ours: nobody signed it, or it closes in its own words
         never = proposal.upwork_safe and (draft.short_bid or draft.short_upwork_summary)  # a short bid never has one
         return DraftUse(value=NO_BLOCK if _unsigned(text) else None,
@@ -156,6 +157,8 @@ def _hidden(proposal: Proposal) -> _Price:
 
 
 def _printed_price(proposal: Proposal, draft: ProposalDraft, *, automatic: bool) -> _Price | None:
+    if draft_types_prices(draft):
+        return _Price(TYPED, "typed")
     if PRICES_NOT_SHOWN in draft.pricing:
         return _hidden(proposal)
     rows = _rows(draft.pricing)
@@ -191,6 +194,8 @@ def _price_now(session: Session, proposal: Proposal, *, automatic: bool, plannin
 
     if automatic:
         return _Price(AUTOMATIC, "automatic")
+    if not planning and types_prices(proposal, session):
+        return _Price(TYPED, "typed")
     rate = next((rate for rate in level_rates(session, proposal).values() if rate is not None), None)
     if rate is None or (planning and rate == 0):  # a planning fee cannot be hidden
         return None

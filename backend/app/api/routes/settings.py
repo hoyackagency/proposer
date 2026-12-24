@@ -17,7 +17,8 @@ from app.core.auth import Caller, HistoryReader, Owner, sees_internal_pricing
 from app.core.config import get_settings
 from app.models import OrgSettingsRow
 from app.schemas.org_settings import (
-    GROUPS,
+    SENT_GROUPS,
+    TYPED_PRICES,
     OrgSettingsRead,
     SettingsDocument,
     SettingsEventRead,
@@ -213,7 +214,7 @@ def read_settings_history(session: SessionDep, limit: int = Query(50, ge=1, le=2
 @router.patch("/{group}", response_model=SettingsDocument, responses={409: {"model": SettingsConflict}})
 def update_settings_group(group: str, request: Request, response: Response, session: SessionDep, body: dict = Body(...),
                           if_match: str | None = Header(None), principal: Principal | None = Owner):
-    model = GROUPS.get(group)
+    model = SENT_GROUPS.get(group)
     if model is None:
         return _refusal(404, f"No settings group {group}.", "unknown_settings_group")
     expected = _expected_version(if_match)
@@ -226,6 +227,8 @@ def update_settings_group(group: str, request: Request, response: Response, sess
     previous_default = None
     first_rate = (group == "commercial" and value.default_billing_rate is not None
                   and get_org_settings(session, _organization(principal)).commercial.default_billing_rate is None)
+    # "I type the prices" answers the same question, so the services that waited for a rate are saved with it too.
+    first_rate = first_rate or group == "estimation" and value.default == TYPED_PRICES
     if group == "contract":
         missing = _missing_template(session, _organization(principal), value)
         if missing is not None:

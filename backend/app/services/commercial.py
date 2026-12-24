@@ -5,6 +5,9 @@ the organization's default billing rate (Settings, Proposals, Commercial). An em
 that is set decides, and a rate of 0 means the owner does not show prices. When none of them applies the request is
 refused with BILLING_RATE_MISSING: no writer ever picks a rate of its own.
 
+A proposal whose prices the person types (app.services.estimates.store) needs no rate and uses none: its rate reads as 0
+whatever the levels say, so nothing is ever priced from hours.
+
 A proposal's validity date (its valid_until, by validity_mode) is one of three: "default" is stamped once, at its first
 persisted export, when the organization sets a validity period, and a preview, an export that is not persisted, a later
 export and a later change of the setting leave it as it is; "date" is a day a person chose, which no export changes;
@@ -24,6 +27,7 @@ from sqlmodel import Session
 from app.models import Client, Proposal
 from app.schemas.org_settings import CommercialSettings
 from app.schemas.payment_terms import PaymentTerms
+from app.services.estimates.store import types_prices
 from app.services.pricing.planning import PlanningPricingError
 from app.services.settings_store import get_org_settings, organization_for
 
@@ -41,6 +45,16 @@ PRICES_NOT_SHOWN = (
 )
 SUPPORT_PRICE_NOT_SHOWN = "Ongoing support is available. Its price will be agreed in writing."
 
+# The writer's instruction when the person types the prices. No step may size or price the work.
+TYPED_PRICES_WRITER_RULE = (
+    "The firm sets the prices of this proposal itself, and the application lists them. State no price, rate, fee, total, "
+    "deposit, discount or budget comparison for our work, and do not suggest one. State no hours, no hour range and no "
+    "number of people or days of effort. Do not say a price is missing or pending, and do not say the work is free. "
+    "Describe the scope, what is delivered and the risks only. Items listed with their own price are shown by the "
+    "application; do not repeat their amounts."
+)
+TYPED_PRICES_LINE = "Prices are listed in the quote summary below."
+
 # The writer's instruction when prices are hidden. It replaces the rate, budget and fixed-price rules.
 HIDDEN_PRICES_WRITER_RULE = (
     "The owner has chosen not to show prices in this proposal. State no price, rate, fee, total, deposit, discount or "
@@ -51,27 +65,31 @@ HIDDEN_PRICES_WRITER_RULE = (
 
 BILLING_RATE_MISSING = (
     "No billing rate applies to this proposal. Set the default billing rate in Settings, under Proposals, Commercial, "
-    "or set a rate on the client. Enter 0 if you do not want to show prices."
+    "or set a rate on the client. You can also type the prices yourself, or enter 0 to hide prices."
 )
+MARKETPLACE_RATE_MISSING = "This marketplace needs an hourly rate. Set one for this bid, or in Settings."
 
 
 class BillingRateMissing(PlanningPricingError):
     """No billing rate applies: no override, no client rate and no organization default. The planning routes answer
     a PlanningPricingError with 422 already; the write routes answer this one with 422 too."""
 
-    def __init__(self) -> None:
-        super().__init__(BILLING_RATE_MISSING)
+    def __init__(self, marketplace: bool = False) -> None:
+        super().__init__(MARKETPLACE_RATE_MISSING if marketplace else BILLING_RATE_MISSING)
 
 
 def resolve_billing_rate(commercial: CommercialSettings, client: Client | None, proposal: Proposal | None,
                          override: float | None = None) -> float:
     """The request override, then the proposal's override, then the client's rate, then the organization default.
-    An empty value at any step passes to the next; 0 is an answer, and means prices are not shown."""
+    An empty value at any step passes to the next; 0 is an answer, and means prices are not shown. Where the person types
+    the prices no rate counts, and it is 0."""
+    if types_prices(proposal):
+        return 0.0
     for rate in (override, proposal.billing_rate_override if proposal is not None else None,
                  client.billing_rate if client is not None else None, commercial.default_billing_rate):
         if rate is not None:
             return float(rate)
-    raise BillingRateMissing()
+    raise BillingRateMissing(marketplace=proposal is not None and is_marketplace(proposal))
 
 
 def billing_rate_for(session: Session, client: Client | None, proposal: Proposal | None,
@@ -96,7 +114,9 @@ def hides_prices_now(session: Session, proposal: Proposal) -> PriceChoiceLevel |
     An empty rate passes to the next level; 0 is an answer, as any other number is. It reads the settings as they are
     now, so it is for work with no draft and for comparing a draft with the settings; a written draft keeps its own
     choice (draft_hides_prices). It knows nothing of a rate sent with one write, or of an adopted engine offer, whose
-    price is never hidden: the caller checks for that offer first."""
+    price is never hidden: the caller checks for that offer first. Typed prices are no hidden price."""
+    if types_prices(proposal, session):
+        return None
     for level, rate in level_rates(session, proposal).items():
         if rate is not None:
             return level if rate == 0 else None
@@ -107,6 +127,12 @@ def draft_hides_prices(draft: object | None) -> bool:
     """The choice saved with a draft (PricingCostModel.prices_hidden). False with no draft or no pricing model."""
     model = getattr(draft, "pricing_model", None)
     return model is not None and model.prices_hidden
+
+
+def draft_types_prices(draft: object | None) -> bool:
+    """The person typed this draft's prices, as quote items: it has no hours and no price of its own."""
+    model = getattr(draft, "pricing_model", None)
+    return model is not None and model.prices_typed
 
 
 def estimate_hides_prices(pricing: object | None) -> bool:

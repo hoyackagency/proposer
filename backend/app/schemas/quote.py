@@ -394,7 +394,8 @@ class QuoteRead(_ReadModel):
     """prices_hidden is the choice saved with the latest draft: its labor lines and labor total are left out, not free.
     hide_source is where the rate of 0 that hides prices is set now (null: prices show); "proposal" also covers a 0 sent
     with the write of the latest draft. They differ until the draft's Pricing is regenerated. hours_allowance is null unless
-    an automatic price applies to the draft and covers more than the expected hours."""
+    an automatic price applies to the draft and covers more than the expected hours. prices_typed: the latest draft's
+    prices are the ones a person types as quote items, so there are no labor lines at all."""
 
     lines: list[QuoteLineOut]
     terms: QuoteTerms
@@ -404,6 +405,7 @@ class QuoteRead(_ReadModel):
     hide_source: Literal["proposal", "client", "workspace"] | None = None
     hours_allowance: HoursAllowance | None = None
     offers: OffersOut = Field(default_factory=OffersOut)
+    prices_typed: bool = False
 
 
 QUOTE_PRESETS: tuple[QuotePresetOut, ...] = (

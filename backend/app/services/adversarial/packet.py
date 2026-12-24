@@ -18,7 +18,8 @@ from app.models import (
     Transcript,
 )
 from app.schemas.proposal_writer import PricingCostModel
-from app.services.commercial import draft_hides_prices
+from app.services.commercial import draft_hides_prices, draft_types_prices
+from app.services.estimates.store import prices as only_prices
 from app.services.document_profiles import parse_draft
 from app.services.engagement import as_stated
 from app.services.settings_store import get_org_settings
@@ -28,6 +29,10 @@ from app.services.settings_store import get_org_settings
 PRICES_HIDDEN_NOTE = (
     "The owner has chosen not to show prices for this work. A missing price, rate or total is intended and is not a "
     "finding. Report any price stated for it."
+)
+PRICES_TYPED_NOTE = (
+    "The firm set these prices itself. You may say that an item and the scope do not match. "
+    "Do not propose another amount or hours, and do not report missing hours, rates or totals."
 )
 # What a hidden cost model still says: scope, hours and dates. Its zeros are not prices, its stored terms may hold a real
 # fee, so only the named fields are passed on and a money field added later stays out.
@@ -223,8 +228,7 @@ def _build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: 
     ).all()) if sizes else []
     prices = list(
         session.exec(
-            select(PricingModel)
-            .where(PricingModel.proposal_id == proposal.id)
+            only_prices(select(PricingModel).where(PricingModel.proposal_id == proposal.id))
             .order_by(PricingModel.created_at)
         ).all()
     )
@@ -304,7 +308,7 @@ def _build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: 
     campaign_ids = json.loads(proposal.campaign_ids_json or "[]")
     for cid in sorted(campaign_ids):
         c = session.get(Campaign, UUID(cid))
-        if c and c.organization_id == proposal.organization_id:
+        if c and c.is_active and c.organization_id == proposal.organization_id:
             documents.append(
                 document(
                     f"campaign-{c.id}", "campaign",
@@ -367,7 +371,7 @@ def _build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: 
         "deterministic_issues": issues,
     }
     if hidden:
-        packet["source_policy"]["owner_decisions"] = [PRICES_HIDDEN_NOTE]
+        packet["source_policy"]["owner_decisions"] = [PRICES_TYPED_NOTE if draft_types_prices(draft) else PRICES_HIDDEN_NOTE]
     packet["packet_sha256"] = digest(packet)
     return packet
 

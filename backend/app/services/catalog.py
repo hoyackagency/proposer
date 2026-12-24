@@ -17,6 +17,7 @@ from app.models import Campaign
 from app.models.quote import CatalogItem, OfferingItem, QuoteLine
 from app.schemas.quote import CatalogItemCreate, CatalogItemUpdate, OfferingItemWrite, check_kind_billing
 from app.services import offerings as offerings_service
+from app.services.estimates import listed
 
 _CENTS = Decimal("0.01")
 _QUARTER_MILLI = Decimal("0.0001")
@@ -177,7 +178,8 @@ def apply_offering_items(session: Session, proposal, offering: Campaign) -> list
     """Add a line for each active, required item the offering maps and the proposal has no line for yet.
 
     Each line snapshots its item; the mapping may override the price and the term. The lines are added to the session
-    but not committed: the caller owns the transaction. Returns only the lines added by this call.
+    but not committed: the caller owns the transaction. Returns only the lines added by this call. Where the person types
+    the prices, the prices in the service's own price table come along too (app.services.estimates.listed).
     """
     if offering.organization_id != proposal.organization_id:
         raise LookupError("Offering unavailable")
@@ -217,4 +219,5 @@ def apply_offering_items(session: Session, proposal, offering: Campaign) -> list
         held.add(item.id)
         added.append(line)
         position += 1
-    return added
+    names = set(session.exec(select(func.lower(QuoteLine.name)).where(QuoteLine.proposal_id == proposal.id)).all())
+    return added + listed.add_lines(session, proposal, offering, names, position)

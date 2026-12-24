@@ -372,17 +372,17 @@ def test_a_key_changes_no_price_status_or_term_under_an_offer_or_an_acceptance(p
     calls += [
         ("PUT", f"{url}/engine-offer", {"run_id": str(run), "row_id": "a"}), ("DELETE", f"{url}/engine-offer", None),
         ("POST", f"{url}/engine-runs/{run}/adopt", None), ("PUT", f"{url}/planning-documents/settings", {"methodology": "sfp"}),
-        ("POST", f"{url}/agents/write-proposal", {"billing_rate_override": 1}),
-        ("POST", f"{url}/agents/write-from-input", {"input_text": "Notes", "pricing_method": "t_and_m"}),
+        ("PUT", f"{url}/estimate/range", {}), ("PUT", f"{url}/estimate/prices", {"way": "hourly"}),
+        ("POST", f"{url}/pricing/t-and-m", {}), ("POST", f"{url}/pricing/planning", {}),
+        ("POST", f"{url}/agents/write-proposal", None), ("POST", f"{url}/agents/write-from-input", {"input_text": "Notes"}),
         ("PATCH", f"{url}/agents/draft", {"pricing": "One dollar."}),
         ("POST", f"{url}/agents/draft/regenerate-section", {"section_key": "pricing"}),
         ("POST", f"{url}/quote/lines", LINE), ("PUT", f"{url}/quote/lines/order", {"line_ids": [line]}),
         ("PATCH", item, {"unit_price": 1}), ("DELETE", item, None), ("PUT", f"{url}/quote/terms", {"term_months": 6}),
         ("POST", f"{url}/quote/apply-offering", None), ("PATCH", url, {"status": "sent"}), ("DELETE", url, None)]
     with as_key():
-        for path, body in (("agents/write-from-input", {"input_text": "Notes"}), ("agents/draft", {"executive_summary": "New."}),
-                           ("sources/notes", {"text": "A note."})):
-            method = "PATCH" if path == "agents/draft" else "POST"
+        for method, path, body in (("PATCH", "agents/draft", {"executive_summary": "New."}), ("PATCH", "shows", {}),
+                                   ("POST", "sources/notes", {"text": "A note."})):
             assert http.request(method, f"{url}/{path}", json=body).status_code != 403, path
         assert http.patch(url, json={"title": "Renamed"}).status_code == http.get(f"{url}/quote").status_code == 200
         for method, path, body in calls:

@@ -20,6 +20,7 @@ class Hit:
     section: str
     message: str
     excerpt: str = ""
+    amount: str = ""  # the amount of money the hit is about, as written
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,8 @@ class ExportFacts:
     # The draft still shows a price worked out from hours, and the rate is now 0 at this level.
     price_choice: Literal["proposal", "client", "workspace"] | None = None
     planning_fee: bool = False  # the price is a planning engagement's fee, which cannot be hidden
+    # The person types the prices as quote items: the amounts they typed, and those the client's own words name. None: not typed.
+    typed_amounts: frozenset[float] | None = None
 
 
 class Finding(BaseModel):

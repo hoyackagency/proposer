@@ -71,16 +71,6 @@ def pricing(proposal_id: UUID, session: SessionDep) -> dict:
     return {"status": "deferred", "message": "Use the pricing endpoints for deterministic MVP calculators."}
 
 
-# What a write may be asked to charge. Without these a write is text, which stays open to keys.
-PRICE_FIELDS = ("pricing_method", "billing_rate_override", "payment_terms", "target_budget", "target_monthly_budget",
-                "planning_tier", "planning_billing", "engagement_term")
-
-
-def _require_person_for_price(proposal: Proposal, payload: ProposalWriterRequest | None, principal) -> None:
-    if payload is not None and any(getattr(payload, name) is not None for name in PRICE_FIELDS):
-        offers.require_person(proposal, principal)
-
-
 def _queue_write(session: SessionDep, proposal_id: UUID, kind: str, payload) -> JSONResponse:
     """?background=true: queue the write and answer 202 with the job; poll GET write-jobs/{id}."""
     if kind == "write_from_input" and payload.definition_snapshot_id is not None:
@@ -170,7 +160,7 @@ def write_proposal(
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
-    _require_person_for_price(proposal, payload, principal)
+    offers.require_person(proposal, principal)  # a new draft can come out with another price
     _refuse_planning_for_client(proposal, payload)
     _refuse_ignored_rate(session, proposal, payload)
     if background:
@@ -207,7 +197,7 @@ def write_proposal_from_input(
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
-    _require_person_for_price(proposal, payload, principal)
+    offers.require_person(proposal, principal)  # a new draft can come out with another price
     _refuse_planning_for_client(proposal, payload)
     _refuse_ignored_rate(session, proposal, payload)
     LOGGER.info(

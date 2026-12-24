@@ -51,3 +51,12 @@ def test_open_items_block_client_use() -> None:
     reg = registry()
     assert reg.client_blockers(["pdr.t7.team_1_4.p50", "ai.r.anchor", "z.p70"]) == ["ai.r.anchor", "pdr.t7.team_1_4.p50"]
     assert reg.constant("price.percentile").verification == "owner_approved"
+
+
+def test_the_published_cone_is_cleared_for_clients_with_its_values_unchanged() -> None:
+    reg = registry()
+    values = {"cone.ic": ("0.25", "4.0"), "cone.apd": ("0.50", "2.0"), "cone.rc": ("0.67", "1.5"), "cone.uid": ("0.80", "1.25")}
+    ids = [f"{phase}.{end}" for phase in values for end in ("low", "high")]
+    assert reg.client_blockers(ids) == []
+    assert [reg.constant(name).value for name in ids] == [Decimal(value) for pair in values.values() for value in pair]
+    assert {reg.constant(name).verification for name in ids} == {"verified_secondary"}

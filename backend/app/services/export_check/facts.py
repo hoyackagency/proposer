@@ -58,16 +58,36 @@ def pricing_total(pricing, draft) -> float | None:
     return None
 
 
+def _typed_amounts(proposal, draft) -> frozenset[float]:
+    """Every amount the person typed as a quote item, what the app adds up from them, and those in the client's own words."""
+    from app.services import quote
+    from app.services.price_text import amount_number, amounts
+
+    # With an offer the app prints both prices and what the client saves.
+    known = {float(getattr(totals, name)) for totals in (quote.totals(proposal, draft), quote.totals(proposal, draft, offer=True))
+             for name in ("one_time_total", "monthly_recurring", "annual_recurring", "first_year_total", "contract_value",
+                          "due_at_signing")} | {float(quote.project_saving(proposal, draft))}
+    for line in quote.stored_lines(proposal, quote.effective_terms(proposal, draft)):
+        if quote.is_free(line) and not line.offer.show_value:
+            continue  # the client is not told what this one is worth
+        known |= {float(line.unit_price), float(line.amount), float(line.contract_value)}
+    words = "\n".join([proposal.notes or "", *(record.answer or "" for record in proposal.qa_records)])
+    known |= {number for start, end in amounts(words) if (number := amount_number(words[start:end])) is not None}
+    return frozenset(known - {0.0})
+
+
 def price_choice_facts(proposal, pricing, draft) -> dict:
     """Whether this document hides its prices (the draft's own choice; the live one when there is no draft), and where
     the rate is now 0 while the draft still shows a price worked out from hours. A price from an engine offer is never
     hidden, and a draft with no total (free or unpriced work) shows no price to hide. A planning engagement's fee
     cannot be hidden, so its check asks for a rate instead."""
     from app.services import proposal_writer_service as pws
-    from app.services.commercial import draft_hides_prices, estimate_hides_prices, hides_prices_now
+    from app.services.commercial import draft_hides_prices, draft_types_prices, estimate_hides_prices, hides_prices_now
     from app.services.msa_template_service import library_session
     from app.services.quote_view import hide_source
 
+    if draft_types_prices(draft):
+        return {"prices_hidden": True, "typed_amounts": _typed_amounts(proposal, draft)}
     if draft_hides_prices(draft):
         return {"prices_hidden": True}
     if draft is None and estimate_hides_prices(pricing):

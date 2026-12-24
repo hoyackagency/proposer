@@ -248,11 +248,38 @@ def story_points_spec(view) -> dict:
             "story_points": points, "hours": effort,
             "story_points_label": f"{_num(points)} SP", "hours_label": f"{_num(effort)} h",
         })
+    if view.points_only:
+        for block in blocks:
+            del block["hours"], block["hours_label"]
+        return {
+            "kind": "story_points", "title": "How big each block of work is",
+            "caption": "Story points measure the size of the work, not its hours.",
+            "alt": "; ".join(f"{block['id']}: {block['story_points_label']}" for block in blocks) + ".",
+            "source": source_caption(), "width": WIDTH, "height": 52 + 26 * len(blocks), "blocks": blocks,
+        }
     return {
         "kind": "story_points", "title": "Story points and hours by delivery block",
         "caption": "Each delivery block shows its story-point estimate and the hours derived from its task-specific rates.",
         "alt": "; ".join(f"{block['id']}: {block['story_points_label']}, {block['hours_label']}" for block in blocks) + ".",
         "source": source_caption(), "width": WIDTH, "height": 82 + 42 * len(blocks), "blocks": blocks,
+    }
+
+
+def team_options_spec(view) -> dict:
+    """One bar per team size: how long it takes and what it costs. The rows of the "Other team sizes" table, and no odds."""
+    rows = [{**view.row, "chosen": True}, *view.alternatives]
+    if len(rows) < 2:
+        raise ChartOmitted("This estimate has one team size.")
+    rows = [{"label": team(r["resources"], r["pace"]), "weeks": (date.fromisoformat(r["end_date"]) - date.fromisoformat(view.start_date)).days / 7, "price_label": money(r["fee"]),
+             "chosen": bool(r.get("chosen"))} for r in sorted(rows, key=lambda r: (r["resources"], Decimal(str(r["pace"]))))]
+    for row in rows:
+        count = max(math.ceil(row["weeks"] - 1e-9), 1)
+        row["weeks_label"] = f"{count} week{'' if count == 1 else 's'}"
+    return {
+        "kind": "team_options", "title": "Team size, time and price",
+        "caption": "Each bar is one team size: how long the work takes and what it costs. The dark bar is this proposal.",
+        "alt": "; ".join(f"{r['label']}: {r['weeks_label']}, {r['price_label']}{' (this proposal)' if r['chosen'] else ''}" for r in rows) + ".",
+        "source": source_caption(), "width": WIDTH, "height": 60 + 34 * len(rows), "rows": rows,
     }
 
 
@@ -352,7 +379,7 @@ def investment_spec(schedule: EngagementSchedule, *, height: int = 300) -> dict:
         raise ChartOmitted("the payment schedule has a single invoice")
     if schedule.terms is not None and schedule.terms.type == "upwork_hourly" and schedule.basis == "model":
         return _weekly_investment_spec(schedule, height)
-    dated = schedule.basis == "engine"
+    dated = schedule.basis == "engine" and schedule.start_date is not None  # without a start date weeks print
     if dated and any(i.date is None for i in schedule.invoices):
         raise ChartOmitted("the payment schedule has no dates")
     # The glance table offers this collapse; the chart uses it only above eight monthly invoices.

@@ -28,7 +28,7 @@ from app.estimation.risk.catalog_loader import (
 from app.services.engine_runs.service import constants_hash
 
 
-CONSTANTS_SHA256_AT_96FD408 = "31a2257c5a5322ed66d77ee3a8f673f2bfd87c4bd0a2d9f8f2dd19bd0f93560b"
+CONSTANTS_SHA256_AT_96FD408 = "5e153fc0ffce4c6ab98193830832120caa0ea4e104837db0fff3f46b47d7e03f"
 
 
 def _copy(paths, folder):
