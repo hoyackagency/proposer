@@ -739,3 +739,66 @@ def test_only_what_waited_is_saved_and_a_failure_never_loses_the_rate(batch, mon
         broken.setattr(decide._Work, "write", lambda *_, **__: 1 / 0)
         assert _patch_rate(batch, 90)["settings"]["commercial"]["default_billing_rate"] == 90
     assert batch.settings().commercial.default_billing_rate == 90 and batch.state(S % 0) == "rate_needed"
+
+
+# ---- price lists: one question for a list, not one for each service ----
+
+LISTS = [{"id": at, "kind": "file", "name": f"{name}.pdf", "state": "read", "ours": True} for at, name in ((1, "a"), (2, "b"), (3, "c"))]
+FIVE = ("Backups", "Phones", "Networks", "Audits", "Training")
+
+
+def _table(price):
+    return [{"milestone": "Start", "estimate": price}, {"milestone": "Finish", "estimate": price * 2}]
+
+
+def _questions(batch):
+    return batch.client.get(f"{ROOT}/{batch.id}").json()["price_questions"]
+
+
+def test_three_lists_for_named_groups_of_clients_are_three_questions(batch):
+    values = {S % (5 * at + one): ({"name": f"{name} ({group})", "pricing_table": _table(100 * (at + 1))}, {"source_ids": [at + 1]})
+              for at, group in enumerate(("dentists", "schools", "shops")) for one, name in enumerate(FIVE)}
+    rated(batch).add({**values, KIND: "msp"}, sources=LISTS).save()
+    first, second, third = _questions(batch)
+    assert [(q["lists"][0]["source_id"], q["lists"][0]["prices"], len(q["lists"]), len(q["paths"])) for q in (first, second, third)] == [
+        (1, 10, 1, 5), (2, 10, 1, 5), (3, 10, 1, 5)]
+    batch.accept(*first["paths"], edits=first["lists"][0]["edits"])
+    assert batch.services()["Audits (dentists)"].default_pricing_table_json.count("100") == 1
+    batch.post("skip", paths=second["paths"])
+    assert _questions(batch) == [third] and batch.state(KIND) == "unsure"
+    assert batch.services()["Audits (schools)"].default_pricing_table_json in (None, "", "[]")
+
+
+def test_three_lists_that_disagree_are_one_choice_and_are_never_mixed(batch):
+    def sides(*at):
+        return [{"value": {"pricing_table": _table(100 * key)}, "source_ids": [key]} for key in at]
+
+    values = {S % at: ({"name": name}, {"options": sides(1, 2, 3), "hold": "conflict", "source_ids": [1, 2, 3]})
+              for at, name in enumerate(FIVE)}
+    values[S % 5] = ({"name": "Repairs", "pricing_table": _table(900)}, {"source_ids": [2]})
+    values[S % 6] = ({"name": "Moves", "default_billing_rate": 70}, {"source_ids": [1, 2]})  # they agree on this one
+    rated(batch).add(values, sources=LISTS).save()
+    question, = _questions(batch)
+    assert [(one["source_id"], one["prices"], len(one["paths"]), len(one["edits"])) for one in question["lists"]] == [
+        (1, 10, 5, 5), (2, 13, 7, 5), (3, 10, 5, 5)]
+    assert len(question["paths"]) == 7
+    chosen_list = question["lists"][2]
+    batch.accept(*chosen_list["paths"], edits=chosen_list["edits"])
+    assert all('"estimate": 300' in batch.services()[name].default_pricing_table_json for name in FIVE)
+    left, = _questions(batch)
+    assert [(one["source_id"], one["prices"]) for one in left["lists"]] == [(2, 3)] and len(left["paths"]) == 2
+    batch.post("skip", paths=left["paths"])
+    assert _questions(batch) == []
+
+
+def test_a_list_says_what_it_replaces_and_waits_for_the_question_whose_it_is(batch):
+    rated(batch).add({S % 0: {"name": "Backups", "default_billing_rate": 150}}).save()
+    row = batch.services()["Backups"]
+    row.default_billing_rate = 120
+    batch.session.add(row)
+    batch.session.commit()
+    batch.save()
+    assert [one["replaces"] for one in _questions(batch)[0]["lists"]] == [1]
+    batch.add({S % 0: {"name": "Phones", "default_billing_rate": 150}}, sources=[{**LISTS[0], "ours": False}],
+              about={"1": {"domain": None, "structured": False, "business": ["Birch IT"], "mentions": []}}).save()
+    assert batch.state(S % 0) == "whose" and _questions(batch) == []

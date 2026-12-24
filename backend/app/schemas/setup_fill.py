@@ -231,6 +231,21 @@ class SetupSectionRead(Draft):
     fields: list[SetupFieldRead] = Field(default_factory=list)
 
 
+class PriceList(Draft):
+    """The prices of one source that wait for a yes. A yes is an apply with these paths and edits."""
+    source_id: int
+    prices: int  # how many it lists
+    replaces: int = 0  # how many of its paths hold a saved price that is different
+    paths: list[str]
+    edits: dict[str, JsonValue] = Field(default_factory=dict)  # its own values, where another list says something else
+
+
+class PriceQuestion(Draft):
+    """One question. With several lists, they give different prices for the same service, and the person chooses one."""
+    lists: list[PriceList]
+    paths: list[str]  # of all its lists. A no is a skip of these.
+
+
 class SetupFillRead(Draft):
     id: UUID
     status: Literal["queued", "waiting", "running", "completed", "failed"]
@@ -245,6 +260,7 @@ class SetupFillRead(Draft):
     sections: list[SetupSectionRead] = Field(default_factory=list)
     applied_at: datetime | None = None  # stays empty for a batch
     sources: list[SourceRead] = Field(default_factory=list)
+    price_questions: list[PriceQuestion] = Field(default_factory=list)  # worked out when a batch is sent, never stored
 
 
 class ApplyRequest(Draft):

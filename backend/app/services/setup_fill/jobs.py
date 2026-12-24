@@ -14,7 +14,7 @@ from app.models import Campaign, ContractTemplate, SetupFill
 from app.schemas.setup_fill import SetupDecision, SetupFillRead
 from app.services import runtime_resolver
 from app.services.settings_store import get_org_settings
-from app.services.setup_fill import diff, parse, retention, sources, zero
+from app.services.setup_fill import diff, parse, price_lists, retention, sources, zero
 from app.services.upload_guard import MAX_UPLOAD_BYTES
 
 SETUP_FILL_MODEL_JOBS_PER_DAY = 40
@@ -115,6 +115,8 @@ def read(row: SetupFill) -> SetupFillRead:
                     field.status = "invalid"
                     field.default_accept = False
                     field.invalid_reason = retention.EXPIRED
+    if row.path == "batch" and row.status == "completed":
+        review.price_questions = price_lists.questions(review)
     return review
 
 
