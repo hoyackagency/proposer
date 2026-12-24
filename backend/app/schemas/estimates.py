@@ -51,6 +51,12 @@ class HoursPartRead(BaseModel):
     expected: float
 
 
+class HoursRowRead(BaseModel):
+    key: str
+    low: float
+    high: float
+
+
 class HoursRangeRead(BaseModel):
     """`parts` are the proposal's hours now; `kind` and `rows` the saved range (null: none, or its hours have changed)."""
 
@@ -58,7 +64,7 @@ class HoursRangeRead(BaseModel):
     priced: float
     parts: list[HoursPartRead]
     kind: RangeKind | None = None
-    rows: list[HoursRangeRow] = []
+    rows: list[HoursRowRead] = []
     hours_changed: bool = False
     warning: str | None = None
 

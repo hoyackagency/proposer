@@ -4,7 +4,7 @@ from sqlmodel import Session
 
 from app.models import Proposal
 from app.schemas.estimates import (
-    EstimateRead, HoursPartRead, HoursRangeRead, HoursRangeRow, HoursRangeUpdate, PriceChoice,
+    EstimateRead, HoursPartRead, HoursRangeRead, HoursRangeUpdate, HoursRowRead, PriceChoice,
 )
 from app.services.estimates import figures, store
 
@@ -49,7 +49,7 @@ def _range_read(session: Session, proposal: Proposal) -> HoursRangeRead | None:
     if stored is not None and figures.high_total(stored) < found.priced:
         warning = (f"The price covers {found.priced:,.1f} hours, above your high of {figures.high_total(stored):,.1f}. "
                    "Raise the high, or choose a smaller allowance.")
-    rows = [] if stored is None else [HoursRangeRow(key=key, low=row["low"], high=row["high"]) for key, row in stored["rows"].items()]
+    rows = [] if stored is None else [HoursRowRead(key=key, low=row["low"], high=row["high"]) for key, row in stored["rows"].items()]
     return HoursRangeRead(expected=float(found.expected), priced=float(found.priced), hours_changed=changed, warning=warning,
                           parts=[HoursPartRead(key=p.key, name=p.name, expected=float(p.hours)) for p in found.parts],
                           kind=stored["kind"] if stored else None, rows=rows)
