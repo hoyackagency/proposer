@@ -226,8 +226,8 @@ A proposal can carry optional, versioned planning documents, written from a froz
 kinds, in catalog order: `lean_canvas`, `brd`, `frd`, `nfr`, `ux`, `backend`, `openapi`, `database`, `jira_plan` and
 `jira_register` (derived from the plan, never edited directly).
 
-- **Settings** (`PUT /proposals/{id}/planning-documents/settings`): `document_profile` (`general`,
-  `software_development`, `planning` or `gov`), the kinds to write, `bidding_methodology` (`sfp`, `story_points`,
+- **Settings** (`PUT /proposals/{id}/planning-documents/settings`): `document_profile` (a planning
+  template key, listed by `GET /planning-templates`), the kinds to write, `bidding_methodology` (`sfp`, `story_points`,
   `bottom_up` or `mixed`) and `max_block_hours`. A profile's defaults apply only with `apply_profile=true`.
 - **Generate** (`POST .../planning-documents/generate`): needs a `definition_snapshot_id` and runs as a background
   job by default (202 with a write job; poll `GET /proposals/{id}/agents/write-jobs/{job_id}`). One model call per

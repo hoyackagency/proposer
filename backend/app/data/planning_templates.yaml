@@ -127,7 +127,7 @@ templates:
         used_for: "compliance mapping (mappings realigned to CSF 2.0 including Govern)"
 
   - key: consulting
-    name: Consulting and professional services
+    name: Business consulting
     description: "For advisory and professional services: requirements, engagement plan, roles, governance and risks."
     methodology: sfp
     max_block_hours: null
@@ -168,7 +168,7 @@ templates:
         guidance: "Phases from brief and concepts through production, review rounds and final delivery, with dates or durations when known."
 
   - key: software_development
-    name: Software product
+    name: Software development
     description: "For software builds: requirements, design, data and a story-point Jira plan that prices the proposal automatically."
     methodology: story_points
     max_block_hours: 100
@@ -182,6 +182,125 @@ templates:
       - {kind: database, title: Database specification with ERD}
       - {kind: jira_plan, title: Jira plan}
       - {kind: jira_register, title: Jira register}
+
+  - key: it_integration
+    name: IT consulting and systems integration
+    description: "For connecting, replacing or improving a client's systems: needs, today's setup, responsibilities, change-over plan and risks."
+    methodology: sfp
+    max_block_hours: null
+    documents:
+      - kind: brd
+        title: Business requirements
+        guidance: &brd "The problem, who is affected, what must be true at the end, what is in and out of scope, and open questions. Use the client's own words and figures. Mark what is not known yet."
+      - kind: assessment_scope
+        title: Review of today's systems
+        guidance: "Each system in scope, who looks after it, how it is connected today, access needed, what is reviewed and what is left out. List only systems the source names."
+      - kind: raci
+        title: Who does what
+        guidance: &raci "Who does what between you, the client and other suppliers, for each stage: prepare, do, check, approve. Say who gives access and who approves the change-over. Leave a role open when the source does not name it."
+      - kind: delivery_plan
+        title: Integration and change-over plan
+        guidance: "Stages: confirm the design, build, test with sample data, change-over, support after the change. For each: what is delivered, what the client must do and how to go back if it fails. Give downtime only as the source states it."
+      - kind: risk_register
+        title: Risks and assumptions
+        guidance: &risks "Each risk or assumption, what it would affect, who owns it and what is done about it. No likelihood in numbers unless the source gives one."
+
+  - key: cloud_devops
+    name: Cloud and DevOps
+    description: "For moving, running and releasing software in the cloud: what is there today, quality needs, responsibilities, migration plan and risks."
+    methodology: sfp
+    max_block_hours: null
+    documents:
+      - kind: assessment_scope
+        title: Applications and environments in scope
+        guidance: "Each application and environment, where it runs today, what it depends on, data it holds and whether it moves, stays or stops. Mark what still has to be measured."
+      - kind: nfr
+        title: Quality and security needs
+        guidance: &nfr "Security, access, backup, speed, availability, logging and data location, each as something that can be tested. Use a figure only when the source states it; otherwise say who must decide it."
+      - kind: raci
+        title: Who does what
+        guidance: *raci
+      - kind: delivery_plan
+        title: Migration and release plan
+        guidance: "Groups of applications in the order they move, with preparation, test, change-over, way back and handover for each. Keep the cloud provider's charges apart from the work."
+      - kind: risk_register
+        title: Risks and assumptions
+        guidance: *risks
+
+  - key: ai_automation
+    name: AI automation
+    description: "For automating tasks with AI: the task today, what the automation does, quality needs, a trial on real examples, the work plan and risks."
+    methodology: story_points
+    max_block_hours: 100
+    documents:
+      - kind: brd
+        title: Business requirements
+        guidance: *brd
+      - kind: frd
+        title: What the automation does
+        guidance: "For each task: what starts it, what it reads, what it decides, what it produces, when a person checks and what happens when it is unsure or wrong. Name AI products only when the source does."
+      - kind: nfr
+        title: Quality and security needs
+        guidance: *nfr
+      - kind: delivery_plan
+        title: Trial and rollout plan
+        guidance: "First a trial on real examples with known right answers: how many, how results are judged and who decides to go on. Then build, supervised use and wider use. State no accuracy figure that was not measured."
+      - kind: jira_plan
+        title: Work plan
+        guidance: &plan "Small pieces of work with a clear result and a way to check each one. Include testing, setup and handover. Do not add work the source does not support."
+      - kind: risk_register
+        title: Risks and assumptions
+        guidance: *risks
+
+  - key: data_engineering
+    name: Data engineering
+    description: "For collecting, cleaning, moving and reporting on data: needs, data model, quality needs, migration plan, work plan and risks."
+    methodology: story_points
+    max_block_hours: 100
+    documents:
+      - kind: brd
+        title: Business requirements
+        guidance: *brd
+      - kind: nfr
+        title: Quality and security needs
+        guidance: *nfr
+      - kind: database
+        title: Data model
+        guidance: "The main kinds of data, where each comes from, how they relate, which field identifies a record and which source wins when two differ. Mark personal data."
+      - kind: delivery_plan
+        title: Data migration and launch plan
+        guidance: "Stages: look at the sources, agree the rules, build, trial run, compare totals with the old system, change-over and support. Say who approves the data at each stage."
+      - kind: jira_plan
+        title: Work plan
+        guidance: *plan
+      - kind: risk_register
+        title: Risks and assumptions
+        guidance: *risks
+
+  - key: erp_crm
+    name: ERP and CRM
+    description: "For setting up business systems such as ERP and CRM: needs, how processes will work, responsibilities, rollout plan, decisions and risks."
+    methodology: sfp
+    max_block_hours: null
+    documents:
+      - kind: brd
+        title: Business requirements
+        guidance: *brd
+      - kind: frd
+        title: How each process will work
+        guidance: "For each process in scope, for example order to payment: how it works today, how it will work in the product, what is standard, what is changed and who approves it. Processes first, features second."
+      - kind: raci
+        title: Who does what
+        guidance: *raci
+      - kind: delivery_plan
+        title: Rollout plan
+        guidance: "Stages: design, set up, data trial, user testing, training, go-live and support after it. For each: result, client duties and approval. Show each data trial run and who checks it."
+      - kind: governance
+        title: Decisions and changes
+        guidance: "Who decides, how often the group meets, how a change to the standard product is requested, priced and approved, and how open points are tracked."
+      - kind: risk_register
+        title: Risks and assumptions
+        guidance: *risks
 
   - key: gov
     name: Government contracting

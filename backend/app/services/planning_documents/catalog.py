@@ -32,8 +32,9 @@ DocumentKind = Literal[
 TEMPLATE_KEY_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
 DocumentProfile = Annotated[str, Field(
     pattern=TEMPLATE_KEY_PATTERN,
-    description="A planning template key: general, msp, mssp, consulting, agency, software_development or gov, or the "
-                "key of one of the workspace's own templates (starting with ws_). GET /planning-templates lists them.",
+    description="A planning template key: general, msp, mssp, consulting, agency, software_development, it_integration, "
+                "cloud_devops, ai_automation, data_engineering, erp_crm or gov, or the key of one of the workspace's own "
+                "templates (starting with ws_). GET /planning-templates lists them.",
     examples=["general", "msp", "mssp"],
 )]
 BiddingMethodology = Literal["sfp", "story_points", "bottom_up", "mixed"]
