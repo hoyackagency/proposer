@@ -88,16 +88,17 @@ def _workspace_way(session: Session, proposal: Proposal) -> str | None:
     return None if rate is None else "hidden" if rate == 0 else "hourly"
 
 
-def _kept(session: Session, proposal: Proposal):
+def _kept(session: Session, proposal: Proposal, also: tuple[str, ...] = ()):
     """The hours and price from before the prices were typed, where nothing else was written since and the rate and the
-    way of charging are the same: going back then asks no model, so no hour and no milestone changes."""
+    way of charging are the same: going back then asks no model, so no hour and no milestone changes.
+    `also`: other ways the code wrote the Pricing that are passed over too, such as a method somebody stopped using."""
     from app.models import AgentRun
     from app.schemas.proposal_writer import ProposalDraft
     from app.services import proposal_writer_service as writer
     from app.services.commercial import level_rates
 
     newest = run = writer._latest_writer_run(session, proposal.id)
-    while run is not None and run.model_used == writer.TYPED_BY_CODE:
+    while run is not None and run.model_used in (writer.TYPED_BY_CODE, *also):
         before = json.loads(run.input_json or "{}").get("regenerated_from_run_id")
         run = session.get(AgentRun, UUID(before)) if before else None
     if run is None or run is newest:

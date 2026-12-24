@@ -262,19 +262,26 @@ def pace_rows(hours: float, burn: float) -> tuple[str, str]:
     return f"| Pace | {hours:g} hrs/week |", f"| Recommended weekly burn | {hours:g} hrs/week (${burn:,.0f}/week) |"
 
 
+def weeks_text(weeks: float) -> str:
+    """The length of a job as the client reads it everywhere: whole weeks, part of a week counted as one."""
+    whole = max(1, math.ceil(weeks))
+    return f"{whole} week{'' if whole == 1 else 's'}"
+
+
 def with_plan_pace(pricing: str, model: PricingCostModel | None) -> str:
     """Stored Pricing text, or the letter, with the pace row and the monthly budget sentence an earlier version printed
     from the limit, and without its invoice ceiling above the whole price. Only those exact words change; what somebody
     edited stays."""
     if model is None or not pricing:
         return pricing
+    from app.services.identity import in_plain_words
     from app.services.proposal_writer_service import with_plan_budget
 
     pricing = _words_under_price(with_plan_budget(pricing, model), model)
     old = pace_rows(model.recommended_weekly_hours, model.weekly_burn)
     new = pace_rows(plan_pace(model), plan_burn(model))
     swap = dict(zip(old, new))
-    return "\n".join(swap.get(line, line) for line in pricing.split("\n"))
+    return "\n".join(in_plain_words(swap.get(line, line)) for line in pricing.split("\n"))
 
 
 def blackout_week_bounds(start: date, window: DateRange) -> tuple[float, float]:

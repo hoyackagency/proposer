@@ -410,8 +410,8 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
                 ("Recommended model", pricing.model_type),
                 ("Total project budget", f"${pricing.total_project_budget:,.2f}"),
                 ("Project deposit", f"${pricing.deposit_amount:,.2f}"),
-                ("Weekly burn", f"${pricing.weekly_burn:,.2f}"),
-                ("Timeline", f"{pricing.timeline_weeks} weeks"),
+                ("Work each week", f"${pricing.weekly_burn:,.2f}"),
+                ("Timeline", engagement.weeks_text(pricing.timeline_weeks)),
             ]:
                 row = table.add_row().cells
                 row[0].text = label
@@ -906,8 +906,8 @@ def _render_markdown(
                 f"| Recommended model | {pricing.model_type} |",
                 f"| Total project budget | ${pricing.total_project_budget:,.2f} |",
                 f"| Project deposit | ${pricing.deposit_amount:,.2f} |",
-                f"| Weekly burn | ${pricing.weekly_burn:,.2f} |",
-                f"| Timeline | {pricing.timeline_weeks} weeks |",
+                f"| Work each week | ${pricing.weekly_burn:,.2f} |",
+                f"| Timeline | {engagement.weeks_text(pricing.timeline_weeks)} |",
                 "",
                 pricing.pricing_rationale,
             ]
@@ -971,8 +971,8 @@ def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing
                 f"| Recommended model | {pricing.model_type} |",
                 f"| Total project budget | ${pricing.total_project_budget:,.2f} |",
                 f"| Project deposit | ${pricing.deposit_amount:,.2f} |",
-                f"| Weekly burn | ${pricing.weekly_burn:,.2f} |",
-                f"| Timeline | {pricing.timeline_weeks} weeks |",
+                f"| Work each week | ${pricing.weekly_burn:,.2f} |",
+                f"| Timeline | {engagement.weeks_text(pricing.timeline_weeks)} |",
                 pricing.pricing_rationale,
             ]
         )

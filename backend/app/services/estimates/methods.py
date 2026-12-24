@@ -13,11 +13,11 @@ from sqlmodel import Session
 from app.models import Proposal
 from app.schemas.estimation_method import EstimateItem, EstimationMethod, MethodLine
 from app.schemas.estimates import EstimateFigures, MethodEstimateRead, MethodEstimateWrite
+from app.services.engagement import weeks_text
 from app.services.estimates import store
 from app.services.estimates.calc import Missing, Result, calculate
 
 HOURLY = "t_and_m"
-CHECK_ROW = "Checking the AI's work"
 NO_RATE = "Enter an hourly rate first, or choose to hide prices."
 PRICED_SIZES = "Sizes with a price of their own cannot fill the hours table. Add them as prices instead."
 
@@ -157,6 +157,10 @@ def _offer(result: Result, pricing_method: str):
     return hours, (result.without_ai or hours) if pricing_method != HOURLY else hours
 
 
+def _total(side, members) -> Decimal:
+    return sum((side.items.get(item.key, Decimal(0)) for item in members), Decimal(0))
+
+
 def pricing_model(session: Session, proposal: Proposal, pricing_method: str):
     """The used estimate as the draft's cost model, every field set; None when the proposal uses no method."""
     from app.schemas.proposal_writer import PricingCostModel
@@ -165,19 +169,20 @@ def pricing_model(session: Session, proposal: Proposal, pricing_method: str):
     if found is None:
         return None
     method, items, rate = found
-    hours, priced = _offer(calculate(method, items, rate), pricing_method)
+    result = calculate(method, items, rate)
+    hours, priced = _offer(result, pricing_method)
     groups: dict[str, list[EstimateItem]] = {}
     for item in items:
         groups.setdefault(item.group or item.name, []).append(item)
-    if "ai_check" in hours.items:
-        groups[CHECK_ROW] = []
     rate = rate or Decimal(0)
+    # Checking the AI's work is part of the work it speeds up, not a milestone of its own: the hours go to the milestone
+    # where AI saves the most. The page's own estimate shows them apart.
+    checked = max(groups, key=lambda name: _total(result.without_ai, groups[name]) - _total(hours, groups[name])) if "ai_check" in hours.items else None
 
     def total(side, name, members) -> Decimal:
-        keys = [item.key for item in members] or ["ai_check"]
-        return sum((side.items.get(key, Decimal(0)) for key in keys), Decimal(0))
+        return _total(side, members) + (side.items.get("ai_check", Decimal(0)) if name == checked else 0)
 
-    milestones = [{"milestone": name, "scope": ", ".join(item.name for item in members) or name, "hours": float(total(hours, name, members)),
+    milestones = [{"milestone": name, "scope": ", ".join(item.name for item in members), "hours": float(total(hours, name, members)),
                    "estimate": float(total(priced, name, members) * rate)} for name, members in groups.items()]
     return PricingCostModel(
         billing_rate=float(rate), recommended_weekly_hours=float(method.hours_per_week),
@@ -191,7 +196,7 @@ def writer_facts(session: Session | None, proposal: Proposal) -> str:
     if model is None:
         return ""
     parts = "; ".join(f"{row.milestone}: {row.hours:g} hours" for row in model.milestones)
-    return (f"\nThe size of this work is settled: {model.total_hours:g} hours in all, {model.timeline_weeks} weeks at "
+    return (f"\nThe size of this work is settled: {model.total_hours:g} hours in all, {weeks_text(model.timeline_weeks)} at "
             f"{model.recommended_weekly_hours:g} hours a week ({parts}). Where the text names hours or weeks of work, use these "
             "and no others.\n")
 
@@ -206,7 +211,7 @@ def comparison(session: Session, proposal: Proposal, pricing_method: str) -> str
     if result.without_ai is None or result.with_ai is None:
         return ""
     before, after = result.without_ai, result.with_ai
-    rows = [("Hours", f"{before.hours:,.1f}", f"{after.hours:,.1f}"), ("Time", f"{before.weeks} weeks", f"{after.weeks} weeks")]
+    rows = [("Hours", f"{before.hours:,.1f}", f"{after.hours:,.1f}"), ("Time", weeks_text(before.weeks), weeks_text(after.weeks))]
     if rate:
         after_price = _offer(result, pricing_method)[1].price
         rows.append(("Price", f"${before.price:,.2f}", f"${after_price:,.2f}"))
@@ -279,18 +284,20 @@ def _save_points(session: Session, proposal: Proposal, payload: MethodEstimateWr
 
 
 def stop(session: Session, proposal: Proposal) -> None:
-    """Back to the workspace's own way. Typed prices reach the draft at once; hours that Northstar suggests follow with
-    the next Regenerate Pricing."""
+    """Back to the workspace's own way. Typed prices reach the draft at once, and so do the hours and price from before the
+    method. Where something else was written since, they stay until the next Regenerate Pricing."""
     from app.services import proposal_writer_service as writer
-    from app.services.estimates.choice import _latest
+    from app.services.estimates.choice import _kept, _latest
 
     if store.can_type_prices(proposal) and store.workspace_types_prices(session, proposal):
         proposal.billing_rate_override = None  # it was there for the estimate only
         session.add(proposal)
     store.add(session, proposal, mode=None, ranges=None, back=True)
     run, draft = _latest(session, proposal)
-    if store.types_prices(proposal, session) and run is not None and draft is not None:
-        writer.use_priced_by_code(session, proposal, run, writer._writer_request_from_run(run))  # commits all of it
+    typed = store.types_prices(proposal, session)
+    kept = None if typed else _kept(session, proposal, (writer.METHOD_BY_CODE,))
+    if (typed or kept is not None) and run is not None and draft is not None:
+        writer.use_priced_by_code(session, proposal, run, writer._writer_request_from_run(run), kept=kept)  # commits all of it
     else:
         session.commit()
     session.refresh(proposal)

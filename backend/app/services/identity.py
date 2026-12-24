@@ -198,6 +198,19 @@ _VOICE_RE = re.compile(r"\bHoyack (will|bills|expands|provides)\b")
 _PLAIN_VERB = {"will": "will", "bills": "bill", "expands": "expand", "provides": "provide"}
 
 
+_PLAIN_LABELS = {"| Blended billing rate | ": "| Hourly rate | ", "| Recommended weekly burn | ": "| Work each week | "}
+
+
+def in_plain_words(line: str, identity: ExportIdentity | None = None) -> str:
+    """A line of the Pricing summary with its label in plain words. The seed keeps its own labels, as with the voice; a
+    draft of another organization that holds the older ones reads plain too, since every file passes here."""
+    line = line.replace("| Estimated timeline | 1 weeks |", "| Estimated timeline | 1 week |")
+    old = next((label for label in _PLAIN_LABELS if line.startswith(label)), None)
+    if old is None or export_name(identity if identity is not None else current_identity()) == "Hoyack":
+        return line
+    return _PLAIN_LABELS[old] + line[len(old):]
+
+
 def in_export_voice(text: str, identity: ExportIdentity | None = None) -> str:
     """Proposer's template sentences in the export identity's voice. The seed keeps "Hoyack" (byte for byte); another
     organization reads its legal name, or "we" ("We" opening a sentence) when it has none. Only the template phrases
