@@ -192,3 +192,32 @@ def test_an_offer_on_a_used_estimate_says_the_same_everywhere_and_stays_hidden_a
     assert draft.pricing_model.total_hours == 120 and "$" not in draft.pricing + quote_markdown(proposal, draft)
     with pytest.raises(offers.OfferRefused):
         exported(session, proposal, job[3])
+
+
+def test_a_fixed_price_with_ai_shows_no_rate_that_does_not_multiply(hourly):  # noqa: F811
+    from app.services.quote import labor_lines
+
+    session, proposal = hourly
+    proposal.pricing_method = "fixed_price"
+    session.commit()
+    methods.use(session, proposal, body())
+    plain = draft_of(session, proposal)
+    assert "| Blended billing rate | $150/hr |" in plain.pricing and labor_lines(plain)[0].unit == "hour"
+    methods.use(session, proposal, body(ai={"times": 3, "kinds": ["Design", "Build"]}))
+    draft = draft_of(session, proposal)
+    assert "| Fixed price | $18,000 |" in draft.pricing and "/hr" not in draft.pricing and "$150" not in draft.pricing
+    lines = labor_lines(draft)
+    assert sum(line.amount for line in lines) == 18000
+    assert all(line.quantity * line.unit_price == line.amount and line.unit == "project" for line in lines)
+
+
+def test_stopping_an_estimate_goes_back_to_typed_prices_where_the_workspace_types_them(hourly, types):  # noqa: F811
+    session, proposal = hourly
+    types(True)
+    choice.choose(session, proposal, PriceChoice(way="hourly", rate=150))
+    methods.use(session, proposal, body())
+    assert draft_of(session, proposal).pricing_model.total_budget == 18000
+    methods.stop(session, proposal)
+    now = choice.read(session, proposal)
+    assert (now.way, now.level, now.regenerate) == ("typed", "workspace", False)
+    assert draft_of(session, proposal).pricing_model.prices_typed and proposal.billing_rate_override is None

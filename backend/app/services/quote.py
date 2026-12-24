@@ -150,13 +150,15 @@ def labor_lines(draft) -> list[QuoteLineView]:
     if model is None or _hides_prices(draft):
         return []
     basis = f"engine:{draft.engine_run_id}" if draft.engine_run_id else "pricing_model"
-    rate = _cents(_dec(model.billing_rate))
+    from app.services.engagement import rate_shown  # deferred: a top-level import would be circular
+
+    rate = _cents(_dec(model.billing_rate)) if draft.engine_run_id or rate_shown(model) else None
     views = []
     for milestone in model.milestones:
         amount = _cents(_dec(milestone.estimate))
         views.append(QuoteLineView(
-            id=None, kind="labor", name=milestone.milestone, description="", unit="hour", billing="one_time",
-            quantity=_dec(milestone.hours), unit_price=rate, amount=amount, term_months=None, periods=None,
+            id=None, kind="labor", name=milestone.milestone, description="", unit="project" if rate is None else "hour", billing="one_time",
+            quantity=Decimal(1) if rate is None else _dec(milestone.hours), unit_price=amount if rate is None else rate, amount=amount, term_months=None, periods=None,
             contract_value=amount, taxable=False, deposit_included=True, optional=False, quantity_basis=basis,
             scope_ref=milestone.scope, clin=None))
     return views

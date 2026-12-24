@@ -267,6 +267,18 @@ def _save_points(session: Session, proposal: Proposal, payload: MethodEstimateWr
 
 
 def stop(session: Session, proposal: Proposal) -> None:
-    """Back to the hours Northstar suggests; the draft follows with the next Regenerate Pricing."""
-    store.add(session, proposal, mode="suggested", ranges=None)
-    session.commit()
+    """Back to the workspace's own way. Typed prices reach the draft at once; hours that Northstar suggests follow with
+    the next Regenerate Pricing."""
+    from app.services import proposal_writer_service as writer
+    from app.services.estimates.choice import _latest
+
+    if store.can_type_prices(proposal) and store.workspace_types_prices(session, proposal):
+        proposal.billing_rate_override = None  # it was there for the estimate only
+        session.add(proposal)
+    store.add(session, proposal, mode=None, ranges=None, back=True)
+    run, draft = _latest(session, proposal)
+    if store.types_prices(proposal, session) and run is not None and draft is not None:
+        writer.use_priced_by_code(session, proposal, run, writer._writer_request_from_run(run))  # commits all of it
+    else:
+        session.commit()
+    session.refresh(proposal)

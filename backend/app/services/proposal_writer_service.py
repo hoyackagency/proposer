@@ -1947,15 +1947,20 @@ def _regenerate_pricing_section(
     )
 
 
+TYPED_BY_CODE = "typed-prices"  # the run that put typed prices into a draft and changed nothing else
+
+
 def use_priced_by_code(session: Session, proposal: Proposal, latest_run: AgentRun, writer_request: ProposalWriterRequest, *,
-                       qa_records: Sequence[QARecord] | None = None, asked: dict | None = None) -> AgentRun:
-    """The newest draft with the prices the person types, or with the hours and price of the method the proposal uses:
-    its Pricing is written by code, and every other section stays as it is. No model is asked."""
+                       qa_records: Sequence[QARecord] | None = None, asked: dict | None = None,
+                       kept: PricingCostModel | None = None) -> AgentRun:
+    """The newest draft with the prices the person types, or with the hours and price of the method the proposal uses, or
+    with the ones it had before (`kept`): its Pricing is written by code, and every other section stays as it is. No
+    model is asked."""
     from app.services.engine_pricing import refuse_pricing_edit
 
     commercial = get_org_settings(session, proposal).commercial
     pricing_method = effective_pricing_method(writer_request, proposal, _proposal_campaigns(proposal))
-    model = estimate_methods.pricing_model(session, proposal, pricing_method) or typed_pricing_model(commercial)
+    model = kept or estimate_methods.pricing_model(session, proposal, pricing_method) or typed_pricing_model(commercial)
     model, resolved, method = _terms_for_draft(model, writer_request, proposal, session, qa_records=qa_records)
     model = model.model_copy(update={"pricing_method": method})
     newest = newest_draft_run(session, proposal.id, latest_run)
@@ -1971,7 +1976,7 @@ def use_priced_by_code(session: Session, proposal: Proposal, latest_run: AgentRu
         input_json={"regenerated_from_run_id": str(newest.id), "section_key": "pricing", "instruction": None,
                     **_rc3_request_fields(writer_request), **(asked or {}), "pricing_model_id": str(record.id),
                     "hermes_profile": writer_request.hermes_profile, "research_mode": writer_request.research_mode},
-        status="section-regenerated", model_used="typed-prices" if model.prices_typed else "method-estimate", layout_reason="section_regenerated",
+        status="section-regenerated", model_used=TYPED_BY_CODE if model.prices_typed else "earlier-prices" if kept else "method-estimate", layout_reason="section_regenerated",
     )
 
 
@@ -3713,14 +3718,14 @@ def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate:
 
 
 def _summary_rows(cost_model: PricingCostModel, method: str) -> list[str]:
-    from app.services.engagement import pace_rows, plan_burn, plan_pace
+    from app.services.engagement import pace_rows, plan_burn, plan_pace, rate_shown
 
     pace, pace_and_cost = pace_rows(plan_pace(cost_model), plan_burn(cost_model))
     if cost_model.prices_hidden:
         return [f"| Total estimated hours | {cost_model.total_hours:g} |",
                 pace,
                 f"| Estimated timeline | {cost_model.timeline_weeks} weeks |"]
-    rows = [f"| Blended billing rate | {_money(cost_model.billing_rate)}/hr |",
+    rows = [*([f"| Blended billing rate | {_money(cost_model.billing_rate)}/hr |"] if rate_shown(cost_model, method) else []),
             f"| Total estimated hours | {cost_model.total_hours:g} |"]
     rows.append(f"| {'Fixed price' if method == 'fixed_price' else 'Total estimated budget'} | ${cost_model.total_budget:,.0f} |")
     if method == "subscription" and cost_model.monthly_fee and cost_model.term_months:

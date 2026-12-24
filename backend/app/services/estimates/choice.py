@@ -1,5 +1,8 @@
 """Reads and saves how a proposal's prices are made, and its low and high (app.services.estimates.store holds the rows)."""
 
+import json
+from uuid import UUID
+
 from sqlmodel import Session
 
 from app.models import Proposal
@@ -13,6 +16,7 @@ GOV = "Formal bids price each item you list. Estimating methods are not used her
 OFFER = "This proposal uses a price from an estimate. Clear that price first, then type your own."
 PLANNING = "A planning engagement has its own fee, so its prices cannot be typed here."
 RATE_NEEDED = "Enter an hourly rate above 0."
+NO_WAY_BACK = "Your workspace has no hourly rate to go back to. Enter one here, or add it in Settings."
 
 
 class Refused(ValueError):
@@ -59,7 +63,7 @@ def read(session: Session, proposal: Proposal) -> EstimateRead:
     from app.services.commercial import draft_hides_prices, draft_types_prices, level_rates
 
     run, draft = _latest(session, proposal)
-    typed = store.typed_at(proposal, session)
+    typed, stored = store.typed_at(proposal, session), store.newest(session, proposal.id)
     if typed is not None:
         way, level, rate = "typed", typed, None
     else:
@@ -67,15 +71,48 @@ def read(session: Session, proposal: Proposal) -> EstimateRead:
         way = None if rate is None else "hidden" if rate == 0 else "hourly"
     priced = draft is not None and not draft.engine_run_id and draft.pricing_model is not None and way is not None
     differs = priced and (draft_types_prices(draft) != (way == "typed")
-                          or (way != "typed" and store.newest(session, proposal.id).get("mode") is not None
+                          or (way != "typed" and (stored.get("mode") is not None or stored.get("back"))
                               and draft_hides_prices(draft) != (way == "hidden")))
-    return EstimateRead(way=way, level=level, rate=rate or None, typed_refused=typed_refused(session, proposal),
+    return EstimateRead(way=way, level=level, rate=rate or None, workspace_way=_workspace_way(session, proposal),
+                        own=stored.get("mode") in ("typed", "suggested") or proposal.billing_rate_override is not None, typed_refused=typed_refused(session, proposal),
                         regenerate=bool(differs), hours=_range_read(session, proposal))
 
 
+def _workspace_way(session: Session, proposal: Proposal) -> str | None:
+    """How this proposal's prices are made without an answer of its own; None where no rate is saved for it."""
+    from app.services.commercial import level_rates
+
+    if store.can_type_prices(proposal) and store.workspace_types_prices(session, proposal):
+        return "typed"
+    rate = next((rate for level, rate in level_rates(session, proposal).items() if level != "proposal" and rate is not None), None)
+    return None if rate is None else "hidden" if rate == 0 else "hourly"
+
+
+def _kept(session: Session, proposal: Proposal):
+    """The hours and price from before the prices were typed, where nothing else was written since and the rate and the
+    way of charging are the same: going back then asks no model, so no hour and no milestone changes."""
+    from app.models import AgentRun
+    from app.schemas.proposal_writer import ProposalDraft
+    from app.services import proposal_writer_service as writer
+    from app.services.commercial import level_rates
+
+    newest = run = writer._latest_writer_run(session, proposal.id)
+    while run is not None and run.model_used == writer.TYPED_BY_CODE:
+        before = json.loads(run.input_json or "{}").get("regenerated_from_run_id")
+        run = session.get(AgentRun, UUID(before)) if before else None
+    if run is None or run is newest:
+        return None
+    model = ProposalDraft.model_validate_json(run.output_json).pricing_model
+    rate = next((rate for rate in level_rates(session, proposal).values() if rate is not None), None)
+    method = writer.effective_pricing_method(writer._writer_request_from_run(newest), proposal, writer._proposal_campaigns(proposal))
+    same = model is not None and not model.prices_typed and rate is not None and model.pricing_method == method
+    return model if same and model.prices_hidden == (rate == 0) and abs(model.billing_rate - rate) < 0.005 else None
+
+
 def choose(session: Session, proposal: Proposal, choice: PriceChoice) -> EstimateRead:
-    """Saves the choice for this proposal. Typed prices reach the newest draft at once, written by code; by the hour and
-    hidden follow with the next Regenerate Pricing, as a changed rate does."""
+    """Saves the choice for this proposal. Typed prices reach the newest draft at once, written by code, and so do the
+    hours and price from before them. Else by the hour and hidden follow with the next Regenerate Pricing, as a changed
+    rate does."""
     from app.services import proposal_writer_service as writer
     from app.services.commercial import level_rates
 
@@ -85,6 +122,14 @@ def choose(session: Session, proposal: Proposal, choice: PriceChoice) -> Estimat
         proposal.billing_rate_override = None
     elif choice.way == "hidden":
         proposal.billing_rate_override = 0
+    elif choice.way == "workspace":
+        proposal.billing_rate_override = None
+        if _workspace_way(session, proposal) is None:
+            session.rollback()
+            raise Refused(NO_WAY_BACK)
+        if _workspace_way(session, proposal) == "typed" and (reason := typed_refused(session, proposal)):
+            session.rollback()
+            raise Refused(reason)
     else:
         if choice.rate is not None:
             proposal.billing_rate_override = choice.rate
@@ -94,16 +139,19 @@ def choose(session: Session, proposal: Proposal, choice: PriceChoice) -> Estimat
                 session.rollback()
                 raise Refused(RATE_NEEDED)
     before = store.newest(session, proposal.id)
+    typed = choice.way == "typed" or choice.way == "workspace" and _workspace_way(session, proposal) == "typed"
     session.add(proposal)
-    if choice.way != "typed" and before.get("mode") == "method":  # the estimate stays, at the rate just chosen
+    if not typed and before.get("mode") == "method":  # the estimate stays, at the rate just chosen
         rate = next((rate for rate in level_rates(session, proposal).values() if rate is not None), None)
         store.add(session, proposal, mode="method", ranges=before.get("ranges"), show_comparison=bool(before.get("show_comparison")),
                   parts=[{**part, "rate": None if rate is None else str(rate)} for part in before["parts"]])
     else:
-        store.add(session, proposal, mode="typed" if choice.way == "typed" else "suggested", ranges=before.get("ranges"))
+        mode = None if choice.way == "workspace" else "typed" if typed else "suggested"
+        store.add(session, proposal, mode=mode, ranges=before.get("ranges"), back=mode is None)
     run, draft = _latest(session, proposal)
-    if choice.way == "typed" and run is not None and draft is not None:
-        writer.use_priced_by_code(session, proposal, run, writer._writer_request_from_run(run))  # commits all of it
+    kept = None if typed or before.get("mode") == "method" else _kept(session, proposal)
+    if (typed or kept is not None) and run is not None and draft is not None:
+        writer.use_priced_by_code(session, proposal, run, writer._writer_request_from_run(run), kept=kept)  # commits all of it
     else:
         session.commit()
     session.refresh(proposal)
@@ -124,7 +172,7 @@ def save_range(session: Session, proposal: Proposal, update: HoursRangeUpdate) -
         ranges = {"kind": update.kind, "rows": {key: {"low": str(low), "high": str(high), "expected": str(expected[key])}
                                                 for key, (low, high) in rows.items()}}
     before = store.newest(session, proposal.id)
-    store.add(session, proposal, mode=before.get("mode"), ranges=ranges, parts=before.get("parts"),
+    store.add(session, proposal, mode=before.get("mode"), ranges=ranges, parts=before.get("parts"), back=bool(before.get("back")),
               show_comparison=bool(before.get("show_comparison")))
     session.commit()
     return read(session, proposal)
