@@ -18,6 +18,7 @@ from app.core.config import get_settings
 from app.models import OrgSettingsRow
 from app.schemas.org_settings import (
     SENT_GROUPS,
+    TYPED_PRICES,
     OrgSettingsRead,
     SettingsDocument,
     SettingsEventRead,
@@ -226,6 +227,8 @@ def update_settings_group(group: str, request: Request, response: Response, sess
     previous_default = None
     first_rate = (group == "commercial" and value.default_billing_rate is not None
                   and get_org_settings(session, _organization(principal)).commercial.default_billing_rate is None)
+    # "I type the prices" answers the same question, so the services that waited for a rate are saved with it too.
+    first_rate = first_rate or group == "estimation" and value.default == TYPED_PRICES
     if group == "contract":
         missing = _missing_template(session, _organization(principal), value)
         if missing is not None:

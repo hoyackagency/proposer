@@ -10,7 +10,6 @@ from app.services.estimates import figures, store
 
 BUSY = "This proposal is being written or reviewed. Change its prices when that is done."
 GOV = "Formal bids price each item you list. Estimating methods are not used here."
-MARKETPLACE = "This marketplace needs an hourly rate. Set one for this bid, or in Settings."
 OFFER = "This proposal uses a price from an estimate. Clear that price first, then type your own."
 PLANNING = "A planning engagement has its own fee, so its prices cannot be typed here."
 RATE_NEEDED = "Enter an hourly rate above 0."
@@ -29,13 +28,13 @@ def _latest(session: Session, proposal: Proposal):
 
 
 def typed_refused(session: Session, proposal: Proposal) -> str | None:
-    from app.services.commercial import is_marketplace
+    from app.services.commercial import MARKETPLACE_RATE_MISSING, is_marketplace
     from app.services.proposal_writer_service import is_planning_run
 
     if proposal.proposal_template == "gov":
         return GOV
     if is_marketplace(proposal):
-        return MARKETPLACE
+        return MARKETPLACE_RATE_MISSING
     if proposal.engine_offer_json:
         return OFFER
     return PLANNING if is_planning_run(_latest(session, proposal)[0]) else None

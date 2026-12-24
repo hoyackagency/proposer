@@ -9,12 +9,14 @@ from sqlmodel import select
 import app.services.document_service as docs
 import app.services.proposal_writer_service as pws
 from app.api.routes.dashboard import _dashboard_totals, dashboard_summary
-from app.models import PricingModel
+from app.core import auth
+from app.models import Campaign, PricingModel
 from app.schemas.estimates import HoursRangeUpdate, PriceChoice
 from app.schemas.org_settings import EstimationSettings
 from app.schemas.pricing import TAndMPricingRequest
-from app.services import settings_store
-from app.services.commercial import PRICES_NOT_SHOWN, TYPED_PRICES_LINE, draft_hides_prices, draft_types_prices
+from app.services import catalog, settings_store
+from app.services.adversarial.packet import build_packet
+from app.services.commercial import PRICES_NOT_SHOWN, TYPED_PRICES_LINE, BillingRateMissing, draft_hides_prices, draft_types_prices
 from app.services.estimates import choice, figures, store
 from app.services.export_check.model import ExportBlocked
 from app.services.pricing_service import create_t_and_m_pricing
@@ -302,3 +304,76 @@ def test_the_answer_rows_are_no_prices(hourly):
     found = session.exec(store.prices(select(PricingModel))).all()
     assert found and all(row.model_type != store.MODEL_TYPE for row in found)
     assert dashboard_summary(session)["recent_proposals"][0]["value"] == 6000
+
+
+# Setup, the services and the sales room
+
+
+def test_a_services_listed_prices_become_quote_items_where_prices_are_typed(job, types):
+    session, proposal, _, _ = job
+    rows = [{"milestone": "Backup watch", "estimate": 180, "notes": "$180 per month"}, {"milestone": "Laptop setup", "estimate": 95},
+            {"milestone": "Help desk", "estimate": 25, "notes": "$25 per user per month"}, {"milestone": "Nothing yet", "estimate": 0},
+            {"milestone": "Audit", "estimate": 300, "notes": "from $300"}, {"milestone": "Abroad", "estimate": 500, "notes": "\u20ac500"},
+            {"milestone": "On-site", "estimate": 95, "notes": "$95 per hour"}]
+    offering = Campaign(name="Network care", kind="offering", offering_key="network_care", organization_id=proposal.organization_id,
+                        default_pricing_table_json=json.dumps(rows))
+    session.add(offering)
+    session.commit()
+    for _ in range(2):  # a second time adds nothing
+        catalog.apply_offering_items(session, proposal, offering)
+        session.commit()
+    session.refresh(proposal)
+    assert [(line.name, line.unit_price, line.billing, line.unit) for line in proposal.quote_lines] == [
+        ("Backup watch", 180, "monthly", "each"), ("Laptop setup", 95, "one_time", "each"), ("Help desk", 25, "monthly", "user")]
+    types(False)
+    other = make_proposal(session, proposal.organization_id)
+    assert catalog.apply_offering_items(session, other, offering) == []  # by the hour they go on guiding the writer
+
+
+def test_setup_asks_for_no_rate_where_prices_are_typed(owner_client, db_session, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(auth, "organization_kind", lambda _: "client")
+
+    def rate_missing():
+        steps = owner_client.get("/api/v1/setup/status").json()["steps"]
+        return "Hourly rate" in next(step for step in steps if step["id"] == "services")["missing"]
+
+    row = settings_store.ensure_org_row(db_session, ACME)
+    row.settings = {**row.settings, "commercial": {**row.settings["commercial"], "default_billing_rate": None}}
+    db_session.commit()
+    assert rate_missing()
+    version = owner_client.get("/api/v1/settings").json()["version"]
+    saved = owner_client.patch("/api/v1/settings/estimation", json={"default": "typed"}, headers={"If-Match": str(version)})
+    assert saved.status_code == 200, saved.text
+    assert not rate_missing()
+    made = owner_client.post("/api/v1/offerings", json={"name": "Help desk", "profile": {"key": "help_desk"}})
+    assert made.status_code == 201 and made.json()["default_billing_rate"] == 0, made.text  # never the built-in 125
+
+
+def test_a_service_that_is_switched_off_reaches_no_writer(job):
+    session, proposal, prompts, _ = job
+    for name, active in (("Live care", True), ("Old care", False)):
+        session.add(Campaign(name=name, kind="offering", offering_key=name.lower().replace(" ", "_"), is_active=active,
+                             organization_id=proposal.organization_id, description=f"{name} text"))
+    session.commit()
+    ids = [str(row.id) for row in session.exec(select(Campaign).where(Campaign.kind == "offering", Campaign.name.in_(["Live care", "Old care"])))]
+    proposal.campaign_ids_json = json.dumps(ids)
+    session.commit()
+    write(session, proposal)
+    assert "Live care" in prompts["writer"] and "Old care" not in prompts["writer"]
+
+
+def test_a_marketplace_bid_without_a_rate_says_what_it_needs(job, workspace):  # noqa: F811
+    session, proposal, _, _ = job
+    workspace(None)
+    proposal.upwork_safe = True
+    session.commit()
+    with pytest.raises(BillingRateMissing, match="This marketplace needs an hourly rate"):
+        write(session, proposal)
+
+
+def test_the_review_is_told_that_the_firm_set_the_prices(job):
+    session, proposal, _, _ = job
+    write(session, proposal)
+    raw = json.loads(pws._latest_writer_run(session, proposal.id).output_json)
+    policy = json.dumps(build_packet(session, proposal, raw, "rev")["source_policy"])
+    assert "The firm set these prices itself" in policy and "chosen not to show prices" not in policy

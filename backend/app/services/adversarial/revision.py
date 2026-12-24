@@ -33,7 +33,7 @@ from app.schemas.proposal_writer import ProposalDraft, ProposalWriterRequest
 from app.services.adversarial import clusters as clusters_module
 from app.services.adversarial.packet import campaign_without_prices, canonical, hides_prices, hours_only
 from app.services.commercial import BillingRateMissing, resolve_billing_rate
-from app.services.estimates.store import newest_price
+from app.services.estimates.store import newest_price, types_prices
 from app.services.industries.notes import writer_note
 from app.services.price_text import FREE_WORDING_RE
 from app.services.settings_store import get_org_settings
@@ -2586,13 +2586,15 @@ def audit_offer(proposal, client, pricing, request, commercial, *, hidden: bool 
     from app.services import proposal_writer_service as pws
     from app.services import quote as quote_service
 
-    campaigns = pws._proposal_campaigns(proposal) if proposal is not None else []
+    campaigns = [c for c in pws._proposal_campaigns(proposal) if c.is_active] if proposal is not None else []
     method = pws._selected_pricing_method(request, proposal)
     if hidden:
         campaigns = [SimpleNamespace(**campaign_without_prices(c), pricing_schema_json="{}") for c in campaigns]
         request = _without_budget(request)
         budget_line = []
         price_lines = ["Price for this work: not shown, by the owner's choice. This does not mean the work is free."]
+        if types_prices(proposal):
+            price_lines = ["Prices: the firm set them itself, as the quote items. Propose no other amount and no hours."]
     else:
         try:
             rate = pws._effective_billing_rate(commercial, client, request, proposal)

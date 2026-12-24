@@ -65,16 +65,17 @@ HIDDEN_PRICES_WRITER_RULE = (
 
 BILLING_RATE_MISSING = (
     "No billing rate applies to this proposal. Set the default billing rate in Settings, under Proposals, Commercial, "
-    "or set a rate on the client. Enter 0 if you do not want to show prices."
+    "or set a rate on the client. You can also type the prices yourself, or enter 0 to hide prices."
 )
+MARKETPLACE_RATE_MISSING = "This marketplace needs an hourly rate. Set one for this bid, or in Settings."
 
 
 class BillingRateMissing(PlanningPricingError):
     """No billing rate applies: no override, no client rate and no organization default. The planning routes answer
     a PlanningPricingError with 422 already; the write routes answer this one with 422 too."""
 
-    def __init__(self) -> None:
-        super().__init__(BILLING_RATE_MISSING)
+    def __init__(self, marketplace: bool = False) -> None:
+        super().__init__(MARKETPLACE_RATE_MISSING if marketplace else BILLING_RATE_MISSING)
 
 
 def resolve_billing_rate(commercial: CommercialSettings, client: Client | None, proposal: Proposal | None,
@@ -88,7 +89,7 @@ def resolve_billing_rate(commercial: CommercialSettings, client: Client | None, 
                  client.billing_rate if client is not None else None, commercial.default_billing_rate):
         if rate is not None:
             return float(rate)
-    raise BillingRateMissing()
+    raise BillingRateMissing(marketplace=proposal is not None and is_marketplace(proposal))
 
 
 def billing_rate_for(session: Session, client: Client | None, proposal: Proposal | None,

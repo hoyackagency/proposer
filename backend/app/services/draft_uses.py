@@ -22,8 +22,9 @@ from app.schemas.payment_terms import UPWORK_TYPES, PaymentTerms
 from app.schemas.proposal import DraftUse, DraftUses
 from app.schemas.proposal_writer import ProposalDraft, ProposalWriterRequest
 from app.services import engine_pricing
-from app.services.commercial import PRICES_NOT_SHOWN, level_rates
+from app.services.commercial import PRICES_NOT_SHOWN, draft_types_prices, level_rates
 from app.services.engagement import pricing_terms_paragraph, terms_from_pricing_text
+from app.services.estimates.store import types_prices
 from app.services.identity import current_identity, identity_for, identity_scope
 from app.services.layout.overrides import is_signature_start
 from app.services.quote import has_quote
@@ -36,6 +37,7 @@ NO_BLOCK = "No signature block"
 NOT_SHOWN = "Prices are not shown"
 ITEMS_SHOWN = "The price of the work is not shown. Your quote items show theirs."
 AUTOMATIC = "An automatic price"
+TYPED = "The prices you type"
 BID_PRICES = "The bid’s price schedule"
 MARKETPLACE_TERMS = "The marketplace’s own terms"
 NO_TERMS_SHOWN = "Not stated while prices are not shown"
@@ -156,6 +158,8 @@ def _hidden(proposal: Proposal) -> _Price:
 
 
 def _printed_price(proposal: Proposal, draft: ProposalDraft, *, automatic: bool) -> _Price | None:
+    if draft_types_prices(draft):
+        return _Price(TYPED, "typed")
     if PRICES_NOT_SHOWN in draft.pricing:
         return _hidden(proposal)
     rows = _rows(draft.pricing)
@@ -191,6 +195,8 @@ def _price_now(session: Session, proposal: Proposal, *, automatic: bool, plannin
 
     if automatic:
         return _Price(AUTOMATIC, "automatic")
+    if not planning and types_prices(proposal, session):
+        return _Price(TYPED, "typed")
     rate = next((rate for rate in level_rates(session, proposal).values() if rate is not None), None)
     if rate is None or (planning and rate == 0):  # a planning fee cannot be hidden
         return None

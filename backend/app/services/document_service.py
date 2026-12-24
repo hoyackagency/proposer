@@ -35,8 +35,8 @@ from app.services.design_tokens import HOYACK, PLAIN, Theme
 from app.services import engagement, greeting
 from app.services.engagement import GLANCE_HEADING, OUT_OF_SCOPE_POINTER, glance_markdown
 from app.services import exhibits as exhibits_service
-from app.services.estimates.store import prices
-from app.services.commercial import (PRICES_NOT_SHOWN, SUPPORT_PRICE_NOT_SHOWN, draft_hides_prices, earliest_open_day,
+from app.services.estimates.store import prices, types_prices
+from app.services.commercial import (PRICES_NOT_SHOWN, SUPPORT_PRICE_NOT_SHOWN, TYPED_PRICES_LINE, draft_hides_prices, earliest_open_day,
                                      estimate_hides_prices, stamp_valid_until, unstamped_on_failure, validity_sentence, workspace_now,
                                      workspace_today)
 from app.services.offers import export_guard
@@ -2292,8 +2292,10 @@ def _hidden_estimate(proposal: Proposal | None, pricing: PricingModel | None) ->
     decides; but an estimate saved at a rate of 0 holds no price, and printing its $0 would read as free work."""
     from app.services.quote_view import hide_source
 
+    session = library_session(proposal)
+    if session is not None and types_prices(proposal, session):
+        return "\n\n".join(part for part in (TYPED_PRICES_LINE, validity_sentence(proposal)) if part)
     if not estimate_hides_prices(pricing):
-        session = library_session(proposal)
         if session is None or hide_source(session, proposal) is None:
             return None
     weeks = pricing.timeline_weeks if pricing is not None else 0
