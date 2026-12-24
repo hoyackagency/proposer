@@ -943,7 +943,7 @@ def test_a_bid_prices_the_hours_of_a_saved_ai_estimate_at_the_firms_rate(session
 
 
 def test_a_saved_price_nobody_worked_out_at_an_ai_rate_stays(session, monkeypatch):
-    """The owner's own amounts, an estimate already at the firm's rate, and a rate of 0, which hides no saved estimate."""
+    """The owner's own amounts, and an estimate already at the firm's rate or in a workspace without one."""
     from app.services.commercial import BillingRateMissing
 
     seed(session)
@@ -954,9 +954,19 @@ def test_a_saved_price_nobody_worked_out_at_an_ai_rate_stays(session, monkeypatc
     assert record.id == saved.id and "record" in snapshot and "$100 an hour" in price.table.rows[0]["Assumptions"]
     def no_rate(*_):
         raise BillingRateMissing()
-    for resolved in (lambda *_: 0.0, no_rate):
-        with monkeypatch.context() as patched:
-            patched.setattr("app.services.commercial.resolve_billing_rate", resolved)
-            assert _bid(session, None)[2].id == saved.id
+    with monkeypatch.context() as patched:
+        patched.setattr("app.services.commercial.resolve_billing_rate", no_rate)
+        assert _bid(session, None)[2].id == saved.id
     explicit = _save(session, _ai_estimate(150, constraint_rationale=gov.EXPLICIT_AMOUNTS_RATIONALE))
     assert _bid(session, 100)[2].id == explicit.id
+
+
+def test_a_bid_at_zero_does_not_print_a_saved_ai_estimate(session, monkeypatch):
+    """0 means "do not show prices". A bid needs some, so it asks for them; the amounts a person typed still print."""
+    seed(session)
+    monkeypatch.setattr(gov, "_call_json", _no_llm)
+    _save(session, _ai_estimate(130))
+    with pytest.raises(gov.BidNeedsPrice, match="needs a price schedule"):
+        _bid(session, 0)
+    explicit = _save(session, _ai_estimate(150, constraint_rationale=gov.EXPLICIT_AMOUNTS_RATIONALE))
+    assert _bid(session, 0)[2].id == explicit.id

@@ -311,7 +311,7 @@ def _at_firm_rate(cost: PricingCostModel, rate: float, default_pace: float) -> P
 
 def _saved_estimate_at_firm_rate(session, proposal, client, request, cost: PricingCostModel) -> PricingCostModel | None:
     """A saved AI estimate at the firm's rate, or None when it stays as saved: the owner's own amounts, an estimate already
-    at that rate, and no rate to use (none is set, or it is 0, which hides no saved estimate)."""
+    at that rate, and no rate set. At 0, "do not show prices", the estimate gives a bid no prices."""
     from app.services.commercial import BillingRateMissing, billing_rate_for
     from app.services.settings_store import get_org_settings
 
@@ -321,7 +321,9 @@ def _saved_estimate_at_firm_rate(session, proposal, client, request, cost: Prici
         rate = billing_rate_for(session, client, proposal, request.billing_rate_override)
     except BillingRateMissing:
         return None
-    if not rate or abs(rate - cost.billing_rate) < .005:
+    if not rate:
+        raise BidNeedsPrice
+    if abs(rate - cost.billing_rate) < .005:
         return None
     return _at_firm_rate(cost, rate, get_org_settings(session, proposal).commercial.weekly_pace_hours)
 
