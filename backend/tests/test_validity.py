@@ -4,6 +4,7 @@ that is not persisted, a later export and a later change of the setting leave th
 step 5, Review Focus 5)."""
 
 import json
+import re
 import shutil
 import tempfile
 from datetime import date, datetime, timezone
@@ -540,3 +541,80 @@ def test_the_warning_follows_what_the_bids_file_prints(session, monkeypatch) -> 
     record = docs_module.generate_markdown(s, proposal.id, force=True)
     assert "Valid until: December 31, 2026" in document_storage.resolve(record.storage_key).read_text()
     assert "proposal_expired" in [f["id"] for f in json.loads(record.check_report_json)["findings"]]
+
+
+# --- The walk of 2026-12-24 ---------------------------------------------------------------------------------------
+
+
+def days_of(s, proposal) -> list[str]:
+    """The day each file and the preview say they were prepared, then the day of the version history."""
+    from docx import Document
+
+    word = Document(document_storage.resolve(docs_module.generate_docx(s, proposal.id, force=True).storage_key))
+    paragraphs = "\n".join(p.text for p in word.paragraphs)
+    markdown, preview = markdown_of(s, proposal), docs_module.render_preview_html(s, proposal.id)
+    prepared = [re.search(r"Prepared (\w+ \d+, \d{4})", text).group(1) for text in (markdown, preview, paragraphs)]
+    history = [re.search(r"\| ([\d/]+) \| 1.0 \|", markdown).group(1), re.search(r"<td>([\d/]+)</td>", preview).group(1),
+               next(table.rows[1].cells[0].text for table in word.tables if table.rows[0].cells[0].text == "Date")]
+    assert len(set(prepared)) == len(set(history)) == 1, (prepared, history)
+    return [prepared[0], history[0]]
+
+
+@pytest.mark.parametrize("zone, prepared", [
+    (None, ["December 10, 2026", "12/10/2026"]),            # it is still December 10 where the person is
+    ("Asia/Tokyo", ["December 11, 2026", "12/11/2026"]),    # their own day, as before
+    ("America/Chicago", ["December 10, 2026", "12/10/2026"]),
+])
+def test_a_file_is_never_prepared_after_its_own_last_valid_day(out, monkeypatch, zone, prepared) -> None:
+    http, s, proposal = out
+    with_commercial(s, validity_days=9)
+    docs_module.generate_markdown(s, proposal.id, force=True)  # December 10
+    with_commercial(s, time_zone=zone)
+    frozen_at(monkeypatch, datetime(2026, 12, 11, 1, tzinfo=timezone.utc))  # 7 pm on December 10 in Chicago
+    assert days_of(s, proposal) == prepared
+    s.refresh(proposal)
+    assert proposal.valid_until == date(2026, 12, 10)
+
+
+@pytest.mark.parametrize("until", ["2026-12-11", "2026-12-12", None])
+def test_any_other_day_states_the_servers_day(out, monkeypatch, until) -> None:
+    http, s, proposal = out
+    frozen_at(monkeypatch, datetime(2026, 12, 11, 1, tzinfo=timezone.utc))
+    if until:
+        assert choose(http, proposal, mode="date", until=until).status_code == 200
+        s.expire_all()
+    assert days_of(s, proposal) == ["December 11, 2026", "12/11/2026"]
+
+
+def test_the_pdf_states_the_same_day(out, monkeypatch) -> None:
+    http, s, proposal = out
+    frozen_at(monkeypatch, datetime(2026, 12, 11, 1, tzinfo=timezone.utc))
+    choose(http, proposal, mode="date", until="2026-12-10")
+    s.expire_all()
+    pages = []
+    monkeypatch.setattr(docs_module, "_render_html_to_pdf", lambda page, path, *_, **__: pages.append(Path(page).read_text()) or 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        docs_module.generate_pdf(s, proposal.id, force=True)
+    assert "Prepared December 10, 2026" in pages[0] and "Prepared December 11" not in pages[0]
+
+
+def test_a_bid_is_never_dated_after_its_own_last_valid_day(session, monkeypatch) -> None:
+    s = session
+    seed_hoyack_settings(s)
+    proposal = seed(s)
+    _run, draft = generate(s, proposal)
+    draft = draft.model_copy(update={"cover": {**draft.cover, "date": "2026-12-11"}})  # written at 7 pm on December 10
+    proposal.valid_until = date(2026, 12, 10)
+    s.commit()
+
+    def dated(bid) -> str:
+        return next(line for line in gov_docs._cover(bid, proposal) if line.startswith("Date: "))
+
+    assert dated(draft).startswith("Date: 2026-12-10 |")
+    own = draft.model_copy(update={"bid_context": draft.bid_context.model_copy(update={"validity_period": "90 days"})})
+    assert dated(own).startswith("Date: 2026-12-11 |")
+    proposal.valid_until = date(2026, 12, 9)
+    assert dated(draft).startswith("Date: 2026-12-11 |")
+    proposal.valid_until = date(2026, 12, 10)
+    with_commercial(s, time_zone="America/Chicago")
+    assert dated(draft).startswith("Date: 2026-12-11 |")

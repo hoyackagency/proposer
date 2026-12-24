@@ -15,8 +15,8 @@ from pypdf import PdfReader
 
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument
-from app.services.commercial import (earliest_open_day, printed_valid_until, stamp_valid_until, unstamped_on_failure,
-                                     workspace_today)
+from app.services.commercial import (earliest_open_day, last_day_there, printed_valid_until, stamp_valid_until,
+                                     unstamped_on_failure, workspace_today)
 from app.services.offers import export_guard
 from app.services.document_profiles import GOV_SECTIONS, GOV_BY_ID
 
@@ -57,11 +57,11 @@ def _cover(draft, proposal):
     is not printed. A proposal stamped with a validity date prints it, unless the bid states its own offer validity."""
     from app.services.company_profile import prepared_by
 
-    c = draft.cover
-    lines = [c["title"], f"Prepared for: {c['buyer']}", f"Prepared by: {prepared_by(proposal)}", f"Date: {c['date']} | Version: {c['version']}"]
+    c, ctx = draft.cover, draft.bid_context
+    dated = (None if ctx.validity_period else last_day_there(proposal, c["date"])) or c["date"]
+    lines = [c["title"], f"Prepared for: {c['buyer']}", f"Prepared by: {prepared_by(proposal)}", f"Date: {dated} | Version: {c['version']}"]
     if _incomplete(draft):
         lines.append("DRAFT — information or tailoring remains to be reviewed")
-    ctx = draft.bid_context
     valid_until = printed_valid_until(proposal)
     validity = ("Offer validity", ctx.validity_period) if ctx.validity_period or valid_until is None \
         else ("Valid until", f"{valid_until:%B %-d, %Y}")
