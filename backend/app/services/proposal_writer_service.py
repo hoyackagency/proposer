@@ -49,6 +49,7 @@ from app.services.variants import registry as variant_registry
 from app.services import exhibits as exhibits_service
 from app.services import greeting
 from app.services import quote as quote_service
+from app.services.document_profiles import PROMISE_RULE
 from app.services.price_text import name_without_price, without_prices, without_stale_prices
 from app.services.support_pricing import support_line
 from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks, private_runtime, runtime_resolver
@@ -2859,6 +2860,8 @@ Research mode: {research_mode}
 
 Discovery record:
 {qa}
+
+{PROMISE_RULE}
 
 {writing_rules}{planning_rules}{experience_block}
 """
