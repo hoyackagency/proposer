@@ -14,8 +14,8 @@ from app.schemas.payment_terms import PaymentTerms
 from app.schemas.proposal import DraftUse
 from app.schemas.proposal_writer import ProposalDraft, ProposalDraftUpdate
 from app.services import commercial, defaults_snapshot, draft_uses as service
-from app.services.draft_uses import (BID_PRICES, MARKETPLACE_TERMS, NO_BID_TERMS, NO_SIGNER, NO_TERMS_SHOWN, NOT_SHOWN,
-                                     draft_uses)
+from app.services.draft_uses import (BID_PRICES, ITEMS_SHOWN, ITEMS_TERMS, MARKETPLACE_TERMS, NO_BID_TERMS, NO_BLOCK, NO_SIGNER,
+                                     NO_TERMS_SHOWN, NOT_SHOWN, draft_uses)
 from app.services.engine_runs import service as engine_runs
 from app.services.settings_store import get_org_settings, write_group
 from tests.engine_run_fixtures import synthetic_input
@@ -25,6 +25,7 @@ from tests.test_engine_pricing_standard import bound, fee, offered, stamp  # noq
 from tests.test_fixed_price_pricing import milestones
 from tests.test_gov import generate, seed, session  # noqa: F401
 from tests.test_msa_2026 import api  # noqa: F401
+from tests.test_prices_hidden_documents import items
 from tests.test_prices_hidden_end_to_end import job  # noqa: F401
 from tests.test_prices_hidden_writer import priced_reply, regenerate, workspace, write, writer  # noqa: F401
 
@@ -159,6 +160,69 @@ def test_words_edited_by_hand_are_followed_or_left_out(job, workspace):  # noqa:
         pricing="We agree the price by phone.\n\nPayment terms: on a handshake."))
     uses = draft_uses(s, proposal)
     assert (uses.prices, uses.payment) == (same(None), same(None))
+
+
+@pytest.mark.parametrize("method, own, edited", [
+    ("t_and_m", "Hoyack will invoice 20% of the approved project budget up front as a project deposit.",
+     "Hoyack will invoice a 35% deposit before work starts."),
+    ("t_and_m", "Hoyack will invoice 20% of the approved project budget up front as a project deposit.",
+     "The first $2,000 is due when we begin."),
+    ("fixed_price", "invoice 20% of the approved project budget", "invoice 35 percent of the approved project budget"),
+])
+def test_a_deposit_in_other_words_is_never_called_none(job, workspace, method, own, edited):  # noqa: F811
+    s, proposal, out = job
+    workspace(150)
+    pricing = write(s, proposal, pricing_method=method).pricing
+    assert own in pricing
+    pws.update_latest_proposal_draft(s, proposal.id, ProposalDraftUpdate(pricing=pricing.replace(own, edited)))
+    assert draft_uses(s, proposal).payment == same(None) and edited in exported(s, proposal, out)
+
+
+@pytest.mark.parametrize("terms, words", [
+    (dict(type="deposit_monthly", net_days=15, monthly_ceiling=5000, review_days=5), "Nothing in advance (hourly). Due in 15 days."),
+    (dict(type="substantial_completion", net_days=20), "When the work is substantially complete. Due in 20 days."),
+    (dict(type="net", net_days=45, review_days=5), "No deposit, 45 days (fixed price)."),
+    (dict(type="upwork_escrow"), "Each milestone is paid through escrow."),
+    (dict(type="monthly_fee", monthly_amount=500, term_months=12), "$500 a month for 12 months."),
+])
+def test_our_own_sentences_without_a_deposit_are_read(terms, words):
+    sentence = pws._structured_payment_terms(PaymentTerms(**{"advance_percent": 0, **terms})).replace("Upwork escrow", "escrow")
+    assert service._printed_terms(sentence) == words
+
+
+def test_our_sentence_that_refuses_a_deposit_is_read():
+    sentence, _ = pws._constraint_terms("No deposit. Payment due 30 days after substantial completion.")
+    assert "not invoice a project deposit" in sentence
+    assert service._printed_terms(sentence) == "When the work is substantially complete. Due in 30 days."
+
+
+@pytest.mark.parametrize("method, own, edited", [
+    ("fixed_price", "| Fixed price | $6,000 |", "| Fixed price | $5,500 plus travel |"),
+    ("subscription", "| Monthly fee | $500/month for 12 months |", "| Monthly fee | $500 or less |"),
+])
+def test_a_price_row_put_into_words_is_not_read_past(job, workspace, method, own, edited):  # noqa: F811
+    s, proposal, out = job
+    workspace(150)
+    pricing = write(s, proposal, pricing_method=method).pricing
+    assert own in pricing
+    pws.update_latest_proposal_draft(s, proposal.id, ProposalDraftUpdate(pricing=pricing.replace(own, edited)))
+    assert draft_uses(s, proposal).prices == same(None) and edited in exported(s, proposal, out)
+
+
+def test_hidden_prices_beside_quote_items_say_what_the_file_does_show(job, workspace):  # noqa: F811
+    s, proposal, out = job
+    s.add_all(items(proposal))
+    s.commit()
+    write(s, proposal)
+    s.refresh(proposal)
+    uses, text = draft_uses(s, proposal), exported(s, proposal, out)
+    assert (uses.prices, uses.payment) == (same(ITEMS_SHOWN), same(ITEMS_TERMS))
+    assert "$1,000.00" in text and "| Due at signing | $250.00 |" in text
+    workspace(150)
+    regenerate(s, proposal, "pricing")
+    workspace(0)
+    uses = draft_uses(s, proposal)
+    assert (uses.prices, uses.payment.new_drafts_use) == (same("$150 an hour", ITEMS_SHOWN), ITEMS_TERMS)
 
 
 def test_a_marketplace_proposal_keeps_the_marketplaces_terms(job, workspace):  # noqa: F811
@@ -305,6 +369,30 @@ def test_a_draft_that_closes_in_its_own_words_is_not_guessed(job, workspace):  #
     assert draft_uses(s, proposal).signed_by == same(None, "Dana Sample")
     sign(s, "Avery Walker")
     assert draft_uses(s, proposal).signed_by == same(None)
+    pws.update_latest_proposal_draft(s, proposal.id, ProposalDraftUpdate(  # a block the workspace does not know
+        executive_summary="Pat, we can start Monday.\n\n-Robin Example\nOwner, Harbor Works Inc."))
+    assert draft_uses(s, proposal).signed_by == same(None, "Avery Walker")
+
+
+def test_a_draft_nobody_signed_says_so(job, workspace):  # noqa: F811
+    s, proposal, out = job
+    workspace(150)
+    sign(s, None)
+    write(s, proposal)
+    assert draft_uses(s, proposal).signed_by == same(NO_BLOCK) and "\n-" not in pws.latest_proposal_draft(s, proposal.id).executive_summary
+    sign(s, "Dana Sample")
+    assert draft_uses(s, proposal).signed_by == same(NO_BLOCK, "Dana Sample") and "Dana Sample" not in exported(s, proposal, out)
+
+
+def test_a_short_marketplace_bid_has_no_signature_block(job, workspace):  # noqa: F811
+    s, proposal, _ = job
+    workspace(150)
+    proposal.upwork_safe = True
+    s.commit()
+    write(s, proposal, short_bid=True)
+    assert draft_uses(s, proposal).signed_by == same(NO_BLOCK)
+    sign(s, None)
+    assert draft_uses(s, proposal).signed_by == same(NO_BLOCK)
 
 
 def test_a_private_draft_is_signed_by_its_applicant(job, workspace):  # noqa: F811
@@ -342,7 +430,9 @@ def test_the_page_reads_it_and_never_fails_over_it(api, monkeypatch):  # noqa: F
            "pricing": "Ask us.", "executive_summary": "d", "adversarial_estimate_notes": []}
     unknown = {"value": None, "new_drafts_use": None}
     signer = {"value": None, "new_drafts_use": get_org_settings(s, None).identity.signature.name}
-    for output, expected in ((old, {"signed_by": signer, "prices": unknown, "payment": unknown}), ({"template_key": "gov"}, None)):
+    # The last three are rows no writer of ours stores.
+    for output, expected in ((old, {"signed_by": signer, "prices": unknown, "payment": unknown}), ({"template_key": "gov"}, None),
+                             ([], None), (None, None), ("x", None)):
         s.add(AgentRun(proposal_id=proposal.id, agent_name="proposal_writer", input_json="{}", output_json=json.dumps(output)))
         s.commit()
         answer = client.get(url)

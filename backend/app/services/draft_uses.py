@@ -26,21 +26,30 @@ from app.services.commercial import PRICES_NOT_SHOWN, level_rates
 from app.services.engagement import pricing_terms_paragraph, terms_from_pricing_text
 from app.services.identity import current_identity, identity_for, identity_scope
 from app.services.layout.overrides import is_signature_start
+from app.services.quote import has_quote
 from app.services.settings_store import get_org_settings
 
 LOGGER = logging.getLogger(__name__)
 
 NO_SIGNER = "No signer yet"
+NO_BLOCK = "No signature block"
 NOT_SHOWN = "Prices are not shown"
+ITEMS_SHOWN = "The price of the work is not shown. Your quote items show theirs."
 AUTOMATIC = "An automatic price"
 BID_PRICES = "The bid’s price schedule"
 MARKETPLACE_TERMS = "The marketplace’s own terms"
 NO_TERMS_SHOWN = "Not stated while prices are not shown"
+ITEMS_TERMS = "Not stated for the work while its price is not shown"
 NO_BID_TERMS = "None stated in the bid"
 
 _AMOUNT = re.compile(r"\$\d[\d,]{0,14}(?:\.\d{1,2})?")
 _AT_EACH_MILESTONE = re.compile(r"invoice (\d{1,3}(?:\.\d{1,2})?)% of each milestone at its start")
 _DUE_WITHIN = re.compile(r"[Ii]nvoices are due within (\d{1,3}) days")
+# What our own sentences without a deposit say of one, and of an amount; and the words of money paid ahead. They are looked
+# for in small letters only, as a workspace's name may hold them.
+_OWN_WORDS = re.compile(r"will not invoice a project deposit|will not exceed \$[\d,.]{1,20}")
+_AHEAD = re.compile(r"[%$]|\b(?:percent|deposit|advance|retainer|up[ -]?front|before|signing|signature|half|third|quarter)\b")
+_BLOCK_START = re.compile(r"^-\w", re.M)
 
 
 class _Price(NamedTuple):
@@ -57,6 +66,9 @@ def draft_uses(session: Session, proposal: Proposal) -> DraftUses | None:
         draft = writer.latest_proposal_draft(session, proposal.id)
     except ValueError:  # a bid that is still being written, or whose writing failed
         return None
+    except Exception as exc:  # noqa: BLE001 - a row that holds no draft at all: the page does not fail over it
+        LOGGER.warning("draft_uses proposal=%s %s", proposal.id, type(exc).__name__)
+        return None
     if draft is None:
         return None
     try:
@@ -65,7 +77,7 @@ def draft_uses(session: Session, proposal: Proposal) -> DraftUses | None:
                 return _of_bid(session, proposal, draft)
             planning = writer.is_planning_run(writer._latest_writer_run(session, proposal.id))
             return _of_draft(session, proposal, draft, planning=planning)
-    except (ValueError, LookupError, ArithmeticError) as exc:
+    except Exception as exc:  # noqa: BLE001 - logged, never raised
         LOGGER.warning("draft_uses proposal=%s %s", proposal.id, type(exc).__name__)
         return DraftUses()
 
@@ -77,7 +89,7 @@ def _use(value: str | None, new: str | None) -> DraftUse:
 def _of_draft(session: Session, proposal: Proposal, draft: ProposalDraft, *, planning: bool) -> DraftUses:
     bound = engine_pricing.bind_standard(session, proposal, draft)
     automatic = bound is not draft
-    price = _printed_price(bound, automatic=automatic)
+    price = _printed_price(proposal, bound, automatic=automatic)
     # An automatic price that is out of date must be settled first: until then nobody can say what a new draft would use.
     new = None if engine_pricing.stale_reason(session, proposal, draft) else _price_now(
         session, proposal, automatic=automatic, planning=planning)
@@ -100,10 +112,17 @@ def _signed_by(session: Session, proposal: Proposal, draft: ProposalDraft) -> Dr
     printed = _signer_in(text)
     if printed is None and signature is None and _signer_in(draft.executive_summary) is not None:
         printed = NO_SIGNER  # the block it was written with is left out of a file while the workspace has no signer
-    if printed is None:  # no block of ours: it closes in its own words
-        unsigned = proposal.upwork_safe and (draft.short_bid or draft.short_upwork_summary)  # a short bid never has one
-        return DraftUse(new_drafts_use=None if signature is None or unsigned or today in text else today)
+    if printed is None:  # no block of ours: nobody signed it, or it closes in its own words
+        never = proposal.upwork_safe and (draft.short_bid or draft.short_upwork_summary)  # a short bid never has one
+        return DraftUse(value=NO_BLOCK if _unsigned(text) else None,
+                        new_drafts_use=None if signature is None or never or today in text else today)
     return _use(printed, today)
+
+
+def _unsigned(summary: str) -> bool:
+    """The letter ends in a sentence. One that somebody signed ends in a name, a title or a way to reach them, or has the
+    first line of a block we no longer know."""
+    return summary.rstrip(" \n*_)\"”’").endswith((".", "!", "?")) and not _BLOCK_START.search(summary)
 
 
 def _signer_in(summary: str) -> str | None:
@@ -132,9 +151,13 @@ def _dollars(amount: Decimal) -> str:
     return f"${amount:,.0f}" if amount == amount.to_integral_value() else f"${amount:,.2f}"
 
 
-def _printed_price(draft: ProposalDraft, *, automatic: bool) -> _Price | None:
+def _hidden(proposal: Proposal) -> _Price:
+    return _Price(ITEMS_SHOWN if has_quote(proposal) else NOT_SHOWN, "hidden")
+
+
+def _printed_price(proposal: Proposal, draft: ProposalDraft, *, automatic: bool) -> _Price | None:
     if PRICES_NOT_SHOWN in draft.pricing:
-        return _Price(NOT_SHOWN, "hidden")
+        return _hidden(proposal)
     rows = _rows(draft.pricing)
 
     def printed(*labels: str, unit: str = "") -> Decimal | None:
@@ -148,13 +171,15 @@ def _printed_price(draft: ProposalDraft, *, automatic: bool) -> _Price | None:
     if rate is None:
         return None
     hourly = f"{_dollars(rate)} an hour"
-    if (fee := printed("Fixed planning fee")) is not None:
-        return _Price(f"A fixed planning fee of {_dollars(fee)}, at {hourly}", "planning", rate)
-    if (fixed := printed("Fixed price")) is not None:
-        return _Price(f"A fixed price of {_dollars(fixed)}, at {hourly}", "fixed_price", rate)
-    amount, _, months = next(iter(rows.get("Monthly fee", ())), "").partition("/month for ")
-    if months and (monthly := _amount(amount)) is not None:
-        return _Price(f"{_dollars(monthly)} a month for {months}, at {hourly}", "subscription", rate)
+    # A row that is there decides. One a person put into words is not read past, as if only the rate were left.
+    for label, kind in (("Fixed planning fee", "planning"), ("Fixed price", "fixed_price")):
+        if label in rows:
+            fixed = printed(label)
+            return _Price(f"A {label.lower()} of {_dollars(fixed)}, at {hourly}", kind, rate) if fixed is not None else None
+    if fees := rows.get("Monthly fee"):
+        amount, _, months = (fees.pop() if len(fees) == 1 else "").partition("/month for ")
+        monthly = _amount(amount) if months else None
+        return _Price(f"{_dollars(monthly)} a month for {months}, at {hourly}", "subscription", rate) if monthly is not None else None
     model = draft.pricing_model
     return _Price(hourly, "subscription" if model is not None and model.pricing_method == "subscription" else "t_and_m", rate)
 
@@ -170,7 +195,7 @@ def _price_now(session: Session, proposal: Proposal, *, automatic: bool, plannin
     if rate is None or (planning and rate == 0):  # a planning fee cannot be hidden
         return None
     if rate == 0:
-        return _Price(NOT_SHOWN, "hidden")
+        return _hidden(proposal)
     rate = round(Decimal(str(rate)), 2)
     hourly = f"{_dollars(rate)} an hour"
     if planning:
@@ -215,6 +240,10 @@ def _printed_terms(text: str) -> str | None:
     sentence = pricing_terms_paragraph(text) or ""
     terms = terms_from_pricing_text(sentence)
     if terms is not None:
+        # The parser reads a deposit it does not recognize as none. Only a sentence that speaks of none says there is none.
+        if terms.type in ("deposit_monthly", "net", "substantial_completion") and not terms.advance_percent \
+                and _AHEAD.search(_OWN_WORDS.sub("", sentence)):
+            return None
         return _terms_words(terms, marketplace="Upwork" in sentence)
     if advance := _AT_EACH_MILESTONE.search(sentence):  # an automatic fixed price
         due = _DUE_WITHIN.search(sentence)
@@ -224,8 +253,9 @@ def _printed_terms(text: str) -> str | None:
 
 def _payment(session: Session, proposal: Proposal, draft: ProposalDraft, price: _Price | None, new: _Price | None, *,
              automatic: bool, planning: bool) -> DraftUse:
+    hidden = ITEMS_TERMS if has_quote(proposal) else NO_TERMS_SHOWN  # quote items state their own beside it
     if price is not None and price.kind == "hidden":
-        value = NO_TERMS_SHOWN
+        value = hidden
     elif proposal.membership_id is not None:
         value = MARKETPLACE_TERMS
     else:
@@ -233,7 +263,7 @@ def _payment(session: Session, proposal: Proposal, draft: ProposalDraft, price: 
     if value is None or new is None or planning:
         return DraftUse(value=value)
     if new.kind == "hidden":
-        return _use(value, NO_TERMS_SHOWN)
+        return _use(value, hidden)
     if proposal.membership_id is not None:
         return _use(value, MARKETPLACE_TERMS)
     if automatic:
