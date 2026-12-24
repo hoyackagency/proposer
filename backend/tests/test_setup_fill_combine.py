@@ -96,6 +96,14 @@ def test_a_legal_ending_written_in_another_way_is_no_second_name(one, other):
     assert {item.hold for item in combine([found(LEGAL, "Acme LLC"), found(LEGAL, "Acme Ltd", 2)])} == {"conflict"}
 
 
+def test_an_address_written_in_another_way_is_no_second_address():
+    one, other = ["410 Harbor Street, Suite 2", "Galveston, TX 77550"], ["410 Harbor St., Ste 2, Galveston, TX 77550"]
+    item, = combine([found("business.identity.address_lines", one), found("business.identity.address_lines", other, 2)])
+    assert (item.source_ids, item.hold, item.options) == ([1, 2], None, [])
+    item, = combine([found("business.identity.address_lines", one), found("business.identity.address_lines", ["410 Harbor Road, Suite 2"], 2)])
+    assert item.hold == "conflict"
+
+
 def test_a_long_form_meets_the_legal_name_of_another_source():
     result = {item.path: item for item in combine([
         found(NAME, "Acme"), found(NAME, "Acme LLC", 2), found(LEGAL, "Acme Holdings LLC", 3)])}

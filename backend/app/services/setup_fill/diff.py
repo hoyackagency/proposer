@@ -129,6 +129,7 @@ _LEGAL = frozenset(("inc", "incorporated", "llc", "llp", "lp", "ltd", "limited",
                     "corp", "corporation", "sa", "bv", "nv", "pty"))
 _DOTTED = re.compile(r"(?<![^\W_])(?:[a-z]\.){1,3}[a-z]\b")  # L.L.C., S.A.
 _ONE_FORM = {"limited": "ltd", "incorporated": "inc", "corporation": "corp", "company": "co"}
+_STREETS = {"street": "st", "avenue": "ave", "road": "rd", "boulevard": "blvd", "drive": "dr", "lane": "ln", "suite": "ste"}
 # What is written where a name is withheld or unknown. None of these is a name.
 _NO_NAME = targets.STAND_INS | {"confidential", "undisclosed", "anonymous", "withheld"}
 _UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue"})
@@ -180,6 +181,11 @@ def company_words(name) -> tuple:
         at -= 1
         words[at] = _ONE_FORM.get(words[at], words[at])
     return tuple(words)
+
+
+def address_words(lines) -> tuple:
+    """The words of an address, with Street and St. written in one way."""
+    return tuple(_STREETS.get(word, word) for word in _words(" ".join(map(str, lines)), False))
 
 
 def same_but_for_the_form(one, other) -> bool:

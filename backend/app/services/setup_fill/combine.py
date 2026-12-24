@@ -69,7 +69,7 @@ def _form(path, value):
             return (_name_words if detail == "full_name" else diff.company_words)(value) or normalize(value)
         return normalize(value)
     if detail == "address_lines" and isinstance(value, list):
-        return _name_words(" ".join(map(str, value)))
+        return diff.address_words(value)
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
     return normalize(json.dumps(value, sort_keys=True, ensure_ascii=False))
