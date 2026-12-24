@@ -32,6 +32,9 @@ class OfferView(BaseModel):
     approved_rate: str | None = Field(default=None, exclude_if=lambda value: value is None)  # set: every row is hours x this rate
     bidding_methodology: Literal["story_points"] | None = Field(default=None, exclude_if=lambda value: value is None)
     delivery_blocks: list[dict] | None = Field(default=None, exclude_if=lambda value: value is None)
+    simulated: bool = Field(default=False, exclude_if=lambda value: not value)  # the hours come from a settled simulation
+    ai_work: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)  # the work it counts on AI for
+    firm: bool = Field(default=False, exclude_if=lambda value: not value)  # a client workspace's offer
 
 
 class ConflictError(ValueError):
@@ -89,7 +92,8 @@ def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
         return None, "the engine run has no milestones"
     stamped = dict(run.inputs.get("commercial") or {})
     current = json.loads(current_commercial(session, proposal).model_dump_json())
-    if not auth.is_internal(proposal.organization_id):
+    firm = not auth.is_internal(proposal.organization_id)
+    if firm:
         current.pop("approved_rate", None)
         reason = _typed_rate_reason(proposal.billing_rate_override, stamped.pop("approved_rate", None))
         if reason is not None:
@@ -97,7 +101,7 @@ def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
     changed = sorted(key for key in current.keys() | stamped.keys() if str(current.get(key)) != str(stamped.get(key)))
     if changed:
         return None, "the engine run was priced with outdated " + ", ".join(changed) + "; re-run the engines"
-    return _view(run, row, client), None
+    return _view(run, row, client, firm=firm), None
 
 
 def engine_offer_view(session, proposal) -> OfferView | None:
@@ -185,7 +189,21 @@ def _milestone_dates(start: date, weeks: Decimal, milestones: list[dict], holida
     return [{"id": m["id"], "end_date": d.isoformat()} for m, d in zip(milestones, days)]
 
 
-def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
+def _simulated(outputs: dict) -> bool:
+    return (outputs.get("risk") or {}).get("converged") is True
+
+
+def _ai_work(outputs: dict) -> list[str] | None:
+    """The kinds of work whose hours the run lowered because of AI, in client words, or None."""
+    from app.services.engine_pricing_render import ACTIVITY_WORDS
+
+    keys = [detail["target"]["coverage_key"].rsplit(".", 1)[-1] for detail in (outputs.get("ai") or {}).get("adjustments", [])]
+    order = list(ACTIVITY_WORDS)
+    keys = sorted(dict.fromkeys(keys), key=lambda key: order.index(key) if key in order else len(order))
+    return [ACTIVITY_WORDS.get(key, key.replace("_", " ")) for key in keys] or None
+
+
+def _view(run: EngineRun, row: dict, client: dict, *, firm: bool = False) -> OfferView:
     inputs = run.inputs
     approved = inputs.get("commercial", {}).get("approved_rate")
     premium = {item["requirement"]["r_id"] for item in inputs.get("requirements", []) if item["requirement"].get("premium")}
@@ -205,6 +223,7 @@ def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
         target=client.get("target"),
         bidding_methodology=client.get("bidding_methodology"), delivery_blocks=client.get("delivery_blocks"),
         approved_rate=approved,
+        simulated=_simulated(run.outputs), ai_work=_ai_work(run.outputs), firm=firm,
     )
 
 
