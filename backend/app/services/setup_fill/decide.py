@@ -78,6 +78,8 @@ _COLUMNS = {"name": "name", "description": "description", "target_client_profile
             "match_criteria": "match_criteria_json", "is_active": "is_active"}
 _EMPTY = {"default_pricing_method": "auto", "pricing_table": [], "deliverables": [], "exclusions": [], "win_themes": [],
           "outcomes": [], "tags": [], "may_name_client": False}
+_BLANK = {"description": "", "target_client_profile": "", "win_themes": [], "deliverables": [], "exclusions": [], "pricing_table": [],
+          "default_pricing_method": "auto", "match_criteria": {"description": "", **dict.fromkeys(("include_signals", "exclude_signals", "example_titles"), [])}}
 
 
 def business_names(session, organization_id) -> tuple[str, ...]:
@@ -466,7 +468,7 @@ class _Work:
                 return "conflict"
             if field.status in ("same", "differs"):
                 return "replaces" if field.status == "differs" else None
-            return screen.detail_hit(section.id, match[2], field.proposed, names)
+            return screen.detail_hit(section.id, match[2], field.proposed, names) or ("unsure" if match[1] in self.again else None)
         if path == RATE and field.proposed is None:
             return "rate_needed"  # no source gave one: the card asks for it
         if path not in self.approved and (field.status != "same" or path in self.disputed) and self._rests_on(self.waiting, field):
@@ -529,9 +531,13 @@ class _Work:
             for group, other in self.fields())
 
     def _is_off(self, section, field, columns=None):
-        """Whether the saved service of this name is one that a no took out and emptied, as it was left. A yes fills it."""
+        """Whether the saved service of this name is one that a no switched off, and still as this read left it. A yes writes
+        all of it anew. One that was changed or switched on since is the person's."""
         row = self.service(field.current["key"]) if section.id == SERVICES and field.status == "duplicate" else None
-        return row is not None and any(one["off"] == [row.offering_key, columns or _columns(row)] for one in self.again.values())
+        now = row and (columns or _columns(row))
+        return row is not None and not now["is_active"] and any(
+            one["off"] and one["off"]["key"] == row.offering_key and all(now[name] == pair[1] for name, pair in one["off"]["columns"].items()
+                                                                         if name != "is_active") for one in self.again.values())
 
     @staticmethod
     def _rests_on(sources, field):
@@ -607,9 +613,14 @@ class _Work:
             if field.path == LOGO:
                 unchanged = field.current["logo_light"] == before.identity.logo_light
                 field = field.model_copy(update={"current": {**field.current, "version": version if unchanged else -1}})
-            elif section.id == SERVICES and field.status != "duplicate" and value.get("default_billing_rate") is None:
-                # Said outright, so that no built-in rate is ever used instead.
-                value = {**value, "default_billing_rate": before.commercial.default_billing_rate}
+            elif section.id == SERVICES:
+                off = self._is_off(section, field)
+                if (off or field.status != "duplicate") and value.get("default_billing_rate") is None:
+                    # Said outright, so that no built-in rate is ever used instead.
+                    value = {**value, "default_billing_rate": before.commercial.default_billing_rate}
+                if off:  # nothing of its old texts stays in it
+                    value = {**_BLANK, **{key: part for key, part in value.items() if part is not None},
+                             "match_criteria": {**_BLANK["match_criteria"], **(value.get("match_criteria") or {})}}
             elif section.id == PROJECTS and field.status != "duplicate":
                 value, unlinked[field.path] = self._known_services(value)
             selected.setdefault(section.target, []).append((section, field, value))
@@ -976,7 +987,7 @@ class _Work:
         rate = self.settings().commercial.default_billing_rate
         rest = []
         for section, field, value in (item for item in items if item not in first):
-            if (section.id == SERVICES and rate is None and field.status != "duplicate"
+            if (section.id == SERVICES and rate is None and (field.status != "duplicate" or self._is_off(section, field))
                     and value.get("default_billing_rate") is None):
                 self.approved[field.path] = field.status
                 self._row(section, field.path, "needs_rate", WAITS)
@@ -1123,31 +1134,27 @@ class _Work:
         whose = self._whose(settings)
         ours = {one.id for one in self.sources.values() if one.id not in self.waiting and whose.ours(one)}
         for group in (group for group in self.sections if group.id in (SERVICES, PROJECTS)):
-            for field in [one for one in group.fields if _DETAIL.fullmatch(one.path) is None and one.origin != "guess"]:
-                path, made, naming = field.path, self.decisions.get(field.path, {}), ITEMS[group.id][1]
-                if field.status == "invalid" and not field.missing_fields and path not in self.again:
-                    continue  # it could not be read, and is not saved
-                if path not in self.said:  # a read from before: who said what is only known of a single source
-                    whole = field.model_dump(mode="json", include={"source_ids", "evidence", "confidence"}) | {"value": field.proposed}
-                    own = [one for one in group.fields if one.path.startswith(path + ".") and one.source_ids == field.source_ids and not one.options]
-                    for one in own:
-                        _, detail, at = _DETAIL.fullmatch(one.path).groups()
-                        there = screen.get(whole["value"], detail) or [] if at is not None else ()
-                        whole["value"] = screen.put(whole["value"], detail, [*there, one.proposed] if at is not None else one.proposed)
-                    self.said[path] = {"by": [whole] * (len(field.source_ids) == 1), "whole": whole, "made": [one.path for one in own]}
-                said, told = self.said[path], self.said[path]["whole"]["source_ids"]
-                if source not in told or not (source in gone or path in self.again or made.get("by") == "source"):
-                    continue
+            naming, items = ITEMS[group.id][1], [  # without what could not be read, which is not saved
+                (one, self.said.get(one.path) or self._said_before(group, one)) for one in group.fields if one.origin != "guess"
+                and not _DETAIL.fullmatch(one.path) and (one.status != "invalid" or one.missing_fields or one.path in self.again)]
+            named = [self.names.get(field.path) for field, said in items if source in said["whole"]["source_ids"]]
+            for field, said in items:
+                path, made, told = field.path, self.decisions.get(field.path, {}), said["whole"]["source_ids"]
+                if not (source in told or any(_same(self.names.get(path), name) for name in named)) or not (
+                        source in gone or path in self.again or made.get("by") == "source"):
+                    continue  # one of the same name is taken out too, so that the order of the answers makes no difference
+                self.said[path] = said
                 own = [one for one in group.fields if one.path in said["made"]]
                 if made.get("state") == "saved":
                     for one in own:  # one that is not known to be said by another file goes with this one
                         if source in gone and len(one.source_ids) > 1 and source in one.source_ids and not one.options:
                             _, detail, at = _DETAIL.fullmatch(one.path).groups()
                             one.source_ids = self._sayers(path, detail, one.proposed, at is not None) or [source]
-                    if not made["automatic"] or not self._take_out([path]):
+                    if not made["automatic"] or not self._take_out([path]):  # it is the person's, and gets nothing more by itself
+                        self.again.setdefault(path, {"off": None, "later": []})
                         continue
                 by_hand = made if made.get("by") == "value" or made.get("state") == "undone" else None
-                off = self._empty_out(made.get("undo", {})) or self.again.get(path, {}).get("off")
+                off = made["undo"] if made.get("undo", {}).get("created") else self.again.get(path, {}).get("off")
                 for other, one in list(self.decisions.items()):
                     if other in (path, *said["made"]) or not by_hand and (one.get("undo", {}).get("parent") == path or (
                             one.get("by") == "item" and other.startswith(path + "."))):
@@ -1175,17 +1182,20 @@ class _Work:
                 self.again[path]["later"] = [one.model_dump(mode="json") for one in alone.fields[1:] if one.path not in there]
                 if by_hand:
                     self.decisions[path] = by_hand
+                elif not left:
+                    self._skip(field, "whose", "source")
+                    field.hold = "whose"
 
-    def _empty_out(self, undo):
-        """Take the texts out of a service that this read made and that is off now, so that a yes fills all of it. Which one, and
-        what is left in it, for what a person writes there later is theirs."""
-        row = self.service(undo["key"]) if undo.get("created") else None
-        if row is None or row.is_active:
-            return None
-        empty = {name: "[]" if column.endswith("_json") else _EMPTY.get(name, "") for name, column in _COLUMNS.items()
-                 if name not in ("name", "is_active", "default_billing_rate")}
-        self._update_service(row, {**empty, "match_criteria": "{}"})
-        return [undo["key"], _columns(self.service(undo["key"]))]
+    def _said_before(self, group, field):
+        """What is known of an item that has no record of what each source says: that of a single source."""
+        was = {**field.model_dump(mode="json", include={"proposed", "source_ids", "evidence", "confidence", "options"}), **self.aside.get(field.path, {})}
+        parts = [one for one in group.fields if one.path.startswith(field.path + ".") and one.origin != "guess"]
+        own, value = [one for one in parts if one.source_ids == field.source_ids and not one.options], was.pop("proposed")
+        for one in own:
+            _, detail, at = _DETAIL.fullmatch(one.path).groups()
+            value = screen.put(value, detail, one.proposed if at is None else [*(screen.get(value, detail) or ()), one.proposed])
+        whole = {**was, "value": value, "source_ids": sorted({key for one in (field, *parts) for key in self._told(one)})}
+        return {"by": [whole] * (len(whole["source_ids"]) == 1), "whole": whole, "made": [one.path for one in own]}
 
     def _ask_again(self, source):
         """What was saved without a yes while this source, which says something else, still waited. Now it is a question."""

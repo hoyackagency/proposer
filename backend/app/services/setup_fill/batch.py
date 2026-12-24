@@ -21,8 +21,8 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
 - clients: every name of a client that a source gave, whatever was answered to it. No other text may hold them unasked.
 - said: {path of a service or project: {"by": what each source says of it, "whole": all of it together, "made": the paths of
   the details that were taken out of it}}. Not there when it is not known, or in a read from before (decide.py).
-- again: {path of a service or project one of whose files got a no: {"off": [key, columns] of its service that was switched off, "later": its
-  details that are asked after a yes to it}}. Only a yes of a person saves it (decide.py).
+- again: {path of a service or project one of whose files got a no: {"off": the undo of its service
+  that was switched off, "later": its details that are asked after a yes to it}}. Only a yes of a person saves it (decide.py).
 - moved: on an earlier read, the id of the one that carries it on (carry.py). It takes no more decisions.
 - work: only while the read runs, removed with the source text (jobs._finish).
   {"windows": [{"page": bool, "parts": [[source id, start, end]]}], "done": [[window, group]] read so far, "found": the
