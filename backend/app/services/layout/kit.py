@@ -252,6 +252,29 @@ def _mapped(value, fn):
     return value
 
 
+def own_vendor_only(kit: "LayoutKit", source: str) -> "LayoutKit":
+    """The kit with no other vendor in the texts and cells it prints: a model may write "Hoyack" as the owner of a risk in
+    another workspace's document, and a filler is not checked against the draft word by word. The name stays when `source`
+    (the proposal's own text) states it, apart from Proposer's own template sentences. Quotes, replaces and must_keep are
+    matched against the draft and stay as they are. The Hoyack workspace's kit comes back unchanged."""
+    from app.services.identity import SEED_VENDOR, in_export_voice, vendor_name, without_seed_vendor
+
+    seed = SEED_VENDOR.lower()
+    if seed in vendor_name().lower() or seed in in_export_voice(source).lower():
+        return kit
+
+    def own(item, *fields):
+        values = {field: getattr(item, field) for field in fields}
+        return item.model_copy(update={field: _mapped(value, without_seed_vendor) for field, value in values.items()})
+
+    return kit.model_copy(update={
+        "candidates": [own(c, "rows", "title", "assumption") for c in kit.candidates],
+        "tightened": [own(t, "text") for t in kit.tightened],
+        "fillers": [own(f, "heading", "text", "rows").model_copy(update={"risks": [own(r, "risk", "mitigation", "owner") for r in f.risks]})
+                    for f in kit.fillers],
+        "pull_lines": [own(p, "text") for p in kit.pull_lines]})
+
+
 def _found(needle: str, haystack: str) -> bool:
     return " ".join(needle.split()) in " ".join(haystack.split())
 
@@ -874,6 +897,7 @@ class _Acceptance:
 def accept_kit(kit: LayoutKit, draft_raw: dict, corpus: str, *, upwork_safe: bool) -> tuple[LayoutKit, list[Declined]]:
     """Spec §5.5: every item of the kit is checked on its own; a failing one is dropped with a Declined, and a kit with nothing
     left raises KitRejected. corpus is the bound Markdown the export renders (the provenance of every number)."""
+    kit = own_vendor_only(kit, "\n".join([corpus, *_cells(draft_raw)]))
     judge = _Acceptance(draft_raw, corpus, upwork_safe)
     declined: list[Declined] = []
     candidates: list[ChartCandidate] = []

@@ -27,12 +27,14 @@ from app.services import gov_writer_service, hermes_client, llm_ledger
 from app.services import proposal_writer_service as pws
 from app.services.adversarial import service, store
 from app.services.adversarial.packet import canonical
-from app.services.identity import bound_for_proposal
+from app.services.identity import (
+    NEUTRAL_VENDOR, SEED_VENDOR, bound_for_proposal, identity_for, identity_scope, in_export_voice, vendor_name,
+)
 from app.services.charts import data as chart_data
 from app.services.layout import registry
 from app.services.layout.kit import (
     FILLER_HEADINGS, FILLER_ROW_KINDS, SECTION_KEYS, ChartCandidate, Declined, FillerSection, KitRejected, LayoutKit,
-    PullLine, TightenedSection, accept_kit, draft_hash, first_error,
+    PullLine, TightenedSection, _cells, accept_kit, draft_hash, first_error, own_vendor_only,
 )
 from app.services.layout.overrides import split_prose_template
 from app.services.proposal_definition import writer_qa_records
@@ -181,9 +183,14 @@ def _resolve(session: Session, proposal_id: UUID, draft_raw: dict) -> tuple[Layo
         if (run.status == "completed" and output.get("draft_hash") == expected
                 and bool(output.get("upwork_safe", False)) == upwork_safe):
             try:
-                return LayoutKit.model_validate(output["kit"]), "ready", run, newest
+                kit = LayoutKit.model_validate(output["kit"])
             except (KeyError, ValueError):
                 continue
+            # A kit stored before the vendor check may still name Hoyack in another workspace's document.
+            client = session.get(Client, proposal.client_id) if proposal is not None and proposal.client_id else None
+            source = "\n".join([*_cells(draft_raw), (client.company_name or "") if client else "", (proposal.title or "") if proposal else ""])
+            with identity_scope(identity_for(session, proposal=proposal)):
+                return own_vendor_only(kit, source), "ready", run, newest
     if newest is None:
         return None, "absent", None, None
     state: KitState = "running" if newest.status in ("queued", "running") else "failed" if newest.status == "failed" else "stale"
@@ -260,6 +267,17 @@ KIT_KPI_SENTENCE = ("When kpi_before_after is listed, search across all sections
 PROPOSED_MAX_ITEMS, PROPOSED_MAX_BYTES = 20, 8192
 
 
+def vendor_sentence() -> str | None:
+    """Who the vendor is, for a workspace that is not Hoyack: the request must say it, or the model fills in a name of its
+    own (a risk's owner). None for the Hoyack workspace, whose prompt stays as it was."""
+    name = vendor_name()
+    if name == SEED_VENDOR:
+        return None
+    who = "our team" if name == NEUTRAL_VENDOR else name
+    return (f"The vendor that wrote this proposal is {who}. A risk the vendor owns has the owner {who}, or the role the draft "
+            "names. Never name a vendor or company that the section texts do not name.")
+
+
 def kit_prompt(section_texts: dict[str, str], kinds: list[dict], *, draft_hash: str) -> str:
     fillers = {key: {"heading": FILLER_HEADINGS[key], "row_fields": registry.row_fields(registry.REGISTRY[kind])}
                for key, kind in FILLER_ROW_KINDS.items()}
@@ -269,6 +287,7 @@ def kit_prompt(section_texts: dict[str, str], kinds: list[dict], *, draft_hash: 
     return "\n".join([
         f"Set draft_hash to exactly {draft_hash} in your answer.",
         "You prepare the layout kit for this finished proposal draft. Use only the listed kinds and the section texts below.",
+        *([vendor] if (vendor := vendor_sentence()) else []),
         KIT_COVERAGE_SENTENCE,
         "Chart and table candidates: name the section and a kind. Give rows only for kinds marked needs_rows true: between rows.min "
         "and rows.max of them, each with exactly the kind's row_fields; every row cell restates its source quotes or its section "
@@ -413,9 +432,9 @@ def _finish(engine, job_id: UUID, status: str, *, output: dict | None = None, er
 def _section_texts(draft) -> dict[str, str]:
     """The six sections as the editor reads them: prose only (ruling P72: template blocks are never shown), the scope bullets one
     per line, Pricing as bound."""
-    texts = {heading: split_prose_template(getattr(draft, key) or "")[0] for heading, key in SECTION_KEYS.items()}
-    texts[SCOPE_HEADING] = "\n".join(draft.scope_limitations)
-    texts[PRICING_HEADING] = draft.pricing or ""
+    texts = {heading: in_export_voice(split_prose_template(getattr(draft, key) or "")[0]) for heading, key in SECTION_KEYS.items()}
+    texts[SCOPE_HEADING] = "\n".join(in_export_voice(item) for item in draft.scope_limitations)
+    texts[PRICING_HEADING] = in_export_voice(draft.pricing or "")
     return texts
 
 

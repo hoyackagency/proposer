@@ -22,7 +22,12 @@ from app.services.adversarial.packet import canonical
 from app.services.adversarial.worker import process_panel, run_worker
 from app.services.layout import editor, registry
 from tests.layout import row_fixtures
-from app.services.layout.kit import ChartCandidate, LayoutKit, PullLine, draft_hash
+from app.services import identity as identity_service
+from app.services.identity import ExportIdentity
+from app.services.layout.kit import (
+    ChartCandidate, FillerSection, LayoutKit, PullLine, RiskRow, draft_hash, own_vendor_only,
+)
+from tests.identity_fixtures import other_identity
 from tests.test_adversarial import FakeTransport, base_raw, env, launch, reset, writer  # noqa: F401
 
 SHORT = "Clear scope early makes every later decision easier."  # 8 words: within the 18-word pull-line limit
@@ -712,3 +717,44 @@ def test_kit_offer_excludes_investment_only_when_the_glance_prints(env, monkeypa
         s.commit()
     assert editor.process_layout_jobs(engine) == 1
     assert seen == [expected]
+
+
+def test_another_workspace_never_reads_hoyack_as_the_vendor(env, monkeypatch):
+    """Live look 17-34: "Hoyack" owned four of five risks in another customer's PDF. The request names the workspace, and the
+    name leaves both a kit the model answers and a kit stored before; the Hoyack workspace keeps its prompt and its kit."""
+    engine, pid = env
+    settle_dispatch(engine, pid)
+    raw = base_raw(env)
+    risk = {"likelihood": "Low", "impact": "High", "mitigation": "Hoyack checks the cables with the client first."}
+    text = " ".join(["The team reviews each risk with the client every week and writes down what was decided."] * 8)
+    answered = LayoutKit(draft_hash=draft_hash(raw), fillers=[FillerSection(
+        key="risk_management", heading="How we manage risk", text=text,
+        risks=[RiskRow(risk=f"Late delivery {word}", owner=owner, **risk) for word, owner in
+               zip(("one", "two", "three", "four", "five"), ("Hoyack", "Hoyack LLC", "Client", None, "Hoyack"))])])
+    completed_job(engine, pid, answered)
+    with Session(engine) as s:
+        assert editor.latest_kit(s, pid, raw) == (answered, "ready")  # the Hoyack workspace
+    assert editor.vendor_sentence() is None
+
+    other = ExportIdentity(other_identity(), None)
+    monkeypatch.setattr(identity_service, "identity_for", lambda *a, **k: other)
+    monkeypatch.setattr(editor, "identity_for", lambda *a, **k: other)
+    name = "Northwind Consulting, LLC"
+
+    def owners(kit):
+        assert "hoyack" not in kit.model_dump_json().lower()
+        return [r.owner for r in kit.fillers[0].risks]
+
+    with Session(engine) as s:
+        assert owners(editor.latest_kit(s, pid, raw)[0]) == [name, name, "Client", None, name]  # stored before the check
+        # A proposal about Hoyack says the name itself: nothing is changed there.
+        about = own_vendor_only(answered, "The work is for Hoyack.")
+        assert about is answered
+        editor.enqueue_layout_kit(s, pid, reason="on_demand")
+        s.commit()
+    seen = []
+    monkeypatch.setattr(hermes_client, "chat_json_raw", scripted_call(answered, seen))
+    assert editor.process_layout_jobs(engine) == 1
+    assert f"The vendor that wrote this proposal is {name}." in seen[0][2] and "hoyack" not in seen[0][2].lower()
+    stored = json.loads(jobs(engine, pid)[-1].output_json)["kit"]
+    assert owners(LayoutKit.model_validate(stored)) == [name, name, "Client", None, name]
