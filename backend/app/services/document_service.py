@@ -2276,7 +2276,8 @@ def _pricing_text(proposal: Proposal | None, draft: ProposalDraft) -> str:
     elif (terms := support_terms(proposal, draft)) and "Ongoing support (optional):" not in draft.pricing:
         support = pricing_paragraph(terms)
     added = [part for part in (quote_markdown(proposal, draft), support, validity_sentence(proposal)) if part]
-    return "\n\n".join([draft.pricing.rstrip(), *added]) if added else draft.pricing
+    pricing = engagement.with_plan_pace(draft.pricing, getattr(draft, "pricing_model", None))
+    return "\n\n".join([pricing.rstrip(), *added]) if added else pricing
 
 
 def _hidden_estimate(proposal: Proposal | None, pricing: PricingModel | None) -> str | None:
