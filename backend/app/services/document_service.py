@@ -421,7 +421,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
 
         heading("Executive Summary", "Executive Summary" not in compact_headings)
         if draft:
-            _add_multiline_text(doc, _upwork_safe_text(draft.executive_summary, proposal, client), figures=figures("Executive Summary"))
+            _add_multiline_text(doc, _upwork_safe_text(_letter(draft), proposal, client), figures=figures("Executive Summary"))
         else:
             _add_deterministic_executive_summary(doc, client, qa, proposal)
 
@@ -904,7 +904,7 @@ def _render_markdown(
 
     lines.extend(["", "# Executive Summary", ""])
     if draft:
-        lines.append(_upwork_safe_text(draft.executive_summary, proposal, client))
+        lines.append(_upwork_safe_text(_letter(draft), proposal, client))
     else:
         lines.append(_upwork_safe_text(_deterministic_executive_summary_markdown(client, qa, proposal), proposal, client))
 
@@ -990,7 +990,7 @@ def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing
         *([(EXPERIENCE_SECTION_HEADING, _experience_markdown(draft))] if _experience_markdown(draft) else []),
         (SCOPE_SECTION_HEADING, scope_text),
         ("Pricing", pricing_text),
-        ("Executive Summary", draft.executive_summary if draft else ""),
+        ("Executive Summary", _letter(draft) if draft else ""),
     ]
     body_exhibits = _body_exhibits(proposal, draft)
     if body_exhibits:
@@ -2262,6 +2262,11 @@ def _experience_markdown(draft) -> str:
     return "\n".join(f"- **{entry.title}**: {entry.text}" for entry in entries)
 
 
+def _letter(draft: ProposalDraft) -> str:
+    """The Executive Summary. An older draft's sentence about the monthly budget names the figure Pricing names."""
+    return engagement.with_plan_pace(draft.executive_summary, getattr(draft, "pricing_model", None))
+
+
 def _pricing_text(proposal: Proposal | None, draft: ProposalDraft) -> str:
     """The draft's Pricing section, the quote tables, the optional ongoing-support offer (computed from the draft's
     total, or without a price when the draft hides its prices), and last the validity sentence of a proposal stamped
@@ -2276,7 +2281,8 @@ def _pricing_text(proposal: Proposal | None, draft: ProposalDraft) -> str:
     elif (terms := support_terms(proposal, draft)) and "Ongoing support (optional):" not in draft.pricing:
         support = pricing_paragraph(terms)
     added = [part for part in (quote_markdown(proposal, draft), support, validity_sentence(proposal)) if part]
-    return "\n\n".join([draft.pricing.rstrip(), *added]) if added else draft.pricing
+    pricing = engagement.with_plan_pace(draft.pricing, getattr(draft, "pricing_model", None))
+    return "\n\n".join([pricing.rstrip(), *added]) if added else pricing
 
 
 def _hidden_estimate(proposal: Proposal | None, pricing: PricingModel | None) -> str | None:

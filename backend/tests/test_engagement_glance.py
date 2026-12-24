@@ -183,11 +183,11 @@ def test_assumptions_state_the_rate_and_pace_as_pricing_prints_them():
     from tests.settings_fixtures import HOYACK_SETTINGS
     s, d = build(**SMALL)
     body = page(s, d)
-    assert "- Blended billing rate of $150/hr, at a recommended 20 hrs/week." in body
+    assert "- Blended billing rate of $150/hr, at a recommended 13.33 hrs/week." in body
     pricing = _render_pricing_model_markdown(d.pricing_model, hourly_terms_sentence(HOYACK_SETTINGS.commercial))
-    assert "| Blended billing rate | $150/hr |" in pricing and "| Recommended weekly burn | 20 hrs/week" in pricing
+    assert "| Blended billing rate | $150/hr |" in pricing and "| Recommended weekly burn | 13.33 hrs/week ($2,000/week) |" in pricing
     assert "- Blended billing rate of $150/hr." in page(*build(**SMALL, weekly=0))
-    assert "- Recommended pace of 20 hrs/week." in page(*build(**SMALL, rate=0))
+    assert "- Recommended pace of 13.33 hrs/week." in page(*build(**SMALL, rate=0))
 
 
 def test_engine_assumption_is_the_team_line_pricing_prints():

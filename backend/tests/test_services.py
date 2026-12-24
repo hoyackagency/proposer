@@ -395,7 +395,7 @@ def test_pricing_model_renders_client_facing_milestone_table_and_stores_tasks() 
     assert "| Milestone | Scope | Hours | Estimate | Notes |" in finalized.pricing
     assert "| Workflow mapping | Confirm inputs, handoffs, and approval points. | 20 | $3,000 | First constrained milestone. |" in finalized.pricing
     assert "| Blended billing rate | $150/hr |" in finalized.pricing
-    assert "| Recommended weekly burn | 15 hrs/week ($2,250/week) |" in finalized.pricing
+    assert "| Recommended weekly burn | 10 hrs/week ($1,500/week) |" in finalized.pricing
     assert "Review source files" not in finalized.pricing
     assert finalized.pricing_model is not None
     assert finalized.pricing_model.total_hours == 20

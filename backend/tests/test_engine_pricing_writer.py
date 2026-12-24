@@ -212,18 +212,23 @@ def fake_crew(monkeypatch, db_session):
 # and writer budget sentences).
 # Re-taken 2026-12-20 (Phase 11, FB-05): the rules heading and the past-performance line name no vendor.
 # Re-taken 2026-12-23 (walk B4): the context carries PROMISE_RULE; without that paragraph the digest is the one before.
-NO_FACTS_CREW_SHA = "3cc5a596826ae9b090349d232980c4a09d53cda2ecb7ca4d0074be563b694436"
+# Re-taken 2026-12-24 (recheck A6): the pace line ends with "In prose, name only the weekly pace the pricing model holds.";
+# without that sentence the digest is the one before.
+PACE_LINE = " In prose, name only the weekly pace the pricing model holds."
+NO_FACTS_CREW_SHA = "9036b715b54289cfbbbd6536e93a2919118411e7252a5bba2c96d942dd28cb21"
 
 
-def _crew_fingerprint(crew) -> str:
+def _crew_fingerprint(crew, without: str = "") -> str:
     parts = [a.role for a in crew.agents] + [t.description for t in crew.tasks] + [str(len(t.context)) for t in crew.tasks if t.context]
-    return hashlib.sha256("\x00".join(parts).encode()).hexdigest()
+    text = "\x00".join(parts)
+    return hashlib.sha256((text.replace(without, "") if without else text).encode()).hexdigest()
 
 
 def test_no_facts_crew_is_unchanged(fake_crew) -> None:
     crew = fake_crew()
     assert [a.role for a in crew.agents] == ["Adversarial Proposal Estimator", "Pricing Model Expert", "Hoyack Proposal Writer"]
     assert _crew_fingerprint(crew) == NO_FACTS_CREW_SHA
+    assert _crew_fingerprint(crew, PACE_LINE) == "3cc5a596826ae9b090349d232980c4a09d53cda2ecb7ca4d0074be563b694436"
 
 
 def test_facts_crew_skips_the_pricing_sizing_task(fake_crew) -> None:

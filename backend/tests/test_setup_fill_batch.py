@@ -747,7 +747,7 @@ def test_reading_one_source_again_adds_to_the_read_it_belongs_to(reader, db_sess
     good, bad = "Reviews cost $90.", "We tidy cabling for shops."
     reader.answers = {"facts": lambda text: {"facts": [quote(good, good)]} if good in text else hermes_client.HermesError("x"),
                       "services": lambda text: hermes_client.HermesError("x") if bad in text else {}}
-    first = finish(reader.client, db_session, send(reader.client, ("a.txt", b"Acme. " + good.encode()), ("b.txt", bad.encode())))
+    first = finish(reader.client, db_session, send(reader.client, ("a.txt", b"Acme, hello@acme.example. " + good.encode()), ("b.txt", bad.encode())))
     assert "partly" in dict(states(first)).values()
     save(reader.client, first)
     reader.answers = {"services": {"offerings": [quote({"name": "Cabling", "description": bad}, bad)]}}
@@ -755,7 +755,7 @@ def test_reading_one_source_again_adds_to_the_read_it_belongs_to(reader, db_sess
     found = save(reader.client, again)
     assert sorted(states(again)) == [("a.txt", "partly"), ("b.txt", "read")]  # one call held both, so a.txt still lacks a part
     fact = next(path for path, field in found.items() if field["proposed"] == good)
-    assert state(found, fact) == "whose"  # that file only names the workspace, so it is asked whose it is
+    assert state(found, fact) == "price"  # that file is headed with our name and holds our address, and a price waits all the same
     service = next(field for path, field in found.items() if path == SERVICE)
     assert service["proposed"]["name"] == "Cabling" and service["hold"] in ("rate_needed", "whose")
     source = next(one["id"] for one in again["sources"] if one["name"] == "b.txt")
@@ -1036,7 +1036,7 @@ def test_a_file_that_is_only_addressed_to_us_is_not_ours(reader, db_session, ope
     assert not settings.identity.address_lines and settings.writer.facts == []
     assert state(found, STREET) == "conflict" and state(found, "facts.facts[0]") == "whose"
     # Our own paper speaks of us in other places too.
-    own = f"Welcome to Acme. Acme LLC works in Salem. {fact}."
+    own = f"Welcome to Acme. Acme LLC works in Salem. {fact}. Write to hello@acme.example."
     reader.answers = {"business": {"prepared_by": [quote("Acme", "Acme")]}, "facts": {"facts": [quote(fact, fact)]}}
     found = save(reader.client, finish(reader.client, db_session, send(reader.client, ("own.txt", own.encode()))))
     assert "saved" in {state(found, path) for path in found if path.startswith("facts")}

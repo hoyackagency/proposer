@@ -225,6 +225,7 @@ def sow_term_sentence(term: EngagementTerm | None) -> str | None:
 
 def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> dict[str, str]:
     from app.services.commercial import draft_hides_prices
+    from app.services.engagement import with_plan_pace
 
     schedules = sow_schedules(draft.exhibits)
     scope = (
@@ -237,7 +238,7 @@ def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> di
         "out in Section 2.4 and in the incorporated proposal."
     )
     contract = getattr(draft, "engine_contract", None) or {}
-    fees = _without_chart_markers(contract.get("fees") or draft.pricing).strip()
+    fees = _without_chart_markers(contract.get("fees") or with_plan_pace(draft.pricing, getattr(draft, "pricing_model", None))).strip()
     if contract.get("schedule"):
         schedule = f"{schedule}\n\n{contract['schedule']}"
     block = quote_markdown(proposal, draft)

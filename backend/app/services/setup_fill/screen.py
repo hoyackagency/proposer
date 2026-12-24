@@ -104,6 +104,19 @@ _PROMISED = re.compile(rf"{_SPEED}[^.!?;\n]{{0,40}}?{_WHEN}|{_WHEN}[^.!?;\n]{{0,
 TOO_LONG = 5_000  # characters, more than any field that is looked at holds. Such a text waits, and no pattern reads it.
 
 
+_CONTACT = re.compile(
+    r"[\w.+-]+@[\w-]+\.\w|\b(?:phones?|tel|telephone|mobile|cell|fax|call|ring|reach us|text us)\b(?: (?:us|at|on|number|no|is)\b)*[\s:.]*"
+    r"\+?(?=(?:[\s().-]{0,3}\d){6})\(?\d|\+\d[\d\s().-]{7,}\d|(?<!\d)\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?!\d)"
+    r"|(?<![\d-])0\d{2,4}[\s-]\d{3,4}[\s-]?\d{3,4}(?!\d)|\(0\)\s?\d{2,4}[\s-]?\d{4}"
+    # 555-0147, but not 250-1000 square feet
+    r"|(?<![\d-])(?!(?:(?:19|20)\d\d|\d{3}-\d000|\d{3}-(?:19|20)\d\d) [a-z])[2-9]\d\d-\d{4}(?![\d-])")
+
+
+def contact(text: str) -> bool:
+    """Whether a text holds a phone number or an email address. It waits for a yes like the same detail on its own card."""
+    return _found((_CONTACT,), text)
+
+
 def _ways(text):
     """A text as it is, and a plain copy in which no letter only looks like another."""
     return {grounding.normalize(text), grounding.normalize(plain(text))}
@@ -434,8 +447,17 @@ class Whose:
         if source.kind != "url" and (written is None or any(to and self.business_is(name) for name, to in written.items())):
             return False  # it is written to the business, and so by somebody else
         names = about.get("business", ())
-        # A client's or a supplier's paper names the business too. So a file is ours only when it is about nobody else.
-        return any(map(self.business_is, names)) and (source.kind == "url" or all(map(self._longer_name, names)))
+        if source.kind != "url":
+            if about.get("requests") or any(it and self.business_is(name) for name, it in about.get("unclear", {}).items()):
+                return False  # our name on top does not say who writes to whom
+            # A client's or a supplier's paper names the business too. So a file is ours only when it names nobody else.
+            if not all(map(self._longer_name, names)) or any(not self._longer_name(name) and not self.person_is(name)
+                                                             for name in about.get("others", ())):
+                return False
+            # Our name on top is not enough without something else that is ours.
+            if about.get("signed") and any(headed and self.business_is(name) for name, headed in about.get("headed", {}).items()):
+                return True
+        return any(map(self.business_is, names))
 
     def _longer_name(self, name):
         """The business's name, or one that starts with it: Harbor Lane Technology LLC for Harbor Lane."""

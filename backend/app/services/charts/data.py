@@ -11,6 +11,7 @@ from app.estimation.registry import registry
 from app.services.engagement import (
     WEEKS_PER_MONTH, EngagementSchedule, _cents, _clip, _hidden_months, _invoice_label, _invoice_money,
     _price, _when, is_trivial_for_charts, pricing_hours,
+    weeks_shown,
 )
 from app.services.engine_pricing_render import effort_range, money, team
 from app.services.engine_runs.calendar import end_date, working_weeks
@@ -287,14 +288,13 @@ def phases_spec(schedule: EngagementSchedule) -> dict:
              "hours_label": pricing_hours(schedule, p.hours), "weeks_label": f"{_num(round(p.end - p.begin, 1))}w",
              "final": i == final} for i, p in enumerate(schedule.phases)]
     largest = max(schedule.phases, key=lambda p: p.hours)
-    weeks = round(schedule.timeline_weeks, 1)
     return {
         "kind": "phases", "title": "Milestones over time",
         "caption": PLANNED_CAPTION if schedule.phase_basis == "planned" else DERIVED_CAPTION,
-        "alt": (f"{_plural(len(bars), 'milestone')} over {_num(weeks)} weeks; {_title_label(largest.id)} is the largest at "
+        "alt": (f"{_plural(len(bars), 'milestone')} over {weeks_shown(schedule)} weeks; {_title_label(largest.id)} is the largest at "
                 f"{_num(largest.hours)} hours."),
         "source": source_caption(), "width": WIDTH, "height": row_height("phases", len(bars)),
-        "axis": "weeks", "total_weeks": weeks, "bars": bars,
+        "axis": "weeks", "total_weeks": round(schedule.timeline_weeks, 1), "bars": bars,
         "bands": [{"start": round(b.start_week, 2), "end": round(b.end_week, 2), "label": b.label} for b in schedule.bands],
     }
 
@@ -525,8 +525,8 @@ def milestone_spec(schedule: EngagementSchedule) -> dict:
     weeks = round(schedule.timeline_weeks, 1)
     return {
         "kind": "milestone",
-        "title": MILESTONE_TITLE.format(n=len(points), start=_title_label(points[0]["label"]), end=_title_label(points[-1]["label"]), weeks=_num(weeks)),
+        "title": MILESTONE_TITLE.format(n=len(points), start=_title_label(points[0]["label"]), end=_title_label(points[-1]["label"]), weeks=weeks_shown(schedule)),
         "caption": "Each dot is a milestone at its estimated completion week.",
-        "alt": (f"{_plural(len(points), 'milestone')} from {_title_label(points[0]['label'])} to {_title_label(points[-1]['label'])} over {_num(weeks)} weeks."),
+        "alt": (f"{_plural(len(points), 'milestone')} from {_title_label(points[0]['label'])} to {_title_label(points[-1]['label'])} over {weeks_shown(schedule)} weeks."),
         "source": source_caption(), "width": WIDTH, "height": MILESTONE_HEIGHT, "weeks": weeks, "points": points,
     }

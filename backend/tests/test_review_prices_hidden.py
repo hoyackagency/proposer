@@ -12,7 +12,7 @@ from app.schemas.adversarial import MasterRevision, RevisionEdit
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.proposal_writer import ProposalWriterRequest
 from app.services.adversarial import revision
-from app.services.adversarial.packet import PRICES_HIDDEN_NOTE, build_packet
+from app.services.adversarial.packet import PRICES_HIDDEN_NOTE, build_packet, with_stated_pace
 from app.services.commercial import PRICES_NOT_SHOWN
 from tests.quote_fixtures import all_keys
 from tests.settings_fixtures import HOYACK_SETTINGS
@@ -80,7 +80,7 @@ def test_any_other_draft_is_reviewed_as_before(priced_records, raw):
     packet = build_packet(s, proposal, raw, "rev")
     documents = _documents(packet)
     assert "owner_decisions" not in packet["source_policy"]
-    assert json.loads(documents["pricing-model"]["text"]) == raw["pricing_model"]
+    assert json.loads(documents["pricing-model"]["text"]) == with_stated_pace(raw["pricing_model"])
     records = " ".join(d["text"] for d in documents.values())
     assert all(price in records for price in SAVED_PRICES[:4])
 

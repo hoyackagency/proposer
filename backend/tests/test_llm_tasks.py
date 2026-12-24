@@ -217,9 +217,10 @@ def test_writer_three_tasks_without_engine_facts(writer_env, db_session) -> None
     ]
     writer_user = _messages(writer_env.requests[2])[1]["content"]
     assert writer_user.endswith(
-        # The writer sees the normalized accepted model, including authoritative terms/budget.
-        "This is the context you're working with:\nESTIMATE MEMO\n\n" + draft.pricing_model.model_dump_json()
+        # The writer sees the normalized accepted model, including authoritative terms/budget, with the pace the plan holds.
+        "This is the context you're working with:\nESTIMATE MEMO\n\n" + pws._stated_json(draft.pricing_model)
     )
+    assert "This plan holds 10 hours a week." in writer_user
     assert "This is the expected criteria for your final answer: Valid JSON matching the requested keys." in writer_user
 
 
@@ -490,7 +491,7 @@ def test_unpriced_pricing_reply_gets_one_corrective_call(writer_env) -> None:
     )
     writer_user = _messages(writer_env.requests[3])[1]["content"]
     stored = pws.latest_proposal_draft(session, proposal.id)
-    assert writer_user.endswith("This is the context you're working with:\nESTIMATE MEMO\n\n" + stored.pricing_model.model_dump_json())
+    assert writer_user.endswith("This is the context you're working with:\nESTIMATE MEMO\n\n" + pws._stated_json(stored.pricing_model))
     assert stored.pricing_model == _expert_model().model_copy(update={"pricing_method": "t_and_m", "payment_terms": pws.PaymentTerms(type="deposit_monthly", advance_percent=20), "recommended_weekly_hours": 15.0, "weekly_burn": 2250.0, "timeline_weeks": 2})
     with Session(db.engine) as s:
         rows = s.exec(select(LlmCall)).all()
@@ -604,6 +605,7 @@ def test_a_blank_pricing_effort_leaves_the_profiles_own(writer_env, db_session, 
 @pytest.mark.parametrize('second_hard_invalid', [False, True])
 def test_writer_context_uses_cleaned_pricing_json_after_planned_week_fallback(writer_env, db_session, second_hard_invalid):
     from datetime import date
+    from app.services.engagement import as_stated
     from tests.test_pace_and_dates import m380, FREEZE
 
     clash = m380(weeks=[(0, 4), (4, 12), (12, 20), (18, 27)])
@@ -618,5 +620,5 @@ def test_writer_context_uses_cleaned_pricing_json_after_planned_week_fallback(wr
     writer_user = _messages(writer_env.requests[-1])[1]['content']
     pricing_json = writer_user.split("This is the context you're working with:\nESTIMATE MEMO\n\n", 1)[1]
     writer_model = pws.PricingCostModel.model_validate_json(pricing_json)
-    assert writer_model == draft.pricing_model
+    assert writer_model == as_stated(draft.pricing_model)
     assert all(m.start_week is None and m.end_week is None and not m.blackout_safe for m in writer_model.milestones)
