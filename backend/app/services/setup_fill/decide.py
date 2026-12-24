@@ -1081,7 +1081,7 @@ class _Work:
             made = self.decisions.get(field.path, {})
             # Left out only because the source was unclear. What was skipped by itself stays out.
             if source.id in self._told(field) and made.get("state") == "skipped" and (
-                    made.get("by") == "source" or made.get("by") == "all" and made.get("because") == "whose") and not (
+                    made.get("by") == "source" or self._put_off(field.path)) and not (
                     field.origin == "guess" and self._rests_on(gone, field)):
                 del self.decisions[field.path]
                 if "columns" in made.get("undo", {}):
@@ -1228,7 +1228,7 @@ class _Work:
                 self._settle()  # the side of another file is there again
                 gone = self._refused()
                 for _, field in self.fields():
-                    if (source in field.source_ids and self.state(field.path) is None and self._rests_on(gone, field)
+                    if (source in field.source_ids and (self.state(field.path) is None or self._put_off(field.path)) and self._rests_on(gone, field)
                             and not self._priced_by(field, gone)):
                         self._skip(field, "whose", "source")
                         field.hold = "whose"  # the no to the source is its answer, whatever else was to ask
@@ -1303,10 +1303,15 @@ class _Work:
             changed |= was != (field.proposed, field.source_ids, field.options)
         return changed
 
+    def _put_off(self, path):
+        """Whether whose it is was only skipped with everything else. A no to it, or to its source, is still an answer."""
+        made = self.decisions.get(path, {})
+        return made.get("by") == "all" and made.get("because") == "whose"
+
     def _skip(self, field, because, by):
         """`by` says how: the value itself, "all" of them, its "source", or the "item" it is a detail of."""
-        if self.state(field.path) is not None and not (by == "value" and self.decisions[field.path].get("by") == "all"):
-            return False  # saved stays saved, and undone stays undone. What was only put off can still get its no
+        if self.state(field.path) is not None and (by == "all" or not self._put_off(field.path)):
+            return False  # saved stays saved, and undone stays undone
         self.decide(field.path, "skipped", because=because, by=by)
         self.approved.pop(field.path, None)
         if field.path == LOGO:

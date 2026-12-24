@@ -500,8 +500,19 @@ def test_skip_all_does_not_say_no_to_who_signs(reader, db_session):
     assert signs(found) == ("whose", ("skipped", True))  # no card, and still in the list for later
     assert signs(skip(reader, body, paths=[SIGNER])) == ("whose", ("skipped", False))  # now it is a no
     assert signs(skip(reader, body, all=True)) == ("whose", ("skipped", False))
+    skip(reader, body, paths=["source:2"])  # which is where the letter stands now, behind the new text
+    assert signs(review(reader, body)) == ("whose", ("skipped", False))
+    accept(reader.client, body, "source:2")
     accept(reader.client, body, SIGNER)
     assert fields(review(reader, body))[SIGNER]["decision"] | {"at": 0} == {"state": "saved", "automatic": False, "later": False, "at": 0}
+
+
+def test_a_no_to_the_file_answers_who_signs_after_skip_all(reader, db_session):
+    reader.answers["account"] = lambda text: {"full_name": [quote("Casey Walker", "Casey Walker")]}
+    body, _ = read(reader, db_session, ("letter.txt", "Acme\n12 Dock Road, Salem\nWe answer every call in person.\nSincerely,\nCasey Walker"))
+    accept(reader.client, body, "source:1")
+    assert fields(skip(reader, body, all=True))[SIGNER]["decision"]["later"]
+    assert not fields(skip(reader, body, paths=["source:1"]))[SIGNER]["decision"]["later"]
 
 
 def test_skip_all_is_no_answer_and_no_card_later(reader, db_session):
