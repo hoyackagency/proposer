@@ -146,7 +146,8 @@ def test_the_prompts_at_zero_hold_no_rate_budget_or_saved_price(writer):
     session.commit()
     write(session, proposal, pricing_method="fixed_price", target_budget=55001, target_monthly_budget=4321)
     for name in ("estimate", "pricing", "writer"):
-        text = re.sub(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", "", prompts[name])  # a random id can hold "777"
+        # A random id can hold "777", and a timestamp's fraction "998".
+        text = re.sub(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|T\d\d:\d\d:\d\d\.\d+", "", prompts[name])
         assert not [n for n in ("999", "998", "40959", "777", "36000", "55001", "4321", "17.5", "$150", "billing_rate") if n in text], name
         assert "Client blended billing rate: not shown (owner's choice)" in text and "| Pilot | One site | 41 |" in text
         assert HIDDEN_PRICES_WRITER_RULE in text and "about $X" not in text and "Payment terms:" not in text
