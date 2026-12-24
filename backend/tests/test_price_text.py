@@ -3,8 +3,10 @@ import pytest
 from app.services.price_text import (
     FREE_WORDING_RE,
     amounts,
+    name_without_monthly_fee,
     name_without_price,
     our_amounts,
+    without_monthly_fee,
     without_prices,
     without_stale_prices,
 )
@@ -83,3 +85,36 @@ AT_150 = (150, 2250, 18000, 12000, 8000)  # an hour, a week, the total, a milest
     ("Three clinics.\nTwo sites.", "Three clinics.\nTwo sites.")])
 def test_a_price_that_no_longer_holds_is_cut_and_other_amounts_stay(text, kept):
     assert without_stale_prices(text, AT_150) == kept
+
+
+FEE = [1750]
+
+
+@pytest.mark.parametrize(("text", "kept"), [
+    ("Covered by the monthly fee of $1,750.", ""), ("The monthly fee is $1,750.", ""), ("We charge a monthly fee.", ""), ("Monthly fee: $1,750/month.", ""),
+    ("Backups, billed as part of the flat monthly fee.", "Backups."), ("Backups for a monthly fee of $1,750.", "Backups."),
+    ("Weekly patching, included in the monthly fee of $1,750, for two servers.", "Weekly patching, for two servers."),
+    ("The monthly fee of $1,750 for 2 months covers 20 hours.", "The price covers 20 hours."), ("As part of the monthly fee, we patch servers.", "We patch servers."),
+    ("The client's monthly fee covers support; restores are extra.", "The client's price covers support; restores are extra."),
+    ("Runs for two months at $1,750 a month.", "Runs for two months."), ("One site. Covered by the monthly subscription.", "One site.")])
+def test_a_plan_not_charged_by_the_month_says_nothing_of_its_monthly_fee(text, kept):
+    assert without_monthly_fee(text, FEE) == kept and without_monthly_fee(kept, FEE) == kept
+
+
+@pytest.mark.parametrize("text", ["The vendor's monthly fee of $50 stays with you.", "Members pay a monthly fee in the portal.", "Import each member's monthly fee.",
+                                  "Monthly patching and a monthly report.", "This milestone costs $1,750.", "Two lines.\nBoth stay."])
+def test_what_is_no_monthly_fee_of_ours_stays(text):
+    assert without_monthly_fee(text, FEE) == text
+
+
+@pytest.mark.parametrize(("name", "kept"), [("Patch servers (monthly fee)", "Patch servers"), ("A third month at $1,750", "A third month"),
+                                            ("Monthly fee: patching", "Patching"), ("Monthly fee", "Task 2"), ("Monthly report", "Monthly report")])
+def test_a_name_loses_the_monthly_fee(name, kept):
+    assert name_without_monthly_fee(name, "Task 2", FEE) == kept
+
+
+@pytest.mark.parametrize(("text", "kept"), [
+    ("Covered by the monthly fee of $1,750.", "Covered by the monthly fee."), ("The monthly fee of $1,750 covers restores.", "The monthly fee covers restores."),
+    ("The vendor's monthly fee of $50 stays with you.", "The vendor's monthly fee of $50 stays with you.")])
+def test_a_monthly_fee_loses_its_amount_and_keeps_its_sentence(text, kept):
+    assert without_prices(text) == without_stale_prices(text, FEE) == kept
