@@ -92,3 +92,13 @@ def test_no_example_can_become_a_saved_choice():
     asked = extractor.system_prompt(("proposal.defaults", "proposal.visual_style"), batch=True)
     assert "document_profile" in asked and "bidding_methodology" not in asked and "examples" not in asked
     assert "consulting" not in json.dumps(prompts.scoped_schema("section:proposal.defaults"))
+
+
+def test_an_offer_or_a_promise_in_words_is_never_ticked_or_part_of_a_yes_to_everything(member):
+    document = {"format": "northstar-setup", "version": 1, "facts": {"facts": ["Half price onboarding", "We build custom software"]},
+                "services": {"offerings": [{"name": "Audit", "description": "First month on us"},
+                                           {"name": "Backups", "deliverables": ["No setup fee"]}, {"name": "Phones"}]}}
+    review = member.post(ROOT, data={"text": block(document)}).json()
+    fields = [field for part in review["sections"] for field in part["fields"]]
+    assert [(field["default_accept"], field.get("own_yes", False)) for field in fields] == [
+        (False, True), (False, True), (True, False), (False, True), (True, False)]

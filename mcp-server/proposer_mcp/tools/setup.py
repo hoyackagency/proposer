@@ -50,7 +50,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         invalid_reason says why.
         For services, pass "don't show prices" or 0 only when the owner says so in their own words. It is saved as an
         hourly rate of 0, which is not the same as no rate. Never choose it for them, and never read it from a file.
-        A row with own_yes is a price, a permission or how the business works. Ask about each of them by itself.
+        A row with own_yes has a price, an offer, a promise or a permission, or says how the business works. Ask about each
+        of them by itself.
         For contracts, pass only the approved duration or the owner's exact labelled text.
         Never draft, infer or rewrite a contract. Ask for confirmation even for unchanged terms.
         """
@@ -82,8 +83,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         Pass the accepted field paths. Use "all" only if the owner approved every proposed change,
         including any replacements. Requires setup access.
-        "all" leaves out rows with own_yes: prices, payment terms, permission to name a client, the kind of work and
-        how prices are set. left_out names them. Ask the owner about each one, then pass its path. One yes to the kind
+        "all" leaves out rows with own_yes: prices, payment terms, offers and promises, permission to name a client, the
+        kind of work and how prices are set. left_out names them. Ask the owner about each one, then pass its path. One yes to the kind
         of work also saves the planning method that belongs to it.
         "all" also leaves out rows that are invalid, including rows with missing_fields. To save a row with
         missing_fields, first ask the owner for each missing detail. Then, if you may send edits, pass the row's

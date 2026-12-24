@@ -218,8 +218,8 @@ class SetupFieldRead(Draft):
     similar: list[str] = Field(default_factory=list)  # paths of look-alike items, which are never merged
     hold: Hold | None = None
     decision: SetupDecision | None = None
-    # A price, a permission or the way the business works: never part of a yes to everything. Worked out when a review is
-    # sent, and never stored.
+    # A price, an offer, a promise, a permission or the way the business works: never part of a yes to everything. Worked
+    # out when a review is sent, and never stored.
     own_yes: bool = Field(default=False, exclude_if=lambda value: not value)
 
 

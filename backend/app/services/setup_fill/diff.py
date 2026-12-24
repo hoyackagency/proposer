@@ -66,13 +66,25 @@ def _values(section, settings):
 
 
 def own_yes(section_id, path, value) -> bool:
-    """Whether a value needs a yes of its own, in every way of setup: a price, a term, a permission to name a client, or
-    how the business works. It is never ticked for the owner and never part of a yes to everything."""
+    """Whether a value needs a yes of its own, in every way of setup: a price, a term, an offer or a promise in words, a
+    permission to name a client, or how the business works. It is never ticked for the owner and never part of a yes to everything."""
     if (section_id == "services.commercial" or path in kinds.ASKED
             or path.endswith((".default_billing_rate", ".pricing_table", ".may_name_client"))):
         return True
+    from app.services.setup_fill import screen  # it needs this module
+
+    if section_id in ("services.offerings", "facts.facts") and any(screen.commitment(text) for text in _texts(value)):
+        return True
     return isinstance(value, dict) and (value.get("default_billing_rate") is not None or any(
         value.get(key) for key in ("pricing_table", "may_name_client")))
+
+
+def _texts(value):
+    """Every text of a value, at any depth."""
+    if isinstance(value, str):
+        return [value]
+    parts = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    return [text for part in parts for text in _texts(part)]
 
 
 def _field(path, label, proposed, current, seed):
