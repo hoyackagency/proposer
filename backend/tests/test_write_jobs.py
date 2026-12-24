@@ -447,7 +447,7 @@ def test_route_to_job_payload_round_trip(api, engine, proposal, monkeypatch):
     assert background.model_dump() == sync.model_dump()
     assert (background.target_budget, background.hermes_profile, background.weekly_hours) == (48000, "proposal-writer", 20)
     # A job's first attempt may requeue a call cut in transit (10-20); a synchronous write never does.
-    assert got["sync"][1] == [] and got["background"][1] == ["on_run_created", "requeue_on_interrupt"]
+    assert got["sync"][1] == [] and got["background"][1] == ["at_write", "on_run_created", "requeue_on_interrupt"]
 
     # write-proposal too, body and no body.
     proposal_body = {"force_llm": True, "target_budget": 9000, "start_date": "2027-02-01"}

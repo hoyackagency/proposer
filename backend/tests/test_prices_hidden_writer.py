@@ -1,6 +1,7 @@
 """The writer at a billing rate of 0: the owner does not show prices. The hours stay, no money is stored or printed, and
 no prompt states a rate or a budget. No live model calls."""
 import json
+import re
 from datetime import date
 from uuid import uuid4
 
@@ -145,7 +146,7 @@ def test_the_prompts_at_zero_hold_no_rate_budget_or_saved_price(writer):
     session.commit()
     write(session, proposal, pricing_method="fixed_price", target_budget=55001, target_monthly_budget=4321)
     for name in ("estimate", "pricing", "writer"):
-        text = prompts[name]
+        text = re.sub(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", "", prompts[name])  # a random id can hold "777"
         assert not [n for n in ("999", "998", "40959", "777", "36000", "55001", "4321", "17.5", "$150", "billing_rate") if n in text], name
         assert "Client blended billing rate: not shown (owner's choice)" in text and "| Pilot | One site | 41 |" in text
         assert HIDDEN_PRICES_WRITER_RULE in text and "about $X" not in text and "Payment terms:" not in text
@@ -348,9 +349,28 @@ def test_a_queued_write_keeps_the_rates_of_the_moment_it_was_sent(writer, worksp
     assert payload[pws.RATE_AT_WRITE] is None
     proposal.billing_rate_override = 175  # changed while the write waited, so this newer choice wins over the 0
     session.commit()
-    run = write_jobs.run_write(session, proposal.id, "write_proposal", payload, reservation=None)
+    run = write_jobs.run_write(session, proposal.id, "write_proposal", payload, background=True)
     assert json.loads(run.input_json)[pws.RATE_AT_WRITE] is None
     assert not draft_hides_prices(regenerate(session, proposal, "pricing"))
+
+
+@pytest.mark.parametrize("level", ["proposal", "client", "workspace"])
+def test_a_zero_set_while_a_priced_write_waits_hides_its_prices(writer, workspace, level):
+    session, proposal, _, _ = writer
+    workspace(150)
+    sent = {"notes": "Client wants intake automation.", "billing_rate_override": 150}
+    payload = json.loads(write_jobs.enqueue(session, proposal.id, "write_proposal", sent).payload_json)
+    assert pws.LEVEL_RATES_AT_WRITE not in payload  # no rate of 0 stood against the 150 when it was sent
+    if level == "proposal":
+        proposal.billing_rate_override = 0
+    elif level == "client":
+        session.get(Client, proposal.client_id).billing_rate = 0
+    else:
+        workspace(0)
+    session.commit()
+    run = write_jobs.run_write(session, proposal.id, "write_proposal", payload, background=True)
+    assert pws.LEVEL_RATES_AT_WRITE not in json.loads(run.input_json)
+    assert hide_source(session, proposal, pws.latest_proposal_draft(session, proposal.id)) == level
 
 
 def test_a_rate_changed_during_the_write_is_newer_than_the_write(writer, workspace, monkeypatch):

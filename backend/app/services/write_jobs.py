@@ -277,7 +277,7 @@ def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writ
         kwargs["on_run_created"] = on_run_created
     if requeue_on_interrupt and redraft:  # a background job's first attempt (execute); never a synchronous write
         kwargs["requeue_on_interrupt"] = True
-    if at_write and redraft:
+    if at_write is not None and redraft:  # {} means "nothing to keep", not "read the rates now"
         kwargs["at_write"] = at_write
     previous = defaults_snapshot.refresh_for_redraft(session, proposal_id) if redraft else None
     try:
@@ -344,7 +344,8 @@ def run_write(session: Session, proposal_id: UUID, kind: str, payload: WritePayl
     return call_writer(session, proposal_id, prepare(session, proposal_id, kind, payload, background=background),
                        writer=writer, on_run_created=on_run_created, reservation=reservation,
                        requeue_on_interrupt=requeue_on_interrupt,
-                       at_write=proposal_writer_service.kept_rates_at_write(payload) if isinstance(payload, dict) else None)
+                       at_write=proposal_writer_service.kept_rates_at_write(payload)
+                       if background and isinstance(payload, dict) else None)  # only a queued job kept its rates
 
 
 def upsert_input_record(session: Session, proposal_id: UUID, input_text: str) -> QARecord:
