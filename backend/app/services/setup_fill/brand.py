@@ -240,7 +240,7 @@ class _Site(HTMLParser):
         elif tag == "address":
             self.in_address = False
         elif tag == "a" and self.dialled is not None:
-            # A site shows "(512) 967-3270" where its link holds "5129673270".
+            # A site shows "(555) 010-0123" where its link holds "5550100123".
             self.phone_text = " ".join(self.dialled)
             self.dialled = None
 
