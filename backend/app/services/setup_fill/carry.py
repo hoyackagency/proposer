@@ -291,12 +291,21 @@ def merge(new: dict, old: dict, logo=None) -> dict:
     for path, places in it.by_path(old.get("near"), lambda places: [
             {**place, "source_id": it.numbers[place["source_id"]]} for place in places]).items():
         near[path] = [*near.get(path, ()), *(place for place in places if place not in near.get(path, ()))]
+    decisions, held = it.by_path(it.decided, it.decision), {**held, **it.by_path(it.old_held)}
+    gone = {int(path[7:]) for path, made in decisions.items() if path.startswith("source:") and made["state"] == "skipped"}
+    # The words of a service or project are worked out again from what each source says, with the answer (decide.py).
+    for field in (field for key, section in sections.items() if key not in (SERVICES, PROJECTS) for field in section["fields"]):
+        made = decisions.get(field["path"], {})
+        # It only went with its source. Now one that got no such answer says it too, so that one is asked about.
+        if made.get("by") == "source" and not gone.issuperset(field["source_ids"]):
+            del decisions[field["path"]]
+            held[field["path"]] = "whose"
     return {
         **new, "sections": sorted(sections.values(), key=lambda section: order.index(section["id"])),
         "sources": [sources[number] for number in sorted(sources)], "about": about, "near": near,
         "clients": sorted({*new.get("clients", ()), *old.get("clients", ())}),
-        "decisions": it.by_path(it.decided, it.decision), "approved": it.by_path(old.get("approved")),
-        "problems": it.by_path(old.get("problems")), "held": {**held, **it.by_path(it.old_held)},
+        "decisions": decisions, "approved": it.by_path(old.get("approved")),
+        "problems": it.by_path(old.get("problems")), "held": held,
         "names": {**{path: name for path, name in it.names.items() if path not in it.repeated}, **it.by_path(it.old_names)},
         "aside": it.by_path(old.get("aside"), lambda one: {**one, "options": it.options(one["options"]),
                                                           "source_ids": it.sources(one["source_ids"])}),

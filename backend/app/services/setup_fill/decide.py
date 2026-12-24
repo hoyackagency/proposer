@@ -932,6 +932,7 @@ class _Work:
             raise HTTPException(422, str(exc)) from None
         for path in [path for path in paths if _SOURCE.fullmatch(path)]:
             self.trust(path)
+        self.newer(paths)
         items, details, changes = [], [], []
         for path in dict.fromkeys(paths):
             if _SOURCE.fullmatch(path):
@@ -1149,15 +1150,19 @@ class _Work:
         for section, field, undo in off:
             self._compare(section, field, settings, None, services, ())
             row = self.service(field.current["key"]) if field.status == "duplicate" else None
-            if row and not self._if_new(section, field) and all(_columns(row)[name] == pair[1] for name, pair in undo["columns"].items()):
+            same = row and all(_columns(row)[name] == pair[1] for name, pair in undo["columns"].items())
+            if not same:  # a person changed it, or took it out of the catalog
+                self.newer([field.path])
+            if same and not self._if_new(section, field):
                 items.append((section, field, field.proposed))
             else:
                 self._bring_back(field.path, field.proposed)
                 if field.path in self.said:
                     self.said[field.path]["off"] = undo
-        for path in self.write(items, automatic=True):
+        saved = self.write(items, automatic=True)
+        for path in saved:
             self._as_one(self.decisions[path]["undo"], before[path])
-        self._give_back(before)
+        self._give_back(saved)
 
     def _confirm_contract(self):
         """An unchanged contract default that was accepted marks the contracts step done."""
@@ -1276,6 +1281,9 @@ class _Work:
             found = self.find(path)
             if not found:
                 raise HTTPException(422, CHOOSE)
+            self.newer([path])
+            if by == "value" and self.decisions.get(path, {}).get("by") in ("source", "item"):  # only the app left it out so far
+                self.decide(path, "skipped", because=found[1].hold, by=by)
             if self._skip(found[1], found[1].hold, by) and found[0].id in (SERVICES, PROJECTS) and not _DETAIL.fullmatch(path):
                 self._take_along(path, "skipped")
 
@@ -1296,6 +1304,8 @@ class _Work:
         for path in paths:  # changed by hand since: it stays, but not the rest of what this source said
             if path in self.said and path not in taken and gone.issuperset(self._told(self.find(path)[1])):
                 section, field = self.find(path)
+                taken += self._take_out([other for other, made in self.decisions.items() if made["state"] == "saved" and made["automatic"]
+                                         and made.get("undo", {}).get("parent") == path])
                 naming = ITEMS[section.id][1]
                 bare = {"value": {naming: self._own(field).get(naming)}, "source_ids": field.source_ids, "evidence": None, "confidence": "low"}
                 self._say(section, field, self.said[path], bare, gone)
@@ -1523,8 +1533,19 @@ class _Work:
         """The details that a person said yes to are in an item again that was only taken out with its source."""
         for path in saved:
             for other, parts in self.said.get(path, {}).pop("hand", {}).items():
-                if self.state(other) != "saved" and self.find(other):
+                if self.state(path) == "saved" and self.state(other) != "saved" and self.find(other):
                     self.add_parts(SECTIONS[path.partition("[")[0]], other, path, parts)
+
+    def newer(self, paths=None, state=None):
+        """A person decided about these now, or put off all of it. An earlier yes that waits for its item to come back
+        is over then: the detail gets `state`, or is asked again with its item."""
+        for item, entry in self.said.items():
+            kept = entry.get("hand", {})
+            for path in list(kept) if paths is None or item in paths else [path for path in kept if path in paths]:
+                field, parts = self.find(item)[1], kept.pop(path)
+                field.proposed = _without(field.proposed, parts)
+                if state and path in paths:
+                    self.decide(path, state)
 
     def _priced_by(self, field, gone):
         """The other sources with a price or a detail for a service: they name it too, so it stays when its own source is
@@ -1932,6 +1953,8 @@ def skip(session, fill, paths, everything, principal, later=False) -> SetupFill:
         work.refresh()
         if everything or later:
             work.put_off(None if everything else paths)
+        if everything:
+            work.newer()
         if later:
             return
         work.skip(work.open_questions() if everything else work.with_method(paths), "all" if everything else "value")
@@ -1944,6 +1967,7 @@ def skip(session, fill, paths, everything, principal, later=False) -> SetupFill:
 def undo(session, fill, paths, principal) -> tuple[SetupFill, list[NotUndone]]:
     """Put back the values from before. A value changed since stays, and is listed with the reason."""
     def action(work):
+        work.newer(paths, "undone")
         refused = work.undo(work.with_method(paths))
         work.undo_copies()
         work.refresh()

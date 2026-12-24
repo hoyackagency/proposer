@@ -2,7 +2,7 @@
 """After a no to a file nothing that only this file said is active, whatever else was answered before or after it
 (17-23-RECHECK2.md, T8). What setup has saved in the end depends on the last answer for each file, never on the order."""
 import json
-from itertools import product
+import sqlite3
 
 import pytest
 from sqlmodel import select
@@ -101,19 +101,52 @@ def end_state(session, found):
             "facts": sorted(writer.facts), "asks": sorted(one["name"] for one in found["sources"] if one["asks"]), "questions": questions}
 
 
-def files():
-    return [(name, (HEAD if name == "one.txt" else "Acme\n") + text_of(name)) for name in SAID]
+def files(*names):
+    return [(name, (HEAD if name == "one.txt" else "Acme\n") + text_of(name)) for name in names or SAID]
+
+
+NUMBER = {str(at): name for at, name in enumerate(SAID, 1)}
 
 
 def last(steps):
-    return " ".join(sorted({step[1]: step for step in steps.split()}.values(), key=lambda step: step[1]))
+    """The last answer for each file, and what was done by hand. Nothing of the order they came in."""
+    return " ".join(sorted({step[1:] or step: step for step in steps}.values(), key=lambda step: (step[1:], step)))
 
 
-def orders(numbers, longest):
-    """Every way to answer these files with up to so many answers, where no answer only repeats the one before it."""
-    steps = [f"{word}{number}" for number in numbers for word in "yn"]
-    for length in range(1, longest + 1):
-        for one in product(steps, repeat=length):
-            now = {}
-            if all(now.get(step[1]) != step and not now.update({step[1]: step}) for step in one):
-                yield " ".join(one)
+def walk(reader, session, found, steps, longest, more=None):
+    """The end state after every order of up to so many of these steps: "y1" and "n1" answer the first file, any other
+    step is a function in `more`. The database is copied before each step and put back after it."""
+    raw, result = session.connection().connection.driver_connection, {}
+
+    def do(step, found):
+        if step in (more or {}):
+            return more[step](found)
+        source, = [one["id"] for one in found["sources"] if one["name"] == NUMBER[step[1:]]]
+        return answer(reader, found, f"{step[0]}{source}")
+
+    def go(done, found):
+        if done:
+            result.setdefault(last(done), {}).setdefault(json.dumps(end_state(session, found), sort_keys=True), []).append(" ".join(done))
+        if len(done) == longest:
+            return
+        session.rollback()
+        copy = sqlite3.connect(":memory:")
+        raw.backup(copy)
+        there = {one["name"] for one in found["sources"]}
+        for step in steps:
+            if step in done if step in (more or {}) else NUMBER[step[1:]] not in there or step in last(done).split():
+                continue  # it would change nothing, or that file is not read yet
+            now = do(step, found)
+            if now is not None:
+                go([*done, step], now)
+            session.rollback()
+            session.expire_all()
+            copy.backup(raw)
+        copy.close()
+
+    go([], found)
+    return result
+
+
+def answers(*numbers):
+    return [f"{word}{number}" for number in numbers for word in "yn"]
