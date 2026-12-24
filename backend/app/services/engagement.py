@@ -66,6 +66,7 @@ class EngagementSchedule:
     team: str | None = None  # engine basis: the team and pace exactly as engine Pricing prints them
     phase_basis: Literal["planned", "derived"] = "derived"
     bands: tuple[Band, ...] = ()
+    prices_hidden: bool = False  # the draft shows no price: every amount here is 0, there are no invoices, and nothing prints one
 
 
 def is_trivial_for_charts(schedule: EngagementSchedule) -> bool:
@@ -236,20 +237,22 @@ def from_pricing_model(model: PricingCostModel, terms: PaymentTerms | None) -> E
     """The writer's schedule; None when degenerate (no page, no charts).
 
     Planned weeks on every milestone draw as given, overlaps kept, over max(end_week) weeks;
-    otherwise the milestones run end to end over timeline_weeks.
+    otherwise the milestones run end to end over timeline_weeks. A model that hides its prices gives its hours and weeks
+    only; a total of 0 without that choice is still degenerate.
     """
     validate_monthly_payment_terms(model, terms)
     planned = planned_weeks_valid(model)
     weeks = max(float(m.end_week) for m in model.milestones) if planned else float(model.timeline_weeks)
-    total_hours, total_price = float(model.total_hours), _cents(float(model.total_budget)) / 100
-    if not model.milestones or weeks < 1 or not (_finite_positive(total_hours) and _finite_positive(total_price)):
+    hidden = model.prices_hidden
+    total_hours, total_price = float(model.total_hours), 0.0 if hidden else _cents(float(model.total_budget)) / 100
+    if not model.milestones or weeks < 1 or not (_finite_positive(total_hours) and (hidden or _finite_positive(total_price))):
         return None
     hours = [max(float(m.hours), 0.0) if math.isfinite(float(m.hours)) else 0.0 for m in model.milestones]
     weekly_hours = float(model.recommended_weekly_hours)
     phases = []
     if planned:
         for m, h in zip(model.milestones, hours):
-            price = float(m.estimate) if math.isfinite(float(m.estimate)) else 0.0
+            price = float(m.estimate) if math.isfinite(float(m.estimate)) and not hidden else 0.0
             phases.append(Phase(m.milestone, m.milestone, h, price, float(m.start_week), float(m.end_week), None, None))
     else:
         lengths = [h / weekly_hours for h in hours] if _finite_positive(weekly_hours) else list(hours)
@@ -259,15 +262,15 @@ def from_pricing_model(model: PricingCostModel, terms: PaymentTerms | None) -> E
         begin = 0.0
         for index, (m, h, length) in enumerate(zip(model.milestones, hours, lengths)):
             end = weeks if index == len(hours) - 1 else begin + length * scale
-            price = float(m.estimate) if math.isfinite(float(m.estimate)) else 0.0
+            price = float(m.estimate) if math.isfinite(float(m.estimate)) and not hidden else 0.0
             phases.append(Phase(m.milestone, m.milestone, h, price, begin, end, None, None))
             begin = end
-    weekly_burn = float(model.weekly_burn)
-    invoices = _model_invoices(terms, phases, _cents(total_price), weeks) if terms else []
-    rate = float(model.billing_rate)
+    weekly_burn = 0.0 if hidden else float(model.weekly_burn)
+    invoices = _model_invoices(terms, phases, _cents(total_price), weeks) if terms and not hidden else []
+    rate = 0.0 if hidden else float(model.billing_rate)
     return EngagementSchedule("model", None, total_hours, total_price, weekly_hours, weekly_burn, weeks, phases, invoices, terms, None,
                               billing_rate=rate if _finite_positive(rate) else None,
-                              phase_basis="planned" if planned else "derived", bands=_bands(model, weeks))
+                              phase_basis="planned" if planned else "derived", bands=_bands(model, weeks), prices_hidden=hidden)
 
 
 def _weeks_between(start: date, when: date) -> float:
@@ -510,8 +513,9 @@ def _summary(schedule: EngagementSchedule) -> str:
     # The weekly figure prints only on the model basis, where Pricing states it; engine Pricing states the team's pace.
     weekly = (f" at roughly {pricing_hours(schedule, schedule.weekly_hours)} hours a week"
               if schedule.basis == "model" and _finite_positive(schedule.weekly_hours) else "")
+    price = "" if schedule.prices_hidden else f", for {_price(schedule, schedule.total_price)}"
     line = (f"{count} {noun}, about {pricing_hours(schedule, schedule.total_hours)} hours over {weeks} {'week' if weeks == 1 else 'weeks'}"
-            f"{weekly}, for {_price(schedule, schedule.total_price)}.")
+            f"{weekly}{price}.")
     if schedule.basis == "engine" and schedule.phases and schedule.phases[-1].end_date:
         line += f" Estimated completion {day(schedule.phases[-1].end_date.isoformat())}"
         if schedule.target_date and schedule.target_state:
@@ -523,11 +527,13 @@ def _summary(schedule: EngagementSchedule) -> str:
 def glance_tiles(schedule: EngagementSchedule) -> list[tuple[str, str]]:
     """The (label, value) tiles the print renderer shows above the glance summary. Rendering only: the Markdown never
     carries them. Values come from the helpers the summary sentence uses, so the formats match; a tile with no value is
-    dropped. Engine basis: price, duration, team, estimated completion. Model basis: price, duration, pace, milestones."""
+    dropped. Engine basis: price, duration, team, estimated completion. Model basis: price (none when the draft hides
+    it), duration, pace, milestones."""
     from app.services.engine_pricing_render import day
 
     weeks = max(round(schedule.timeline_weeks), 1)
-    tiles: list[tuple[str, str]] = [("Total price", _price(schedule, schedule.total_price)), ("Duration", f"{weeks} {'week' if weeks == 1 else 'weeks'}")]
+    tiles: list[tuple[str, str]] = [] if schedule.prices_hidden else [("Total price", _price(schedule, schedule.total_price))]
+    tiles.append(("Duration", f"{weeks} {'week' if weeks == 1 else 'weeks'}"))
     if schedule.basis == "engine":
         if schedule.team:
             tiles.append(("Team", schedule.team))
@@ -549,10 +555,13 @@ def _phase_scope(schedule: EngagementSchedule, draft) -> dict[str, str]:
 
 def _scope_table(schedule: EngagementSchedule, draft, cell_limit: int) -> str:
     scopes = _phase_scope(schedule, draft)
-    rows = ["| Milestone | What it delivers | Hours | Price |", "| --- | --- | ---: | ---: |"]
+    hidden = schedule.prices_hidden
+    rows = (["| Milestone | What it delivers | Hours |", "| --- | --- | ---: |"] if hidden else
+            ["| Milestone | What it delivers | Hours | Price |", "| --- | --- | ---: | ---: |"])
     for p in schedule.phases:
         delivers = _clip(_first_sentence(scopes[p.id]), cell_limit)
-        rows.append(f"| {_cell_text(p.label)} | {_cell_text(delivers)} | {pricing_hours(schedule, p.hours)} | {_price(schedule, p.price)} |")
+        price = "" if hidden else f" {_price(schedule, p.price)} |"
+        rows.append(f"| {_cell_text(p.label)} | {_cell_text(delivers)} | {pricing_hours(schedule, p.hours)} |{price}")
     return "\n".join(rows)
 
 

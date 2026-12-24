@@ -236,3 +236,21 @@ def test_a_reviewers_price_claim_is_declined_in_words_that_fit_a_hidden_draft():
     claim = {"dimension": "financial", "reviewers": 2}
     assert revision.owner_policy_basis(claim) == revision.PRICE_POLICY_BASIS
     assert "chosen not to show prices" in revision.owner_policy_basis(claim, hidden=True)
+
+
+@pytest.mark.parametrize("rate", [0, 150])
+def test_the_glance_page_and_the_timeline_show_hours_and_weeks(job, workspace, rate):  # noqa: F811
+    session, proposal, out = job
+    workspace(rate)
+    proposal.include_glance = proposal.include_charts = True
+    proposal.payment_terms_json = PaymentTerms(type="deposit_monthly", advance_percent=20).model_dump_json()
+    session.commit()
+    draft = write(session, proposal)
+    assert draft_hides_prices(draft) is (rate == 0)
+    page, text = docs.render_preview_html(session, proposal.id), exported(session, proposal, out)["md"]
+    glance = text.split("# Engagement at a Glance")[2 if text.count("# Engagement at a Glance") > 1 else 1].split("\n# ")[0]
+    assert (">Total price<" in page) is (rate == 150)
+    assert "<svg" in page and "Milestones over time" in text and "about 40 hours" in glance
+    assert ("$" in glance) is (rate == 150) and ("Payment" in glance or "| Price |" in glance) is (rate == 150)
+    if rate == 0:
+        assert "$" not in text and PRICES_NOT_SHOWN in text

@@ -422,6 +422,8 @@ def _shares(prices: list[float]) -> list[int]:
 
 def stacked_spec(schedule: EngagementSchedule, *, height: int = STACKED_HEIGHT) -> dict:
     """The page's pricing bar: one stacked bar of the milestones' prices (a numeric kind: the amounts are the bound schedule's)."""
+    if schedule.prices_hidden:
+        raise ChartOmitted("the proposal does not show prices")
     priced = [p for p in schedule.phases if p.price > 0]
     if len(priced) < 3:
         raise ChartOmitted("the engagement has too few milestones for a breakdown")
