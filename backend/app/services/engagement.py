@@ -225,7 +225,7 @@ def plan_pace(model: PricingCostModel) -> float:
     """The weekly hours the plan really holds: its hours over the weeks it names, so the two multiply to its total.
 
     `recommended_weekly_hours` is the most the business works in a week. It places the weeks and sets limits (an Upwork
-    contract's weekly limit, a monthly ceiling), and is not the pace of a plan that runs longer than it needs to. A
+    contract's weekly limit), and is not the pace of a plan that runs longer than it needs to. A
     monthly fee keeps the pace it buys, unless the plan's weeks are not the ones that pace needs."""
     stored, hours, weeks = float(model.recommended_weekly_hours), float(model.total_hours), weeks_named(model)
     if not _finite_positive(stored) or not _finite_positive(hours) or plan_weeks(model) <= 0:
@@ -256,12 +256,13 @@ def pace_rows(hours: float, burn: float) -> tuple[str, str]:
 
 def with_plan_pace(pricing: str, model: PricingCostModel | None) -> str:
     """Stored Pricing text, or the letter, with the pace row and the monthly budget sentence an earlier version printed
-    from the limit. Only those exact words change; what somebody edited stays."""
+    from the limit, and without its invoice ceiling above the whole price. Only those exact words change; what somebody
+    edited stays."""
     if model is None or not pricing:
         return pricing
     from app.services.proposal_writer_service import with_plan_budget
 
-    pricing = with_plan_budget(pricing, model)
+    pricing = _words_under_price(with_plan_budget(pricing, model), model)
     old = pace_rows(model.recommended_weekly_hours, model.weekly_burn)
     new = pace_rows(plan_pace(model), plan_burn(model))
     swap = dict(zip(old, new))
@@ -385,7 +386,7 @@ _DEPOSIT = re.compile(r"invoice (\d+(?:\.\d+)?)% of the approved project budget 
 _DAYS_AFTER = re.compile(r"payment due (\d+) days after")
 _DUE_WITHIN = re.compile(r"[Ii]nvoices are due within (\d+) days")
 _MONTHLY_FEE = re.compile(r"invoice a flat monthly fee of \$([\d,]+(?:\.\d+)?) at the start of each month for (\d+) months?")
-_CEILING = re.compile(r"(?:Monthly invoices|The final invoice) will not exceed \$([\d,]+(?:\.\d+)?)\.")
+_CEILING = re.compile(r" ?(?:Monthly invoices|The final invoice) will not exceed \$(\d[\d,]*(?:\.\d+)?)\.")
 _REVIEW = re.compile(r"(\d+) business days to review")
 _UPWORK_HOURLY = re.compile(r"bills? the hours worked each week through an Upwork hourly contract(?:, with a weekly limit of (\d+) hours)?")
 
@@ -394,9 +395,26 @@ MONTHLY_WORDS = "invoice monthly based on time accrued"
 ONE_INVOICE_WORDS = "send one final invoice when the work ends, based on time accrued"
 
 
+def _limits_nothing(ceiling: float, model: PricingCostModel) -> bool:
+    """A ceiling at or above the whole price limits nothing, and names an amount the client never pays."""
+    return 0 < model.total_budget <= ceiling
+
+
+def terms_under_price(terms: PaymentTerms | None, model: PricingCostModel | None) -> PaymentTerms | None:
+    if terms is None or model is None or not terms.monthly_ceiling or not _limits_nothing(terms.monthly_ceiling, model):
+        return terms
+    return terms.model_copy(update={"monthly_ceiling": None})
+
+
+def _words_under_price(text: str, model: PricingCostModel) -> str:
+    return _CEILING.sub(lambda m: "" if _limits_nothing(float(m[1].replace(",", "")), model) else m[0], text)
+
+
 def terms_words_for_plan(text: str, model: PricingCostModel) -> str:
     """The terms sentence as this plan's schedule bills it: a plan of a month or less has no monthly invoice
-    (_model_invoices gives the deposit and one final row), so its words promise none. Any other terms stay as they are."""
+    (_model_invoices gives the deposit and one final row), so its words promise none. A ceiling is named only below the
+    whole price. Any other terms stay as they are."""
+    text = _words_under_price(text, model)
     if MONTHLY_WORDS not in text or not 0 < plan_weeks(model) <= WEEKS_PER_MONTH:  # 0: a model that names no length
         return text
     return (text.replace(MONTHLY_WORDS, ONE_INVOICE_WORDS)

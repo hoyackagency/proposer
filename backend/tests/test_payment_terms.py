@@ -129,11 +129,12 @@ FIXED_DEPOSIT_SENTENCE = ("Payment terms: Hoyack will invoice 20% of the approve
                           "with payment due 30 days after invoice.")
 SUBSCRIPTION_SENTENCE = ("Payment terms: Hoyack will invoice a flat monthly fee of $22,750 at the start of each month for 6 months; "
                          "invoices are due within 15 days.")
-CEILING_SENTENCE = HOURLY_SENTENCE + " Monthly invoices will not exceed $11,400."
+CEILING_SENTENCE = HOURLY_SENTENCE + " Monthly invoices will not exceed $11,100."
 
 
 def model_380(**over) -> PricingCostModel:
-    """22's shape: 380 h at $175 = $66,500, opening pace 15 h/week (burn $2,625; ceiling $11,375 -> $11,400)."""
+    """22's shape: 380 h at $175 = $66,500, opening pace 15 h/week (burn $2,625). The plan's own week costs
+    $2,558, so its monthly ceiling is $11,083 -> $11,100."""
     ms = [dict(milestone=n, scope=n, hours=h, estimate=h * 175) for n, h in
           (("Discovery", 60), ("Booking engine", 120), ("Direct booking launch", 100), ("Optimisation", 100))]
     base = dict(billing_rate=175, recommended_weekly_hours=15, weekly_burn=2625, timeline_weeks=26, total_hours=380,
@@ -215,11 +216,11 @@ def test_t_and_m_uses_the_company_default_percent_and_days_only():
 def test_monthly_cap_in_the_discovery_text_alone_sets_the_ceiling():
     model = model_380()
     r = resolve("t_and_m", discovery="Please propose a monthly cap.", cost_model=model)
-    assert r.terms.monthly_ceiling == 11400 == math.ceil(2625 * 52 / 12 / 100) * 100
+    assert r.terms.monthly_ceiling == 11100 == math.ceil(66500 / 26 * 52 / 12 / 100) * 100
     assert r.text == CEILING_SENTENCE
     assert resolve("t_and_m", cost_model=model).terms.monthly_ceiling is None           # no ask, no ceiling
-    assert resolve("t_and_m", cost_model=model, target_monthly_budget=12000).terms.monthly_ceiling == 11400
-    assert resolve("t_and_m", constraints="Monthly cap applies.", cost_model=model).terms.monthly_ceiling == 11400
+    assert resolve("t_and_m", cost_model=model, target_monthly_budget=12000).terms.monthly_ceiling == 11100
+    assert resolve("t_and_m", constraints="Monthly cap applies.", cost_model=model).terms.monthly_ceiling == 11100
 
 
 def test_stored_and_request_terms_still_win():
@@ -301,7 +302,7 @@ def test_finalised_subscription_prints_the_monthly_fee(session):  # noqa: F811
 
 def test_finalised_t_and_m_keeps_todays_rows_and_adds_the_asked_ceiling(session):  # noqa: F811
     d = finalize(session, seed(session), model_380(), method="t_and_m", answers=["Please propose a monthly cap."])
-    assert d.pricing_model.payment_terms == PaymentTerms(type="deposit_monthly", advance_percent=20, monthly_ceiling=11400)
+    assert d.pricing_model.payment_terms == PaymentTerms(type="deposit_monthly", advance_percent=20, monthly_ceiling=11100)
     assert CEILING_SENTENCE in d.pricing and "| Recommended weekly burn | 14.62 hrs/week ($2,558/week) |" in d.pricing
 
 

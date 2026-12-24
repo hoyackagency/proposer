@@ -1731,7 +1731,7 @@ def _regenerate_pricing_section(
         normalized = normalized.model_copy(update={"client_budget": writer_request.target_budget or None, "client_monthly_budget": writer_request.target_monthly_budget or None, "pricing_method": method})
         data["pricing_model"] = normalized.model_dump()
         data["pricing"] = _render_pricing_model_markdown(normalized, resolved.text, method=method)
-    merged = exhibits_service.refresh_computed_exhibit(ensure_budget_statement(ProposalDraft.model_validate(data), previous=current.pricing_model))
+    merged = exhibits_service.refresh_computed_exhibit(keep_letter(ProposalDraft.model_validate(data), current.pricing_model))
     cost_model_record = _save_ai_cost_model(session, proposal_id, normalized, commit=False)
     return _save_draft_run(
         session,
@@ -3209,6 +3209,39 @@ def with_plan_budget(text: str, m: PricingCostModel) -> str:
     return text
 
 
+OWN_BUDGET_SENTENCE_RE = re.compile(
+    r"This price is (?:\$[\d,]+ \(\d+%\) above|within) your stated budget of \$[\d,]+\.|"
+    r"This monthly (?:fee|burn) \(\$[\d,]+\) is (?:above|within) your stated monthly budget of \$[\d,]+\.|"
+    r"Your stated monthly budget is up to \$[\d,]+/month\.")
+
+
+def keep_letter(draft: ProposalDraft, previous: PricingCostModel | None) -> ProposalDraft:
+    """The draft with a new Pricing and the letter it had. Only the budget sentences the app itself wrote follow the new
+    price, where they stand: one that somebody worded stays, and none is added beside it. A letter that names no budget
+    gets the sentence when the earlier Pricing gave no reason for one (it showed no prices, or had another budget)."""
+    m, letter = draft.pricing_model, draft.executive_summary
+    if m is None:
+        return draft
+    now = _budget_sentences(m, m.pricing_method or "", within=True)
+    if not OWN_BUDGET_SENTENCE_RE.search(letter):
+        asked = previous is not None and not previous.prices_hidden and (
+            previous.client_budget, previous.client_monthly_budget) == (m.client_budget, m.client_monthly_budget)
+        named = re.search(r"(?i)\bbudget\b", letter) or any(money in letter for money, _, _ in now)
+        return draft if asked or named else ensure_budget_statement(draft)
+    reason = m.budget_gap_reason.strip() if any(over for _, _, over in now) else ""
+    old_reason = previous.budget_gap_reason.strip() if previous and budget_over(previous, previous.pricing_method or "") else ""
+    if old_reason and old_reason != reason:
+        letter = letter.replace(f" {old_reason}", "")
+    by_month = {"monthly" in sentence: sentence for _, sentence, _ in now}
+    letter = OWN_BUDGET_SENTENCE_RE.sub(lambda match: by_month.get("monthly" in match[0], ""), letter)
+    last = next((sentence for _, sentence, _ in reversed(now) if sentence in letter), "")
+    if reason and last and reason not in letter:
+        letter = letter.replace(last, f"{last} {reason}", 1)
+    if letter != draft.executive_summary and not now:
+        letter = re.sub(r"\n{3,}", "\n\n", letter).rstrip()
+    return draft.model_copy(update={"executive_summary": letter})
+
+
 def ensure_budget_statement(draft: ProposalDraft, *, previous: PricingCostModel | None = None,
                             include_signature: bool = True) -> ProposalDraft:
     m = draft.pricing_model
@@ -3222,11 +3255,8 @@ def ensure_budget_statement(draft: ProposalDraft, *, previous: PricingCostModel 
         old_reason = previous.budget_gap_reason.strip()
         if old_reason and budget_over(previous, previous.pricing_method or ""):
             summary = summary.replace(old_reason, "")
-    canonical = re.compile(r"This price is (?:\$[\d,]+ \(\d+%\) above|within) your stated budget of \$[\d,]+\.|"
-                           r"This monthly (?:fee|burn) \(\$[\d,]+\) is (?:above|within) your stated monthly budget of \$[\d,]+\.|"
-                           r"Your stated monthly budget is up to \$[\d,]+/month\.")
     current_sentences = {s for _, s, _ in _budget_sentences(m, m.pricing_method or "", within=True)}
-    summary = canonical.sub(lambda match: match[0] if match[0] in current_sentences else "", summary)
+    summary = OWN_BUDGET_SENTENCE_RE.sub(lambda match: match[0] if match[0] in current_sentences else "", summary)
     draft = draft.model_copy(update={"executive_summary": summary})
     collapsed = " ".join(summary.split())
     parts = _budget_sentences(m, m.pricing_method or "", within=True)
@@ -3450,7 +3480,8 @@ def _calendar_rows(cost_model: PricingCostModel) -> list[str]:
         if option.weekly_hours is None:
             rows.append(f"| Faster option | Your {_short_date(option.meets)} date needs a reduced first phase |")
         else:
-            cost = "" if cost_model.prices_hidden else f" (${option.weekly_hours * cost_model.billing_rate:,.0f}/week)"
+            week = min(option.weekly_hours * cost_model.billing_rate, cost_model.total_budget)  # never more than the job
+            cost = "" if cost_model.prices_hidden else f" (${week:,.0f}/week)"
             rows.append(f"| Faster option | {option.weekly_hours} hrs/week{cost}, "
                         f"{option.weeks} weeks, meets {_short_date(option.meets)} |")
     return rows
@@ -3681,9 +3712,14 @@ def _method_terms(method, *, request, constraints, discovery, commercial: Commer
     if method in ("value_pricing", "license"):
         return hourly
     cap_asked = request.target_monthly_budget is not None or MONTHLY_CAP_RE.search(constraints) or MONTHLY_CAP_RE.search(discovery)
-    # With hidden prices there is no weekly cost to work a ceiling out from (a ceiling of 0 is not valid terms).
-    ceiling = (math.ceil(cost_model.weekly_burn * 52 / 12 / 100) * 100
-               if cost_model and cap_asked and not cost_model.prices_hidden else None)
+    ceiling = None
+    # With hidden prices there is no price to work a ceiling out from (a ceiling of 0 is not valid terms).
+    if cost_model and cap_asked and not cost_model.prices_hidden and cost_model.total_budget > 0:
+        from app.services.engagement import plan_weeks
+
+        # A month of the plan as its invoices bill it: the price over the weeks it runs, not the most hours of a week.
+        if (weeks := plan_weeks(cost_model)) > 0:
+            ceiling = math.ceil(round(cost_model.total_budget / weeks * 52 / 12, 2) / 100) * 100
     return hourly.model_copy(update={"monthly_ceiling": ceiling})
 
 
@@ -3705,10 +3741,12 @@ def resolve_payment_terms(request: ProposalWriterRequest, proposal: Proposal, ca
         terms = _method_terms(effective_pricing_method(request, proposal, campaigns), request=request, constraints=constraints,
                               discovery=discovery, commercial=commercial, cost_model=cost_model)
         source = "method"
+    from app.services.engagement import terms_from_pricing_text, terms_under_price
+
+    terms = terms_under_price(terms, cost_model)
     text = _structured_payment_terms(terms) if terms else (text or subscription_prompt_sentence(commercial))
     if proposal.upwork_safe:
         # Coerce the resolved text as well: free-text/no-deposit and pre-pricing subscription have no structured terms yet.
-        from app.services.engagement import terms_from_pricing_text
         method = effective_pricing_method(request, proposal, campaigns)
         upwork = upwork_terms(terms or terms_from_pricing_text(text), method,
                               cost_model.recommended_weekly_hours if cost_model else None)
