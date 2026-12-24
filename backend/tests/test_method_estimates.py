@@ -115,3 +115,18 @@ def test_a_workspace_saves_its_own_method_as_the_next_version(owner_client):  # 
     assert kept["default"] == "story_points" and kept["methods"][0]["version"] == 2
     assert float(kept["methods"][0]["lines"][0]["value"]) == 6
     assert save(mine, "nothing").status_code == 422
+
+
+@pytest.mark.parametrize("pricing_method, total", [("t_and_m", 10005), ("fixed_price", 18000)])
+def test_the_quote_shows_the_price_of_the_estimate(hourly, pricing_method, total):  # noqa: F811
+    from app.services.quote_view import read_quote
+
+    session, proposal = hourly
+    proposal.pricing_method = pricing_method
+    session.commit()
+    methods.use(session, proposal, body(ai={"times": 3, "kinds": ["Design", "Build"], "check_hours": 0}, show=True))
+    draft, quote = draft_of(session, proposal), read_quote(session, proposal)
+    assert draft.pricing_model.total_budget == total
+    amounts = {float(value) for value in (getattr(quote.totals, name) for name in type(quote.totals).model_fields) if isinstance(value, (int, float, str)) and str(value).replace(".", "", 1).isdigit()}
+    assert total in amounts, (amounts, [(line.name, line.quantity, line.unit_price) for line in quote.lines])
+    assert f"${total:,.2f} |" in draft.pricing
