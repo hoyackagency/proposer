@@ -25,6 +25,7 @@ from .tools import (
     reference,
     review,
     setup,
+    setup_source,
     sources,
     visuals,
 )
@@ -207,6 +208,7 @@ def build_server(client: ProposerClient | None = None) -> MCPServer:
         documents,
         review,
         setup,
+        setup_source,
         layout,
         engines,
         estimation,
