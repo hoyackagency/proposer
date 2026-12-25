@@ -13,13 +13,22 @@ from sqlmodel import Session
 from app.api.routes.dashboard import dashboard_summary
 from app.core import db, tenancy
 from app.main import app
-from app.models import AgentRun, Client, GeneratedDocument, PricingModel, Proposal
+from app.models import AgentRun, Client, GeneratedDocument, PricingModel, Proposal, SalesFunnelHandoff, WriteJob
 from app.services import open_proposals
 from tests.quote_fixtures import draft_with, pricing_model
 from tests.test_msa_2026 import api  # noqa: F401
 from tests.test_quote_api import seed_draft
 
 SUMMARY = "/api/v1/dashboard/summary"
+
+
+def handed_off(session, proposal_id, organization=None):
+    """The row a signed brief of a discovery link leaves for the proposal it started."""
+    job = WriteJob(proposal_id=proposal_id, kind="write_from_input", status="completed")
+    session.add(job)
+    session.flush()
+    session.add(SalesFunnelHandoff(idempotency_key=str(uuid4()), source_id=str(uuid4()), organization_id=str(organization),
+                                   submission_revision=1, proposal_id=proposal_id, write_job_id=job.id, brief_json="{}"))
 
 
 def _draft(budget: float) -> str:
@@ -72,8 +81,8 @@ def test_dashboard_summary_defaults_to_details_and_can_return_only_totals(db_ses
         "generated_document_count": 3, "generated_proposal_count": 2, "average_priced_value": 9_750.25,
     }
     assert compact["pipeline"] == [
-        {"label": "sent", "value": 15_000.50, "count": 2},
-        {"label": "draft", "value": 4_500, "count": 2},
+        {"label": "sent", "value": 15_000.50, "count": 2, "from_link": {"value": 0, "count": 0}},
+        {"label": "draft", "value": 4_500, "count": 2, "from_link": {"value": 0, "count": 0}},
     ]
 
 
@@ -103,6 +112,21 @@ def test_dashboard_aggregates_respect_organization_and_member_visibility(db_sess
             assert totals["pipeline_value"] == expected_value
             assert totals["proposal_count"] == totals["client_count"] == totals["generated_proposal_count"] == proposals
             assert totals["generated_document_count"] == documents
+
+
+def test_the_totals_say_how_much_of_each_status_came_from_a_link(db_session):
+    from sqlmodel import select
+
+    _work(db_session, None, "Linked", "accepted", [3_000], 0)
+    _work(db_session, None, "Own", "accepted", [2_000], 0)
+    _work(db_session, None, "Linked no", "declined", [1_000], 0)
+    linked = [row.id for row in db_session.exec(select(Proposal)).all() if row.title.startswith("Linked")]
+    for proposal_id in linked:
+        handed_off(db_session, proposal_id)
+    db_session.commit()
+    rows = {row["label"]: row for row in TestClient(app).get(SUMMARY + "?totals_only=true").json()["pipeline"]}
+    assert rows["accepted"] == {"label": "accepted", "value": 5_000, "count": 2, "from_link": {"value": 3_000, "count": 1}}
+    assert rows["declined"] == {"label": "declined", "value": 1_000, "count": 1, "from_link": {"value": 1_000, "count": 1}}
 
 
 def test_an_offer_counts_at_the_price_the_client_pays(db_session):
@@ -180,8 +204,8 @@ def test_every_total_counts_the_contract_value_of_the_quote(api):
 
     full = http.get(SUMMARY).json()
     assert {row["title"]: row["value"] for row in full["recent_proposals"]} == {"LMI": 48_375, "Typed prices": 19_010}
-    assert full["pipeline"] == [{"label": "accepted", "value": 48_375, "count": 1},
-                                {"label": "declined", "value": 19_010, "count": 1}]
+    assert [(row["label"], row["value"], row["count"]) for row in full["pipeline"]] == [
+        ("accepted", 48_375, 1), ("declined", 19_010, 1)]
     assert full["totals"]["pipeline_value"] == 67_385 and full["totals"]["priced_proposal_count"] == 2
     assert full["top_clients"][0]["value"] == full["pricing_methods"][0]["value"] == 67_385
     assert http.get(SUMMARY + "?totals_only=true").json() == {"totals": full["totals"], "pipeline": full["pipeline"]}

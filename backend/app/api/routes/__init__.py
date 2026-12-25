@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.routes import agent_configs, agents, assets, campaigns, catalog, clients, dashboard, documents, engine_runs, estimates, imports, integrations, interviews, llm, model_bindings, msa_templates, offerings, planning_documents, planning_pricing, pricing, proposals, quote, session, transcripts, usage
+from app.api.routes import agent_configs, agents, ai_status, assets, campaigns, catalog, clients, dashboard, documents, engine_runs, estimates, imports, integrations, interviews, llm, model_bindings, msa_templates, offerings, planning_documents, planning_pricing, pricing, proposals, quote, session, transcripts, usage
 from app.core.auth import Caller
 
 # Every router takes `dependencies=[Caller]` (app/core/auth.py): its routes need a signed-in caller or a machine key
@@ -35,6 +35,7 @@ api_router.include_router(contracts.router, dependencies=[Caller])
 api_router.include_router(integrations.router, dependencies=[Caller])
 api_router.include_router(imports.router, dependencies=[Caller])
 api_router.include_router(llm.router, dependencies=[Caller])
+api_router.include_router(ai_status.router, dependencies=[Caller])
 api_router.include_router(model_bindings.router, dependencies=[Caller])
 
 from app.api.routes import adversarial
