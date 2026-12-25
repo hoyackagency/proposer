@@ -18,7 +18,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """Fill in the workspace setup from what the owner wrote about their own business, or from their website.
 
         Use it only when the owner gave this for setup: an answer, a long text or up to 3 web addresses. Pass their
-        words whole and unchanged. Never pass the scope of a proposal or anything about a client. Give section only for
+        words whole and unchanged, also when they name an address. Pass an address in websites only when the owner said
+        that it is their own website. Ask first when it could be anybody else's, such as a client's or a competitor's.
+        Never pass the scope of a proposal or anything about a client. Give section only for
         the answer to a question of next_setup_question, with the section that came with it.
 
         It saves by itself what no person had set yet, so ask for no yes before or after it. filled lists what was
