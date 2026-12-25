@@ -243,6 +243,16 @@ def typed_hours(items: list[EstimateItem], hours_per_week: Decimal) -> MethodEst
         key=TYPED_HOURS, name="Your own hours", lines=[_line("hour", "Hours", 1)], hours_per_week=hours_per_week))
 
 
+def paced_by_fee(model) -> bool:
+    """A monthly fee for a number of months sets the pace of this draft: its hours are spread over those months."""
+    return bool(model.monthly_fee and model.term_months and not model.prices_hidden
+                and abs(model.recommended_weekly_hours - model.total_hours * 12 / 52 / model.term_months) < 0.0101)
+
+
+def term_weeks(model) -> int:
+    return ceil(model.term_months * 52 / 12)
+
+
 def with_what_stays(model, before):
     """A draft's cost model with typed hours keeps what the lines do not say: the client's budget, the term, the months a
     fixed fee is paid in and the deferred items; and where no hours changed also each line's weeks and tasks, which belong
@@ -255,6 +265,8 @@ def with_what_stays(model, before):
     kept = {name: getattr(before, name) for name in ("client_budget", "client_monthly_budget", "engagement_term", "deferred_items")}
     if before.monthly_fee and before.term_months and not model.prices_hidden:
         kept |= {"term_months": before.term_months, "monthly_fee": round(model.total_budget / before.term_months, 2)}
+        if paced_by_fee(before):  # the client pays for these months, so the work takes them, however many hours it is
+            kept["timeline_weeks"] = term_weeks(before)
     if [m.hours for m in model.milestones] == [m.hours for m in before.milestones]:
         kept["milestones"] = [now.model_copy(update={name: getattr(was, name) for name in ("start_week", "end_week", "blackout_safe", "tasks")})
                               for now, was in zip(model.milestones, before.milestones)]

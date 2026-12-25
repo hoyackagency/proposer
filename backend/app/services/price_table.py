@@ -15,6 +15,7 @@ from sqlmodel import Session
 
 from app.models import Proposal
 from app.models.quote import QuoteLine
+from app.schemas.estimates import MethodEstimateWrite
 from app.schemas.estimation_method import EstimateItem
 from app.schemas.price_table import HourLineRead, HourLineWrite, PriceItemRead, PriceItemWrite, PriceTableRead, PriceTableWrite
 from app.schemas.quote import QuoteLineCreate, check_kind_billing
@@ -70,6 +71,20 @@ def _replaces(session: Session, proposal: Proposal, automatic: bool) -> str | No
     return f"These hours come from {source}. If you change them, your own hours count instead.{plan}"
 
 
+def _rate_was_chosen(session: Session, proposal: Proposal, live: Decimal | None) -> bool:
+    """Whether a person chose the rate that counts now for this proposal: one of its own, or the usual one again after the
+    draft was written. Else the draft keeps its rate, which the brief can have named."""
+    from app.services.proposal_writer_service import _latest_writer_run
+
+    if proposal.billing_rate_override:
+        return True
+    if (found := methods.used(session, proposal)) is not None:
+        return found[2] == live  # an estimate has the rate that was chosen last
+    run = _latest_writer_run(session, proposal.id)
+    return bool(run is not None and store.newest(session, proposal.id).get("back")
+                and not store.newest(session, proposal.id, run.created_at).get("back"))
+
+
 def _hour_items(session: Session, proposal: Proposal, model) -> list[EstimateItem]:
     """The lines with hours as they are now, with the words and the rates they have."""
     if methods.types_hours(session, proposal):
@@ -89,6 +104,8 @@ def busy(session: Session, proposal: Proposal) -> str | None:
 
 def _read(session: Session, proposal: Proposal):
     """(the table, the cost model of its hours, its lines with hours)."""
+    from app.services.proposal_writer_service import pricing_changed_by_hand
+
     draft = quote_view.bound_latest_draft(session, proposal)
     typed = store.types_prices(proposal, session)
     model = None if typed else _model(session, proposal, draft)
@@ -96,23 +113,31 @@ def _read(session: Session, proposal: Proposal):
     live = methods._live_rate(session, proposal)
     lines = _hour_items(session, proposal, model) if model is not None else []
     shown = model is not None and not model.prices_hidden
-    # The draft's own rate, which the brief can have named, before the one of the client or the workspace.
-    rate = Decimal(str(model.billing_rate)) if live and shown and model.billing_rate else live
+    refused = _refused(session, proposal, model, automatic, live)
+    rate, old_rate = live, None
+    if live and shown and model.billing_rate:
+        rate = Decimal(str(model.billing_rate))
+        if rate != live and not automatic and refused is None and _rate_was_chosen(session, proposal, live):
+            # The rate a person chose is the one the next save uses; the draft has the older one until then.
+            rate, old_rate = live, rate if any(item.rate is None for item in lines) else None
     if automatic and lines and rate:
         lines, rate = _with_one_rate(_at_their_price(lines, model), rate)
-    amounts = [m.estimate for m in model.milestones] if shown and len(model.milestones) == len(lines) else [None] * len(lines)
+    amounts = ([m.estimate for m in model.milestones] if shown and old_rate is None and len(model.milestones) == len(lines)
+               else [None] * len(lines))
     table = PriceTableRead(
         version="", way="typed" if typed else "hidden" if live == 0 else "hourly", rate=float(rate) if rate else None,
         hours=[HourLineRead(key=item.key, name=item.name, scope=item.scope or "", hours=float(item.quantity),
                             rate=None if item.rate is None else float(item.rate), amount=amount) for item, amount in zip(lines, amounts)],
-        hours_refused=_refused(session, proposal, model, automatic, live), replaces=_replaces(session, proposal, automatic) if lines else None,
+        old_rate=None if old_rate is None else float(old_rate),
+        hours_refused=refused, replaces=_replaces(session, proposal, automatic) if lines else None,
+        text_by_hand=draft is not None and pricing_changed_by_hand(session, proposal.id),
         weeks=weeks_named(model) if lines else None,
         items=[PriceItemRead(id=line.id, name=view.name, quantity=float(view.quantity), unit=view.unit, unit_price=float(view.unit_price),
                              billing=view.billing, kind=view.kind, amount=float(view.amount), optional=view.optional, free=view.offer is not None,
                              check_quantity=check_quantity(view))
                for line, view in zip(proposal.quote_lines, quote.stored_lines(proposal, quote.effective_terms(proposal, draft)))],
         busy=busy(session, proposal))
-    text = json.dumps(table.model_dump(mode="json", exclude={"version", "busy"}), sort_keys=True)
+    text = json.dumps(table.model_dump(mode="json", exclude={"version", "busy", "text_by_hand"}), sort_keys=True)
     return table.model_copy(update={"version": hashlib.sha256(text.encode()).hexdigest()}), model, lines
 
 
@@ -159,10 +184,13 @@ def _said(items: list[EstimateItem]) -> list[tuple]:
     return [(item.name, item.scope or "", item.quantity, item.rate) for item in items]
 
 
-def _pace(session: Session, proposal: Proposal, model) -> Decimal:
-    """The hours a week that give the lines the weeks they have now, so more hours take more weeks at the same pace."""
+def _pace(session: Session, proposal: Proposal, model, hours: Decimal) -> Decimal:
+    """The hours a week that give the lines the weeks they have now, so more hours take more weeks at the same pace. A
+    monthly fee for a number of months keeps its months, so more hours are more hours a week."""
     from app.services.settings_store import get_org_settings
 
+    if model is not None and methods.paced_by_fee(model):
+        return max((hours / methods.term_weeks(model)).quantize(Decimal("0.01"), ROUND_UP), Decimal("0.01"))
     found = methods.used(session, proposal)
     if found is not None and not proposal.engine_offer_json:
         return found[0].hours_per_week
@@ -194,7 +222,8 @@ def save(session: Session, proposal: Proposal, payload: PriceTableWrite) -> Pric
     wanted = _new_lines(lines, payload.hours)
     before = None if now.rate is None else Decimal(str(now.rate))
     wanted, rate = _with_one_rate(wanted, before)
-    changed = _said(wanted) != _said(lines) or rate != before
+    edited = _said(wanted) != _said(lines) or rate != before
+    changed = edited or now.old_rate is not None  # any save brings the draft to the rate the table shows
     if changed and now.hours_refused:
         raise Refused(now.hours_refused)
     if changed and not wanted:
@@ -207,7 +236,12 @@ def save(session: Session, proposal: Proposal, payload: PriceTableWrite) -> Pric
         proposal.billing_rate_override = float(rate)  # the rate this proposal has, wherever it is read
     session.flush()
     if changed:
-        methods.use(session, proposal, methods.typed_hours(wanted, _pace(session, proposal, model)), by_line=True)  # commits all of it
+        found = methods.used(session, proposal)
+        if edited or found is None:
+            estimate = methods.typed_hours(wanted, _pace(session, proposal, model, sum((item.quantity for item in wanted), Decimal(0))))
+        else:  # only the rate is new, so the estimate in use stays
+            estimate = MethodEstimateWrite(method=found[0], items=found[1], show_comparison=bool(store.newest(session, proposal.id).get("show_comparison")))
+        methods.use(session, proposal, estimate, by_line=True)  # commits all of it
     else:
         session.commit()
     session.refresh(proposal)

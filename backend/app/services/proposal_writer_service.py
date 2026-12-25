@@ -1953,6 +1953,18 @@ def _regenerate_pricing_section(
     )
 
 
+def pricing_changed_by_hand(session: Session, proposal_id: UUID) -> bool:
+    """Whether a person changed the text of Pricing since it was last written. Writing it again loses that text."""
+    run = _latest_writer_run(session, proposal_id)
+    for each in chain([run], _runs_behind(session, run)) if run is not None else ():
+        data = _loads_dict(each.input_json)
+        if "pricing" in (data.get("edit_fields") or []):
+            return True
+        if data.get("section_key") == "pricing":
+            return False
+    return False
+
+
 TYPED_BY_CODE = "typed-prices"  # the run that put typed prices into a draft and changed nothing else
 METHOD_BY_CODE = "method-estimate"
 

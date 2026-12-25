@@ -125,6 +125,68 @@ def test_only_items_leave_the_draft_as_it_is(hourly):  # noqa: F811
     assert pws._latest_writer_run(session, proposal.id).id == run and methods.used(session, proposal) is None
 
 
+def test_a_rate_chosen_for_the_proposal_is_not_undone_by_the_next_save(hourly):  # noqa: F811
+    session, proposal = hourly  # 24 and 16 hours at 150
+    choice.choose(session, proposal, PriceChoice(way="hourly", rate=200))
+    table = price_table.read(session, proposal)
+    assert (table.rate, table.old_rate, [line.amount for line in table.hours]) == (200, 150, [None, None])
+    save(session, proposal, [hour("One", 25, key=table.hours[0].key), hour("Two", 16, key=table.hours[1].key)])
+    assert (proposal.billing_rate_override, draft_of(session, proposal).pricing_model.total_budget) == (200, 41 * 200)
+    assert price_table.read(session, proposal).old_rate is None
+    choice.choose(session, proposal, PriceChoice(way="hourly", rate=120))  # also after hours were typed, and with nothing else to save
+    table = price_table.read(session, proposal)
+    table = save(session, proposal, [hour(line.name, line.hours, line.rate, line.key) for line in table.hours])
+    assert (table.rate, table.old_rate, proposal.billing_rate_override, draft_of(session, proposal).pricing_model.total_budget) == (120, None, 120, 41 * 120)
+    choice.choose(session, proposal, PriceChoice(way="workspace"))  # the usual rate again
+    table = price_table.read(session, proposal)
+    assert (table.rate, table.old_rate) == (150, 120)
+    save(session, proposal, [hour(line.name, line.hours + 1, line.rate, line.key) for line in table.hours])
+    assert (proposal.billing_rate_override, draft_of(session, proposal).pricing_model.total_budget) == (None, 43 * 150)
+
+
+def test_a_new_rate_alone_keeps_the_estimate_in_use(hourly):  # noqa: F811
+    session, proposal = hourly
+    methods.use(session, proposal, points())  # 120 hours at 150
+    choice.choose(session, proposal, PriceChoice(way="hourly", rate=100))
+    table = price_table.read(session, proposal)
+    table = save(session, proposal, [hour(line.name, line.hours, line.rate, line.key) for line in table.hours])
+    assert draft_of(session, proposal).pricing_model.total_budget == 12000 and "Story points" in table.replaces
+
+
+def test_a_monthly_fee_keeps_its_months_when_the_hours_change(hourly):  # noqa: F811
+    session, proposal = hourly
+    proposal.pricing_method = "subscription"
+    session.commit()
+    write(session, proposal, pricing_method="subscription")
+    before = draft_of(session, proposal).pricing_model
+    assert (before.total_hours, before.monthly_fee, before.term_months, before.timeline_weeks) == (40, 500, 12, 52)
+    for hours in (80, 100, 40):
+        table = price_table.read(session, proposal)
+        save(session, proposal, [hour("Support", hours, key=table.hours[0].key)])
+        draft = draft_of(session, proposal)
+        model = draft.pricing_model
+        assert (model.monthly_fee, model.term_months, model.timeline_weeks) == (hours * 150 / 12, 12, 52)
+        assert model.recommended_weekly_hours == pytest.approx(hours / 52, abs=0.01) and "| Estimated timeline | 52 weeks |" in draft.pricing
+        assert model.weekly_burn == pytest.approx(model.recommended_weekly_hours * 150, abs=0.01)
+
+
+def test_the_table_says_when_it_will_write_over_text_of_a_person(hourly):  # noqa: F811
+    from app.schemas.proposal_writer import ProposalDraftUpdate
+
+    session, proposal = hourly
+    before = price_table.read(session, proposal)
+    pws.update_latest_proposal_draft(session, proposal.id, ProposalDraftUpdate(executive_summary="Another opening."))
+    assert not price_table.read(session, proposal).text_by_hand
+    pws.update_latest_proposal_draft(session, proposal.id, ProposalDraftUpdate(pricing=draft_of(session, proposal).pricing + "\n\nTravel is billed at cost."))
+    table = price_table.read(session, proposal)
+    assert table.text_by_hand and table.version == before.version  # the prices are the same, so a table that is open can be saved
+    same = [hour(line.name, line.hours, line.rate, line.key) for line in table.hours]
+    assert save(session, proposal, same, [item("Router", 1, 300)]).text_by_hand  # an item leaves the text as it is
+    assert "at cost" in draft_of(session, proposal).pricing
+    router = price_table.read(session, proposal).items[0]
+    assert not save(session, proposal, [same[0] | {"hours": 30}, *same[1:]], [item("Router", 1, 300, id=str(router.id))]).text_by_hand
+
+
 def test_all_of_it_is_saved_or_nothing(hourly, monkeypatch):  # noqa: F811
     session, proposal = hourly
     table = save(session, proposal, [hour("Build", 10)], [item("Router", 1, 300)])

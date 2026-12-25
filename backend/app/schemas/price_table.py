@@ -44,7 +44,9 @@ class PriceItemRead(StrictModel):
 
 class PriceTableRead(StrictModel):
     """way: typed, and there are no lines with hours; hidden, and those show no price; else hourly. rate: what an hour costs
-    where a line has no rate of its own. hours_refused: why the lines with hours cannot be changed here. replaces: what
+    where a line has no rate of its own. old_rate: the rate the proposal's text and files still have, when a person chose
+    another one since; the next save, also one that changes nothing else, prices the hours at `rate`. text_by_hand: a person
+    changed the text of Pricing, and other hours, rates or names write it again. hours_refused: why the lines with hours cannot be changed here. replaces: what
     comes to an end when they are, in the words the page shows. busy: why nothing can be saved at the moment. weeks: how
     long the hours take now. version: sent back with a save, which is refused when somebody changed the prices in
     between."""
@@ -52,7 +54,9 @@ class PriceTableRead(StrictModel):
     version: str
     way: Literal["hourly", "typed", "hidden"]
     rate: float | None
+    old_rate: float | None = None
     hours: list[HourLineRead]
+    text_by_hand: bool = False
     hours_refused: str | None = None
     replaces: str | None = None
     weeks: int | None = None
