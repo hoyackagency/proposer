@@ -40,14 +40,16 @@ def _plain(number: Decimal) -> str:
 
 
 def _cap_in_story_points(max_block_hours, rate: Decimal | None) -> str:
-    """The cap sentence's tail: the cap in story points too, when the rate is known and the division comes out to at
-    most two decimals (a rounded figure would be a wrong cap)."""
+    """The cap sentence's tail: the cap in story points too, when the rate is known. Where the division does not come
+    out to two decimals the points are rounded down to a whole number and stated as "at most", so the figure is never
+    above the real cap (a firm's own 6 or 7 hours a point); nothing is said when not even one point fits."""
     if rate is None:
         return ""
     points = Decimal(str(max_block_hours)) / rate
-    if points != points.quantize(Decimal("0.01")):
-        return ""
-    return f", which is {_plain(points)} story points at {_plain(rate)} hours per point"
+    if points == points.quantize(Decimal("0.01")):
+        return f", which is {_plain(points)} story points at {_plain(rate)} hours per point"
+    whole = int(points)
+    return f", which is at most {whole} story points at {_plain(rate)} hours per point" if whole >= 1 else ""
 
 
 def _jira_rules(max_block_hours, engine: bool, rate: Decimal | None = None) -> str:
