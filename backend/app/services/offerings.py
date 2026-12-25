@@ -6,6 +6,7 @@ review_gate_default, offering_key). Only this service writes them; the generic /
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from uuid import UUID
@@ -27,6 +28,7 @@ from app.services.creation_defaults import campaign_billing_rate
 from app.services.planning_documents import templates
 
 OFFERING_KIND = "offering"
+_TAKEN_OUT = "taken_out"
 
 
 class DuplicateOfferingKey(ValueError):
@@ -59,16 +61,55 @@ def get_offering(session: Session, key: str) -> Campaign:
     return campaign
 
 
-def create_offering(session: Session, data: OfferingCreate) -> Campaign:
+def _marks(campaign: Campaign) -> dict:
+    """What is kept on an offering beside its profile, in the column that `price_items` uses too."""
+    try:
+        stored = json.loads(campaign.thunderstaff_defaults_json or "{}")
+    except ValueError:
+        return {}
+    return stored if isinstance(stored, dict) else {}
+
+
+def _as_it_stands(campaign: Campaign) -> str:
+    """Tells whether an offering was changed, also when it was changed back."""
+    at = campaign.updated_at
+    at = (at.astimezone(timezone.utc) if at.tzinfo else at).replace(tzinfo=None).isoformat()  # SQLite drops the zone
+    said = [at, *(getattr(campaign, name) for name in (
+        "name", "description", "philosophy", "voice_and_tone", "win_themes_json", "target_client_profile", "default_deliverables_json",
+        "default_exclusions_json", "default_pricing_table_json", "default_pricing_method", "default_billing_rate",
+        "match_criteria_json", "planning_json", "structure_json", "default_contract_ids_json"))]
+    return hashlib.sha256(json.dumps(said).encode()).hexdigest()
+
+
+def take_out(session: Session, key: str) -> None:
+    """Undo that setup made an offering. It is only switched off, for there may be proposals that use it."""
+    campaign = update_offering(session, key, OfferingUpdate(is_active=False))
+    campaign.thunderstaff_defaults_json = json.dumps({**_marks(campaign), _TAKEN_OUT: _as_it_stands(campaign)})
+    session.add(campaign)
+    session.commit()
+
+
+def is_taken_out(campaign: Campaign) -> bool:
+    """Whether `take_out` switched it off and nobody has changed it since. It is as good as not there then: one of the
+    same name or key takes its place."""
+    return not campaign.is_active and _marks(campaign).get(_TAKEN_OUT) == _as_it_stands(campaign)
+
+
+def create_offering(session: Session, data: OfferingCreate, *, again: bool = False) -> Campaign:
+    """With `again`, one of this key that setup took out is used again, with nothing of what it said."""
     templates.resolve(session, organization_of(session), data.profile.planning.document_profile)
     key = data.profile.key
-    if session.exec(select(Campaign).where(Campaign.offering_key == key)).first() is not None:
+    there = session.exec(select(Campaign).where(Campaign.offering_key == key)).first()
+    if there is not None and not (again and is_taken_out(there)):
         raise DuplicateOfferingKey(f"Offering {key!r} already exists")
     fields = data.model_dump(exclude={"profile", "default_contract_ids"})
     fields["default_billing_rate"] = campaign_billing_rate(session, data)
     contracts = _default_contracts_json(session, data.default_contract_ids)
-    campaign = Campaign(**fields, kind=OFFERING_KIND, **_profile_columns(data.profile),
-                        default_contract_ids_json=contracts)
+    fields.update(_profile_columns(data.profile), default_contract_ids_json=contracts)
+    campaign = there or Campaign(**fields, kind=OFFERING_KIND)
+    if there is not None:
+        for name, value in {**fields, "updated_at": datetime.now(timezone.utc)}.items():
+            setattr(there, name, value)
     session.add(campaign)
     session.commit()
     session.refresh(campaign)
