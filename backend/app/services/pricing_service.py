@@ -7,6 +7,7 @@ from sqlmodel import Session
 from app.models import Client, PricingModel, Proposal
 from app.schemas.planning import PlanningPricingTable, PlanningProposalPricingRequest
 from app.schemas.pricing import LaborValuePricingRequest, TAndMPricingRequest
+from app.services.last_change import touch
 from app.services.pricing.money import money
 from app.services.pricing.planning import PlanningRules, price_planning_scope
 
@@ -41,6 +42,7 @@ def create_t_and_m_pricing(session: Session, proposal_id: UUID, request: TAndMPr
         pricing_rationale="T&M sprint blocks are recommended when scope is iterative or integration complexity is not fully known.",
     )
     session.add(record)
+    touch(session, proposal_id)  # a new price is work on the proposal
     session.commit()
     session.refresh(record)
     return record
@@ -74,6 +76,7 @@ def create_labor_value_pricing(session: Session, proposal_id: UUID, request: Lab
         pricing_rationale="Labor value pricing is recommended when the project reduces repeated manual work or increases team throughput.",
     )
     session.add(record)
+    touch(session, proposal_id)  # a new price is work on the proposal
     session.commit()
     session.refresh(record)
     return record
@@ -104,6 +107,7 @@ def save_planning_pricing(session: Session, proposal_id: UUID, table: PlanningPr
         pricing_rationale=f"{table.rounding_note} {table.implementation_pricing_note}",
     )
     session.add(record)
+    touch(session, proposal_id)  # a new price is work on the proposal
     session.commit()
     session.refresh(record)
     return record

@@ -2,7 +2,8 @@
 
 Reading binds the latest draft the way exports and the review packet do (bind_standard, then engagement_binding.bind
 with charts=False), so the labor total and the deposit here match what a rendered document shows. Editing touches only
-quote_line rows and the proposal's stored terms: nothing here reaches the draft, the review machinery or engine pricing.
+quote_line rows, the proposal's stored terms and its last change: nothing here reaches the draft, the review machinery or
+engine pricing.
 """
 from __future__ import annotations
 
@@ -35,6 +36,7 @@ from app.schemas.quote import (
 )
 from app.services import catalog, quote
 from app.services.commercial import PriceChoiceLevel, draft_hides_prices, draft_types_prices, hides_prices_now
+from app.services.last_change import touch
 from app.services.quote import ZERO, QuoteLineView, QuoteTotals
 from app.services.quote_quantity import check_quantity, saved
 
@@ -236,6 +238,7 @@ def add_line(session: Session, proposal: Proposal, data: QuoteLineCreate) -> Quo
         proposal_id=proposal.id, item_id=data.item_id, position=position, quantity=catalog._quantity(data.quantity),
         optional=data.optional, quantity_basis=data.quantity_basis, scope_ref=data.scope_ref, clin=data.clin, **fields)
     session.add(line)
+    touch(session, proposal)
     session.commit()
     session.refresh(line)
     return line
@@ -257,6 +260,7 @@ def update_line(session: Session, proposal: Proposal, line_id: UUID, data: Quote
         setattr(line, name, value)
     line.updated_at = _now()
     session.add(line)
+    touch(session, proposal, at=line.updated_at)
     session.commit()
     session.refresh(line)
     return line
@@ -272,7 +276,7 @@ def delete_line(session: Session, proposal: Proposal, line_id: UUID) -> None:
         session.flush()
         session.expire(proposal, ["quote_lines"])
         drop_loose_end_date(proposal)
-        session.add(proposal)
+    touch(session, proposal)
     session.commit()
 
 
@@ -283,12 +287,13 @@ def reorder(session: Session, proposal: Proposal, line_ids: list[UUID]) -> None:
     for position, line_id in enumerate(line_ids):
         lines[line_id].position = position
         session.add(lines[line_id])
+    touch(session, proposal)
     session.commit()
 
 
 def set_terms(session: Session, proposal: Proposal, terms: QuoteTerms) -> None:
     proposal.quote_terms_json = terms.model_dump_json()
-    session.add(proposal)
+    touch(session, proposal)
     session.commit()
 
 
@@ -297,6 +302,7 @@ def apply_offering(session: Session, proposal: Proposal) -> None:
     if offering is None:
         raise LookupError("This proposal has no offering")
     catalog.apply_offering_items(session, proposal, offering)
+    touch(session, proposal)
     session.commit()
 
 

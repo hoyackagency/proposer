@@ -18,6 +18,7 @@ from app.models.adversarial import (
 )
 from app.schemas.adversarial import PanelConfig, StartReview, FindingAnswer, ClusterAnswer
 from app.services.adversarial import service, store
+from app.services.last_change import touch
 from app.services.adversarial.transport import HermesTransport, TransportError
 
 router = APIRouter(tags=["adversarial review"])
@@ -165,6 +166,7 @@ def answer_finding(
     finding.answer = payload.answer
     finding.answered_at = now()
     session.add(finding)
+    touch(session, proposal_id)  # an answer is work on the proposal
     session.commit()
     return {
         "recorded": True,
