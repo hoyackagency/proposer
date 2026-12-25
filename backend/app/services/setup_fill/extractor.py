@@ -224,7 +224,9 @@ def _store(found, key, value):
 
 
 def _collect(group, result, source, findings, text=None):
-    """`text` is the source as it was written, with its lines: what a price is for is read there (price_lines.by_the_hour)."""
+    """`text` is the source as it was written, with its lines: what a price is for is read there (price_lines.by_the_hour).
+    It is looked through once, for all the services of the answer."""
+    places = None
     for key in group:
         section = SECTIONS[key]
         part = result if len(group) == 1 and key in _OBJECTS else getattr(result, section.key)
@@ -240,8 +242,9 @@ def _collect(group, result, source, findings, text=None):
                 item = _item(answer, source)
                 if isinstance(item.value, dict) and zero.is_zero(item.value.get("default_billing_rate")):
                     del item.value["default_billing_rate"]  # only a person says not to show prices
-                if key == "services.offerings" and text is not None and isinstance(item.value, dict):
-                    item.value = price_lines.by_the_hour(item.value, text, answer.evidence)
+                if key == "services.offerings" and text is not None and isinstance(item.value, dict) and item.value.get("default_billing_rate") is not None:
+                    places = places or price_lines.places_of(text)
+                    item.value = price_lines.by_the_hour(item.value, text, answer.evidence, places)
                 name = item.value if isinstance(item.value, str) else item.value.get("name") or item.value.get("title")
                 # A rule or a fact is its own text. A service or a project is known by a name, and N/A is not one.
                 if name and (name.strip() if isinstance(item.value, str) else not targets.blank(name)):

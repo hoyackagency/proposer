@@ -1,6 +1,7 @@
 # ruff: noqa: F811 -- pytest fixtures
 """What a price is for: an hour only where the source says so (17-39-ROLLUP-PASS.md, 00:42Z and 00:47Z)."""
 import json
+import time
 
 import pytest
 from sqlmodel import select
@@ -15,12 +16,14 @@ from tests.test_setup_fill_extractor import quote
 from tests.test_setup_fill_onecard import read, review
 from tests.test_setup_fill_worker import enabled  # noqa: F401
 
-# The file of the staging pass: a Markdown table. The unit stands with the amount, or in a cell of its own.
+# A Markdown table with the unit beside the amount, and the file of the staging pass as it was, with the unit in a cell of its own.
 LIST = ("# Acme price list 2027\n\n| Service | Price |\n|---|---|\n| Managed IT support | $85.00 per user per month |\n"
         "| Microsoft 365 backup | $4.00 per user per month |\n| New laptop setup | $180.00 per laptop one time |\n")
 THREE = {"Managed IT support": (85, "$85.00 per user per month"), "Microsoft 365 backup": (4, "$4.00 per user per month"),
          "New laptop setup": (180, "$180.00 per laptop one time")}
-APART = LIST.replace("| Service | Price |\n|---|---|", "| Service | Price | Unit |\n|---|---|---|").replace(".00 per", ".00 | per")
+APART = ("# P17 setup walk D: price list 2027\n\n| Service | Price | How it is charged |\n|---|---|---|\n| Managed IT support | $85.00 | per user, per month |\n"
+         "| Microsoft 365 backup | $4.00 | per user, per month |\n| New laptop setup | $180.00 | per laptop, one time |\n\n"
+         "Prices are in US dollars and do not include sales tax.\n")
 
 
 def workspace_rate(session, rate=140):
@@ -89,6 +92,30 @@ def test_an_hourly_rate_is_kept_only_where_the_source_says_hour(line, rate, note
         value = price_lines.by_the_hour({"name": "Site audits", "default_billing_rate": 150}, "Acme\n" + line, quote)
         assert value.get("default_billing_rate") == rate
         assert [row.get("notes") for row in value.get("pricing_table", [])] == ([notes] if notes else [])
+
+
+def test_a_very_long_line_is_read_in_pieces_and_fast_and_changes_nothing_beside_it():
+    """An uploaded file can hold one line of any length. The work on it is bounded, and the lines beside it read as before."""
+    crowd = "| " + " | ".join(f"${number % 500} x" for number in range(20_000)) + " |"  # about 200,000 characters, 20,000 amounts
+    text = f"Acme\nSite audits: $150 per hour\n{crowd}\nHelp desk: $99 per user per month\n{'word ' * 60_000}$7 a seat\n"
+    started = time.monotonic()
+    places = price_lines.places_of(text)
+    lines, (whole, apart), _, more = places
+    assert max(map(len, lines)) <= price_lines._WIDE and "".join(lines) == text.replace("\n", "")  # in pieces, and all of it
+    assert max(len(kept) for where in (whole, apart) for kept in where.values()) <= price_lines._PLACES
+    audits = price_lines.by_the_hour({"name": "Site audits", "default_billing_rate": 150}, text, "", places)
+    desk = price_lines.by_the_hour({"name": "Help desk", "default_billing_rate": 99}, text, "Help desk: $99 per user per month", places)
+    seat = price_lines.by_the_hour({"name": "Seats", "default_billing_rate": 7}, text)  # at the end of a line of 300,000 characters
+    assert time.monotonic() - started < 10
+    assert audits == {"name": "Site audits", "default_billing_rate": 150}
+    assert desk["pricing_table"] == [{"milestone": "Help desk", "estimate": 99, "notes": "$99 per user per month"}]
+    assert seat["pricing_table"] == [{"milestone": "Seats", "estimate": 7, "notes": "$7 a seat"}]
+    # More of one amount than is kept: the quote or the name still finds its place, and without them nobody guesses.
+    many = "\n".join(f"Item {number}: $60 per hour" for number in range(price_lines._PLACES + 5)) + "\nHosting: $60 per month\n"
+    assert price_lines.places_of(many)[3] == {60.0}
+    assert price_lines.by_the_hour({"name": "Hosting", "default_billing_rate": 60}, many, "Hosting: $60 per month").get("default_billing_rate") is None
+    assert price_lines.by_the_hour({"name": "Item 3", "default_billing_rate": 60}, many, "Item 3: $60 per hour")["default_billing_rate"] == 60
+    assert price_lines.by_the_hour({"name": "Parking", "default_billing_rate": 60}, many)["pricing_table"][0]["notes"] == "unit not stated"
 
 
 PASTE = ("Acme is a managed IT firm in Salem.\n\nManaged IT support: help desk, patching, backups and monitoring. $85 per user per month.\n"
