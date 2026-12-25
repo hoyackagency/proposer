@@ -465,14 +465,15 @@ class Whose:
 
     def _another_firm(self, about) -> bool:
         """Whether a file seems to be somebody else's: it is written to the business, it gives another name as the business's
-        own, or it names strangers and nothing in it is known to be ours."""
+        own, or it names strangers and is not both headed with our name and signed by us. One of the two is in a client's or
+        a supplier's paper as well."""
         if any(to and self.business_is(name) for name, to in about["written_to"].items()):
             return True
         if not all(map(self._longer_name, about.get("business", ()))):
             return True
         headed = any(it and self.business_is(name) for name, it in about.get("headed", {}).items())
         strangers = [name for name in about.get("others", ()) if not self._longer_name(name) and not self.person_is(name)]
-        return bool(strangers) and not (headed or about.get("signed"))
+        return bool(strangers) and not (headed and about.get("signed"))
 
     def _longer_name(self, name):
         """The business's name, or one that starts with it: Harbor Lane Technology LLC for Harbor Lane."""

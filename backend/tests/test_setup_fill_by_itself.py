@@ -9,7 +9,7 @@ from sqlmodel import select
 from app.core import auth
 from app.models import Campaign
 from app.services import settings_store
-from app.services.setup_fill import by_itself, decide
+from app.services.setup_fill import by_itself, decide, screen
 from tests.settings_fixtures import CLIENT_ORG, OLIVE, http, person, signed_in  # noqa: F401
 from tests.test_setup_fill_autofill import member  # noqa: F401
 from tests.test_setup_fill_batch import LEGAL, ROOT, answer, fields, finish, reader, send, site, stored  # noqa: F401
@@ -155,7 +155,10 @@ def test_waiting_services_that_were_taken_out_wait_again_when_put_back(reader, d
 @pytest.mark.parametrize(("amount", "words", "hourly"), [
     (140, "We charge $140 an hour", True), (140, "Hourly rate: $140.00", True), (140, "$140/hr, and $85 per user per month", True),
     (85, "$140/hr, and $85 per user per month", False), (85, "$85 per user per month", False), (180, "$180 per laptop", False),
-    (1400, "$1,400 a day", False), (90, "90 dollars", False), (85, "| Managed IT | $85.00 | per user |", False)])
+    (1400, "$1,400 a day", False), (90, "90 dollars", False), (85, "| Managed IT | $85.00 | per user |", False),
+    (250, "After-hours support $250", False), (250, "$250 after-hours support", False), (90, "24 hour support $90", False),
+    (400, "8 hours of training $400", False), (400, "$400 for eight hours of training", False), (250, "On site within an hour: $250", False),
+    (250, "After-hours support is $250 per hour", True), (95, "95 USD per hour", True), (140, "| Consulting | $140 | per hour |", True)])
 def test_what_counts_as_a_rate_for_an_hour(amount, words, hourly):
     from app.schemas.setup_fill import SetupFieldRead
 
@@ -181,6 +184,43 @@ def test_a_file_without_a_sign_of_another_firm_is_the_persons_own(reader, db_ses
     reader.answers = {"facts": {"facts": [quote("We check backups on Fridays", "We check backups on Fridays")]}}
     body = finish(reader.client, db_session, send(reader.client, ("notes.txt", b"We check backups on Fridays."), fill_in="true"))
     assert body["sources"][0]["asks"] is None and settings(db_session).writer.facts == ["We check backups on Fridays"]
+
+
+@pytest.mark.parametrize("pasted", [True, False])
+def test_a_rule_for_the_writer_is_saved_only_from_the_persons_own_text(reader, db_session, pasted):
+    words = "We work in Austin. Write in short sentences."
+    reader.answers = {"facts": {"facts": [quote("We work in Austin", "We work in Austin")],
+                                "rules": [quote("Write in short sentences", "Write in short sentences")]}}
+    given = {"texts": [words]} if pasted else {}
+    body = finish(reader.client, db_session, send(reader.client, *([] if pasted else [("notes.txt", words.encode())]), fill_in="true", **given))
+    now = settings(db_session).writer
+    assert now.facts == ["We work in Austin"] and now.policies == (["Write in short sentences"] if pasted else [])
+    rule = found(body, "short sentences")
+    assert pasted or rule["hold"] == "rule" and rule["decision"] is None
+    if not pasted:  # the yes saves it
+        assert reader.client.post(f"{ROOT}/{body['id']}/apply", json={"accept": [rule["path"]]}).status_code == 200
+        assert settings(db_session).writer.policies == ["Write in short sentences"]
+
+
+@pytest.mark.parametrize(("part", "text"), [
+    ("title", "Network of Birch Market and Larkfield Till"), ("summary", "Birch Market left Larkfield Till for us"),
+    ("client_type", "a neighbor of Larkfield Till"), ("outcomes", ["Birch Market pays less than Larkfield Till"]),
+    ("summary", "For Birch Market we guarantee a reply within 15 minutes")])
+def test_a_project_that_still_names_a_client_or_promises_waits(part, text):
+    item = {"title": "Network of Birch Market", "client_name": "Birch Market", "client_type": "grocer", "summary": "A new network"}
+    names = screen.Names(ours=("Pinemill Networks",), clients=("Birch Market", "Larkfield Till"))
+    assert by_itself.without_client(item, "Birch Market", names)["title"] == "Network of the client"
+    assert by_itself.without_client({**item, part: text}, "Birch Market", names) is None
+
+
+@pytest.mark.parametrize(("headed", "signed", "strangers", "ours"), [
+    (True, True, ["Larkfield Till"], True), (True, False, ["Larkfield Till"], False), (False, True, ["Larkfield Till"], False),
+    (False, False, [], True)])
+def test_a_file_that_names_strangers_is_ours_only_when_headed_and_signed(headed, signed, strangers, ours):
+    source = SimpleNamespace(id=1, kind="file", ours=False)
+    about = {"written_to": {"Pinemill Networks": False}, "headed": {"Pinemill Networks": headed}, "signed": signed,
+             "business": ["Pinemill Networks"], "others": strangers}
+    assert screen.Whose(business=("Pinemill Networks",), about={"1": about}, given=frozenset({1})).ours(source) is ours
 
 
 def test_a_ready_answer_is_saved_in_the_request(reader, db_session):

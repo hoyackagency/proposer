@@ -583,6 +583,11 @@ class _Work:
     def _from_sites(self, field):
         return all(source.kind == "url" for source in self._of(field))
 
+    def _typed(self, field):
+        """Whether the person typed or pasted every text that says it, also the one of a side that was set aside."""
+        told = self._told(field)
+        return bool(told) and all(key in self.sources and self.sources[key].kind == "paste" for key in told)
+
     def _is_ours(self, section, field, whose):
         sources = [source for source in self._of(field) if whose.ours(source)]
         if section.id == _COMPANY:
@@ -778,7 +783,8 @@ class _Work:
                 continue
             match = _DETAIL.fullmatch(field.path)
             value = by_itself.value_of(section, field, settings=settings, names=self._names_in(section, field.path, names),
-                                       on_site=bool(field.source_ids) and self._from_sites(field), detail=match and match[2])
+                                       on_site=bool(field.source_ids) and self._from_sites(field), typed=self._typed(field),
+                                       detail=match and match[2])
             if value is not None:
                 found.append((SECTIONS[section.id], field, value))
         return found

@@ -9,29 +9,22 @@ By code only, no model and no database."""
 import re
 
 from app.schemas.org_settings import TYPED_PRICES
-from app.services.setup_fill import kinds, screen
+from app.services.setup_fill import kinds, price_lines, screen
 from app.services.setup_fill.apply import LOGO, RATE
 
-# A price for a user, a month or a visit is never the price of an hour.
-_HOUR = re.compile(r"\b(?:hours?|hourly|hrs?)\b|/\s*h\b|\bp/?h\b", re.IGNORECASE)
-_UNIT = re.compile(r"(?:\bper\b|/|\ban?\b|\beach\b)\s*(?!hours?\b|hrs?\b|h\b)[a-z]|\b(?:daily|weekly|monthly|yearly|annual(?:ly)?)\b", re.IGNORECASE)
-_BESIDE = 40  # characters
+# "On site within an hour: $250" says how soon, and not what an hour costs.
+_HOW_SOON = re.compile(r"\b(?:within|in|after|under)\s+an\s+hour\b", re.IGNORECASE)
 _MANNER = re.compile(r"\b(?:always|never)\b", re.IGNORECASE)  # "Never use jargon" is a rule and no promise
 
 
 def by_the_hour(field) -> bool:
-    """Whether a rate is one for an hour by the words beside it: "$140 an hour", "hourly rate: $140". A ready answer in our
-    format has no words, and its rate is one."""
+    """Whether a rate is one for an hour by the words it was read from: "$140 an hour", "hourly rate: $140". Hours beside a
+    price are not enough: "After-hours support $250", "24 hour support $90", "8 hours of training $400". A ready answer in
+    our format has no words, and its rate is one."""
     if field.confidence == "provided":
         return True
-    words, amount = field.evidence or "", field.proposed
-    for match in re.finditer(rf"(?<![\d.,])(?:{re.escape(f'{amount:,g}')}|{re.escape(f'{amount:g}')})(?:\.0+)?(?![\d]|[.,]\d)", words):
-        after = re.split(r"\d|[.;!?\n](?:\s|$)", words[match.end():match.end() + _BESIDE])[0]
-        before = re.split(r"\d|[.;!?\n]\s", words[max(0, match.start() - _BESIDE):match.start()])[-1]
-        hour, unit = _HOUR.search(after), _UNIT.search(after)
-        if hour and not (unit and unit.start() < hour.start()) or not unit and _HOUR.search(before):
-            return True
-    return False
+    words = _HOW_SOON.sub("soon", field.evidence or "")
+    return price_lines._stated(float(field.proposed), "", price_lines.places_of(words), words) is True
 
 
 def _promise(text) -> bool:
@@ -44,7 +37,8 @@ def is_question(section, field) -> bool:
 
 
 def without_client(item, client, names):
-    """A project with its client's name taken out of its texts, or None when the name is still in it."""
+    """A project with its client's name taken out of its texts, or None when they still name a client this read knows, its
+    own or another one, or hold a price or a promise: the name was only the first thing found."""
     if not client or not isinstance(item, dict):
         return None
     forms = sorted({client, *screen._short_forms(client)}, key=len, reverse=True)
@@ -56,13 +50,18 @@ def without_client(item, client, names):
 
     value = {key: clean(part) if isinstance(part, str) and key in ("title", "summary") else
              [clean(one) for one in part] if key == "outcomes" and isinstance(part, list) else part for key, part in item.items()}
-    texts = [value.get("title"), value.get("summary"), *(value.get("outcomes") or ())]
-    return None if any(text and screen.mentions(client, text, names) for text in texts) else value
+    texts = [(value.get("title"), False), (value.get("client_type"), False), (value.get("summary"), True),
+             *((one, True) for one in value.get("outcomes") or ())]
+    known = {client, *(one for one in names.clients if not any(screen._is(own, one) for own in names.ours))}
+    left = any(text and (screen.wording(text, result=result) or any(screen.mentions(one, text, names) for one in known))
+               for text, result in texts)
+    return None if left else value
 
 
-def value_of(section, field, *, settings, names, on_site, detail=None):
-    """The value to save, or None when it stays out. `on_site`: only pages of a website say it. `detail`: the name of the
-    detail when the value is one that was taken out of a service or a project."""
+def value_of(section, field, *, settings, names, on_site, typed, detail=None):
+    """The value to save, or None when it stays out. `on_site`: only pages of a website say it. `typed`: every source of it
+    is text that the person typed or pasted. `detail`: the name of the detail when the value is one that was taken out of a
+    service or a project."""
     path, value, hold = field.path, field.proposed, field.hold
     if value is None or field.options or field.status not in ("empty", "new_item"):
         return None  # a person's own value stays, and so does an item that is there
@@ -74,8 +73,8 @@ def value_of(section, field, *, settings, names, on_site, detail=None):
         return value if kept else None
     if hold == "commitment":  # the payment terms and the like are how the firm works, whatever word they use
         return value if section.id == "services.commercial" else None
-    if hold == "rule":  # what the writer is told to do is never taken from a page
-        return None if on_site or _promise(value) else value
+    if hold == "rule":  # what the writer is told to do is never taken from a page or a file, which others can have written
+        return value if typed and not _promise(value) else None
     if hold == "contract":
         if section.id == "contracts.details":
             return value  # which law applies, how long a contract runs: seen on the page
