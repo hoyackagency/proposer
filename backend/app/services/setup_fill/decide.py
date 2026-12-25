@@ -747,6 +747,9 @@ class _Work:
                        and self.state(self._item(match[1])) in (None, "saved")]
             items = self._usable([item for item in ready if not _DETAIL.fullmatch(item[1].path)])
             saved = self._write_each(items)
+            for _, field, value in items:
+                if self.fills and field.path in saved:
+                    field.proposed = value  # a project without its client's name: also when it is put back after an undo
             for section, field, value in details:
                 saved |= self.detail(section, field, value, automatic=True)
             if not saved:

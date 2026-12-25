@@ -77,9 +77,9 @@ def value_of(section, field, *, settings, names, on_site, detail=None):
     if hold == "rule":  # what the writer is told to do is never taken from a page
         return None if on_site or _promise(value) else value
     if hold == "contract":
-        if on_site:
-            return None
-        return {**value, "include_by_default": False} if section.id == "contracts.library" else value
+        if section.id == "contracts.details":
+            return value  # which law applies, how long a contract runs: seen on the page
+        return None if on_site else {**value, "include_by_default": False}  # terms of a website are for its visitors
     if hold == "unsure":
         return value if path in (kinds.KIND, kinds.METHOD, kinds.FORMAL) else None
     if hold == "guess":

@@ -91,6 +91,12 @@ def test_it_is_saved_when_the_read_ends_and_one_undo_takes_it_out(reader, db_ses
     assert undone["fill"]["filled_in"] == 1
     reader.client.post(f"{ROOT}/{body['id']}/save-stated")  # the page that is opened again puts nothing back
     assert settings(db_session).writer.facts == []
+    out = [path for path, field in fields(undone["fill"]).items() if field["decision"] and field["decision"]["state"] == "undone"]
+    back = reader.client.post(f"{ROOT}/{body['id']}/apply", json={"accept": out})  # "Put it back"
+    assert back.status_code == 200, back.text
+    now = settings(db_session)
+    assert now.identity.signature.name == "Dana Walker" and now.writer.facts == ["We work in Austin"] and "Birch" not in now.writer.past_performance[0].summary
+    assert all(row.is_active for row in services(db_session).values())
 
 
 def test_a_value_of_a_person_is_never_replaced(reader, db_session):
