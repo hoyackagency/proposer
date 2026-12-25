@@ -203,6 +203,7 @@ def _judgement_payload(session, proposal_id, key: str, row: ProposalVisualSlot |
 
 def state(session, proposal) -> dict:
     from app.services.adversarial import service as adversarial
+    from app.services.visuals import placement  # it reads this module
 
     draft = standard_draft(session, proposal)
     rows, grouped = slot_rows(session, proposal.id), candidates_by_slot(session, proposal.id)
@@ -240,6 +241,7 @@ def state(session, proposal) -> dict:
         "request": _request_payload(latest_request(session, proposal.id)),
         "slots": payload,
         "counts": counts,
+        "file_has_old_cover": placement.file_has_old_cover(session, proposal),  # so the page says to export it again
     }
 
 

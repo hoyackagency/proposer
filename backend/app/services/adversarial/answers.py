@@ -13,6 +13,7 @@ from datetime import timezone
 from types import SimpleNamespace
 from uuid import uuid4
 from sqlmodel import Session, select
+from app.models import AgentRun
 from app.models.adversarial import ReviewAnswerPass, ReviewFinding, ReviewPanel, ReviewRound, now
 from app.core.config import get_settings
 from app.schemas.adversarial import PanelConfig
@@ -191,6 +192,18 @@ def finalized_run_id(session, panel):
     return panel.base_run_id
 
 
+def pass_base(session, panel):
+    """The draft an answer pass starts from: the finalized one, or the newest one where only Pricing was written since. A
+    pass may not touch Pricing, so the new prices stay. None when anything else changed: then the answers do not apply."""
+    finalized = finalized_run_id(session, panel)
+    latest = _latest_writer_run(session, panel.proposal_id)
+    if latest is None or latest.status in ("running", "failed"):
+        return None
+    if latest.id == finalized or any(draft.id == finalized for draft in service.drafts_before_prices(session, latest)):
+        return latest
+    return None
+
+
 def _active_pass(session, proposal_id):
     return session.exec(
         select(ReviewAnswerPass).where(
@@ -208,8 +221,7 @@ def blocker(session, panel, read=None):
         return NO_PENDING
     if _active_pass(session, panel.proposal_id):
         return PASS_ACTIVE
-    latest = _latest_writer_run(session, panel.proposal_id)
-    if not latest or latest.id != finalized_run_id(session, panel):
+    if pass_base(session, panel) is None:
         return DRAFT_CHANGED
     if not get_settings().adversarial_worker_enabled:
         # The review worker runs passes; without it a queued pass would never start.
@@ -236,7 +248,7 @@ def start_pass(session, proposal_id, panel_id):
             panel_id=panel.id,
             round_id=read["round"].id,
             proposal_id=proposal_id,
-            base_run_id=finalized_run_id(session, panel),
+            base_run_id=pass_base(session, panel).id,
             answers_json=canonical(
                 {k: {"answer": v, "sha": answer_sha(v)} for k, v in sent.items()}
             ),
@@ -409,6 +421,20 @@ def settle_expired(engine, max_age=None):
             _settle(engine, pass_id, "failed", EXPIRED)
         finally:
             store.release(engine, key, owner)
+
+
+def _of_new_prices(session, item, record) -> dict:
+    """What the pass's draft keeps of its base where the prices were written after the review: the run that wrote them, and
+    the request they were written with. Without it the next change of the prices would start from the older ones."""
+    from app.services.proposal_writer_service import REVIEW_MARKER_KEYS, WRITER_LINEAGE_KEYS
+
+    base = session.get(AgentRun, item.base_run_id)
+    if next(service.drafts_before_prices(session, base), None) is None:
+        return {}
+    not_kept = {"section_key", "instruction", "edit_fields", "new_plan_because", "new_plan_due", "status",
+                *(record.get("resting_fields") or {}), *REVIEW_MARKER_KEYS, *WRITER_LINEAGE_KEYS}
+    kept = {key: value for key, value in _loads(base.input_json).items() if key not in not_kept}
+    return {**kept, "regenerated_from_run_id": str(base.id)}
 
 
 def _draft_is_base(session, item) -> bool:
@@ -589,7 +615,7 @@ def _run(engine, pass_id, writer, auditor, lease_lost):
                 result.record,
                 canonical(result.candidate),
                 item.base_run_id,
-                {"answers_pass_of": str(item.id), "review_round": round.number},
+                {**_of_new_prices(s, item, result.record), "answers_pass_of": str(item.id), "review_round": round.number},
             )
             s.add(run)
             s.flush()

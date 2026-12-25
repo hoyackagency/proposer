@@ -139,11 +139,15 @@ def prices_mark(session: Session, proposal: Proposal, draft=_UNREAD) -> str | No
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
 
-def file_has_old_prices(session: Session, proposal: Proposal, draft) -> bool:
+def newest_file(session: Session, proposal_id: UUID) -> GeneratedDocument | None:
+    return session.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == proposal_id,
+                                                        GeneratedDocument.superseded_by.is_(None))
+                        .order_by(GeneratedDocument.created_at.desc())).first()
+
+
+def file_has_old_prices(session: Session, proposal: Proposal, draft=_UNREAD) -> bool:
     """Whether the newest file was made with other prices than there are now. A file made before this was kept does not say."""
-    newest = session.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == proposal.id,
-                                                          GeneratedDocument.superseded_by.is_(None))
-                          .order_by(GeneratedDocument.created_at.desc())).first()
+    newest = newest_file(session, proposal.id)
     made = (newest.check_report or {}).get("prices") if newest is not None else None
     return made is not None and made != prices_mark(session, proposal, draft)
 

@@ -65,6 +65,28 @@ def for_export(session, proposal, draft) -> VisualSet | None:
     return VisualSet(placed, pending, ready)
 
 
+NO_COVER = "none"
+
+
+def cover_mark(session, proposal) -> str:
+    """Which picture a file of the proposal has on its cover now, or that it has none: left out on purpose, switched off or
+    not picked yet. Those read the same in a file."""
+    if not service.applies(session, proposal, service.standard_draft(session, proposal)):
+        return NO_COVER
+    row = service.slot_rows(session, proposal.id).get("cover")
+    status = service.slot_status("cover", row, service.candidates_by_slot(session, proposal.id)["cover"], set())
+    return str(row.approved_candidate_id) if status == "approved" else NO_COVER
+
+
+def file_has_old_cover(session, proposal) -> bool:
+    """Whether the newest file was made with another cover than the one picked now. A file that does not say is not old."""
+    from app.services.quote_view import newest_file  # deferred: it reaches the documents, and they reach this module
+
+    newest = newest_file(session, proposal.id)
+    made = (newest.check_report or {}).get("cover") if newest is not None else None
+    return made is not None and made != cover_mark(session, proposal)
+
+
 def cover_lines(visuals: VisualSet | None) -> list[str]:
     return [marker("cover"), ""] if visuals and "cover" in visuals.placed else []
 
