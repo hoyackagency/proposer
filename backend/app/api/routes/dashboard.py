@@ -35,8 +35,8 @@ def _pipeline(proposals: list[Proposal], values: dict) -> list[dict]:
 
 @router.get("/summary")
 def dashboard_summary(session: SessionDep, totals_only: bool = False) -> dict:
-    """Return totals and the status pipeline. Omit proposal, client and pricing method details for totals_only. Every
-    value is the contract value the proposal's quote shows, the same price Home's wheel counts."""
+    """Return totals and the status pipeline. Omit proposal, client and pricing method details for totals_only."""
+    # Every value is the contract value the proposal's quote shows, the price Home's wheel counts (_proposals_and_values).
     if totals_only:
         return _dashboard_totals(session)
 
