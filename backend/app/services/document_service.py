@@ -246,10 +246,14 @@ def _glance_body(proposal: Proposal | None, draft, *, always: bool = False) -> s
     schedule = _glance_schedule(proposal, draft, always=always)
     if schedule is None:
         return _typed_glance(proposal, draft, always=always)
+    from app.services import quote
+
     images = (_draft_charts(draft) or {}).get("images") or {}
+    whole = quote.whole_price(proposal, draft)
     body = glance_markdown(schedule, draft, terms_text=draft.engagement.get("terms_text"),
-                           scope_hidden=_scope_hidden(proposal), chart="investment" in images)
-    return f"{body.rstrip()}\n\n{BEFORE_OFFER}" if _states_discount(proposal, draft) else body
+                           scope_hidden=_scope_hidden(proposal), chart="investment" in images, whole=whole)
+    before_offer = _states_discount(proposal, draft) or (whole is not None and whole.before_offer)
+    return f"{body.rstrip()}\n\n{BEFORE_OFFER}" if before_offer else body
 
 
 BEFORE_OFFER = "Before the offer in Pricing."  # the glance page keeps the regular price
@@ -1132,7 +1136,10 @@ def _print_tiles(proposal: Proposal | None, client: Client | None, draft) -> lis
     schedule = _glance_schedule(proposal, draft)
     if schedule is None:
         return None
-    return [(label, _upwork_safe_text(value, proposal, client)) for label, value in engagement.glance_tiles(schedule)]
+    from app.services import quote
+
+    tiles = engagement.glance_tiles(schedule, quote.whole_price(proposal, draft))
+    return [(label, _upwork_safe_text(value, proposal, client)) for label, value in tiles]
 
 
 TILE_LONG_VALUE = design_tokens.TILE_LONG_VALUE  # a longer tile value sets smaller in a wider tile (both renderers)

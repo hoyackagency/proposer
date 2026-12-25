@@ -74,7 +74,9 @@ def test_the_worked_example_to_the_cent():
 def test_the_glance_page_says_its_prices_are_before_the_offer():
     proposal, draft = example()
     assert docs._glance_body(proposal, draft, always=True).endswith("Before the offer in Pricing.")
-    proposal.offer_json = None
+    proposal.offer_json = None  # the free audit still changes the whole price the page states (17-36)
+    assert docs._glance_body(proposal, draft, always=True).endswith("Before the offer in Pricing.")
+    proposal.quote_lines[0].offer_json = None
     assert "Before the offer" not in docs._glance_body(proposal, draft, always=True)
 
 

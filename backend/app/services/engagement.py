@@ -688,14 +688,25 @@ def _summary(schedule: EngagementSchedule) -> str:
     return line
 
 
-def glance_tiles(schedule: EngagementSchedule) -> list[tuple[str, str]]:
+def _whole_sentence(schedule: EngagementSchedule, whole, payments: bool) -> str:
+    """What the items a person added in Pricing make of the price: the quote's own total, and what is due at signing
+    where the items add to the deposit. The milestone and payment tables stay the schedule's, and say so."""
+    line = f"With the items listed in Pricing, the {whole.words} is {_invoice_money(schedule, float(whole.amount))}"
+    if whole.due_at_signing is not None:
+        line += f", and {_invoice_money(schedule, float(whole.due_at_signing))} is due at signing"
+    return line + (". The payments below are for the milestones only." if payments else ".")
+
+
+def glance_tiles(schedule: EngagementSchedule, whole=None) -> list[tuple[str, str]]:
     """The (label, value) tiles the print renderer shows above the glance summary. Rendering only: the Markdown never
     carries them. Values come from the helpers the summary sentence uses, so the formats match; a tile with no value is
     dropped. Engine basis: price, duration, team, estimated completion. Model basis: price (none when the draft hides
-    it), duration, pace, milestones."""
+    it), duration, pace, milestones. `whole` (quote.WholePrice) is the price where a person added items in Pricing."""
     from app.services.engine_pricing_render import day
 
-    tiles: list[tuple[str, str]] = [] if schedule.prices_hidden else [("Total price", _price(schedule, schedule.total_price))]
+    price = (("Total price", _price(schedule, schedule.total_price)) if whole is None
+             else (whole.label, _invoice_money(schedule, float(whole.amount))))
+    tiles: list[tuple[str, str]] = [] if schedule.prices_hidden else [price]
     tiles.append(("Duration", weeks_text(weeks_shown(schedule))))
     if schedule.basis == "engine":
         if schedule.team:
@@ -827,9 +838,12 @@ _TRIM_LEVELS = (
 )
 
 
-def _compose(schedule, draft, level, *, terms_text, scope_hidden, chart) -> str:
+def _compose(schedule, draft, level, *, terms_text, scope_hidden, chart, whole=None) -> str:
     cell_limit, collapse, assumptions_kept, out_limit = level
-    parts = [_summary(schedule), _scope_table(schedule, draft, cell_limit)]
+    summary = _summary(schedule)
+    if whole is not None and not schedule.prices_hidden:
+        summary += " " + _whole_sentence(schedule, whole, bool(schedule.invoices and terms_text))
+    parts = [summary, _scope_table(schedule, draft, cell_limit)]
     if schedule.invoices and terms_text:
         parts.append(_payment_table(schedule, collapse))
         if chart and len(schedule.invoices) >= 2:
@@ -845,15 +859,16 @@ def _compose(schedule, draft, level, *, terms_text, scope_hidden, chart) -> str:
 
 
 def glance_markdown(schedule: EngagementSchedule, draft, *, terms_text: str | None,
-                    scope_hidden: bool, chart: bool) -> str:
+                    scope_hidden: bool, chart: bool, whole=None) -> str:
     """The glance section body, trimmed step by step until it fits one page; the chart is never trimmed.
 
-    Every figure comes from `schedule`; the draft supplies only scope, deferred-item and exclusions text. When the page
-    still overflows after the last step it is returned as is and prints on a second page.
+    Every figure comes from `schedule`, but the whole price where a person added items in Pricing (`whole`, a
+    quote.WholePrice); the draft supplies only scope, deferred-item and exclusions text. When the page still overflows
+    after the last step it is returned as is and prints on a second page.
     """
     body = ""
     for level in _TRIM_LEVELS:
-        body = _compose(schedule, draft, level, terms_text=terms_text, scope_hidden=scope_hidden, chart=chart)
+        body = _compose(schedule, draft, level, terms_text=terms_text, scope_hidden=scope_hidden, chart=chart, whole=whole)
         if _fits(body):
             break
     return body

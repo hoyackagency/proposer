@@ -408,6 +408,7 @@ SUMMARY_LABEL = "Quote Summary"
 OFFER_HEADER = ["Offer", "Applies to", "You save"]
 GLANCE_HEADER = ["What you get", "Price"]
 FREE, INCLUDED, NOTHING_DUE = "Free", "Included", "Nothing due"
+TOTAL_ROW = "Total price"  # the hours-based price and the one-time items together
 _PERIOD_PRICE = {"monthly": "a month", "quarterly": "a quarter", "semiannual": "every 6 months", "annual": "a year"}
 
 
@@ -494,6 +495,7 @@ def _summary_cells(t: QuoteTotals, counted: list[QuoteLineView]) -> dict[str, st
 
     everything = counted if t.labor_total == 0 else []
     return {"services": _money(t.labor_total), "one_time": cell(t.one_time_lines, one_time),
+            "one_time_total": _money(t.one_time_total),
             "monthly": cell(t.monthly_recurring, recurring), "annual": cell(t.annual_recurring, recurring),
             "first_year": cell(t.first_year_total, everything), "contract": cell(t.contract_value, everything),
             "due": _money(t.due_at_signing) if t.due_at_signing > 0 else NOTHING_DUE}
@@ -517,7 +519,11 @@ def summary(proposal, draft) -> QuoteSummary:
         wanted.append(("services", "Services (hours-based, above)"))
     if regular.one_time_lines > 0:
         wanted.append(("one_time", "Products and one-time fees"))
-    if any(v.billing in MONTHS_PER_PERIOD for v in counted):
+    recurs = any(v.billing in MONTHS_PER_PERIOD for v in counted)
+    if regular.labor_total > 0 and regular.one_time_lines > 0 and not recurs:
+        # The two rows above are one price to the client (17-36). Where an item recurs, the contract value row is the sum.
+        wanted.append(("one_time_total", TOTAL_ROW))
+    if recurs:
         wanted += [("monthly", "Monthly recurring"), ("annual", "Annual recurring"), ("first_year", "First-year amount"),
                    ("contract", f"Contract value over {regular.term_months} months")]
     if any(t.due_at_signing > 0 for t in sides):
@@ -582,6 +588,37 @@ def accepted_sentence(proposal) -> str | None:
     if acceptance is None or acceptance.price is None:
         return None
     return f"Accepted {day_text(acceptance.accepted_on)} at the {acceptance.price} price."
+
+
+@dataclass(frozen=True)
+class WholePrice:
+    """The hours-based price and the added items together, at the regular price, for the at-a-glance page (17-36)."""
+
+    label: str  # the tile's label
+    words: str  # as a sentence names it
+    amount: Decimal
+    due_at_signing: Decimal | None  # set only where the items add to the deposit the payment schedule states
+    before_offer: bool  # an offer in Pricing changes this amount
+
+
+def whole_price(proposal, draft) -> WholePrice | None:
+    """What the quote's totals add to the schedule's own price. None where the hours-based price is the whole price
+    (no counted item with a price) or is not shown (hidden or typed prices)."""
+    if proposal is None or not has_quote(proposal) or _hides_prices(draft):
+        return None
+    t = totals(proposal, draft)
+    if t.labor_total <= 0 or t.contract_value == t.labor_total:
+        return None
+    recurs = any(v.billing in MONTHS_PER_PERIOD and _counted(v) for v in stored_lines(proposal, effective_terms(proposal, draft)))
+
+    def amount(of: QuoteTotals) -> Decimal:
+        return of.contract_value if recurs else of.one_time_total
+
+    return WholePrice(
+        label="Contract value" if recurs else TOTAL_ROW,
+        words=f"contract value over {t.term_months} months" if recurs else "total price", amount=amount(t),
+        due_at_signing=t.due_at_signing if t.lines_deposit > 0 else None,
+        before_offer=_shown_side(proposal) != "regular" and amount(totals(proposal, draft, offer=True)) != amount(t))
 
 
 GLANCE_ITEMS = 12  # more would push the totals off the page

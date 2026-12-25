@@ -12,7 +12,7 @@ from app.services.export_check.checks import REGISTRY, check_quote_total_mismatc
 from app.services.export_check.facts import pricing_total, standard_facts
 from app.services.export_check.model import ExportFacts, ExportText, Section
 from app.services.export_check.runner import run
-from tests.quote_fixtures import mixed_quote
+from tests.quote_fixtures import draft_with, mixed_quote, pricing_model, quote_line
 
 CONTRACT_ROW = "| Contract value over 12 months | $"
 
@@ -204,3 +204,43 @@ def test_contiguous_tables_are_split_and_a_neighbour_table_is_not_masked() -> No
     tables = _quote_tables(contiguous)
     assert [t[0][0] for t in tables] == ["Item", "Quote Summary"] and [len(t[1]) for t in tables] == [1, 1]
     assert _without_quote_tables(contiguous).split("\n")[-2:] == ["Milestone | Hours | Estimate", "Build | 5 | $700.00"]
+
+
+def test_hours_price_with_an_added_item_states_one_total(tmp_path) -> None:
+    """17-36: the at-a-glance page called the hours alone "Total price", and Pricing listed both amounts without their sum."""
+    from uuid import uuid4
+
+    from app.models.proposal import Proposal
+    from app.schemas.quote import QuoteTerms
+    from app.services import engagement
+
+    proposal = Proposal(client_id=uuid4(), title="Email move", include_glance=True)
+    proposal.quote_terms_json = QuoteTerms(term_months=12, renewal="renew", deposit_basis="one_time_percent").model_dump_json()
+    draft = draft_with(pricing_model())
+    schedule = engagement.from_pricing_model(draft.pricing_model, draft.pricing_model.payment_terms)
+    draft = draft.model_copy(update={"engagement": {"schedule": schedule, "terms_text": "Payment terms: 20% deposit, then monthly."}})
+    client = Client(company_name="C")
+
+    def glance(markdown: str) -> str:
+        return markdown[markdown.index(f"# {engagement.GLANCE_HEADING}\n"):markdown.index("# Overview & Objectives\n")]
+
+    alone = _markdown(proposal, draft, tmp_path)
+    assert "for $1,950." in glance(alone) and "listed in Pricing" not in glance(alone) and "| Total price |" not in alone
+    assert docs._print_tiles(proposal, client, draft)[0] == ("Total price", "$1,950")
+
+    proposal.quote_lines = [quote_line(0, "Mailbox licence", "physical_good", "one_time", "1", "100.00", proposal_id=proposal.id)]
+    totals = quote.totals(proposal, draft)
+    assert (totals.one_time_total, totals.due_at_signing) == (Decimal("2050.00"), Decimal("410.00"))
+    markdown = _markdown(proposal, draft, tmp_path)
+    page = glance(markdown)
+    assert "for $1,950. " in page and "| Kickoff | Deposit | $390 | $390 |" in page  # the milestones' own price and schedule stay
+    assert ("With the items listed in Pricing, the total price is $2,050, and $410 is due at signing. "
+            "The payments below are for the milestones only.") in page
+    assert docs._print_tiles(proposal, client, draft)[0] == ("Total price", "$2,050")
+    assert ("| Services (hours-based, above) | $1,950.00 |\n| Products and one-time fees | $100.00 |\n| Total price | $2,050.00 |\n"
+            "| Due at signing | $410.00 |") in markdown
+    report = run(extract.from_markdown(markdown), _facts(proposal, draft))
+    assert not [f for f in report.findings if f.id in {"total_mismatch", "quote_total_mismatch", "stray_dollars"}]
+    wrong = markdown.replace("| Total price | $2,050.00 |", "| Total price | $2,000.00 |")
+    assert "quote_total_mismatch" in _ids(run(extract.from_markdown(wrong), _facts(proposal, draft)))
+

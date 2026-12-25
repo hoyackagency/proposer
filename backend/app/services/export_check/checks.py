@@ -187,6 +187,8 @@ def _without_quote_tables(text: str) -> str:
 def check_total_mismatch(text: ExportText, facts: ExportFacts) -> list[Hit]:
     if facts.pricing_total is None:
         return []
+    # With items a person added, the whole price is the quote's: the at-a-glance page states it beside the hours total.
+    whole = [float(getattr(facts.quote_totals, name)) for name in ("one_time_total", "contract_value")] if facts.quote_totals is not None else []
     hits = []
     for section in _pricing_sections(text):
         body = _without_quote_tables(section.text) if facts.quote_totals is not None else section.text
@@ -195,7 +197,7 @@ def check_total_mismatch(text: ExportText, facts: ExportFacts) -> list[Hit]:
             prefix = body[line_start:match.start()]
             if RECURRING_RE.search(match.group(2)) or LINE_ITEM_RE.search(prefix) or LINE_ITEM_RE.search(match.group(2)):
                 continue
-            if abs(_amount(match.group(3)) - facts.pricing_total) > 1:
+            if all(abs(_amount(match.group(3)) - total) > 1 for total in (facts.pricing_total, *whole)):
                 hits.append(Hit(section.heading, f"Total ${match.group(3)} differs from the priced total ${facts.pricing_total:,.0f}",
                                 excerpt(body, match.start(), match.end())))
     for section in text.sections:
@@ -213,6 +215,7 @@ QUOTE_AMOUNT_RE = re.compile(r"^\$\s?(\d[\d,]*(?:\.\d{1,2})?)$")
 
 def _quote_expected(totals) -> dict[str, Decimal]:
     return {"Services (hours-based, above)": totals.labor_total, "Products and one-time fees": totals.one_time_lines,
+            "Total price": totals.one_time_total,
             "Monthly recurring": totals.monthly_recurring, "Annual recurring": totals.annual_recurring,
             "First-year amount": totals.first_year_total, "Due at signing": totals.due_at_signing}
 
