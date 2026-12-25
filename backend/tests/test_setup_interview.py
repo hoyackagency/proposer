@@ -160,6 +160,7 @@ def _answer(member, text, section="services"):
 
 
 def test_the_status_says_where_the_hours_come_from_and_asks_nothing_more():
+    from decimal import Decimal
     from types import SimpleNamespace as Of
 
     from app.schemas.org_settings import EstimationSettings
@@ -172,13 +173,17 @@ def test_the_status_says_where_the_hours_come_from_and_asks_nothing_more():
                                          document_defaults=NEUTRAL_SETTINGS.document_defaults.model_copy(update={"document_profile": kind})))
 
     points = "Hours come from story points in the plan, 4 hours a point without AI."
-    add = 'To use your own numbers, add them in Settings, Proposals, "How you estimate", then pick them on the Price step of a proposal.'
+    add = 'To use your own numbers, add them in Settings, Proposals, "How you estimate" and mark "Start with this one on a proposal".'
     assert note("software_development") == f"{points} {add}"
     assert note("general") == f"Northstar suggests the hours on each proposal. {add}"
-    six = READY[0].model_copy(update={"key": "ours", "lines": [READY[0].lines[0].model_copy(update={"value": 6})]})
-    # Their 6 hours count when a proposal picks them; the first price of a plan is still made with 4.
+    six = READY[0].model_copy(update={"key": "ours", "lines": [READY[0].lines[0].model_copy(update={"value": Decimal(6)})]})
+    # Their 6 hours make the first price of a plan only once they are marked as the start.
     own = note("software_development", methods=[six])
-    assert own.startswith(points) and "Your own numbers can be picked on the Price step" in own
+    assert own.startswith(points) and 'mark a method "Start with this one on a proposal"' in own
+    assert note("software_development", methods=[six], default="ours") == (
+        'Hours come from story points in the plan, at your own 6 hours a point. Change it in Settings, Proposals, "How you estimate".')
+    counted = READY[3].model_copy(update={"key": "ours"})
+    assert note("software_development", methods=[counted], default="ours").startswith(f'{points} You start with "Counted work"')
     assert note("software_development", methods=[six.model_copy(update={"archived": True})]) == f"{points} {add}"
     assert note("software_development", rate=None) is None and note("software_development", rate=0) is None
     assert note("software_development", default="typed") is None

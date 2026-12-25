@@ -107,11 +107,12 @@ def test_the_prompt_states_the_configured_value_not_a_constant(gateway, engine, 
     assert "exactly 5:" in system and "100 hours, which is 20 story points at 5 hours per point" in system
 
 
-def test_an_inexact_cap_in_story_points_states_hours_only(gateway, engine, monkeypatch):  # noqa: F811
+def test_an_inexact_cap_in_story_points_is_rounded_down(gateway, engine, monkeypatch):  # noqa: F811
     monkeypatch.setattr(get_settings(), "planning_hours_per_story_point", Decimal(3))
     system = sent_system(gateway, engine, "jira_plan", jira_plan())
-    assert "may exceed 100 hours. A block's hours" in system and "exactly 3:" in system
-    assert _cap_in_story_points(100, Decimal(3)) == "" and _cap_in_story_points(100, None) == ""
+    assert "may exceed 100 hours, which is at most 33 story points at 3 hours per point. A block's hours" in system
+    assert "exactly 3:" in system and _cap_in_story_points(100, None) == "" and _cap_in_story_points(100, Decimal(120)) == ""
+    assert _cap_in_story_points(100, Decimal(3)) == ", which is at most 33 story points at 3 hours per point"
     assert _cap_in_story_points(100, Decimal(8)) == ", which is 12.5 story points at 8 hours per point"
 
 
@@ -188,9 +189,13 @@ def test_a_rate_that_cannot_be_a_delivery_rate_stops_the_settings_from_loading(m
     (100, "4", ", which is 25 story points at 4 hours per point"),
     (100, "8", ", which is 12.5 story points at 8 hours per point"),
     (100, "2.5", ", which is 40 story points at 2.5 hours per point"),
-    (100, "6", ""), (100, "7", ""), (100, "12", ""), (100, "1.5", ""), (80, "9", ""), (40, "6", ""), (100, "3", ""),
+    (100, "6", ", which is at most 16 story points at 6 hours per point"),
+    (100, "7", ", which is at most 14 story points at 7 hours per point"),
+    (80, "9", ", which is at most 8 story points at 9 hours per point"),
+    (40, "6", ", which is at most 6 story points at 6 hours per point"),
+    (100, "120", ""),
 ])
-def test_the_cap_is_stated_in_story_points_only_when_the_figure_is_exact(cap, rate, tail):
+def test_the_cap_is_stated_in_story_points_exact_or_rounded_down(cap, rate, tail):
     assert _cap_in_story_points(cap, Decimal(rate)) == tail
 
 

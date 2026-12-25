@@ -101,6 +101,7 @@ class MixedEstimate:
     quote_percentile: int = 70
     use_status: Literal["committed", "scenario_only"] = "committed"
     uncertainty_method: Literal["maturity_cone", "monte_carlo"] | None = None
+    own_allowance: Decimal | None = None  # percent, from the firm's own method
     risk_model: RiskModelInput | None = None
     risk_policy: RiskPolicy | None = None
     sensitivity: bool = False
@@ -358,7 +359,8 @@ def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassifica
                 for p in options.percentiles
             }
     else:
-        mults = {p: multiplier(options.priced_state, p, reg) for p in options.percentiles}
+        own = None if options.own_allowance is None else 1 + options.own_allowance / 100
+        mults = {p: multiplier(options.priced_state, p, reg) if own is None or p == 50 else own for p in options.percentiles}
         totals = {p: base if options.story_points and p == 50 else base * m for p, m in mults.items()}
         line_hours = {}
         for p in options.percentiles:
@@ -405,6 +407,7 @@ def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassifica
         milestone_groups=groups, milestone_ids=ids, displayed=displayed, role_hours=role_hours, base=base,
         size=scope.size, dependencies=dependencies, ai_adjustments=ai_adjustments, simulation=simulation,
         quote_percentile=quote_percentile, use_status="scenario_only" if scenario_only else "committed",
+        own_allowance=options.own_allowance,
         uncertainty_method=("monte_carlo" if simulation is not None else "maturity_cone") if phase3_active else None,
         risk_model=risk_model, risk_policy=risk_policy,
     )

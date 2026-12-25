@@ -52,6 +52,7 @@ from app.services.variants import registry as variant_registry
 from app.services import exhibits as exhibits_service
 from app.services import greeting
 from app.services import quote as quote_service
+from app.services.quote_quantity import is_from
 from app.services.document_profiles import PROMISE_RULE
 from app.services.price_text import (name_without_monthly_fee, name_without_price, without_monthly_fee, without_prices,
                                      without_stale_prices)
@@ -4281,7 +4282,7 @@ def _campaign_context_block(campaigns: list[Campaign], *, rate_approved: bool = 
             lines.append("Pricing schema:")
             lines.extend(f"- {key}: {value}" for key, value in pricing_schema.items())
 
-        quoted = {line.name.casefold() for line in quote_lines if line.quantity_basis == f"offering:{campaign.offering_key}"}
+        quoted = {line.name.casefold() for line in quote_lines if is_from(line.quantity_basis, campaign.offering_key)}
         pricing_table = [] if typed else [
             row for row in _loads_list(campaign.default_pricing_table_json)
             if not (isinstance(row, dict) and " ".join(str(row.get("milestone") or campaign.name).split()).casefold() in quoted)]

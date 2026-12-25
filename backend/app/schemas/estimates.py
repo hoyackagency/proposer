@@ -118,7 +118,7 @@ class MethodEstimateWrite(BaseModel):
 
 class MethodEstimateRead(BaseModel):
     """`used`: the draft's price comes from it, at `rate`; `live_rate` is the rate the proposal has now. `from_plan`: the
-    plan's tasks and points, not used yet. `missing` names the numbers to fill in; then there are no figures."""
+    plan's tasks and points, not used yet, and `plan_hours_per_point` is what the plan and its price count for a point. `missing` names the numbers to fill in; then there are no figures."""
 
     method: EstimationMethod
     items: list[EstimateItem]
@@ -126,6 +126,7 @@ class MethodEstimateRead(BaseModel):
     live_rate: float | None = None
     used: bool = False
     from_plan: bool = False
+    plan_hours_per_point: float | None = None
     show_comparison: bool = False
     missing: list[str] = []
     without_ai: EstimateFigures | None = None

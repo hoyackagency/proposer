@@ -314,6 +314,7 @@ class QuoteLineRead(_ReadModel):
     quantity_basis: str
     scope_ref: str
     clin: str | None
+    check_quantity: bool = False  # a price per unit whose quantity nobody has saved yet
 
 
 class QuoteVersionRead(_ReadModel):
@@ -371,6 +372,7 @@ class QuoteLineOut(_ReadModel):
     scope_ref: str
     clin: str | None
     offer: LineOffer | None = None  # a person gave this item for free; a price of 0 alone never means that
+    check_quantity: bool = False  # a price per unit whose quantity nobody has saved yet
 
 
 class QuoteTotalsOut(_ReadModel):

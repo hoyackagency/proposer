@@ -22,14 +22,17 @@ from app.models import (
     ProposalDefinitionSnapshot,
     ProposalSource,
 )
+from app.schemas.estimation_method import EstimationMethod
 from app.services.engine_runs.schemas import (
-    CapacitySettings,
     EngineRunInput,
     Maturity,
+    OwnMethod,
     RequirementInput,
     StoryPointDeliveryBlockInput,
     StoryPointTaskInput,
+    own_capacity,
 )
+from app.services.estimates import start
 from app.services.planning_documents import templates
 from app.services.planning_documents.catalog import (
     DOCUMENT_CATALOG,
@@ -482,13 +485,16 @@ def engine_input_from_jira(proposal: Proposal, jira_version: PlanningDocumentVer
     return engine_input_from_plan(
         jira_version.content, proposal.max_block_hours, source_id=str(jira_version.id),
         maturity_evidence=f"Reviewed Jira plan version {jira_version.version} ({jira_version.content_sha256}).",
+        method=start.of_plan(jira_version.document),
     )
 
 
-def engine_input_from_plan(content: dict, max_block_hours, *, source_id: str, maturity_evidence: str) -> EngineRunInput:
+def engine_input_from_plan(content: dict, max_block_hours, *, source_id: str, maturity_evidence: str,
+                           method: EstimationMethod | None = None) -> EngineRunInput:
     """The engine input for a Jira plan's content: pure, with no guard on review state (the callers hold those). The
     reviewed-version path and the generation's dry run both build the input here, so what generation checks is what the
-    engine will be given."""
+    engine will be given. `method`: the copy of the firm's own method the plan was made with. Its hours a point stand on the
+    tasks already; the run takes its hours a week and its allowance."""
     # Stored roles are free text; the engine takes its four, so map them here (the stored content is left as it is).
     plan = validate_content("jira_plan", with_engine_roles(content))
     blocks = build_delivery_blocks(plan, max_block_hours)
@@ -582,7 +588,8 @@ def engine_input_from_plan(content: dict, max_block_hours, *, source_id: str, ma
             evidence=maturity_evidence,
             sources=[source_id],
         ),
-        capacity=CapacitySettings(start_date=date.today()),
+        capacity=own_capacity(method),
+        own_method=OwnMethod.of(method) if method is not None else None,
         packages=packages,
         bidding_methodology="story_points",
         delivery_block_cap_hours=max_block_hours,

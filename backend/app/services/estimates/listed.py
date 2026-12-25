@@ -13,6 +13,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from app.models import Campaign
 from app.models.quote import QuoteLine
 from app.services.price_text import amount_number
+from app.services.quote_quantity import basis_of
 
 # A period says how often the price is due only where it belongs to the price: "$25 per user per month", "$99, billed
 # monthly", "Monthly fee: $99". "Delivered in 2 months" and "a monthly report" say something else.
@@ -177,6 +178,6 @@ def add_lines(session, proposal, offering: Campaign, held_names: Collection[str]
         held.add(row.name.casefold())
         out.append(QuoteLine(
             proposal_id=proposal.id, position=position + len(out), name=row.name, description=row.scope, unit=row.unit, billing=row.billing,
-            kind=kind(row.billing), unit_price=row.price, quantity_basis=f"offering:{offering.offering_key}",
+            kind=kind(row.billing), unit_price=row.price, quantity_basis=basis_of(offering.offering_key),
             scope_ref=f"{offering.name}: {row.name}"[:500]))
     return out

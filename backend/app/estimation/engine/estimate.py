@@ -42,6 +42,7 @@ class EstimateOptions:
     package_hours_multipliers: dict[str, Decimal] = field(default_factory=dict)
     delivery_block_cap_hours: Decimal | None = None
     story_points: bool = False
+    own_allowance: Decimal | None = None  # percent on top of the expected hours, in place of the cone's
 
 
 @dataclass(frozen=True)

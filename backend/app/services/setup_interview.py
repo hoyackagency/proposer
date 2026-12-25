@@ -112,8 +112,10 @@ def starting_values(current):
 
 def hours_note(session, organization_id, current) -> str | None:
     """How the hours behind the rate are worked out and where to use other numbers; None where hours make no price. It asks
-    nothing. The first price of a plan uses the server's hours a point; a firm's own method counts once a proposal picks it."""
+    nothing. A new plan uses the story point method the firm starts with, and the server's hours a point where it marked none;
+    any other method counts once a proposal picks it."""
     from app.core.config import get_settings
+    from app.services.estimates.start import hours_a_point, marked, marked_points
     from app.services.planning_documents.templates import resolve
 
     if current.estimation.default == TYPED_PRICES or not current.commercial.default_billing_rate:
@@ -122,13 +124,23 @@ def hours_note(session, organization_id, current) -> str | None:
         points = resolve(session, organization_id, current.document_defaults.document_profile).methodology == "story_points"
     except ValueError:  # a template that is no longer there
         points = False
-    each = get_settings().planning_hours_per_story_point
+    own, started = marked_points(current.estimation), marked(current.estimation)
+    each = hours_a_point(own) if own is not None else get_settings().planning_hours_per_story_point
+    where = 'Settings, Proposals, "How you estimate"'
+    if points and own is not None:
+        return f"Hours come from story points in the plan, at your own {_hours(each)} a point. Change it in {where}."
     how = "Northstar suggests the hours on each proposal."
     if points:
-        how = "Hours come from story points in the plan" + (f", {each.normalize():f} hours a point without AI." if each else ".")
+        how = "Hours come from story points in the plan" + (f", {_hours(each)} a point without AI." if each else ".")
+    if started is not None:
+        return f'{how} You start with "{started.name}": check it on the Price step of a proposal and save it there to use its numbers.'
     if any(not method.archived for method in current.estimation.methods):
-        return f'{how} Your own numbers can be picked on the Price step of a proposal. Change them in Settings, Proposals, "How you estimate".'
-    return f'{how} To use your own numbers, add them in Settings, Proposals, "How you estimate", then pick them on the Price step of a proposal.'
+        return f'{how} To use your own numbers from the start, mark a method "Start with this one on a proposal" in {where}. You can also pick one on the Price step.'
+    return f'{how} To use your own numbers, add them in {where} and mark "Start with this one on a proposal".'
+
+
+def _hours(number) -> str:
+    return "1 hour" if number == 1 else f"{number.normalize():f} hours"
 
 
 def status(session, organization_id, can_set_up=True):

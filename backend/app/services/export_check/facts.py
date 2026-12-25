@@ -209,6 +209,7 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
         # Rule R10: `draft` is the one the export path bound; totals() reads its schedule and nothing is re-bound here.
         quote_totals=quote.totals(proposal, draft) if quote.has_client_quote(proposal) else None,
         quote_summary=quote.summary(proposal, draft) if quote.has_offer(proposal) else None,
+        unsaid_quantities=tuple((line.name, line.unit) for line in proposal.quote_lines if line.check_quantity),
         **price_choice_facts(proposal, pricing, draft),
     )
 

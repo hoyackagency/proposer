@@ -77,6 +77,7 @@ class ExportFacts:
     planning_fee: bool = False  # the price is a planning engagement's fee, which cannot be hidden
     # The person types the prices as quote items: the amounts they typed, and those the client's own words name. None: not typed.
     typed_amounts: frozenset[float] | None = None
+    unsaid_quantities: tuple[tuple[str, str], ...] = ()  # (item, unit) of each price per unit whose quantity nobody saved
     # Where prices are hidden: the amounts that may be named outside Pricing (quote items, the client's own words).
     known_amounts: frozenset[float] | None = None
 

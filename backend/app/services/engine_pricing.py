@@ -39,6 +39,7 @@ class OfferView(BaseModel):
     # and a firm's story points print without the hours behind them.
     weeks_only: bool = Field(default=False, exclude_if=lambda value: not value)
     points_only: bool = Field(default=False, exclude_if=lambda value: not value)
+    own_method: str | None = Field(default=None, exclude_if=lambda value: value is None)  # made with the firm's own method: its name
     hidden_notes: list[str] = Field(default=[], exclude_if=lambda value: not value)  # the method notes a person took out
 
 
@@ -283,6 +284,7 @@ def _view(run: EngineRun, row: dict, client: dict, *, firm: bool = False) -> Off
         bidding_methodology=client.get("bidding_methodology"), delivery_blocks=client.get("delivery_blocks"),
         approved_rate=approved,
         simulated=_simulated(run.outputs), ai_work=_ai_work(run.outputs), firm=firm,
+        own_method=(inputs.get("own_method") or {}).get("name"),
     )
 
 
