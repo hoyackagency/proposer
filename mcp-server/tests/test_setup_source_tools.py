@@ -62,7 +62,7 @@ def test_the_whole_text_is_read_saved_and_told_with_what_is_held_back(monkeypatc
                          {"id": 3, "name": "earlier.example", "asks": "later"}])
     api = Api(fill("queued"), fill("running"), fill("completed"), done)
     answer = told(ask(api, "fill_setup_from_text", text=TEXT, websites=["pinemill.example"], section="services"))
-    assert api.forms[0] == {"texts": [TEXT], "urls": ["pinemill.example"]}  # for every part, not only the one asked about
+    assert api.forms[0] == {"texts": [TEXT], "urls": ["pinemill.example"], "fill_in": True}  # for every part, not only the one asked about
     assert [one[:2] for one in api.calls] == [("POST", "/setup/autofill/batch"), ("GET", f"/setup/autofill/{FILL}"),
                                               ("GET", f"/setup/autofill/{FILL}"), ("POST", f"/setup/autofill/{FILL}/save-stated")]
     assert answer["status"] == "completed"
@@ -75,8 +75,8 @@ def test_only_an_answer_that_says_nothing_on_its_own_is_read_again_for_its_quest
     name = field("business.identity.legal_name", "Legal name", "Pine Mill", made="2026-12-25T10:01:00Z")
     api = Api(fill(), fill(), fill(), fill("completed", name))
     assert told(ask(api, "fill_setup_from_text", text="Pine Mill", section="business"))["filled"][0]["value"] == "Pine Mill"
-    assert [one for one in api.forms if one] == [{"texts": ["Pine Mill"], "urls": []},
-                                                 {"texts": ["Pine Mill"], "urls": [], "scope": ["business"]}]
+    assert [one for one in api.forms if one] == [{"texts": ["Pine Mill"], "urls": [], "fill_in": True},
+                                                 {"texts": ["Pine Mill"], "urls": [], "fill_in": True, "scope": ["business"]}]
     api = Api(fill(), fill())
     assert told(ask(api, "fill_setup_from_text", text="Pine Mill"))["filled"] == [] and not api.answers
 
@@ -113,6 +113,6 @@ def test_a_form_is_sent_as_one_and_an_error_keeps_its_status():
     client = ProposerClient(base_url="http://test/api/v1", api_key="k")
     client._client = httpx.Client(base_url="http://test/api/v1", transport=httpx.MockTransport(answer))
     with pytest.raises(ProposerError) as caught:
-        client.request("POST", "/setup/autofill/batch", data={"texts": ["a b", "c"], "urls": []})
-    assert seen[0].headers["content-type"] == "application/x-www-form-urlencoded" and seen[0].content == b"texts=a+b&texts=c"
+        client.request("POST", "/setup/autofill/batch", data={"texts": ["a b", "c"], "urls": [], "fill_in": True})
+    assert seen[0].headers["content-type"] == "application/x-www-form-urlencoded" and seen[0].content == b"texts=a+b&texts=c&fill_in=true"
     assert caught.value.status == 422 and caught.value.said == "No. (nothing_read)"

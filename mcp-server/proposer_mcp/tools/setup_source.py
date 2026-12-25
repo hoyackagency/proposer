@@ -30,7 +30,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         saved. held lists what was not, with the reason: the owner decides on those on the setup page. Say both.
         status reading: it goes on by itself. Use get_filled_setup later. status refused: say what message says.
         """
-        sources = {"texts": [text] if text.strip() else [], "urls": websites or []}
+        # fill_in: the server saves what it finds when the read ends, also when nobody looks on.
+        sources = {"texts": [text] if text.strip() else [], "urls": websites or [], "fill_in": True}
         until = monotonic() + SECONDS
         told = _read(client, sources, until)
         if section and told["status"] == "completed" and not told["filled"] and not told["held"] and until - monotonic() > 20:
@@ -71,8 +72,8 @@ def _told(client, fill, sent=None):
         return {"id": fill["id"], "status": "reading"}
     if fill["status"] != "completed":
         return {"id": fill["id"], "status": "refused", "message": fill.get("error") or "This could not be read."}
-    # THE PLACE TO CONNECT with plan 17-44: once the server saves a finished read by itself, this call changes nothing
-    # (repeating it never does) and can go. What it answers is read the same way.
+    # The server saves a read with fill_in by itself. This asks for the same once more, as the setup page does: a server
+    # from before does not know fill_in, and what is saved is never saved twice.
     fill = client.post(f"/setup/autofill/{UUID(fill['id'])}/save-stated")
     since, filled, held = _time(fill["created_at"]), [], []
     for source in fill.get("sources") or []:
