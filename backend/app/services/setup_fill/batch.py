@@ -27,6 +27,8 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
   that was switched off, "later": its details that are asked after a yes to it}}. Only a yes of a person saves it (decide.py).
 - fill_in: the sources were given to fill in the setup, so nearly all of it is saved with no question (by_itself.py). A read
   that carries on an earlier one goes by its own.
+- out: the person took out everything that the read had filled in. Nothing of it is saved again without a yes (decide.py),
+  and the next read does not carry it on.
 - moved: on an earlier read, the id of the one that carries it on (carry.py). It takes no more decisions.
 - work: only while the read runs, removed with the source text (jobs._finish).
   {"windows": [{"page": bool, "parts": [[source id, start, end]]}], "done": [[window, group]] read so far, "found": the
@@ -682,6 +684,8 @@ def _carry_on(session, row):
         return
     ended = old.finished_at if old.finished_at.tzinfo else old.finished_at.replace(tzinfo=UTC)  # SQLite drops it
     before = old.result_json
+    if before.get("out"):  # all of it was taken out: the same words read again are new
+        return
     again = carry.read_again(row.result_json, before)
     if not (again or carry.is_open(before) or carry.refused(before) or datetime.now(UTC) - ended < CARRY):
         return

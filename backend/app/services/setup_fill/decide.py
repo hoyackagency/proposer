@@ -175,6 +175,7 @@ class _Work:
         self.problems = stored.get("problems", {})  # path: [hold, reason], what the last automatic save left out
         self.confirmed = stored.get("confirmed_contract_defaults", False)
         self.fills = bool(stored.get("fill_in"))  # what was given is saved with no question but those of by_itself.py
+        self.out = bool(stored.get("out"))  # the person took all of it out: nothing is saved by itself until a yes
         self.waiting = {source.id for source in self.sources.values() if source.asks}  # whose they are is not known
         self.shown = frozenset(self.waiting)  # a person was asked: only their answer says it, not a yes to another file
         # What reading and combining held, and each item's name as read, before this module writes over them.
@@ -206,6 +207,9 @@ class _Work:
                   "held": self.held, "names": self.names, "aside": self.aside, "waiting": sorted(self.waiting),
                   "said": self.said, "again": self.again, "clients": self.clients,
                   "confirmed_contract_defaults": self.confirmed}
+        result.pop("out", None)
+        if self.out:
+            result["out"] = True
         if result != self.fill.result_json:
             self.fill.result_json = result
             self.fill.updated_at = datetime.now(UTC)
@@ -734,6 +738,9 @@ class _Work:
     def automatic(self, only=None):
         """Save everything that is safe, or what is safe of the items in `only`. What was saved can make more safe (a
         name, a rate), so look again after it."""
+        if self.out:
+            self.refresh()
+            return
         self.problems = {path: why for path, why in self.problems.items() if only is not None and path not in only}
         for _ in range(5):
             self.refresh()
@@ -1571,6 +1578,17 @@ class _Work:
         self._confirm_contract()
         return refused
 
+    def take_out(self, waiting, refused):
+        """The rest of an undo of everything. What waits goes too, so that a rate given later does not bring it back, and a
+        value that the person has changed since is theirs."""
+        for path in waiting:
+            self.approved.pop(path, None)
+            self.decide(path, "undone", automatic=True)
+            self._take_along(path, "undone")
+        for one in refused:
+            self.decisions[one.path]["automatic"] = False
+        self.out = True
+
     def undo_copies(self):
         """A fact that only repeats company, signer or service details goes when one of them is undone. Reads leave such
         facts out now (combine.py), and earlier ones saved them. A yes of a person stays, and so does an older fact."""
@@ -1837,6 +1855,7 @@ def accept(session, fill, paths, edits, principal, quotes=None) -> ApplyResult:
     edits = visible(edits)
 
     def action(work):
+        work.out = False
         work.divide()
         work.accept(paths, work._with_changed_prices(paths, edits, quotes or {}))
         work._answer_quotes(quotes or {})
@@ -1868,12 +1887,15 @@ def skip(session, fill, paths, everything, principal, later=False) -> SetupFill:
 
 def undo(session, fill, paths, principal, everything=False) -> tuple[SetupFill, list[NotUndone]]:
     """Put back the values from before. A value changed since stays, and is listed with the reason. With `everything`, all
-    that this read saved by itself. What an earlier read saved stays."""
+    that this read saved by itself, and the services that wait for the rate. What an earlier read saved stays."""
     def action(work):
+        waiting = work.waited() if everything else ()
         mine = [path for path, made in work.decisions.items() if made["state"] == "saved" and made["automatic"]
                 and made.get("read") == str(fill.id)] if everything else paths
         refused = work.undo(work.with_method(mine))
         work.undo_copies()
+        if everything:
+            work.take_out(waiting, refused)
         work.refresh()
         return refused
 

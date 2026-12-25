@@ -88,7 +88,7 @@ def test_it_is_saved_when_the_read_ends_and_one_undo_takes_it_out(reader, db_ses
     assert (now.identity.prepared_by, now.identity.signature) == (before.identity.prepared_by, None) and now.writer.facts == [] and now.writer.past_performance == [] and now.writer.policies == []
     assert now.commercial.default_billing_rate == 150 and [one["path"] for one in undone["refused"]] == [RATE]
     assert not any(row.is_active for row in services(db_session).values())
-    assert undone["fill"]["filled_in"] == 1
+    assert undone["fill"]["filled_in"] == 0  # the changed rate is the person's own now
     reader.client.post(f"{ROOT}/{body['id']}/save-stated")  # the page that is opened again puts nothing back
     assert settings(db_session).writer.facts == []
     out = [path for path, field in fields(undone["fill"]).items() if field["decision"] and field["decision"]["state"] == "undone"]
@@ -115,6 +115,41 @@ def test_a_price_for_a_user_is_never_the_rate_and_the_services_wait(reader, db_s
     body = finish(reader.client, db_session, send(reader.client, texts=[WORDS], fill_in="true"))
     assert settings(db_session).commercial.default_billing_rate is None and services(db_session) == {}
     assert found(body, "Laptop setup")["hold"] == "rate_needed"
+
+
+def test_an_undo_of_everything_takes_the_waiting_services_along_and_the_same_words_can_be_read_again(reader, db_session):
+    def give_rate(rate):
+        now = reader.client.get("/api/v1/settings").json()
+        assert reader.client.patch("/api/v1/settings/commercial", headers={"If-Match": str(now["version"])},
+                                   json={**now["settings"]["commercial"], "default_billing_rate": rate}).status_code == 200
+
+    def decided(body):
+        return {field["decision"] and field["decision"]["state"] for path, field in fields(body).items()
+                if field["proposed"] and path in ("services.offerings[0]", "services.offerings[1]")}
+
+    reader.answers = answers("Managed IT support: $85 per user per month")
+    body = finish(reader.client, db_session, send(reader.client, texts=[WORDS], fill_in="true"))
+    undone = reader.client.post(f"{ROOT}/{body['id']}/undo", json={"all": True}).json()["fill"]
+    assert decided(undone) == {"undone"} and undone["filled_in"] == 0
+    give_rate(120)
+    reader.client.post(f"{ROOT}/{body['id']}/save-stated")
+    assert services(db_session) == {} and settings(db_session).writer.facts == []  # a rate given later brings nothing back
+
+    body = finish(reader.client, db_session, send(reader.client, texts=[WORDS], fill_in="true"))  # and nothing holds a new read
+    assert settings(db_session).writer.facts == ["We work in Austin"] and settings(db_session).commercial.default_billing_rate == 120
+    assert {name: row.default_billing_rate for name, row in services(db_session).items()} == {"Managed IT support": 120, "Laptop setup": 120}
+    assert decided(body) == {"saved"}
+
+
+def test_waiting_services_that_were_taken_out_wait_again_when_put_back(reader, db_session):
+    reader.answers = answers("Managed IT support: $85 per user per month")
+    body = finish(reader.client, db_session, send(reader.client, texts=[WORDS], fill_in="true"))
+    undone = reader.client.post(f"{ROOT}/{body['id']}/undo", json={"all": True}).json()["fill"]
+    out = [path for path, field in fields(undone).items() if field["decision"] and field["decision"]["state"] == "undone"]
+    assert reader.client.post(f"{ROOT}/{body['id']}/apply", json={"accept": out}).status_code == 200
+    again = reader.client.get(f"{ROOT}/{body['id']}").json()
+    assert found(again, "Laptop setup")["hold"] == "rate_needed" and found(again, "Laptop setup")["decision"] is None
+    assert settings(db_session).writer.facts == ["We work in Austin"]
 
 
 @pytest.mark.parametrize(("amount", "words", "hourly"), [
