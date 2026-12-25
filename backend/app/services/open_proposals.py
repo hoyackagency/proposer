@@ -9,6 +9,7 @@ Open is Draft, Sent or Pending. Each row carries
 * what it waits on: one rule (``waits_on``), so every screen gives the same answer;
 * the day its wait counts from: a draft's last change, or the last time it was marked Sent (``proposal_send``). Without
   a saved sent day (a proposal sent before the table existed) the last change counts;
+* for a draft, what the rule for its next step asks (``open_facts``), so a list names the same step as its page;
 * whether a discovery link started it (``started_by_links``: ``sales_funnel_handoff`` has a row for each such proposal).
 
 Nothing here filters by organization: the request's session does (app.core.tenancy), so another organization's
@@ -25,7 +26,7 @@ from sqlmodel import Session, func, select
 
 from app.models import Client, PricingModel, Proposal, ProposalSend, SalesFunnelHandoff
 from app.schemas.dashboard import OpenProposal
-from app.services import quote
+from app.services import open_facts, quote
 from app.services.commercial import (draft_hides_prices, draft_types_prices, earliest_open_day,
                                      estimate_hides_prices)
 from app.services.estimates.store import TYPED_PRICE_TYPE, prices
@@ -158,7 +159,8 @@ def _row(session: Session, proposal: Proposal, client: str, sent_at: datetime | 
     return OpenProposal(
         id=proposal.id, client=client, title=proposal.title, project_name=proposal.project_name, status=status,
         waits_on=need, question=question, write_failed=failed, price=round(price, 2), prices_hidden=left_out,
-        updated_at=changed, sent_at=sent_at, waiting_since=sent_at or changed, from_link=from_link)
+        updated_at=changed, sent_at=sent_at, waiting_since=sent_at or changed, from_link=from_link,
+        facts=open_facts.readable(session, proposal, run, need, price > 0 or left_out) if status == "draft" else None)
 
 
 def list_open(session: Session) -> list[OpenProposal]:
