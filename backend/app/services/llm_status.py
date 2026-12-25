@@ -168,3 +168,25 @@ def status(session) -> dict:
             del _cache[next(iter(_cache))]
         _cache[key] = (time.monotonic(), result)
     return result
+
+
+def for_people(session) -> dict:
+    """Whether the AI service can write and review now, for anyone signed in: two words and no profile or model name.
+    It is the cached status() above, so it costs nothing more.
+
+    Both need the gateway to answer. Writing also needs the writer's profile attested; reviews need one attested
+    reviewer that is not on hold. In runtime-gateway mode the manifest is the caller's own runtime's, and status() reads
+    it only when a call fetched it in the last minutes. Without it nothing is known against a profile: a runtime that
+    sleeps wakes for the next draft, so that is not called an outage."""
+    found = status(session)
+    profiles, reviewers = found["profiles"], found["profiles"]["reviewers"]
+    unread = runtime_resolver.gateway_enabled() and not found["manifest"]["present"]
+    on_hold = {seat["profile"] for seat in reviewers["quarantined"]}
+    missing = set() if unread else set(reviewers["missing"])
+    reviewer = any(each.profile not in on_hold | missing for each in default_reviewers())
+
+    def word(ready: bool) -> str:
+        return "ready" if found["gateway"]["ok"] and ready else "unavailable"
+
+    return {"writing": word(unread or profiles["writer"]["attested"]), "reviews": word(reviewer),
+            "checked_at": found["checked_at"]}

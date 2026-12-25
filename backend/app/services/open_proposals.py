@@ -8,7 +8,8 @@ Open is Draft, Sent or Pending. Each row carries
   items with a price of their own. A Gov proposal has no quote items: its newest saved price counts;
 * what it waits on: one rule (``waits_on``), so every screen gives the same answer;
 * the day its wait counts from: a draft's last change, or the last time it was marked Sent (``proposal_send``). Without
-  a saved sent day (a proposal sent before the table existed) the last change counts.
+  a saved sent day (a proposal sent before the table existed) the last change counts;
+* whether a discovery link started it (``started_by_links``: ``sales_funnel_handoff`` has a row for each such proposal).
 
 Nothing here filters by organization: the request's session does (app.core.tenancy), so another organization's
 proposals, and another member's private drafts, are never read.
@@ -22,7 +23,7 @@ from uuid import UUID
 
 from sqlmodel import Session, func, select
 
-from app.models import Client, PricingModel, Proposal, ProposalSend
+from app.models import Client, PricingModel, Proposal, ProposalSend, SalesFunnelHandoff
 from app.schemas.dashboard import OpenProposal
 from app.services import quote
 from app.services.commercial import (draft_hides_prices, draft_types_prices, earliest_open_day,
@@ -132,11 +133,20 @@ def readable_wait(session: Session, proposal: Proposal, run, price: float, left_
         return ("ready" if status == "draft" else status), None, False
 
 
+def started_by_links(session: Session, proposals: list[Proposal]) -> set[UUID]:
+    """Which of `proposals` a brief from a discovery link started. The handoffs are not scoped by the session, so only
+    the proposals the session has already read are asked about."""
+    if not proposals:
+        return set()
+    return set(session.exec(select(SalesFunnelHandoff.proposal_id)
+                            .where(SalesFunnelHandoff.proposal_id.in_([proposal.id for proposal in proposals]))).all())
+
+
 def _utc(moment: datetime) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
-def _row(session: Session, proposal: Proposal, client: str, sent_at: datetime | None) -> OpenProposal:
+def _row(session: Session, proposal: Proposal, client: str, sent_at: datetime | None, from_link: bool) -> OpenProposal:
     from app.services.proposal_writer_service import _latest_writer_run
 
     run = _latest_writer_run(session, proposal.id)
@@ -148,7 +158,7 @@ def _row(session: Session, proposal: Proposal, client: str, sent_at: datetime | 
     return OpenProposal(
         id=proposal.id, client=client, title=proposal.title, project_name=proposal.project_name, status=status,
         waits_on=need, question=question, write_failed=failed, price=round(price, 2), prices_hidden=left_out,
-        updated_at=changed, sent_at=sent_at, waiting_since=sent_at or changed)
+        updated_at=changed, sent_at=sent_at, waiting_since=sent_at or changed, from_link=from_link)
 
 
 def list_open(session: Session) -> list[OpenProposal]:
@@ -164,5 +174,6 @@ def list_open(session: Session) -> list[OpenProposal]:
         select(ProposalSend.proposal_id, func.max(ProposalSend.sent_at))
         .where(ProposalSend.proposal_id.in_([proposal.id for proposal in proposals]))
         .group_by(ProposalSend.proposal_id)).all())
-    return [_row(session, proposal, names.get(proposal.client_id) or "Unknown", sent.get(proposal.id))
+    linked = started_by_links(session, proposals)
+    return [_row(session, proposal, names.get(proposal.client_id) or "Unknown", sent.get(proposal.id), proposal.id in linked)
             for proposal in proposals]
