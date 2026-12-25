@@ -283,6 +283,17 @@ def test_the_logo_survives_other_saves_but_not_another_logo(batch):
     assert batch.post("undo", paths=[LOGO])["refused"] == [] and batch.settings().identity.logo_light is None
 
 
+def test_all_the_rest_is_put_back_without_a_logo_that_is_no_longer_kept(batch):
+    site = [{"id": 1, "kind": "url", "name": "acme.test", "state": "read"}]
+    batch.add({LOGO: ("logo", {"current": {"logo_light": None, "version": 1}}), LEGAL: "Acme LLC"}, logo=png(), sources=site,
+              about={"1": {"domain": "acme.test", "business": ["Acme"]}}).save()
+    assert batch.state(LOGO) == "saved"
+    batch.post("undo", all=True)
+    assert batch.settings().identity.logo_light is None and batch.settings().identity.legal_name == ""
+    batch.accept(LOGO, LEGAL)
+    assert batch.settings().identity.legal_name == "Acme LLC" and batch.state(LOGO) == "skipped"
+
+
 # ---- whose ----
 
 FILE = [{"id": 1, "kind": "file", "name": "brochure.pdf", "state": "read"}]
@@ -597,7 +608,7 @@ def test_the_details_of_an_item_go_and_come_back_with_it(batch):
     row = batch.services()["Managed IT"]
     assert row.is_active and row.description == "Help within 4 hours"
     assert [batch.state(path) for path in (S % 0, text, entry)] == ["saved", "saved", "commitment"]
-    assert row.default_billing_rate == 150 and batch.field(rate)["status"] == "same"  # it was switched off, not changed
+    assert row.default_billing_rate == 90 and batch.state(rate) == "price"  # a price of its own needs its yes again
     assert batch.post("undo", paths=[text])["refused"] == [] and not batch.services()["Managed IT"].description
 
 

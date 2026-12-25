@@ -83,10 +83,9 @@ def _offer(session, field, value, index, reactivate=False):
     row = _reviewed_offering(session, field) if duplicate else None
     if duplicate and not row:
         return _result(field, "skipped", "This offering changed since review. Review it again before updating.")
-    taken = select(Campaign.id).where(Campaign.kind == "offering", func.lower(Campaign.name) == name.lower())
-    if row:
-        taken = taken.where(Campaign.id != row.id)
-    if session.exec(taken).first():
+    named = session.exec(select(Campaign).where(Campaign.kind == "offering", func.lower(Campaign.name) == name.lower())).all()
+    gone = next((one for one in named if offerings.is_taken_out(one)), None)  # an undo took it out: it comes back as a new one
+    if any(one is not gone and not (row and one.id == row.id) for one in named):
         return _result(field, "skipped", "An offering already has this name. Review it before making changes.")
     if row:
         # A setup draft has only the customer-facing subset of a profile. Keep the rest on an accepted update.
@@ -99,8 +98,8 @@ def _offer(session, field, value, index, reactivate=False):
             data["is_active"] = True
         offerings.update_offering(session, row.offering_key, OfferingUpdate.model_validate(data))
         return _result(field, "updated", "Updated the offering.", key=row.offering_key)
-    data["profile"]["key"] = _free_key(session, data["profile"]["key"])
-    created = offerings.create_offering(session, OfferingCreate.model_validate(data))
+    data["profile"]["key"] = gone.offering_key if gone else _free_key(session, data["profile"]["key"])
+    created = offerings.create_offering(session, OfferingCreate.model_validate(data), again=True)
     return _result(field, "created", "Created the offering.", key=created.offering_key)
 
 

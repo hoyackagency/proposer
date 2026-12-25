@@ -15,7 +15,8 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
          "headed": {the same names: whether the text is a paper headed with it and written to nobody}, "others": [names in
          its text of persons and firms that were not known to be ours
          (strangers.py)], "signed": whether it holds our mail domain, our saved address or our signer,
-         "digest": tells the same source again in a later read, "warnings": those of `row.warnings` it caused}}.
+         "digest": tells the same source again in a later read, "warnings": those of `row.warnings` it caused,
+         "given": whether it was given to fill in the setup (fill_in)}}.
   Known names are the workspace, the saved company and signer, the owner, and every business name in the read.
 - near: {path: [{"source_id", "value", "names": [names of businesses, or of people, within 500 characters]}]} for the
   fields of business.identity and account.person, one entry for each place where the value stands in a source. A labeled
@@ -25,11 +26,15 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
   the details that were taken out of it}}. Not there when it is not known, or in a read from before (decide.py).
 - again: {path of a service or project one of whose files got a no: {"off": the undo of its service
   that was switched off, "later": its details that are asked after a yes to it}}. Only a yes of a person saves it (decide.py).
+- fill_in: the sources were given to fill in the setup, so nearly all of it is saved with no question (by_itself.py). What it
+  carries on from a read that was not keeps its question.
+- out: the person took out everything that the read had filled in. Nothing of it is saved again without a yes (decide.py),
+  and the next read does not carry it on.
 - moved: on an earlier read, the id of the one that carries it on (carry.py). It takes no more decisions.
 - work: only while the read runs, removed with the source text (jobs._finish).
   {"windows": [{"page": bool, "parts": [[source id, start, end]]}], "done": [[window, group]] read so far, "found": the
   Findings so far, "known": {"business", "people", "email", "address"}, "site": {source id: {"originals": the colors
-  as the site gives them}}, "logo": of one site, "spent": seconds of reading so far, "started": how much was
+  as the site gives them}}, "logo": of one site, "asker": who asked for the read, for what is saved after it, "spent": seconds of reading so far, "started": how much was
   done when the worker last began, "last": True when it may only finish with what is there}.
 """
 import base64
@@ -43,11 +48,13 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import PureWindowsPath
 from time import monotonic
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from sqlmodel import select
 
+from app.core import auth
 from app.core.config import get_settings
 from app.models import SetupFill
 from app.schemas.setup_fill import (
@@ -148,8 +155,9 @@ class _Taken:
 
 # ---- taking in ----
 
-def start(session, principal, membership_id, *, files, texts, urls, scope) -> SetupFill:
-    """Take in every source and queue or finish one row. The route commits. files are UploadFile."""
+def start(session, principal, membership_id, *, files, texts, urls, scope, fill_in=False) -> SetupFill:
+    """Take in every source and queue or finish one row. The route commits. files are UploadFile. `fill_in`: the web
+    addresses are the business's own, and what is found is saved when the read ends (by_itself.py)."""
     if not membership_id or not principal:
         raise HTTPException(403, "Sign in to your workspace to start setup.")
     try:
@@ -179,6 +187,7 @@ def start(session, principal, membership_id, *, files, texts, urls, scope) -> Se
         data[taken[-1].read.id] = content
     for url in urls:
         taken.append(_Taken(len(taken) + 1, "url", _host(url), hashlib.sha256(b"url " + url.strip().rstrip("/").encode()).hexdigest()))
+        taken[-1].read.ours = fill_in
         data[taken[-1].read.id] = url
     digest = hashlib.sha256(json.dumps([[one.digest for one in taken], scope]).encode()).hexdigest()
     if same := _being_read(session, principal, membership_id, digest):
@@ -227,7 +236,7 @@ def start(session, principal, membership_id, *, files, texts, urls, scope) -> Se
                                               for one in taken if one.model]) if windows else None)
     known = _known(session, principal)
     about = {str(one.read.id): {"domain": one.domain, "structured": one.structured, "business": one.names,
-                                "digest": one.digest, "warnings": one.warnings} for one in taken}
+                                "digest": one.digest, "warnings": one.warnings, "given": fill_in} for one in taken}
     # One logo is kept: that of a site known to be ours, or else the first.
     whose = screen.Whose(business=tuple(known["business"]), email=known["email"], about=about)
     logo = min((one for one in taken if one.logo), key=lambda one: not whose.ours(one.read), default=None)
@@ -236,15 +245,61 @@ def start(session, principal, membership_id, *, files, texts, urls, scope) -> Se
         row.attachment_type = "image/png"
     row.warnings = list(dict.fromkeys(warning for one in taken for warning in one.warnings))
     row.result_json = {
-        "sources": [one.read.model_dump(mode="json") for one in taken], "sections": [], "reads": reads,
-        "about": about,
+        "sources": [one.read.model_dump(mode="json") for one in taken], "reads": reads,
+        "sections": _first_look(session, principal, [item for one in sites for item in one.found], scope, row.warnings)
+        if fill_in and windows else [],
+        "about": about, **({"fill_in": True} if fill_in else {}),
         "work": {"windows": windows, "done": [], "found": [item.model_dump(mode="json") for one in taken for item in one.found],
                  "known": known, "site": {str(one.read.id): one.site for one in taken if one.site},
                  "logo": logo and {"from": logo.read.id, **{key: logo.logo.get(key) for key in ("preview", "light", "source")}},
-                 "spent": 0}}
+                 "asker": _asker(principal), "spent": 0}}
     if not windows:
         _finish(session, row, {})
+        _fill_in(session, row, principal)
     return row
+
+
+def _asker(principal):
+    """Who asked for the read, for what is saved after it. The worker has no signed-in person."""
+    person = principal.person
+    return {"slug": getattr(principal, "organization_slug", None), "person": person and {
+        "person_id": str(person.person_id), "display_name": person.display_name, "email": getattr(person, "email", None)}}
+
+
+def _still_owner(session, row):
+    """The read took a while. Only an owner sets up a workspace, also when it is saved for them."""
+    session.commit()  # the read is kept whatever this says
+    try:
+        member = auth.resolve_membership(session, row.organization_id, membership_id=row.membership_id)
+    except Exception as exc:  # noqa: BLE001 -- the page saves it when it is opened by an owner
+        session.rollback()
+        LOG.warning("Who asked for a setup read could not be checked (%s).", type(exc).__name__)
+        return False
+    return member is not None and member.role == "owner"
+
+
+def _first_look(session, principal, found, scope, warnings):
+    """What the website itself says of the company, known before the assistant has read a word. Only shown, while it reads:
+    the review at the end takes its place, and saves."""
+    try:
+        settings, _ = review_snapshot(session, principal.organization_id)
+        combined, _ = _combine(found, {key for one in found for key in one.source_ids}, set())
+        return [one.model_dump(mode="json") for one in _review(combined, [], scope, settings, [], [], list(warnings), {}, {})]
+    except Exception as exc:  # noqa: BLE001 -- the read goes on without it
+        LOG.warning("The first look at a website could not be shown (%s).", type(exc).__name__)
+        return []
+
+
+def _fill_in(session, row, principal):
+    """Save what was found, so that it is there also when nobody looks on. The read is kept whatever happens here: the
+    page asks for the same once more when it is opened."""
+    if not row.result_json.get("fill_in"):
+        return
+    session.commit()
+    try:
+        decide.save_stated(session, row, principal)
+    except Exception as exc:  # noqa: BLE001 -- its text can hold what the sources say
+        LOG.warning("What a setup read found was not filled in (%s).", type(exc).__name__)
 
 
 _NEWEST = SetupFill.created_at.desc(), SetupFill.id.desc()
@@ -531,6 +586,11 @@ def read(session, row, failure):
         states[source].update(state="partly" if read_some else "failed", message=message)
     row.result_json = {**row.result_json, "sources": list(states.values())}
     _finish(session, row, texts, profile=profile if done and not work.get("last") else None, deadline=deadline)
+    asker = work.get("asker") or {}
+    if row.result_json.get("fill_in") and not _still_owner(session, row):
+        return
+    _fill_in(session, row, SimpleNamespace(organization_id=row.organization_id, organization_slug=asker.get("slug"),
+                                           person=asker.get("person") and SimpleNamespace(**asker["person"])))
 
 
 # ---- putting it together ----
@@ -625,6 +685,8 @@ def _carry_on(session, row):
         return
     ended = old.finished_at if old.finished_at.tzinfo else old.finished_at.replace(tzinfo=UTC)  # SQLite drops it
     before = old.result_json
+    if before.get("out"):  # all of it was taken out: the same words read again are new
+        return
     again = carry.read_again(row.result_json, before)
     if not (again or carry.is_open(before) or carry.refused(before) or datetime.now(UTC) - ended < CARRY):
         return
