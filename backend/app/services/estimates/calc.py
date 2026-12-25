@@ -2,7 +2,10 @@
 
 Always in this order: each item as entered; percent-of-the-rest items from those hours; the ticked kinds of work divided
 by the AI number, once; the allowance; the total rounded once to 0.1 hour; times the rate, to the cent. The largest item
-takes what rounding leaves, so the items add up to the total."""
+takes what rounding leaves, so the items add up to the total. Hours typed in the Prices table are not rounded to 0.1.
+
+Typed hours may have a rate of their own on a line. Then each line's price is its hours at its rate, to the cent, and the
+total is their sum."""
 
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
@@ -10,6 +13,9 @@ from decimal import ROUND_HALF_UP, Decimal
 from app.schemas.estimation_method import EstimateItem, EstimationMethod
 
 TENTH, CENT = Decimal("0.1"), Decimal("0.01")
+# The key of the method that holds the hours a person typed in the Prices table, one item a line: no groups, no allowance,
+# no AI. A method somebody names cannot get it: such a key never starts with an underscore.
+TYPED_HOURS = "_typed_hours"
 
 
 class Missing(ValueError):
@@ -53,6 +59,15 @@ def _spread(raw: dict[str, Decimal], total: Decimal, step: Decimal) -> dict[str,
     return out
 
 
+def own_rates(method: EstimationMethod, items: list[EstimateItem]) -> bool:
+    """Whether lines have hourly rates of their own. Only typed hours can: a method prices all its work at one rate."""
+    return method.key == TYPED_HOURS and any(item.rate is not None for item in items)
+
+
+def line_price(item: EstimateItem, rate: Decimal) -> Decimal:
+    return _round(item.quantity * (item.rate or rate), CENT)
+
+
 def _entered(method: EstimationMethod, items: list[EstimateItem]) -> dict[str, Decimal]:
     lines = {line.key: line for line in method.lines}
     if unknown := [item.name for item in items if item.line not in lines]:
@@ -89,10 +104,14 @@ def calculate(method: EstimationMethod, items: list[EstimateItem], rate: Decimal
         total = _round(entered * grown, CENT)
         return Result(Side(_spread({k: v * grown for k, v in raw.items()}, total, CENT), None, total, None), None, entered)
 
+    step = CENT if method.key == TYPED_HOURS else TENTH
+
     def side(hours: dict[str, Decimal]) -> Side:
-        total = _round(sum(hours.values(), Decimal(0)) * grown, TENTH)
-        spread = _spread({k: v * grown for k, v in hours.items()}, total, TENTH)
-        return Side(spread, total, _round(total * rate, CENT) if rate else None, _round(total / method.hours_per_week, TENTH))
+        total = _round(sum(hours.values(), Decimal(0)) * grown, step)
+        spread = _spread({k: v * grown for k, v in hours.items()}, total, step)
+        price = (None if not rate else _round(total * rate, CENT) if not own_rates(method, items) else
+                 sum((line_price(item, rate) for item in items), Decimal(0)))
+        return Side(spread, total, price, _round(total / method.hours_per_week, TENTH))
 
     ai = method.ai
     if ai is not None and ai.included:

@@ -47,8 +47,8 @@ def test_scene_direction_is_bounded_stripped_and_typed():
             VisualsSettings(scene_direction=invalid)
 
 
-@pytest.mark.parametrize("organization,expected", [(None, "signature"), (ACME, "signature"), (CLIENT_ORG, "neutral")])
-def test_presets_and_reset_follow_workspace_kind(organization, expected, http, signed_in, monkeypatch):
+@pytest.mark.parametrize("organization", [None, ACME, CLIENT_ORG])
+def test_every_workspace_starts_with_and_resets_to_the_owners_prompt(organization, http, signed_in, monkeypatch):
     # signed_in enables auth for the fixture, so use an explicit owner except on desktop.
     if organization is None:
         monkeypatch.setattr(get_settings(), "supabase_url", "")
@@ -63,19 +63,19 @@ def test_presets_and_reset_follow_workspace_kind(organization, expected, http, s
     assert presets == {
         "signature": signature_visuals().model_dump(),
         "neutral": VisualsSettings().model_dump(),
-        "default_preset": expected,
-        "signature_name": "Hoyack Signature" if expected == "signature" else "Signature",
+        "default_preset": "signature",
+        "signature_name": "Signature" if organization == CLIENT_ORG else "Hoyack Signature",
         "samples_enabled": True,
         "samples_off": None,
         "sample_scene": prompts.SAMPLE_SCENE,
     }
     original = client.get(SETTINGS).json()
-    assert original["settings"]["visuals"] == presets[expected]
-    opposite = presets["neutral" if expected == "signature" else "signature"]
+    assert original["settings"]["visuals"] == presets["signature"]
+    opposite = presets["neutral"]
     changed = client.patch(SETTINGS + "/visuals", json=opposite, headers={"If-Match": str(original["version"])})
     assert changed.status_code == 200 and client.get(SETTINGS).json()["settings"]["visuals"] == opposite
     reset = client.patch(SETTINGS + "/visuals", json={}, headers={"If-Match": str(changed.json()["version"])})
-    assert reset.status_code == 200 and reset.json()["settings"]["visuals"] == presets[expected]
+    assert reset.status_code == 200 and reset.json()["settings"]["visuals"] == presets["signature"]
 
 
 @pytest.mark.parametrize("worker,allowed", [(True, False), (False, True), (True, True)])
@@ -101,7 +101,7 @@ def test_legacy_settings_resolve_without_writing_or_overwriting_custom_style(db_
     row.settings = document
     db_session.commit()
     version = row.version
-    expected = signature_visuals() if org in (None, ACME) else VisualsSettings()
+    expected = signature_visuals()
     if style and style != prompts.DEFAULT_STYLE_PROMPT:
         expected = VisualsSettings(style_prompt=style)
     assert settings_store.get_org_settings(db_session, org).visuals == expected
@@ -114,6 +114,22 @@ def test_legacy_settings_resolve_without_writing_or_overwriting_custom_style(db_
                                        expected_version=version, actor=OLIVE)
     assert saved.settings.get("visuals") == document.get("visuals")
     assert settings_store.get_org_settings(db_session, org).visuals == expected
+
+
+def test_a_client_workspace_made_with_the_neutral_prompt_gets_the_owners_unless_it_chose_neutral(db_session):
+    """Before 2026-12-25 a new client workspace was given the neutral prompt in full, so its row looks like a choice."""
+    row = settings_store.ensure_org_row(db_session, CLIENT_ORG)
+    row.settings = {**row.settings, "visuals": VisualsSettings().model_dump()}
+    db_session.commit()
+    assert settings_store.get_org_settings(db_session, CLIENT_ORG).visuals == signature_visuals()
+    # Another card's save neither writes the prompt nor counts as a choice.
+    saved = settings_store.write_group(db_session, CLIENT_ORG, "internal_pricing", InternalPricingSettings(rate_floor=888),
+                                       expected_version=None, actor=OLIVE)
+    assert saved.settings["visuals"] == VisualsSettings().model_dump()
+    assert settings_store.get_org_settings(db_session, CLIENT_ORG).visuals == signature_visuals()
+    settings_store.write_group(db_session, CLIENT_ORG, "visuals", VisualsSettings(**VisualsSettings().model_dump()),
+                               expected_version=None, actor=OLIVE)
+    assert settings_store.get_org_settings(db_session, CLIENT_ORG).visuals == VisualsSettings()
 
 
 def test_style_only_and_direction_only_changes_merge_and_keep_version_history(http):

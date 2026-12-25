@@ -252,9 +252,16 @@ def as_stated(model: PricingCostModel) -> PricingCostModel:
     return model.model_copy(update={"recommended_weekly_hours": plan_pace(model), "weekly_burn": plan_burn(model)})
 
 
+def own_rates(model: PricingCostModel) -> bool:
+    """Whether the lines have hourly rates of their own (a person set one on a line in the Prices table)."""
+    return any(milestone.rate is not None for milestone in model.milestones)
+
+
 def rate_shown(model: PricingCostModel, method: str | None = None) -> bool:
-    """False for a fixed price that is not its hours at the rate, as in an estimate that AI makes faster: a client who
-    multiplies the two would find another price."""
+    """False for a fixed price that is not its hours at the rate, as in an estimate that AI makes faster, and where lines
+    have rates of their own: a client who multiplies the two would find another price."""
+    if own_rates(model):
+        return False
     apart = abs(float(model.total_hours) * float(model.billing_rate) - float(model.total_budget))
     return (method or model.pricing_method) != "fixed_price" or apart <= max(1.0, 0.01 * float(model.total_budget))
 

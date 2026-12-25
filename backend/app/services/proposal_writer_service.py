@@ -1953,6 +1953,18 @@ def _regenerate_pricing_section(
     )
 
 
+def pricing_changed_by_hand(session: Session, proposal_id: UUID) -> bool:
+    """Whether a person changed the text of Pricing since it was last written. Writing it again loses that text."""
+    run = _latest_writer_run(session, proposal_id)
+    for each in chain([run], _runs_behind(session, run)) if run is not None else ():
+        data = _loads_dict(each.input_json)
+        if "pricing" in (data.get("edit_fields") or []):
+            return True
+        if data.get("section_key") == "pricing":
+            return False
+    return False
+
+
 TYPED_BY_CODE = "typed-prices"  # the run that put typed prices into a draft and changed nothing else
 METHOD_BY_CODE = "method-estimate"
 
@@ -1968,10 +1980,12 @@ def use_priced_by_code(session: Session, proposal: Proposal, latest_run: AgentRu
     commercial = get_org_settings(session, proposal).commercial
     pricing_method = effective_pricing_method(writer_request, proposal, _proposal_campaigns(proposal))
     model = kept or estimate_methods.pricing_model(session, proposal, pricing_method) or typed_pricing_model(commercial)
-    model, resolved, method = _terms_for_draft(model, writer_request, proposal, session, qa_records=qa_records)
-    model = model.model_copy(update={"pricing_method": method})
     newest = newest_draft_run(session, proposal.id, latest_run)
     current = ProposalDraft.model_validate_json(newest.output_json)
+    if kept is None and estimate_methods.types_hours(session, proposal):
+        model = estimate_methods.with_what_stays(model, current.pricing_model)
+    model, resolved, method = _terms_for_draft(model, writer_request, proposal, session, qa_records=qa_records)
+    model = model.model_copy(update={"pricing_method": method})
     refuse_pricing_edit(session, proposal, current)
     data = {**current.model_dump(), "engine_run_id": None, "pricing_model": model.model_dump(),
             "pricing": _render_pricing_model_markdown(model, resolved.text, method=method)
@@ -3602,6 +3616,8 @@ def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, r
     # An engine offer prices its draft itself, and a proposal with one never types its prices (estimates.store).
     typed = session is not None and types_prices(proposal, session)
     estimated = None if typed or session is None else estimate_methods.pricing_model(session, proposal, method)
+    if estimated is not None and estimate_methods.types_hours(session, proposal):
+        estimated = estimate_methods.with_what_stays(estimated, draft.pricing_model)
     pricing_model = typed_pricing_model(commercial) if typed else estimated or _normalize_writer_pricing(
         draft.pricing_model, billing_rate, request, method, session, commercial=commercial)
     if pricing_model and session is not None and not typed and estimated is None:
@@ -3691,6 +3707,7 @@ def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate:
                 "hours": hours,
                 "estimate": estimate,
                 "notes": milestone.notes,
+                "rate": None,  # one rate prices this plan
             }
         )
     total_hours = round(sum(item["hours"] for item in milestones), 2)
@@ -3788,7 +3805,7 @@ def _render_pricing_model_markdown(cost_model: PricingCostModel, payment_terms: 
             + (f"{_scope_cell(milestone)} | " if scoped else "") +
             f"{milestone.hours:g} | "
             f"${milestone.estimate:,.0f} | "
-            f"{_table_cell(milestone.notes or '')} |"
+            f"{_table_cell(_with_rate(milestone))} |"
         )
     lines.extend(
         [
@@ -3828,6 +3845,11 @@ def _render_hidden_pricing_markdown(cost_model: PricingCostModel, method: str) -
         "",
         in_export_voice("Additional work should be approved in writing before Hoyack expands beyond the agreed scope."),
     ])
+
+
+def _with_rate(milestone: PricingMilestoneEstimate) -> str:
+    """The notes of a line, after its own hourly rate where the lines have one: the summary then names no rate."""
+    return " ".join(part for part in (f"{_money(milestone.rate)}/hr." if milestone.rate is not None else "", milestone.notes or "") if part)
 
 
 def _scoped(cost_model: PricingCostModel) -> bool:

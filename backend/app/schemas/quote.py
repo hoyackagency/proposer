@@ -436,7 +436,8 @@ class QuoteRead(_ReadModel):
     hide_source is where the rate of 0 that hides prices is set now (null: prices show); "proposal" also covers a 0 sent
     with the write of the latest draft. They differ until the draft's Pricing is regenerated. hours_allowance is null unless
     an automatic price applies to the draft and covers more than the expected hours. prices_typed: the latest draft's
-    prices are the ones a person types as quote items, so there are no labor lines at all."""
+    prices are the ones a person types as quote items, so there are no labor lines at all. file_has_old_prices: an item, the
+    terms, the offer or another price changed after the newest file was made; false without a file."""
 
     lines: list[QuoteLineOut]
     terms: QuoteTerms
@@ -447,6 +448,7 @@ class QuoteRead(_ReadModel):
     hours_allowance: HoursAllowance | None = None
     offers: OffersOut = Field(default_factory=OffersOut)
     prices_typed: bool = False
+    file_has_old_prices: bool = False
 
 
 QUOTE_PRESETS: tuple[QuotePresetOut, ...] = (

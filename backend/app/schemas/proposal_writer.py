@@ -84,6 +84,8 @@ class PricingMilestoneEstimate(BaseModel):
     hours: float
     estimate: float
     notes: str | None = None
+    # Set by code on every milestone, and only where a person gave a line a rate of its own: then no one rate is printed.
+    rate: SkipJsonSchema[float | None] = None
     start_week: SkipJsonSchema[float | None] = None
     end_week: SkipJsonSchema[float | None] = None
     blackout_safe: SkipJsonSchema[bool] = False
@@ -91,7 +93,7 @@ class PricingMilestoneEstimate(BaseModel):
     @model_serializer(mode="wrap")
     def _omit_unset_planned_weeks(self, handler):
         data = handler(self)
-        for key in ("start_week", "end_week", "blackout_safe"):
+        for key in ("rate", "start_week", "end_week", "blackout_safe"):
             if data.get(key) is None or data.get(key) is False:
                 data.pop(key, None)
         return data

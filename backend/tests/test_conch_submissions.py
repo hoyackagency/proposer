@@ -548,7 +548,8 @@ def test_disabled_or_unreachable_conch_returns_503_and_other_routes_work(env, mo
     for action in ("start", "cancel", "retry", "reconcile"):
         body = {"attempt": 1, "approved": True} if action == "start" else None
         assert http.post(f"{base(proposal_id)}/{created['id']}/{action}", json=body).status_code == 503, action
-    assert http.get(base(proposal_id)).status_code == 200
+    assert http.get(base(proposal_id)).status_code == 503
+    assert http.get(f"/api/v1/proposals/{proposal_id}/sources").status_code == 200
 
     monkeypatch.setattr(settings, "conch_enabled", True)
     fake.fail_always = 503

@@ -23,7 +23,8 @@ from app.schemas.proposal import DraftUse, DraftUses
 from app.schemas.proposal_writer import ProposalDraft, ProposalWriterRequest
 from app.services import engine_pricing
 from app.services.commercial import PRICES_NOT_SHOWN, draft_types_prices, level_rates
-from app.services.engagement import pricing_terms_paragraph, terms_from_pricing_text
+from app.services.engagement import own_rates, pricing_terms_paragraph, terms_from_pricing_text
+from app.services.estimates import calc, methods
 from app.services.estimates.store import types_prices
 from app.services.identity import current_identity, identity_for, identity_scope
 from app.services.layout.overrides import is_signature_start
@@ -37,6 +38,7 @@ NOT_SHOWN = "Prices are not shown"
 ITEMS_SHOWN = "The price of the work is not shown. Your quote items show theirs."
 AUTOMATIC = "An automatic price"
 TYPED = "The prices you type"
+OWN_RATES = "Hours, each line at its own rate"
 BID_PRICES = "The bid’s price schedule"
 MARKETPLACE_TERMS = "The marketplace’s own terms"
 NO_TERMS_SHOWN = "Not stated while prices are not shown"
@@ -172,7 +174,7 @@ def _printed_price(proposal: Proposal, draft: ProposalDraft, *, automatic: bool)
         return _Price(f"{AUTOMATIC} of {_dollars(total)}" if total is not None else AUTOMATIC, "automatic")
     rate = printed("Hourly rate", "Blended billing rate", "Billing rate", unit="/hr")
     if rate is None:
-        return None
+        return _Price(OWN_RATES, "own_rates") if draft.pricing_model is not None and own_rates(draft.pricing_model) else None
     hourly = f"{_dollars(rate)} an hour"
     # A row that is there decides. One a person put into words is not read past, as if only the rate were left.
     for label, kind in (("Fixed planning fee", "planning"), ("Fixed price", "fixed_price")):
@@ -201,6 +203,8 @@ def _price_now(session: Session, proposal: Proposal, *, automatic: bool, plannin
         return None
     if rate == 0:
         return _hidden(proposal)
+    if not planning and (used := methods.used(session, proposal)) is not None and calc.own_rates(*used[:2]):
+        return _Price(OWN_RATES, "own_rates")
     rate = round(Decimal(str(rate)), 2)
     hourly = f"{_dollars(rate)} an hour"
     if planning:

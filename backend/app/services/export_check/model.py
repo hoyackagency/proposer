@@ -98,6 +98,8 @@ class CheckReport(BaseModel):
     overridden: list[str] = []
     # The PDF export's layout report (fill per page, repairs, pages left): data on the report, never a finding.
     layout: LayoutReport | None = None
+    # What the file says of the prices (quote_view.prices_mark), to know later whether they changed since: never a finding.
+    prices: str | None = None
 
     @property
     def blocking(self) -> list[Finding]:
