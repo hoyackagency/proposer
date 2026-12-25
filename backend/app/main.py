@@ -16,7 +16,7 @@ from app.api.body_limit import BodyTooLarge, UploadBodyLimit, body_too_large_res
 from app.api.deps import install_refusal_handler
 from app.api.routes import api_router
 from app.core import auth
-from app.services import file_store, runtime_resolver, upload_guard
+from app.services import file_store, person_zone, runtime_resolver, upload_guard
 from app.core.config import get_settings
 from app.core.db import init_db
 from app.core.logging import configure as configure_logging
@@ -159,6 +159,8 @@ async def _validation_error(request: Request, exc: RequestValidationError):
 # Staging plan 4: a request under /proposals/<id>/ calls Hermes on that proposal owner's runtime (gateway mode only;
 # without RUNTIME_GATEWAY_URL the binding is never read).
 app.add_middleware(runtime_resolver.ProposalBindingMiddleware, prefix=settings.api_v1_prefix)
+# "Today" is the day of the person who asks, where the workspace chose no time zone (the web sends X-Time-Zone).
+app.add_middleware(person_zone.PersonZoneMiddleware)
 # Upload routes refuse a body over their cap before it is spooled to disk (inside CORS, so a 413 carries its headers).
 app.add_middleware(UploadBodyLimit, prefix=settings.api_v1_prefix)
 app.add_middleware(

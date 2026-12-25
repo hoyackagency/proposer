@@ -1,10 +1,11 @@
-"""The open proposals of a workspace as Home's wheel reads them (GET /dashboard/open-proposals).
+"""The open proposals of a workspace as Home's wheel reads them (GET /dashboard/open-proposals), and the one price of a
+proposal that the wheel, the dashboard and Home's totals all count (``price_of``, ``value_of``).
 
 Open is Draft, Sent or Pending. Each row carries
 
 * the price its quote page shows: ``quote.totals`` on the bound latest draft, with the offer while the client still has
-  it. Typed prices are the quote items, and a draft that hides its prices shows only the items with a price of their
-  own. A Gov proposal has no quote items: its newest saved price counts, as on the dashboard;
+  it, or the price that was accepted. Typed prices are the quote items, and a draft that hides its prices shows only the
+  items with a price of their own. A Gov proposal has no quote items: its newest saved price counts;
 * what it waits on: one rule (``waits_on``), so every screen gives the same answer;
 * the day its wait counts from: a draft's last change, or the last time it was marked Sent (``proposal_send``). Without
   a saved sent day (a proposal sent before the table existed) the last change counts.
@@ -75,6 +76,21 @@ def price_of(session: Session, proposal: Proposal, run=None) -> tuple[float, boo
     return float(value), draft_hides_prices(draft) and not draft_types_prices(draft)
 
 
+def readable_price(session: Session, proposal: Proposal, run=None) -> tuple[float, bool]:
+    """price_of, or (0, False) for a proposal whose quote cannot be read: one such proposal must not take a page away."""
+    try:
+        return price_of(session, proposal, run)
+    except Exception:
+        LOGGER.warning("open_proposals.price_unreadable proposal=%s", proposal.id, exc_info=True)
+        return 0.0, False
+
+
+def value_of(session: Session, proposal: Proposal) -> float:
+    """What a proposal counts for in every total and list, whatever its status: the contract value its quote shows, to
+    the cent. The dashboard and Home's totals read it here, so they agree with the wheel and with the quote."""
+    return round(readable_price(session, proposal)[0], 2)
+
+
 def waits_on(session: Session, proposal: Proposal, run, price: float, left_out: bool) -> tuple[str, str | None, bool]:
     """(what the proposal waits on, the open question with needs_answer, whether the last write failed with
     needs_draft). `run` is the proposal's latest writer run. A sent or pending proposal waits on its status. For a draft
@@ -113,11 +129,7 @@ def _row(session: Session, proposal: Proposal, client: str, sent_at: datetime | 
     from app.services.proposal_writer_service import _latest_writer_run
 
     run = _latest_writer_run(session, proposal.id)
-    try:
-        price, left_out = price_of(session, proposal, run)
-    except Exception:  # one proposal whose quote cannot be read must not take the wheel away
-        LOGGER.warning("open_proposals.price_unreadable proposal=%s", proposal.id, exc_info=True)
-        price, left_out = 0.0, False
+    price, left_out = readable_price(session, proposal, run)
     status = proposal.status or "draft"
     need, question, failed = waits_on(session, proposal, run, price, left_out)
     changed = _utc(proposal.updated_at)

@@ -288,7 +288,8 @@ def _work(client, headers, title: str) -> tuple[str, str]:
 
 
 def test_dashboard_totals_only_counts_the_callers_prices_and_documents(client, world, app_engine):
-    from app.models import GeneratedDocument, PricingModel
+    from app.models import AgentRun, GeneratedDocument, PricingModel
+    from tests.quote_fixtures import draft_with, pricing_model
 
     acme, globex = world.organization("acme"), world.organization("globex")
     ana = _bearer(world.member(acme, "ana@acme.test", "member"))
@@ -299,6 +300,11 @@ def test_dashboard_totals_only_counts_the_callers_prices_and_documents(client, w
         for proposal_id, budget in ((ours, 2500), (theirs, 9000)):
             session.add(PricingModel(proposal_id=uuid.UUID(proposal_id), model_type="fixed",
                                      total_project_budget=budget))
+            # The totals count what the quote shows: the hours-based price of the written draft.
+            model = pricing_model(total_budget=budget, total_hours=budget / 125, milestones=[
+                dict(milestone="Work", scope="All of it", hours=budget / 125, estimate=budget)])
+            session.add(AgentRun(proposal_id=uuid.UUID(proposal_id), agent_name="proposal_writer", input_json="{}",
+                                 output_json=draft_with(model).model_dump_json()))
             session.add(GeneratedDocument(proposal_id=uuid.UUID(proposal_id), format="pdf",
                                           storage_key=proposal_id, filename="Proposal.pdf"))
         session.commit()
