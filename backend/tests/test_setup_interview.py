@@ -265,7 +265,7 @@ def test_a_question_that_was_passed_over_does_not_come_back(member):
     assert ask("business")["section"] == "account"
     left = ask("account", "business", "services", "experience", "facts", "contracts")
     assert not left["complete"] and left["section"] is None and left["question"] is None
-    assert left["message"] == ("Only what you passed over is left: About you, Business, Services, Past work, Rules and "
+    assert left["message"] == ("Only what you passed over is left: Who signs, Your business, Services and prices, Past work, Rules and "
                                "facts and Contracts. You can answer it any time.")
     assert member.get(BASE + "/interview/next", params={"passed_over": "pricing"}).status_code == 422
     assert ask()["section"] == "account" and ask()["passed_over"] == []

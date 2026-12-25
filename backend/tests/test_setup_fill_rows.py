@@ -131,7 +131,7 @@ def test_contract_duplicate_cannot_change_terms(workspace):
 def test_database_collision_rolls_back_and_allows_next_row(workspace, monkeypatch):
     from sqlalchemy.exc import IntegrityError
 
-    def collide(session, data):
+    def collide(session, data, **more):
         session.add(Campaign(name="Conflict", kind="offering", offering_key=data.profile.key))
         session.flush()
         raise IntegrityError(None, None, ValueError())

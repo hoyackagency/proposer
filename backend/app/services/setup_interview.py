@@ -29,10 +29,10 @@ OWNER_ONLY = "An owner sets up this workspace."
 STARTING_NOTE = "These are still our starting values. Change them in Settings, Proposals."
 
 QUESTIONS = {
-    "account": ("About you", "Who signs proposals, and what email should clients use?", "Sam Lee, sam@example.com"),
-    "business": ("Business", "What names do you use on proposals and on legal documents?",
+    "account": ("Who signs", "Who signs proposals, and what email should clients use?", "Sam Lee, sam@example.com"),
+    "business": ("Your business", "What names do you use on proposals and on legal documents?",
                  "Pinemill Studio, registered as Pinemill Studio LLC."),
-    "services": ("Services", "What do you offer, and what do you charge per hour? Say 'don't show prices' if you would rather not.",
+    "services": ("Services and prices", "What do you offer, and what do you charge per hour? Say 'don't show prices' if you would rather not.",
                  "Website reviews at $150 per hour."),
     "experience": ("Past work",
                    "What is one project you completed, what kind of client was it for, and what was the result?",
@@ -40,7 +40,7 @@ QUESTIONS = {
     "facts": ("Rules and facts", "What should we always remember when writing a proposal?",
               "Use short sentences and include our weekday support hours."),
     "contracts": ("Contracts", CONTRACT_QUESTION, "The initial term is 12 months."),
-    "proposal": ("Proposal defaults", "What style should your proposals use?", "Simple covers in warm colors."),
+    "proposal": ("How your proposals look", "What style should your proposals use?", "Simple covers in warm colors."),
 }
 
 

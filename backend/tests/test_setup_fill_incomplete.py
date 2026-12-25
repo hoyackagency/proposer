@@ -413,14 +413,14 @@ def test_phone_only_address_line_is_left_out_and_a_zip_plus_four_is_kept():
         "Pinemill Studio LLC, 10 Pine Lane")
     fields = {field.path.rsplit(".", 1)[-1]: field for field in section.fields}
     assert fields["address_lines"].proposed == ["10 Pine Lane", "Fiction Falls, OR", "97000-1234"]
-    assert fields["address_lines"].note == "Left out a phone number. Add it to the signer's phone numbers on About you."
+    assert fields["address_lines"].note == "Left out a phone number. Add it to the signer's phone numbers yourself."
     assert fields["legal_name"].note is None and not warnings
     # Nothing but a phone number: no address is proposed at all, and the fill says why.
     (section,), warnings = read(("business.identity",), {
         "address_lines": quote(["503 555 0188"], "pinemill"), "legal_name": quote("Pinemill Studio LLC", "pinemill")},
         "Pinemill Studio LLC")
     assert [field.path for field in section.fields] == ["business.identity.legal_name"]
-    assert warnings == ["Left out a phone number. Add it to the signer's phone numbers on About you."]
+    assert warnings == ["Left out a phone number. Add it to the signer's phone numbers yourself."]
     for line, phone in (("97000", False), ("97000 1234", False), ("1234567", False), ("Suite 500, 97000-1234", False),
                         ("+44 20 7946 0958", True), ("503/555/0188", True)):
         assert extractor._phone_only(line) is phone, line
@@ -432,7 +432,7 @@ def test_a_postcode_stays_in_the_address_and_a_labelled_phone_line_does_not():
                                 "Av. Paulista 1000, 01310-100")
     field, = section.fields
     assert field.proposed == ["Av. Paulista 1000", "01310-100"] and not warnings
-    assert field.note == "Left out a phone number. Add it to the signer's phone numbers on About you."
+    assert field.note == "Left out a phone number. Add it to the signer's phone numbers yourself."
     for line in ("01310-100", "12345-678", "970001234", "1234 5678", "97000-1234", "SW1A 1AA", "2026-12-22", "22/12/2026",
                  "P.O. Box 12345678", "Tel: see our website", "Unit 4, 1234 5678"):
         assert extractor._phone_only(line) is False, line

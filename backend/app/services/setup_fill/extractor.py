@@ -72,7 +72,7 @@ _LIST_RULES = {
         "name. When the source gives no hint of the kind of client, leave client_type out. "),
     "services.offerings": "Every service needs a name. Use the name the source gives it. ",
 }
-_PHONE_LEFT_OUT = "Left out a phone number. Add it to the signer's phone numbers on About you."
+_PHONE_LEFT_OUT = "Left out a phone number. Add it to the signer's phone numbers yourself."
 
 
 # For a batch only: a service sold in several ways becomes one service for each (combine.py).
