@@ -27,7 +27,7 @@ def conch_capabilities(request: Request) -> ConchCapabilitiesResponse:
         return ConchCapabilitiesResponse(enabled=False, ok=False,
                                          error="Meeting recordings are not available for this workspace")
     if not settings.conch_enabled:
-        return ConchCapabilitiesResponse(enabled=False, ok=False, error="Conch integration is disabled")
+        return ConchCapabilitiesResponse(enabled=False, ok=False, error="Meeting recordings are not switched on yet.")
     result = conch_client.preflight(conch_client.get_conch_client(), settings)
     return ConchCapabilitiesResponse(
         enabled=True,

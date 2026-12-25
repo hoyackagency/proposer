@@ -204,8 +204,9 @@ class Settings(BaseSettings):
         host = urlsplit(self.comfyui_url).hostname
         return host in {"cloud.comfy.org", urlsplit(self.comfy_cloud_base_url).hostname}
 
-    # Conch transcription service (docs: conch/docs/integrations/proposer-implementation-guide.md). Off by default; a
-    # disabled or unreachable Conch leaves every other Proposer workflow untouched.
+    # Conch transcription service (docs: conch/docs/integrations/proposer-implementation-guide.md). Off by default, and off
+    # for everyone until it is integrated (owner, 2026-12-25): the web app shows its switch greyed out, and while this is
+    # false every recordings route refuses. Transcripts that are already in a brief stay; no other workflow needs it.
     conch_enabled: bool = False
     conch_base_url: str = "http://conch-api:8000"
     conch_api_token: str | None = None

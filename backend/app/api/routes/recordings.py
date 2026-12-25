@@ -34,7 +34,7 @@ T = TypeVar("T")
 
 def _enabled_client() -> ConchClient:
     if not get_settings().conch_enabled:
-        raise HTTPException(status_code=503, detail="Conch integration is disabled")
+        raise HTTPException(status_code=503, detail="Meeting recordings are not switched on yet.")
     return conch_client.get_conch_client()
 
 
@@ -118,8 +118,7 @@ async def upload_recording(proposal_id: UUID, request: Request, response: Respon
 @router.get("", response_model=list[RecordingRead])
 def list_recordings(proposal_id: UUID, session: SessionDep) -> list[RecordingRead]:
     """Durable state, active rows refreshed from Conch; a failed refresh keeps the stored state with stale=true."""
-    client = conch_client.get_conch_client() if get_settings().conch_enabled else None
-    return _call(session, conch_submissions.list_recordings, client, proposal_id)
+    return _call(session, conch_submissions.list_recordings, _enabled_client(), proposal_id)
 
 
 @router.post("/{submission_id}/start", response_model=RecordingRead)

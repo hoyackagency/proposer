@@ -140,7 +140,7 @@ def seed_internal_pricing() -> InternalPricingSettings:
 
 
 def signature_visuals() -> VisualsSettings:
-    """Hoyack Signature, the desktop and internal workspace default."""
+    """The owner's own cover prompt, and what every workspace starts with (settings_store.DEFAULT_VISUAL_PRESET)."""
     return VisualsSettings(style_prompt=prompts.SIGNATURE_STYLE_PROMPT, scene_direction=prompts.SIGNATURE_SCENE_DIRECTION)
 
 

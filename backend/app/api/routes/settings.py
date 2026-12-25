@@ -13,7 +13,7 @@ from uuid import UUID
 
 from app.api.deps import SessionDep
 from app.core import plan_features
-from app.core.auth import Caller, HistoryReader, Owner, sees_internal_pricing
+from app.core.auth import Caller, HistoryReader, Owner, is_internal, sees_internal_pricing
 from app.core.config import get_settings
 from app.models import OrgSettingsRow
 from app.schemas.estimation_method import EstimationMethod
@@ -30,9 +30,9 @@ from app.services.image_guard import LOGO_MAX_BYTES, ImageRejected, logo_png
 from app.services.msa_template_service import NO_MSA
 from app.services.org_settings_seed import signature_visuals
 from app.services.settings_store import (
+    DEFAULT_VISUAL_PRESET,
     VersionConflict,
     actor_of,
-    default_visual_preset,
     ensure_org_row,
     get_org_settings,
     resolved_settings,
@@ -190,15 +190,14 @@ def read_visual_presets(response: Response, principal: Principal | None = Caller
     signature style under the owner's name."""
     response.headers["Cache-Control"] = "private, no-store"
     organization_id = _organization(principal)
-    default_preset = default_visual_preset(organization_id)
     service_on, covers = get_settings().visuals_worker_enabled, plan_features.allows(organization_id, plan_features.COVERS)
     owner = principal is None or (principal.via != "api_key" and principal.role == "owner")
     # The service first: a better plan or another role would not help while it is off.
     off = "service" if not service_on else "plan" if not covers else "owner" if not owner else None
     return VisualPresets(
         signature=signature_visuals(), neutral=VisualsSettings(),
-        default_preset=default_preset, sample_scene=SAMPLE_SCENE,
-        signature_name="Hoyack Signature" if default_preset == "signature" else "Signature",
+        default_preset=DEFAULT_VISUAL_PRESET, sample_scene=SAMPLE_SCENE,
+        signature_name="Hoyack Signature" if is_internal(organization_id) else "Signature",
         samples_enabled=service_on and covers,
         samples_off=SamplesOff(reason=off, text=SAMPLES_OFF[off]) if off else None,
     )
