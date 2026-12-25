@@ -91,6 +91,14 @@ _GUIDE = {
     "experience.past_performance.outcomes": "Verified results of the work, each without the client's name",
     "experience.past_performance.tags": "Short topic words, such as retail or integration",
     "services.offerings.name": "The name the source gives the service. Required",
+    # A price for a user or a month is no hourly rate. Code checks the same (price_lines.by_the_hour).
+    "services.offerings.default_billing_rate": ("The price of one hour of this service, only where it is stated by the hour, "
+                                                "such as per hour, hourly or /hr. Any other price, such as per user or per "
+                                                "month, goes in pricing_table. Never 0: leave it out when no hourly price "
+                                                "is stated"),
+    "services.offerings.pricing_table": ("The prices of this service that are not by the hour, one row each: milestone is "
+                                         "what the price is for, estimate is the amount, and notes holds the unit and the "
+                                         "period in the words of the source, such as per user per month"),
     "services.offerings.description": "What the service is, in a sentence or two",
     "services.offerings.target_client_profile": "Who the service is for",
 }

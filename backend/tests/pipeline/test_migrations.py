@@ -202,6 +202,8 @@ CASCADE_FKS_OFFER_TEMPLATES = ("catalog_cost_version_catalog_item_id_fkey",)
 # deleted, so that key keeps the default (no action).
 CASCADE_FKS_0040 = ("proposal_contract_proposal_id_fkey",)
 NO_ACTION_FK_0040 = "proposal_contract_contract_id_fkey"
+# 0046_proposal_send: the days a proposal was marked Sent go with it.
+CASCADE_FKS_0046 = ("proposal_send_proposal_id_fkey",)
 OFFER_TEMPLATE_TABLES = ("offering_template_activation", "offering_commercial", "offering_version",
                          "catalog_cost_version", "labor_role")
 
@@ -256,10 +258,10 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
     assert _documents(postgres) == documents  # a second run changes nothing
 
     actions = _delete_actions(postgres)
-    assert len(actions) == 61
+    assert len(actions) == 62
     cascades = (CASCADE_FKS + CASCADE_FKS_0009 + CASCADE_FKS_0010 + CASCADE_FKS_0011 + CASCADE_FKS_0012 +
                 CASCADE_FKS_0013 + CASCADE_FKS_0014 + CASCADE_FKS_0015 + CASCADE_FKS_0017 + CASCADE_FKS_0019 +
-                CASCADE_FKS_OFFER_TEMPLATES + CASCADE_FKS_0040)
+                CASCADE_FKS_OFFER_TEMPLATES + CASCADE_FKS_0040 + CASCADE_FKS_0046)
     set_null = SET_NULL_FKS + SET_NULL_FKS_0011 + SET_NULL_FKS_0015 + SET_NULL_FKS_0016 + SET_NULL_FKS_0019
     assert actions == {**{name: "c" for name in cascades}, **{name: "n" for name in set_null}, RESTRICT_FK: "r",
                        RESTRICT_FK_0021: "r", "fk_proposal_membership_client": "a", NO_ACTION_FK_0040: "a",
@@ -1148,7 +1150,7 @@ def test_0044_validity_mode_up_down(postgres) -> None:
     after = rows()
     assert len(after) == 3 and {key: after[key] for key in before} == before
     _alembic(postgres, "upgrade", "head")
-    assert _revision(postgres) == _head() == "0045"
+    assert _revision(postgres) == _head() == "0046"
 
 
 def test_0045_offers_up_down(postgres) -> None:
@@ -1172,4 +1174,41 @@ def test_0045_offers_up_down(postgres) -> None:
     _alembic(postgres, "downgrade", "0044")
     assert rows() == before and {c["name"] for c in inspect(postgres).get_columns("quote_line")} == lines
     _alembic(postgres, "upgrade", "head")
-    assert _revision(postgres) == _head() == "0045"
+    assert _revision(postgres) == _head() == "0046"
+
+
+def test_0046_proposal_send_up_down(postgres) -> None:
+    """0046 adds one empty table and nothing else: every proposal keeps every value and has no sent day until it is
+    marked Sent. Its rows go with their proposal, and downgrade drops the table and keeps the proposals."""
+    _alembic(postgres, "upgrade", "0001")
+    with postgres.begin() as connection:
+        ids = live_shaped_rows(connection)
+    _alembic(postgres, "upgrade", "0045")
+
+    def rows():
+        with postgres.connect() as connection:
+            return {row["id"]: dict(row) for row in connection.execute(text("SELECT * FROM proposal")).mappings()}
+
+    before, tables = rows(), set(inspect(postgres).get_table_names())
+    _alembic(postgres, "upgrade", "0046")
+    assert rows() == before and set(inspect(postgres).get_table_names()) == tables | {"proposal_send"}
+    columns = {c["name"]: (str(c["type"]), c["nullable"]) for c in inspect(postgres).get_columns("proposal_send")}
+    assert columns == {"id": ("UUID", False), "proposal_id": ("UUID", False), "sent_at": ("TIMESTAMP", False),
+                       "quote_version": ("INTEGER", True)}
+    assert _column_types(postgres)[("proposal_send", "sent_at")] == "timestamp with time zone"
+    assert [i["name"] for i in inspect(postgres).get_indexes("proposal_send")] == ["ix_proposal_send_proposal_id"]
+    with postgres.begin() as connection:
+        assert connection.execute(text("SELECT count(*) FROM proposal_send")).scalar() == 0
+        for key in ("proposal_a", "proposal_b"):
+            connection.execute(text("INSERT INTO proposal_send (id, proposal_id, sent_at) VALUES "
+                                    "(gen_random_uuid(), :id, now())"), {"id": ids[key]})
+        connection.execute(text("DELETE FROM proposal WHERE id = :id"), {"id": ids["proposal_a"]})
+        assert connection.execute(text("SELECT proposal_id FROM proposal_send")).scalars().all() == [ids["proposal_b"]]
+    with pytest.raises(IntegrityError), postgres.begin() as connection:  # a sent day belongs to a proposal
+        connection.execute(text("INSERT INTO proposal_send (id, proposal_id, sent_at) VALUES "
+                                "(gen_random_uuid(), gen_random_uuid(), now())"))
+    _alembic(postgres, "downgrade", "0045")
+    assert set(inspect(postgres).get_table_names()) == tables
+    assert rows() == {ids["proposal_b"]: before[ids["proposal_b"]]}
+    _alembic(postgres, "upgrade", "head")
+    assert _revision(postgres) == _head() == "0046"

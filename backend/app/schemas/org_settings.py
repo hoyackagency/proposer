@@ -87,7 +87,7 @@ class CommercialSettings(BaseModel):
     validity_days: int | None = Field(ge=1, le=365)
     # Added later (settings_store.LATER): left out of the stored document while at their default.
     validity_off: bool = False  # no expiration date by default; the days above are kept for when it is on again
-    time_zone: str | None = None  # an IANA name; decides which day is today. None: the server's day
+    time_zone: str | None = None  # an IANA name; decides which day is today. None: the day of whoever asks (person_zone)
 
     @model_validator(mode="after")
     def _pace_within_maximum(self) -> "CommercialSettings":

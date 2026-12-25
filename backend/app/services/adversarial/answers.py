@@ -20,6 +20,7 @@ from app.services import llm_ledger
 from app.services.adversarial import revision, service, store
 from app.services.adversarial.packet import canonical
 from app.services.adversarial.revision import call_answers_writer, call_auditor
+from app.services.last_change import touch
 from app.services.proposal_writer_service import _latest_writer_run, lock_proposal_drafts
 
 LOG = logging.getLogger(__name__)
@@ -83,6 +84,7 @@ def answer_cluster(session, panel, cluster_key, text):
         row.answer = text
         row.answered_at = stamp
         session.add(row)
+    touch(session, panel.proposal_id)  # an answer is work on the proposal
     session.flush()
     return {"cluster_key": cluster_key, "members": len(found), "answer": text}
 
@@ -240,6 +242,7 @@ def start_pass(session, proposal_id, panel_id):
             ),
         )
         session.add(item)
+        touch(session, proposal_id)  # the person applied the answers
         session.commit()
         session.refresh(item)
         return item
@@ -592,6 +595,7 @@ def _run(engine, pass_id, writer, auditor, lease_lost):
             s.flush()
             item.run_id = run.id
             editor.try_enqueue(s, item.proposal_id, reason="answers_pass")
+            touch(s, item.proposal_id)  # the answers are in the draft now
             status = "completed"
         item.status = status
         item.record_json = canonical(result.record)

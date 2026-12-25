@@ -10,7 +10,7 @@ from sqlmodel import Session, select
 from app.api.deps import PersonIfOffered, SessionDep
 from app.core.auth import Caller, granting_person
 from app.core.tenancy import organization_of
-from app.models import GeneratedDocument, Proposal, QARecord
+from app.models import GeneratedDocument, Proposal, ProposalSend, QARecord
 from app.schemas.defaults_snapshot import SettingsDrift
 from app.schemas.proposal import (ProposalContractsRead, ProposalContractsWrite, ProposalCreate,
                                   ProposalPageRead, ProposalRead, ProposalUpdate, ValidityChoice)
@@ -317,6 +317,7 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
         raise HTTPException(422, str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
+    frozen = None
     if settled or proposal.status != status_before and proposal.status in ("sent", "accepted"):
         # The quote is frozen in the same transaction as the status. With stored lines a failed freeze keeps the old
         # status (409); with none the freeze is best-effort and never blocks the owner's status change.
@@ -324,7 +325,12 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
         if freeze_error is not None:
             _freeze_failed(session, proposal, has_lines, freeze_error)
         else:
-            _freeze_for_status(session, proposal, has_lines)
+            frozen = _freeze_for_status(session, proposal, has_lines)
+    if proposal.status == "sent" and status_before != "sent":
+        # The day the client's wait counts from, saved with the status. Marked Sent again later, it is another row and
+        # the wait starts over; a note or the move to Pending adds none.
+        session.add(ProposalSend(proposal_id=proposal.id, sent_at=proposal.updated_at,
+                                 quote_version=frozen.number if frozen is not None else None))
     session.commit()
     session.refresh(proposal)
     if offering_key is not None:
@@ -343,15 +349,18 @@ def _freeze_failed(session, proposal, has_lines: bool, exc: Exception) -> None:
     LOGGER.warning("quote freeze skipped for proposal %s on status %s: %s", proposal.id, proposal.status, exc)
 
 
-def _freeze_for_status(session, proposal, has_lines: bool) -> None:
+def _freeze_for_status(session, proposal, has_lines: bool):
+    """The quote version frozen for the new status; None when there is nothing to freeze or the freeze was skipped."""
     savepoint = session.begin_nested()
     try:
-        quote_view.freeze_for_status(session, proposal, proposal.status)
+        version = quote_view.freeze_for_status(session, proposal, proposal.status)
         savepoint.commit()
+        return version
     except Exception as exc:
         if savepoint.is_active:
             savepoint.rollback()
         _freeze_failed(session, proposal, has_lines, exc)
+        return None
 
 
 @router.delete("/{proposal_id}", dependencies=[PersonIfOffered])

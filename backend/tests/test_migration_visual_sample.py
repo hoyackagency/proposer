@@ -10,7 +10,8 @@ from app.models import VisualSample
 
 def test_visual_sample_migration_and_only_head():
     scripts = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "alembic"))
-    assert scripts.get_heads() == ["0045"]
+    assert scripts.get_heads() == ["0046"]
+    assert scripts.get_revision("0046").down_revision == "0045"
     assert scripts.get_revision("0045").down_revision == "0044" and scripts.get_revision("0044").down_revision == "0043"
     revision = scripts.get_revision("0043")
     assert revision.down_revision == "0042"

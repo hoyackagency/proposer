@@ -65,6 +65,7 @@ from app.services.commercial import (
 )
 from app.services.estimates import methods as estimate_methods
 from app.services.estimates.store import TYPED_PRICE_TYPE, newest_price, start_date, types_prices
+from app.services.last_change import touch
 from app.services.settings_store import get_org_settings
 from app.services.identity import (
     current_identity, executive_signature_re, in_export_voice, in_plain_words, render_signature, render_upwork_signature, vendor_name,
@@ -1171,6 +1172,7 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
     run.completed_at = datetime.now(timezone.utc)
     _record_run_tokens(run)
     session.add(run)
+    touch(session, proposal, at=run.completed_at)  # a finished draft is the proposal's last change
     session.commit()
     session.refresh(run)
     _log_generation_event(
@@ -1693,6 +1695,8 @@ def _save_draft_run(
         error_message=error_message,
     )
     session.add(run)
+    if status not in ("running", "failed"):
+        touch(session, proposal_id)  # a saved draft is the proposal's last change
     session.commit()
     session.refresh(run)
     if layout_reason:
