@@ -12,7 +12,7 @@ from app.services import settings_store
 from app.services.setup_fill import by_itself, decide
 from tests.settings_fixtures import CLIENT_ORG, OLIVE, http, person, signed_in  # noqa: F401
 from tests.test_setup_fill_autofill import member  # noqa: F401
-from tests.test_setup_fill_batch import LEGAL, ROOT, answer, fields, finish, reader, send, site  # noqa: F401
+from tests.test_setup_fill_batch import LEGAL, ROOT, answer, fields, finish, reader, send, site, stored  # noqa: F401
 from tests.test_setup_fill_extractor import quote
 from tests.test_setup_fill_fetch import URL, offline  # noqa: F401
 from tests.test_setup_fill_worker import enabled  # noqa: F401
@@ -205,3 +205,141 @@ def test_what_the_page_itself_says_shows_while_it_is_read(reader, db_session, mo
     shown = fields(sent)
     assert sent["status"] == "queued" and shown["business.identity.website"]["proposed"] and shown["business.identity.website"]["decision"] is None
     assert settings(db_session).identity.website == settings_store.NEUTRAL_SETTINGS.identity.website
+
+
+def give(client, group, **values):
+    """What a person saves by hand."""
+    now = client.get("/api/v1/settings").json()
+    said = client.patch(f"/api/v1/settings/{group}", headers={"If-Match": str(now["version"])}, json={**now["settings"][group], **values})
+    assert said.status_code == 200, said.text
+
+
+def undo_all(reader, body):
+    said = reader.client.post(f"{ROOT}/{body['id']}/undo", json={"all": True})
+    assert said.status_code == 200, said.text
+    return said.json()
+
+
+def put_back(reader, body):
+    """As the page does: a yes to all that was taken out."""
+    out = [path for path, field in fields(body).items() if field["decision"] and field["decision"]["state"] == "undone"]
+    said = reader.client.post(f"{ROOT}/{body['id']}/apply", json={"accept": out})
+    assert said.status_code == 200, said.text
+    return reader.client.get(f"{ROOT}/{body['id']}").json()
+
+
+def is_empty(session):
+    now, neutral = settings(session), settings_store.NEUTRAL_SETTINGS
+    return (now.identity.prepared_by == neutral.identity.prepared_by and now.identity.signature is None and now.commercial.default_billing_rate is None
+            and now.writer.facts == now.writer.policies == now.writer.past_performance == [] and not any(row.is_active for row in services(session).values()))
+
+
+@pytest.mark.parametrize("before_this_release", [False, True])
+def test_undo_all_takes_out_what_every_read_filled_in(reader, db_session, before_this_release):
+    reader.answers = answers()
+    first = finish(reader.client, db_session, send(reader.client, texts=[WORDS], fill_in="true"))
+    if before_this_release:  # a read from Settings, whose decisions say nothing of the read
+        row = stored(db_session, first)
+        row.result_json = {key: value for key, value in row.result_json.items() if key != "fill_in"}
+        db_session.add(row)
+        db_session.commit()
+    reader.answers = {"facts": {"facts": [quote("We answer on Sundays", "We answer on Sundays")]}}
+    body = finish(reader.client, db_session, send(reader.client, texts=["We answer on Sundays."], fill_in="true"))
+    assert settings(db_session).writer.facts == ["We work in Austin", "We answer on Sundays"]
+    assert body["filled_in"] == first["filled_in"] + 1
+    undone = undo_all(reader, body)
+    assert is_empty(db_session) and undone["refused"] == [] and undone["fill"]["filled_in"] == 0
+    assert put_back(reader, undone["fill"])["filled_in"] == body["filled_in"]  # and all of it can be taken out once more
+    assert not is_empty(db_session)
+    undo_all(reader, body)
+    assert is_empty(db_session)
+
+
+def test_services_that_an_undo_switched_off_come_back_as_new_ones(reader, db_session):
+    def rates():
+        return {name: (row.is_active, row.default_billing_rate) for name, row in services(db_session).items()}
+
+    reader.answers = answers()
+    body = finish(reader.client, db_session, send(reader.client, texts=[WORDS], fill_in="true"))
+    keys = {row.offering_key for row in services(db_session).values()}
+    undone = undo_all(reader, body)["fill"]
+    # Read again, with another rate and another price.
+    corrected = WORDS.replace("$140", "$95").replace("$85", "$75")
+    reader.answers = answers("We charge $140 an hour")
+    reader.answers["services"]["commercial"]["default_billing_rate"] = quote(95, "We charge $95 an hour")
+    reader.answers["services"]["offerings"][0] = quote({"name": "Managed IT support"}, "Managed IT support: $75 per user per month")
+    body = finish(reader.client, db_session, send(reader.client, texts=[corrected], fill_in="true"))
+    assert rates() == {"Managed IT support": (True, 95), "Laptop setup": (True, 95)}
+    assert "75" in services(db_session)["Managed IT support"].default_pricing_table_json
+    assert {row.offering_key for row in services(db_session).values()} == keys  # the same ones, for proposals may use them
+
+    # Put back after the person set a rate: theirs stays, and the services take it.
+    undone = undo_all(reader, body)["fill"]
+    give(reader.client, "commercial", default_billing_rate=110)
+    put_back(reader, undone)
+    assert settings(db_session).commercial.default_billing_rate == 110 and set(rates().values()) == {(True, 110)}
+
+    # Typed by hand.
+    undo_all(reader, body)
+    said = reader.client.post("/api/v1/offerings", json={"name": "Managed IT support", "profile": {"key": "managed_it_support"}})
+    assert said.status_code == 201, said.text
+    row = services(db_session)["Managed IT support"]
+    assert (row.is_active, row.default_billing_rate, row.default_pricing_table_json) == (True, 110, "[]")
+    assert not services(db_session)["Laptop setup"].is_active
+
+
+def test_a_service_that_a_person_switched_off_stays_off(reader, db_session):
+    reader.answers = answers()
+    body = finish(reader.client, db_session, send(reader.client, texts=[WORDS], fill_in="true"))
+    key = services(db_session)["Laptop setup"].offering_key
+    assert reader.client.patch(f"/api/v1/offerings/{key}", json={"is_active": False}).status_code == 200
+    undone = undo_all(reader, body)
+    assert undone["refused"] == []  # it is out already
+    put_back(reader, undone["fill"])
+    assert {name: row.is_active for name, row in services(db_session).items()} == {"Managed IT support": True, "Laptop setup": False}
+    undo_all(reader, body)
+    finish(reader.client, db_session, send(reader.client, texts=[WORDS], fill_in="true"))
+    assert not services(db_session)["Laptop setup"].is_active
+
+
+def test_what_an_earlier_read_asked_is_still_asked(reader, db_session):
+    """Read from Settings, where a price, a rule and a name wait for a yes. Then one more sentence on the setup page."""
+    reader.answers = answers()
+    reader.answers["services"]["commercial"]["payment_terms"] = quote({"hourly": {"net_days": 15}}, "Net 15")
+    before = settings(db_session)
+    asked = finish(reader.client, db_session, send(reader.client, texts=[WORDS]))
+    asked = reader.client.post(f"{ROOT}/{asked['id']}/save-stated").json()
+    def questions(read):
+        return {json.dumps(field["proposed"]): field["hold"] for field in fields(read).values() if field["hold"]}
+
+    holds = {path: field["hold"] for path, field in fields(asked).items()}
+    assert [holds[path] for path in ("business.identity.prepared_by", SIGNER, RATE, "facts.rules[0]", "services.commercial.payment_terms")] == [
+        "whose", "whose", "price", "rule", "commitment"]
+    reader.answers = {"facts": {"facts": [quote("We answer on Sundays", "We answer on Sundays")]}}
+    body = finish(reader.client, db_session, send(reader.client, texts=["We answer on Sundays."], fill_in="true"))
+    now = settings(db_session)
+    assert now.writer.facts == ["We work in Austin", "We answer on Sundays"]
+    assert (now.identity, now.commercial, now.writer.policies, now.writer.past_performance) == (
+        before.identity, before.commercial, [], []) and services(db_session) == {}
+    assert questions(body) == questions(asked)
+    # Said here as well, it is no question any more.
+    reader.answers = answers()
+    finish(reader.client, db_session, send(reader.client, texts=[WORDS], fill_in="true"))
+    now = settings(db_session)
+    assert (now.identity.prepared_by, now.identity.signature.name, now.commercial.default_billing_rate) == ("Pinemill Networks", "Dana Walker", 140)
+
+
+def test_each_detail_of_the_signer_is_taken_out_on_its_own(reader, db_session):
+    reader.answers = answers()
+    phones = [{"number": "512-555-0148", "label": ""}]
+    reader.answers["account"]["phones"] = quote(phones, "Call 512-555-0148")
+    body = finish(reader.client, db_session, send(reader.client, texts=[WORDS + " Call 512-555-0148."], fill_in="true"))
+    signature = settings(db_session).identity.signature.model_dump(mode="json")
+    assert (signature["name"], signature["title"], signature["phones"]) == ("Dana Walker", "Owner", phones)
+    give(reader.client, "identity", signature={**signature, "title": "Managing Partner"})
+    undone = undo_all(reader, body)
+    left = settings(db_session).identity.signature
+    assert (left.name, left.title, left.phones, left.email) == ("Dana Walker", "Managing Partner", [], None)
+    assert {one["path"]: one["message"] for one in undone["refused"]} == {
+        "account.person.title": decide.CHANGED, SIGNER: decide.SIGNS}
+    assert undone["fill"]["filled_in"] == 0

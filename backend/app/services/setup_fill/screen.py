@@ -417,7 +417,7 @@ class Whose:
     yes: frozenset = frozenset()  # sources the owner said are about the business
     no: frozenset = frozenset()
     told: frozenset = frozenset()  # texts the person gave as their own words about the business
-    fills: bool = False  # the sources were given to fill in the setup: a file is asked about only when it points to another firm
+    given: frozenset = frozenset()  # given to fill in the setup: such a file is asked about only when it points to another firm
 
     def business_is(self, name):
         return any(_is(own, name) for own in self.business)
@@ -449,7 +449,7 @@ class Whose:
             return False  # a document that carries our format asks to be trusted, so a person must say yes
         if source.ours or source.kind == "paste" or self._own_site(source):
             return True
-        if self.fills and source.kind == "file" and about.get("written_to") is not None:
+        if source.id in self.given and source.kind == "file" and about.get("written_to") is not None:
             return not self._another_firm(about)
         written = about.get("written_to")  # not known of a read from before this was kept: then a person says it
         if source.kind != "url" and (written is None or any(to and self.business_is(name) for name, to in written.items())):

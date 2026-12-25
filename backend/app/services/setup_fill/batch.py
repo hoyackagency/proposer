@@ -15,7 +15,8 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
          "headed": {the same names: whether the text is a paper headed with it and written to nobody}, "others": [names in
          its text of persons and firms that were not known to be ours
          (strangers.py)], "signed": whether it holds our mail domain, our saved address or our signer,
-         "digest": tells the same source again in a later read, "warnings": those of `row.warnings` it caused}}.
+         "digest": tells the same source again in a later read, "warnings": those of `row.warnings` it caused,
+         "given": whether it was given to fill in the setup (fill_in)}}.
   Known names are the workspace, the saved company and signer, the owner, and every business name in the read.
 - near: {path: [{"source_id", "value", "names": [names of businesses, or of people, within 500 characters]}]} for the
   fields of business.identity and account.person, one entry for each place where the value stands in a source. A labeled
@@ -25,8 +26,8 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
   the details that were taken out of it}}. Not there when it is not known, or in a read from before (decide.py).
 - again: {path of a service or project one of whose files got a no: {"off": the undo of its service
   that was switched off, "later": its details that are asked after a yes to it}}. Only a yes of a person saves it (decide.py).
-- fill_in: the sources were given to fill in the setup, so nearly all of it is saved with no question (by_itself.py). A read
-  that carries on an earlier one goes by its own.
+- fill_in: the sources were given to fill in the setup, so nearly all of it is saved with no question (by_itself.py). What it
+  carries on from a read that was not keeps its question.
 - out: the person took out everything that the read had filled in. Nothing of it is saved again without a yes (decide.py),
   and the next read does not carry it on.
 - moved: on an earlier read, the id of the one that carries it on (carry.py). It takes no more decisions.
@@ -235,7 +236,7 @@ def start(session, principal, membership_id, *, files, texts, urls, scope, fill_
                                               for one in taken if one.model]) if windows else None)
     known = _known(session, principal)
     about = {str(one.read.id): {"domain": one.domain, "structured": one.structured, "business": one.names,
-                                "digest": one.digest, "warnings": one.warnings} for one in taken}
+                                "digest": one.digest, "warnings": one.warnings, "given": fill_in} for one in taken}
     # One logo is kept: that of a site known to be ours, or else the first.
     whose = screen.Whose(business=tuple(known["business"]), email=known["email"], about=about)
     logo = min((one for one in taken if one.logo), key=lambda one: not whose.ours(one.read), default=None)

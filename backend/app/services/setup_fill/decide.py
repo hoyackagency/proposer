@@ -58,6 +58,7 @@ CHANGED = "This was changed since. Edit it in Settings."
 CHANGED_SERVICE = "This was changed since. Edit it in Catalog, under Offerings."
 OWN_WORDS = "You already have your own text for this, so nothing was changed."
 ASKED_FIRST = "Say first whether the file is about your business. Then this can be saved."
+SIGNS = "The name of who signs stays with it, because a signature needs one."
 NAMED = "This project names the client in its own text, and that text was changed since. Take the name out in Settings first."
 KEPT = "Kept. It is saved together with the rest."
 WAITS = "Ready. It is saved when you set your hourly rate."
@@ -175,6 +176,7 @@ class _Work:
         self.problems = stored.get("problems", {})  # path: [hold, reason], what the last automatic save left out
         self.confirmed = stored.get("confirmed_contract_defaults", False)
         self.fills = bool(stored.get("fill_in"))  # what was given is saved with no question but those of by_itself.py
+        self.given = frozenset(key for key in self.sources if self.fills and self.about.get(str(key), {}).get("given", True))
         self.out = bool(stored.get("out"))  # the person took all of it out: nothing is saved by itself until a yes
         self.waiting = {source.id for source in self.sources.values() if source.asks}  # whose they are is not known
         self.shown = frozenset(self.waiting)  # a person was asked: only their answer says it, not a yes to another file
@@ -230,7 +232,7 @@ class _Work:
         """Compare every value that is not saved with the workspace as it is now, and work out what holds it."""
         settings = self.settings()
         version = settings_store.current_version(self.writes, self.org)
-        services = self.services()
+        services = [row for row in self.services() if not offerings.is_taken_out(row)]
         # Sources that disagree about what was saved already. One that is saved later, by hand, is the answer to that.
         self.disputed = {field.path for _, field in self.fields()
                          if field.options and field.hold == "conflict" and field.status == "same"}
@@ -324,7 +326,7 @@ class _Work:
         told = frozenset()
         if self.fills:  # "Your website" and "Paste anything about your business" say whose they are
             no = self._refused()
-            own = {source.id for source in self.sources.values() if source.ours and source.kind != "file"} - no
+            own = {key for key in self.given if self.sources[key].ours and self.sources[key].kind != "file"} - no
             told = frozenset(key for key in own if self.sources[key].kind == "paste")
             for source in sorted(own):
                 business += self.about.get(str(source), {}).get("business", ())
@@ -334,7 +336,7 @@ class _Work:
                   signer and signer.name, signer and signer.email]
         return screen.Whose(
             business=tuple(business), people=tuple(value for value in people if value and value.strip()),
-            email=getattr(self.person, "email", None), about=self.about, near=self.near, yes=frozenset(yes), told=told, fills=self.fills,
+            email=getattr(self.person, "email", None), about=self.about, near=self.near, yes=frozenset(yes), told=told, given=self.given,
             no=frozenset(int(path[7:]) for path in self.decisions
                          if path.startswith("source:") and self.state(path) == "skipped"))
 
@@ -521,7 +523,7 @@ class _Work:
             if field.status in ("differs", "duplicate") and not self._is_off(section, field):
                 return "replaces"
             if always := _ALWAYS.get(path) or _ALWAYS.get(section.id):
-                return "commitment" if self.fills and by_itself.is_question(section, field) else always
+                return "commitment" if self._was_given(field) and by_itself.is_question(section, field) else always
             if field.confidence == "low":
                 return "unsure"
             why = screen.hit(field.proposed, names) if section.id in screen.SCREENED or path in screen.SCREENED else None
@@ -566,6 +568,10 @@ class _Work:
     def _rests_on(sources, field):
         """Whether a value has nothing left without these sources. A guess needs each one that it was made from."""
         return bool(sources.intersection(field.source_ids) if field.origin == "guess" else field.source_ids and sources.issuperset(field.source_ids))
+
+    def _was_given(self, field):
+        """Whether a source that was given to fill in the setup says it. What only an earlier read had keeps its question."""
+        return self.fills and not self._rests_on(self.sources.keys() - self.given, field)
 
     def _told(self, field):
         """Every source that said something for this place, also a side that was set aside."""
@@ -669,8 +675,7 @@ class _Work:
             if earlier.get("state") == "saved" and "before" in earlier.get("undo", {}):
                 undo["before"] = earlier["undo"]["before"]  # what was there before this read, not before the last edit
             alone = automatic and field.path not in self.approved
-            self.decide(field.path, "saved", automatic=alone, undo=undo,
-                        **({"counted": True, "read": str(self.fill.id)} if alone else {}))
+            self.decide(field.path, "saved", automatic=alone, undo=undo, **({"counted": True} if alone else {}))
             self.approved.pop(field.path, None)
             saved.add(field.path)
             if later := self.again.get(field.path, {}).get("later"):  # its price and its permission have a yes of their own
@@ -769,7 +774,7 @@ class _Work:
         names = self._names(settings, self.services(), self._whose(settings))
         found = []
         for section, field in self.fields():
-            if self.state(field.path) is not None or field.hold is None or field.path in self.problems:
+            if self.state(field.path) is not None or field.hold is None or field.path in self.problems or not self._was_given(field):
                 continue
             match = _DETAIL.fullmatch(field.path)
             value = by_itself.value_of(section, field, settings=settings, names=self._names_in(section, field.path, names),
@@ -953,8 +958,7 @@ class _Work:
             if part["entry"]:
                 value = list(dict.fromkeys([*(screen.get(target.proposed, part["detail"]) or ()), value]))
             target.proposed = screen.put(target.proposed, part["detail"], value)
-        self.decide(path, "saved", automatic=automatic, undo={"parent": parent, "parts": parts},
-                    **({"read": str(self.fill.id)} if automatic else {}))
+        self.decide(path, "saved", automatic=automatic, undo={"parent": parent, "parts": parts})
         return {path}
 
     @staticmethod
@@ -1303,11 +1307,7 @@ class _Work:
 
     def _take_out(self, paths):
         """Undo these and no others. Those that were changed since stay."""
-        signer = [path for path in paths if path.startswith(_PERSON + ".")]
-        if signer and self._undo_signer(signer) is None:
-            for path in signer:
-                self.decide(path, "undone")
-        self.undo([path for path in paths if path not in signer])
+        self.undo(paths, alone=True)
         return [path for path in paths if self.state(path) == "undone"]
 
     def _confirm_contract(self):
@@ -1540,12 +1540,13 @@ class _Work:
         return [field.path for section, field in self.fields() if self.state(field.path) is None and field.hold
                 and not (section.id == SERVICES and field.hold == "rate_needed")]
 
-    def undo(self, paths):
+    def undo(self, paths, *, alone=False):
+        """`alone`: these and no others. A person who undoes one detail of the signer means all of them."""
         wanted = []
         for path in dict.fromkeys(paths):
             if path not in self.decisions and not self.find(path):
                 raise HTTPException(422, CHOOSE)
-            if path.startswith(_PERSON + "."):  # together, because a signature needs a name
+            if path.startswith(_PERSON + ".") and not alone:
                 wanted += [key for key in self.decisions if key.startswith(_PERSON + ".")]
             else:
                 wanted.append(path)
@@ -1570,17 +1571,21 @@ class _Work:
             self.decide(path, "undone")
             if "columns" in undo or "entry" in undo:
                 self._take_along(path, "undone")
-        if signer and (message := self._undo_signer(signer)):
-            refused += [NotUndone(path=path, message=message) for path in signer]
-        elif signer:
-            for path in signer:
+        kept = self._undo_signer(signer) if signer else {}
+        for path in signer:
+            if path in kept:
+                refused.append(NotUndone(path=path, message=kept[path]))
+            else:
                 self.decide(path, "undone")
         self._confirm_contract()
         return refused
 
-    def take_out(self, waiting, refused):
+    def take_out(self, mine, waiting, refused):
         """The rest of an undo of everything. What waits goes too, so that a rate given later does not bring it back, and a
         value that the person has changed since is theirs."""
+        for path in mine:
+            if self.state(path) == "undone":
+                self.decisions[path]["automatic"] = True  # nobody said no to it: `put_back`
         for path in waiting:
             self.approved.pop(path, None)
             self.decide(path, "undone", automatic=True)
@@ -1588,6 +1593,20 @@ class _Work:
         for one in refused:
             self.decisions[one.path]["automatic"] = False
         self.out = True
+
+    def put_back(self, paths, edits):
+        """After an undo of everything: what of these can come back. Where the person has put something of their own since,
+        that stays, and the picture of a logo is not kept."""
+        self.refresh()
+        theirs = {path for path in paths if self.state(path) == "undone" and path not in edits
+                  and self.find(path) and self.find(path)[1].status in ("differs", "duplicate")}
+        if LOGO in paths and (not self.fill.attachment or retention.expired(self.fill)):
+            theirs.add(LOGO)
+        if _NAME in theirs:  # another person signs now, and gets nothing of this one
+            theirs |= {path for path in paths if path.startswith(_PERSON + ".") and path not in edits}
+        for path in theirs:
+            self.decide(path, "skipped", by="value")
+        return [path for path in paths if path not in theirs and not ((match := _DETAIL.fullmatch(path)) and match[1] in theirs)]
 
     def undo_copies(self):
         """A fact that only repeats company, signer or service details goes when one of them is undone. Reads leave such
@@ -1643,22 +1662,28 @@ class _Work:
         return None
 
     def _undo_signer(self, paths):
-        leaf = {path: "name" if path == _NAME else path.removeprefix(_PERSON + ".") for path in paths}
-        undo = {leaf[path]: self.decisions[path]["undo"] for path in paths}
-        before = {name: made["before"] for name, made in undo.items()}
-        if "name" in before and before["name"] is None:
-            # There was no signer. Take the whole one away, unless something was added to it by hand.
-            empty = {"title": "", "email": None, "phones": [], "scheduling_url": None}
-            whole = {**empty, **{name: made["after"] for name, made in undo.items()}}
-            return self._put_back("identity", {"signature": None}, lambda settings: settings.identity.signature is not None
-                                  and settings.identity.signature.model_dump(mode="json") == whole)
-        before = {name: "" if name == "title" and value is None else value for name, value in before.items()}
-
-        def unchanged(settings):
-            now = settings.identity.signature.model_dump(mode="json") if settings.identity.signature else {}
-            return all(now.get(name) == made["after"] for name, made in undo.items())
-
-        return self._put_back("identity", {"signature": before}, unchanged)
+        """Put back each detail that is still as this read left it. Returns why not for each of the others. Where there was
+        no signer, the name goes last: it stays while the signature holds a detail that is not taken out."""
+        settings_store.lock_version(self.writes, self.org)
+        self.writes.commit()
+        signature = self.settings().identity.signature
+        now, empty = signature.model_dump(mode="json") if signature else {}, {"title": "", "phones": []}
+        kept, back = {}, {}
+        for path in paths:
+            leaf, undo = "name" if path == _NAME else path.removeprefix(_PERSON + "."), self.decisions[path]["undo"]
+            if now.get(leaf) != undo["after"]:
+                kept[path] = CHANGED
+            else:
+                back[leaf] = empty.get(leaf) if undo["before"] is None else undo["before"]
+        if "name" in back and back["name"] is None:
+            if any(value for leaf, value in {**now, **back}.items() if leaf != "name"):
+                kept[_NAME] = SIGNS
+                del back["name"]
+            else:
+                back = None
+        if back != {} and (refused := self._put_back("identity", {"signature": back}, lambda _: True)):
+            kept |= {path: refused for path in paths if path not in kept}
+        return kept
 
     def _undo_logo(self, undo):
         if undo["before"]:
@@ -1676,11 +1701,16 @@ class _Work:
     def _undo_service(self, undo):
         """Switch a new service off, for there may be proposals that use it. Put an earlier one back as it was."""
         row = self.service(undo["key"])
-        if row is None or any(_columns(row)[name] != pair[1] for name, pair in undo["columns"].items()):
+        changed = {name for name, pair in undo["columns"].items() if _columns(row)[name] != pair[1]} if row else None
+        if undo["created"] and changed == {"is_active"} and not row.is_active:
+            return None  # the person has switched it off already, and it stays theirs
+        if changed is None or changed:
             return CHANGED_SERVICE
         rows = {row.offering_key: _columns(row)}
-        values = {"is_active": False} if undo["created"] else {name: pair[0] for name, pair in undo["columns"].items()}
-        self._update_service(row, values)
+        if undo["created"]:
+            offerings.take_out(self.writes, row.offering_key)
+        else:
+            self._update_service(row, {name: pair[0] for name, pair in undo["columns"].items()})
         self._follow_services(rows)
         return None
 
@@ -1855,10 +1885,17 @@ def accept(session, fill, paths, edits, principal, quotes=None) -> ApplyResult:
     edits = visible(edits)
 
     def action(work):
+        wanted = work.put_back(paths, edits) if work.out else paths
+        # Taken out with everything else, and put back as it was: saved by itself, or waiting for the rate.
+        again = [path for path in wanted if path not in edits and work.state(path) == "undone" and work.decisions[path]["automatic"]]
         work.out = False
         work.divide()
-        work.accept(paths, work._with_changed_prices(paths, edits, quotes or {}))
+        work.accept(wanted, work._with_changed_prices(wanted, edits, quotes or {}))
         work._answer_quotes(quotes or {})
+        for path in again:
+            work.approved.pop(path, None)
+            if work.state(path) == "saved":
+                work.decisions[path]["automatic"] = True
         work.automatic()
         work.result.settings_version = settings_store.current_version(work.writes, work.org)
         return work.result
@@ -1887,15 +1924,15 @@ def skip(session, fill, paths, everything, principal, later=False) -> SetupFill:
 
 def undo(session, fill, paths, principal, everything=False) -> tuple[SetupFill, list[NotUndone]]:
     """Put back the values from before. A value changed since stays, and is listed with the reason. With `everything`, all
-    that this read saved by itself, and the services that wait for the rate. What an earlier read saved stays."""
+    that was saved by itself, by this read or an earlier one that it carries on, and the services that wait for the rate."""
     def action(work):
         waiting = work.waited() if everything else ()
-        mine = [path for path, made in work.decisions.items() if made["state"] == "saved" and made["automatic"]
-                and made.get("read") == str(fill.id)] if everything else paths
-        refused = work.undo(work.with_method(mine))
+        mine = work.with_method([path for path, made in work.decisions.items() if made["state"] == "saved" and made["automatic"]]
+                                if everything else paths)
+        refused = work.undo(mine, alone=everything)
         work.undo_copies()
         if everything:
-            work.take_out(waiting, refused)
+            work.take_out(mine, waiting, refused)
         work.refresh()
         return refused
 

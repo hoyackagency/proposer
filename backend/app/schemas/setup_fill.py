@@ -282,7 +282,8 @@ class SetupFillRead(Draft):
     applied_at: datetime | None = None  # stays empty for a batch
     sources: list[SourceRead] = Field(default_factory=list)
     price_questions: list[PriceQuestion] = Field(default_factory=list)  # worked out when a batch is sent, never stored
-    filled_in: int = 0  # how many values this read saved by itself, and are not undone. "Undo all" takes these out.
+    # How many values were saved by themselves and are not undone, by this read or an earlier one that it carries on.
+    filled_in: int = 0  # "Undo all" takes these out.
 
 
 class ApplyRequest(Draft):

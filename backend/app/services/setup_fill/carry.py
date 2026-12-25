@@ -281,7 +281,7 @@ def merge(new: dict, old: dict, logo=None) -> dict:
     about, near = dict(new["about"]), {path: list(places) for path, places in new["near"].items()}
     for source in old["sources"]:
         number = it.numbers[source["id"]]
-        theirs = old["about"].get(str(source["id"]), {})
+        theirs = {"given": bool(old.get("fill_in")), **old["about"].get(str(source["id"]), {})}
         twin = sources.get(number)
         if twin is None:
             sources[number], about[str(number)] = {**source, "id": number}, theirs
