@@ -138,7 +138,14 @@ def latest_batch(session: SessionDep) -> SetupFillRead:
     row = batch.latest(session)
     if row is None:
         raise HTTPException(404, "Setup fill not found.")
-    return jobs.read(row)
+    return _with_needed(session, row)
+
+
+def _with_needed(session, row) -> SetupFillRead:
+    review = jobs.read(row)
+    if row.status == "completed":
+        review.needed = setup_interview.needed(session, organization_of(session), row)
+    return review
 
 
 @router.get("/autofill/{fill_id}", response_model=SetupFillRead)
@@ -174,7 +181,7 @@ def _batch(session, fill_id):
 
 @router.post("/autofill/{fill_id}/save-stated")
 def save_stated(fill_id: UUID, session: SessionDep, principal: Principal | None = Owner) -> SetupFillRead:
-    return jobs.read(decide.save_stated(session, _batch(session, fill_id), principal))
+    return _with_needed(session, decide.save_stated(session, _batch(session, fill_id), principal))
 
 
 @router.post("/autofill/{fill_id}/skip")

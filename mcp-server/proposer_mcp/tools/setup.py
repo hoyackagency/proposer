@@ -20,6 +20,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
     def get_setup_status() -> dict:
         """Check workspace setup first. Show completed steps and the details still needed.
 
+        ready and needed answer "is it ready?": needed lists what is still missing of the four things that a proposal
+        cannot do without, by the names of the setup page. The steps ask for more than that.
+        held lists what was found but not saved because something else is saved there: name found and saved, both.
         can_set_up false: only an owner sets up the workspace. Say what message says, and stop.
         starting_values lists what proposals use that is still as we set it, such as the deposit and the days to pay.
         At the end of setup, read out starting_note and the list.

@@ -15,7 +15,7 @@ from app.schemas.setup_fill import SetupDecision, SetupFillRead
 from app.services import runtime_resolver
 from app.services.offerings import is_taken_out
 from app.services.settings_store import get_org_settings
-from app.services.setup_fill import diff, parse, price_lists, retention, screen, sources, zero
+from app.services.setup_fill import diff, parse, price_lists, retention, screen, sources, words, zero
 from app.services.upload_guard import MAX_UPLOAD_BYTES
 
 SETUP_FILL_MODEL_JOBS_PER_DAY = 40
@@ -154,6 +154,12 @@ def read(row: SetupFill) -> SetupFillRead:
                                          for other in field.options if one.source_ids and other.source_ids) if field.options else None
             if field.hold == "price" and field.decision is None and screen.also_promises(field.path, field.proposed):
                 field.note = " ".join(filter(None, (field.note, ALSO_PROMISES)))  # a value waits for one reason only
+            if row.path == "batch" and field.decision is None and field.hold:
+                field.words = words.of(field.path, field.proposed)
+                for one in field.options:
+                    one.words = words.of(field.path, one.value)
+                if field.status == "differs":
+                    field.saved_words = words.of(field.path, words.like(field.current, field.proposed))
             if row.path == "batch":  # what is safe is saved by itself: the rest is a question, or waits for the rate
                 field.own_yes = (field.decision is None or field.decision.state != "saved") and not (
                     field.decision is None and field.hold == "rate_needed" and section.id == "services.offerings")

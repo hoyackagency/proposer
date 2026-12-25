@@ -383,3 +383,24 @@ def test_each_detail_of_the_signer_is_taken_out_on_its_own(reader, db_session):
     assert {one["path"]: one["message"] for one in undone["refused"]} == {
         "account.person.title": decide.CHANGED, SIGNER: decide.SIGNS}
     assert undone["fill"]["filled_in"] == 0
+
+
+def test_the_status_says_what_is_missing_and_what_is_held_back_in_words(reader, db_session):
+    """17-46, 2 and 3: "is it ready?" has one answer, and a held back value names both sides."""
+    def status():
+        return reader.client.get(ROOT.removesuffix("/autofill") + "/status").json()
+
+    assert [(one["id"], one["part"], one["missing"]) for one in status()["needed"]] == [
+        ("account", "Who signs", ["name", "title", "email"]), ("business", "Your business", ["business name"]),
+        ("services", "Your services", ["service"]), ("prices", "How you set your prices", ["hourly rate or another way"])]
+    reader.answers = {"services": {"commercial": {"default_billing_rate": quote(140, "We charge $140 an hour")}}}
+    first = finish(reader.client, db_session, send(reader.client, texts=["We charge $140 an hour."], fill_in="true"))
+    assert "prices" not in [one["id"] for one in status()["needed"]] and status()["held"] == [] and first["filled_in"] == 1
+    reader.answers = {"services": {"commercial": {"default_billing_rate": quote(125, "Our hourly rate is 125 dollars")}}}
+    body = finish(reader.client, db_session, send(reader.client, texts=["Our hourly rate is 125 dollars."], fill_in="true"))
+    now = status()
+    assert now["ready"] is False
+    assert [(one["part"], one["found"], one["saved"], one["sources"]) for one in now["held"]] == [
+        ("How you set your prices", "$125 an hour", "$140 an hour", ["Pasted text 1"])]
+    saved = reader.client.post(f"{ROOT}/{body['id']}/save-stated").json()
+    assert [one["id"] for one in saved["needed"]] == ["account", "business", "services"]
