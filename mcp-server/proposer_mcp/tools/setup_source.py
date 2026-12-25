@@ -20,27 +20,24 @@ def register(mcp: Any, client: ProposerClient) -> None:
         Use it only when the owner gave this for setup: an answer, a long text or up to 3 web addresses. Pass their
         words whole and unchanged, also when they name an address. Pass an address in websites only when the owner said
         that it is their own website. Ask first when it could be anybody else's, such as a client's or a competitor's.
-        Never pass the scope of a proposal or anything about a client. Give section only for
-        the answer to a question of next_setup_question, with the section that came with it.
+        Never pass the scope of a proposal or anything about a client.
+
+        The text is read for every part of setup, whatever was asked last, so never tell the owner that it belongs
+        elsewhere. section is the one of your open question, if there is one. It only helps with an answer that says
+        nothing on its own, such as a bare name.
 
         It saves by itself what no person had set yet, so ask for no yes before or after it. filled lists what was
         saved. held lists what was not, with the reason: the owner decides on those on the setup page. Say both.
         status reading: it goes on by itself. Use get_filled_setup later. status refused: say what message says.
         """
-        data = {"texts": [text] if text.strip() else [], "urls": websites or []}
-        if section:
-            data["scope"] = [section]
+        sources = {"texts": [text] if text.strip() else [], "urls": websites or []}
         until = monotonic() + SECONDS
-        try:
-            fill = client.request("POST", "/setup/autofill/batch", data=data, timeout=SECONDS - 10)
-        except ProposerError as exc:
-            if exc.status not in _PLAIN or not exc.said:
-                raise
-            return {"status": "refused", "message": re.sub(r" \(\w+\)$", "", exc.said)}
-        while fill["status"] in ("queued", "waiting", "running") and until - monotonic() > 3:
-            sleep(2)
-            fill = client.request("GET", f"/setup/autofill/{UUID(fill['id'])}", timeout=max(1, until - monotonic()))
-        return _told(client, fill)
+        told = _read(client, sources, until)
+        if section and told["status"] == "completed" and not told["filled"] and not told["held"] and until - monotonic() > 20:
+            # "Pine Mill" says nothing on its own. As the answer to the question about the business it is a name.
+            again = _read(client, {**sources, "scope": [section]}, until)
+            told = told if again["status"] == "refused" else again
+        return told
 
     @mcp.tool()
     def get_filled_setup() -> dict:
@@ -54,7 +51,22 @@ def register(mcp: Any, client: ProposerClient) -> None:
         return _told(client, fill)
 
 
-def _told(client, fill):
+def _read(client, sources, until):
+    try:
+        fill = client.request("POST", "/setup/autofill/batch", data=sources, timeout=max(1, until - monotonic() - 10))
+    except ProposerError as exc:
+        if exc.status not in _PLAIN or not exc.said:
+            raise
+        return {"status": "refused", "message": re.sub(r" \(\w+\)$", "", exc.said)}
+    while fill["status"] in ("queued", "waiting", "running") and until - monotonic() > 3:
+        sleep(2)
+        fill = client.request("GET", f"/setup/autofill/{UUID(fill['id'])}", timeout=max(1, until - monotonic()))
+    return _told(client, fill, len(sources["texts"]) + len(sources["urls"]))
+
+
+def _told(client, fill, sent=None):
+    """What a read did, in short. `sent`: how many sources it was given. They have the first numbers in it, and only what
+    they say is told as held back: the review carries the open questions of earlier reads on, which were told before."""
     if fill["status"] in ("queued", "waiting", "running"):
         return {"id": fill["id"], "status": "reading"}
     if fill["status"] != "completed":
@@ -64,16 +76,17 @@ def _told(client, fill):
     fill = client.post(f"/setup/autofill/{UUID(fill['id'])}/save-stated")
     since, filled, held = _time(fill["created_at"]), [], []
     for source in fill.get("sources") or []:
-        if source.get("asks"):
+        if source.get("asks") and (sent is None or source["id"] <= sent):
             held.append({"path": f"source:{source['id']}", "label": source["name"], "why": "whose"})
     for part in fill["sections"]:
         for field in part["fields"]:
             made, row = field.get("decision"), {"path": field["path"], "label": field["label"], "value": _short(field)}
             if made:
-                # The review carries earlier reads on. Only what this one saved is news.
+                # Only what was saved since this read began is news.
                 if made["state"] == "saved" and made.get("automatic") and _time(made["at"]) >= since:
                     filled.append(row)
-            elif field["status"] != "same" and field.get("hold") not in (None, "guess", "whose"):
+            elif field["status"] != "same" and field.get("hold") not in (None, "guess", "whose") and (
+                    sent is None or any(one <= sent for one in field.get("source_ids") or ())):
                 held.append({**row, "why": field["hold"]})
     return {"id": fill["id"], "status": "completed", "filled": filled, "held": held}
 

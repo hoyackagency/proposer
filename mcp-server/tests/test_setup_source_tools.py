@@ -11,9 +11,10 @@ FILL = "0b9f1f0e-1111-4222-8333-444455556666"
 TEXT = "Pine Mill repairs saws. We charge 175 an hour. " * 400
 
 
-def field(path, label, value, hold=None, made=None, status="empty"):
+def field(path, label, value, hold=None, made=None, status="empty", sources=(1,)):
     decision = made and {"state": "saved", "automatic": True, "at": made}
-    return {"path": path, "label": label, "proposed": value, "status": status, "hold": hold, "decision": decision}
+    return {"path": path, "label": label, "proposed": value, "status": status, "hold": hold, "decision": decision,
+            "source_ids": list(sources)}
 
 
 def fill(status="completed", *fields, **more):
@@ -56,10 +57,12 @@ def test_the_whole_text_is_read_saved_and_told_with_what_is_held_back(monkeypatc
                 field("facts.facts[1]", "Business fact", "Money back, always.", hold="commitment"),
                 field("facts.facts[2]", "Business fact", "Guessed", hold="guess"),
                 field("facts.facts[3]", "Business fact", "Known", status="same"),
-                sources=[{"id": 1, "name": "Pasted text 1", "asks": None}, {"id": 2, "name": "other.example", "asks": "now"}])
+                field("facts.facts[4]", "Business fact", "Held back before", hold="commitment", sources=[3]),
+                sources=[{"id": 1, "name": "Pasted text 1", "asks": None}, {"id": 2, "name": "other.example", "asks": "now"},
+                         {"id": 3, "name": "earlier.example", "asks": "later"}])
     api = Api(fill("queued"), fill("running"), fill("completed"), done)
     answer = told(ask(api, "fill_setup_from_text", text=TEXT, websites=["pinemill.example"], section="services"))
-    assert api.forms[0] == {"texts": [TEXT], "urls": ["pinemill.example"], "scope": ["services"]}
+    assert api.forms[0] == {"texts": [TEXT], "urls": ["pinemill.example"]}  # for every part, not only the one asked about
     assert [one[:2] for one in api.calls] == [("POST", "/setup/autofill/batch"), ("GET", f"/setup/autofill/{FILL}"),
                                               ("GET", f"/setup/autofill/{FILL}"), ("POST", f"/setup/autofill/{FILL}/save-stated")]
     assert answer["status"] == "completed"
@@ -68,11 +71,23 @@ def test_the_whole_text_is_read_saved_and_told_with_what_is_held_back(monkeypatc
     assert [(one["label"], one["why"]) for one in answer["held"]] == [("other.example", "whose"), ("Business fact", "commitment")]
 
 
+def test_only_an_answer_that_says_nothing_on_its_own_is_read_again_for_its_question():
+    name = field("business.identity.legal_name", "Legal name", "Pine Mill", made="2026-12-25T10:01:00Z")
+    api = Api(fill(), fill(), fill(), fill("completed", name))
+    assert told(ask(api, "fill_setup_from_text", text="Pine Mill", section="business"))["filled"][0]["value"] == "Pine Mill"
+    assert [one for one in api.forms if one] == [{"texts": ["Pine Mill"], "urls": []},
+                                                 {"texts": ["Pine Mill"], "urls": [], "scope": ["business"]}]
+    api = Api(fill(), fill())
+    assert told(ask(api, "fill_setup_from_text", text="Pine Mill"))["filled"] == [] and not api.answers
+
+
 def test_a_long_read_goes_on_and_is_asked_for_later(monkeypatch):
     monkeypatch.setattr(setup_source, "SECONDS", 2)
     reading = {"id": FILL, "status": "reading"}
     assert told(ask(Api(fill("queued")), "fill_setup_from_text", text="Pine Mill")) == reading
     assert told(ask(Api(fill("running")), "get_filled_setup")) == reading
+    waits = fill("completed", field("facts.facts[4]", "Business fact", "Always", hold="commitment", sources=[3]))
+    assert len(told(ask(Api(waits, waits), "get_filled_setup"))["held"]) == 1  # asked for by itself, all that waits is told
     api = Api(fill("completed"), fill("completed"))
     assert told(ask(api, "get_filled_setup")) == {"id": FILL, "status": "completed", "filled": [], "held": []}
     assert api.calls[-1][1].endswith("/save-stated")
