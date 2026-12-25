@@ -119,9 +119,12 @@ def start_batch(request: Request, response: Response, session: SessionDep,
                 texts: Annotated[list[str] | None, Form()] = None,
                 urls: Annotated[list[str] | None, Form()] = None,
                 scope: Annotated[list[str] | None, Form()] = None,
+                fill_in: Annotated[bool, Form()] = False,
                 principal: Principal | None = Owner) -> SetupFillRead:
+    """`fill_in`: the person gave these as their own website, words and files, to fill in the setup. What is found is saved
+    where nothing was set, as soon as the read ends and also when nobody looks on. Undo takes all of it out again."""
     row = batch.start(session, principal, getattr(request.state, "membership_id", None),
-                      files=files or [], texts=texts or [], urls=urls or [], scope=scope)
+                      files=files or [], texts=texts or [], urls=urls or [], scope=scope, fill_in=fill_in)
     session.commit()
     session.refresh(row)
     if row.status in ("queued", "waiting", "running"):
@@ -183,7 +186,7 @@ def skip_fields(fill_id: UUID, data: SkipRequest, session: SessionDep,
 @router.post("/autofill/{fill_id}/undo")
 def undo_fields(fill_id: UUID, data: UndoRequest, session: SessionDep,
                 principal: Principal | None = Owner) -> UndoResult:
-    fill, refused = decide.undo(session, _batch(session, fill_id), data.paths, principal)
+    fill, refused = decide.undo(session, _batch(session, fill_id), data.paths, principal, data.all)
     return UndoResult(fill=jobs.read(fill), refused=refused)
 
 

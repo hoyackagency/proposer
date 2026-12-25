@@ -145,6 +145,8 @@ def read(row: SetupFill) -> SetupFillRead:
         for field in section.fields:
             field.decision = decisions.get(field.path)
     if row.path == "batch":
+        review.filled_in = sum(made["state"] == "saved" and bool(made.get("automatic")) and made.get("read") == str(row.id)
+                               for made in row.result_json.get("decisions", {}).values())
         _proof(review, row.result_json)
     for section in review.sections:
         for field in section.fields:

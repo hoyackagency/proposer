@@ -30,18 +30,18 @@ def test_schema_reports_the_batch_limits(member):
 def test_start_passes_every_source_in_order(member, db_session, monkeypatch, status, code):
     seen = {}
 
-    def start(session, principal, membership_id, *, files, texts, urls, scope):
-        seen.update(files=[file.filename for file in files], texts=texts, urls=urls, scope=scope)
+    def start(session, principal, membership_id, *, files, texts, urls, scope, fill_in):
+        seen.update(files=[file.filename for file in files], texts=texts, urls=urls, scope=scope, fill_in=fill_in)
         made = row(status=status)
         made.membership_id = membership_id
         session.add(made)
         return made
 
     monkeypatch.setattr(batch, "start", start)
-    response = member.post(ROOT + "/batch", data={"texts": ["one", "two"], "urls": ["example.com"], "scope": ["master"]},
+    response = member.post(ROOT + "/batch", data={"texts": ["one", "two"], "urls": ["example.com"], "scope": ["master"], "fill_in": "true"},
                            files=[("files", ("a.txt", b"a")), ("files", ("b.txt", b"b"))])
     assert response.status_code == code, response.text
-    assert seen == {"files": ["a.txt", "b.txt"], "texts": ["one", "two"], "urls": ["example.com"], "scope": ["master"]}
+    assert seen == {"files": ["a.txt", "b.txt"], "texts": ["one", "two"], "urls": ["example.com"], "scope": ["master"], "fill_in": True}
     assert response.json()["path"] == "batch" and response.json()["sources"] == []
     assert db_session.get(SetupFill, UUID(response.json()["id"])) is not None
 
@@ -61,8 +61,8 @@ def test_decisions_reach_decide_and_only_for_a_batch(member, monkeypatch):
     monkeypatch.setattr(decide, "save_stated", lambda session, fill, principal: calls.append("save") or fill)
     monkeypatch.setattr(decide, "skip", lambda session, fill, paths, everything, principal, later=False:
                         calls.append((paths, everything)) or fill)
-    monkeypatch.setattr(decide, "undo", lambda session, fill, paths, principal:
-                        (fill, [{"path": paths[0], "message": "This was changed since. Edit it in Settings."}]))
+    monkeypatch.setattr(decide, "undo", lambda session, fill, paths, principal, everything=False:
+                        (fill, [{"path": "all" if everything else paths[0], "message": "This was changed since. Edit it in Settings."}]))
     monkeypatch.setattr(decide, "accept", lambda session, fill, paths, edits, principal, quotes=None:
                         calls.append((paths, edits)) or ApplyResult())
     url = f"{ROOT}/{fill.id}"
@@ -71,6 +71,8 @@ def test_decisions_reach_decide_and_only_for_a_batch(member, monkeypatch):
     assert member.post(url + "/skip", json={}).status_code == 422
     undone = member.post(url + "/undo", json={"paths": ["a"]}).json()
     assert undone["fill"]["id"] == str(fill.id) and undone["refused"][0]["path"] == "a"
+    assert member.post(url + "/undo", json={"all": True}).json()["refused"][0]["path"] == "all"
+    assert member.post(url + "/undo", json={}).status_code == 422
     assert member.post(url + "/apply", json={"accept": ["source:2"]}).status_code == 200
     assert calls == ["save", ([], True), (["source:2"], {})]
     fill.path = "model"

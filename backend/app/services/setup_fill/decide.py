@@ -41,7 +41,7 @@ from app.schemas.setup_fill import (
     SourceRead,
 )
 from app.services import contract_library, file_store, offerings, price_items, settings_store
-from app.services.setup_fill import carry, combine, diff, kinds, price_lists, repeats, retention, screen, targets
+from app.services.setup_fill import by_itself, carry, combine, diff, kinds, price_lists, repeats, retention, screen, targets
 from app.services.setup_fill.apply import LOGO, RATE, _check_selection, _save
 from app.services.setup_fill.apply_rows import apply_row
 from app.services.setup_fill.screen import PROJECTS, SERVICES
@@ -174,6 +174,7 @@ class _Work:
         self.quotes = stored.get("quotes", {})  # path of a price table: what a yes put on quotes (settle_quotes)
         self.problems = stored.get("problems", {})  # path: [hold, reason], what the last automatic save left out
         self.confirmed = stored.get("confirmed_contract_defaults", False)
+        self.fills = bool(stored.get("fill_in"))  # what was given is saved with no question but those of by_itself.py
         self.waiting = {source.id for source in self.sources.values() if source.asks}  # whose they are is not known
         self.shown = frozenset(self.waiting)  # a person was asked: only their answer says it, not a yes to another file
         # What reading and combining held, and each item's name as read, before this module writes over them.
@@ -316,12 +317,20 @@ class _Work:
         yes = {int(path[7:]) for path in self.decisions if path.startswith("source:") and self.state(path) == "saved"}
         for source in yes:
             business += self.decisions[f"source:{source}"].get("names", ())
+        told = frozenset()
+        if self.fills:  # "Your website" and "Paste anything about your business" say whose they are
+            no = self._refused()
+            own = {source.id for source in self.sources.values() if source.ours and source.kind != "file"} - no
+            told = frozenset(key for key in own if self.sources[key].kind == "paste")
+            for source in sorted(own):
+                business += self.about.get(str(source), {}).get("business", ())
+            yes |= own
         signer = settings.identity.signature
         people = [getattr(self.person, "display_name", None), getattr(self.person, "email", None),
                   signer and signer.name, signer and signer.email]
         return screen.Whose(
             business=tuple(business), people=tuple(value for value in people if value and value.strip()),
-            email=getattr(self.person, "email", None), about=self.about, near=self.near, yes=frozenset(yes),
+            email=getattr(self.person, "email", None), about=self.about, near=self.near, yes=frozenset(yes), told=told, fills=self.fills,
             no=frozenset(int(path[7:]) for path in self.decisions
                          if path.startswith("source:") and self.state(path) == "skipped"))
 
@@ -508,7 +517,7 @@ class _Work:
             if field.status in ("differs", "duplicate") and not self._is_off(section, field):
                 return "replaces"
             if always := _ALWAYS.get(path) or _ALWAYS.get(section.id):
-                return always
+                return "commitment" if self.fills and by_itself.is_question(section, field) else always
             if field.confidence == "low":
                 return "unsure"
             why = screen.hit(field.proposed, names) if section.id in screen.SCREENED or path in screen.SCREENED else None
@@ -575,6 +584,10 @@ class _Work:
     def _hold_signer(self, settings):
         """A signature needs a name. Without a saved one, or one to save with them, the other details wait."""
         found = self.find(_NAME)
+        if self.fills and found and self.state(_NAME) is None and found[1].status == "differs":
+            for section, field in self.fields():  # another person signs already, and gets nothing of this one
+                if section.id == _PERSON and field is not found[1] and self.state(field.path) is None and field.hold is None:
+                    field.hold = "whose"
         if settings.identity.signature is not None or found and self.state(_NAME) is None and found[1].hold is None:
             return
         for section, field in self.fields():
@@ -651,9 +664,9 @@ class _Work:
             earlier = self.decisions.get(field.path, {})
             if earlier.get("state") == "saved" and "before" in earlier.get("undo", {}):
                 undo["before"] = earlier["undo"]["before"]  # what was there before this read, not before the last edit
-            by_itself = automatic and field.path not in self.approved
-            self.decide(field.path, "saved", automatic=by_itself, undo=undo,
-                        **({"counted": True} if by_itself else {}))
+            alone = automatic and field.path not in self.approved
+            self.decide(field.path, "saved", automatic=alone, undo=undo,
+                        **({"counted": True, "read": str(self.fill.id)} if alone else {}))
             self.approved.pop(field.path, None)
             saved.add(field.path)
             if later := self.again.get(field.path, {}).get("later"):  # its price and its permission have a yes of their own
@@ -728,6 +741,8 @@ class _Work:
                      if self.state(field.path) is None and field.hold is None and field.status != "same"
                      and (only is None or field.path in only
                           or (part := _DETAIL.fullmatch(field.path)) and self._item(part[1]) in only)]
+            if self.fills and only is None:
+                ready += self._by_itself()
             details = [item for item in ready if (match := _DETAIL.fullmatch(item[1].path))
                        and self.state(self._item(match[1])) in (None, "saved")]
             items = self._usable([item for item in ready if not _DETAIL.fullmatch(item[1].path)])
@@ -737,6 +752,21 @@ class _Work:
             if not saved:
                 break
         self.refresh()
+
+    def _by_itself(self):
+        """What waits for a yes that a read which fills in the setup does not ask for (by_itself.py)."""
+        settings = self.settings()
+        names = self._names(settings, self.services(), self._whose(settings))
+        found = []
+        for section, field in self.fields():
+            if self.state(field.path) is not None or field.hold is None or field.path in self.problems:
+                continue
+            match = _DETAIL.fullmatch(field.path)
+            value = by_itself.value_of(section, field, settings=settings, names=self._names_in(section, field.path, names),
+                                       on_site=bool(field.source_ids) and self._from_sites(field), detail=match and match[2])
+            if value is not None:
+                found.append((SECTIONS[section.id], field, value))
+        return found
 
     def _usable(self, items):
         """Leave out what cannot be saved as it stands, each with its reason, so it never refuses its neighbors."""
@@ -913,7 +943,8 @@ class _Work:
             if part["entry"]:
                 value = list(dict.fromkeys([*(screen.get(target.proposed, part["detail"]) or ()), value]))
             target.proposed = screen.put(target.proposed, part["detail"], value)
-        self.decide(path, "saved", automatic=automatic, undo={"parent": parent, "parts": parts})
+        self.decide(path, "saved", automatic=automatic, undo={"parent": parent, "parts": parts},
+                    **({"read": str(self.fill.id)} if automatic else {}))
         return {path}
 
     @staticmethod
@@ -1832,10 +1863,13 @@ def skip(session, fill, paths, everything, principal, later=False) -> SetupFill:
     return _run(session, fill, principal, action)[0]
 
 
-def undo(session, fill, paths, principal) -> tuple[SetupFill, list[NotUndone]]:
-    """Put back the values from before. A value changed since stays, and is listed with the reason."""
+def undo(session, fill, paths, principal, everything=False) -> tuple[SetupFill, list[NotUndone]]:
+    """Put back the values from before. A value changed since stays, and is listed with the reason. With `everything`, all
+    that this read saved by itself. What an earlier read saved stays."""
     def action(work):
-        refused = work.undo(work.with_method(paths))
+        mine = [path for path, made in work.decisions.items() if made["state"] == "saved" and made["automatic"]
+                and made.get("read") == str(fill.id)] if everything else paths
+        refused = work.undo(work.with_method(mine))
         work.undo_copies()
         work.refresh()
         return refused
