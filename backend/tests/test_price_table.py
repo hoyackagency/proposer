@@ -187,6 +187,27 @@ def test_the_table_says_when_it_will_write_over_text_of_a_person(hourly):  # noq
     assert not save(session, proposal, [same[0] | {"hours": 30}, *same[1:]], [item("Router", 1, 300, id=str(router.id))]).text_by_hand
 
 
+def test_a_file_says_whether_its_prices_are_still_the_ones_of_now(hourly, job):  # noqa: F811
+    session, proposal = hourly
+    old = lambda: read_quote(session, proposal).file_has_old_prices  # noqa: E731
+    same = [hour(line.name, line.hours, line.rate, line.key) for line in price_table.read(session, proposal).hours]
+    router = save(session, proposal, same, [item("Router", 1, 300)]).items[0]
+    assert not old()  # there is no file
+    exported(session, proposal, job[3])
+    assert not old()
+    proposal.status, proposal.notes = "sent", "Called them."
+    session.commit()
+    assert not old()  # not a price
+    save(session, proposal, same, [item("Router", 1, 600, id=str(router.id))])
+    assert old()
+    save(session, proposal, same, [item("Router", 1, 300, id=str(router.id))])
+    assert not old()
+    offers.set_project_offer(session, proposal, bound_latest_draft(session, proposal), ProposalOfferWrite.model_validate({"discount": {"value": "10"}}), "Owner")
+    assert old()
+    exported(session, proposal, job[3])
+    assert not old()
+
+
 def test_all_of_it_is_saved_or_nothing(hourly, monkeypatch):  # noqa: F811
     session, proposal = hourly
     table = save(session, proposal, [hour("Build", 10)], [item("Router", 1, 300)])

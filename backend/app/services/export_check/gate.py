@@ -50,6 +50,10 @@ def finish(session: Session, *, proposal_id, document_id: UUID, fmt: str, path: 
             raise ExportBlocked(report)
         if blocking:
             report = report.model_copy(update={"forced": True, "overridden": sorted({finding.id for finding in blocking})})
+        if proposal is not None and not facts.is_gov:
+            from app.services.quote_view import prices_mark
+
+            report = report.model_copy(update={"prices": prices_mark(session, proposal)})
         record = GeneratedDocument(**fields, check_report_json=report.model_dump_json())
         file_store.publish(path)  # before the row is saved: a row never names a file the bucket does not hold
         try:

@@ -7,6 +7,7 @@ engine pricing.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -17,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, func, select
 
 from app.core.tenancy import campaign_for_proposal
+from app.models.document import GeneratedDocument
 from app.models.proposal import Proposal
 from app.models.quote import QuoteLine, QuoteVersion
 from app.schemas.quote import (
@@ -122,6 +124,30 @@ _EMPTY_TOTALS = QuoteTotals(
     lines_deposit=ZERO, due_at_signing=ZERO, advance_percent=Decimal(0), has_taxable=False)
 
 
+_UNREAD = object()
+
+
+def prices_mark(session: Session, proposal: Proposal, draft=_UNREAD) -> str | None:
+    """A mark of everything a file says of the prices: the lines, the terms, the offer and the totals. The same prices
+    have the same mark, whichever draft and rows they are in. `draft` is bound (bound_latest_draft), or left out."""
+    if proposal.proposal_template != "default":
+        return None
+    draft = bound_latest_draft(session, proposal) if draft is _UNREAD else draft
+    content = json.loads(quote.frozen_content(proposal, draft, None)[0])
+    for line in content["lines"]:
+        del line["quantity_basis"]  # no file prints where a quantity came from, so calling it right changes nothing
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+
+def file_has_old_prices(session: Session, proposal: Proposal, draft) -> bool:
+    """Whether the newest file was made with other prices than there are now. A file made before this was kept does not say."""
+    newest = session.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == proposal.id,
+                                                          GeneratedDocument.superseded_by.is_(None))
+                          .order_by(GeneratedDocument.created_at.desc())).first()
+    made = (newest.check_report or {}).get("prices") if newest is not None else None
+    return made is not None and made != prices_mark(session, proposal, draft)
+
+
 def read_quote(session: Session, proposal: Proposal) -> QuoteRead:
     if proposal.proposal_template != "default":
         return QuoteRead(lines=[], terms=QuoteTerms(), totals=_totals_out(_EMPTY_TOTALS), presets=list(QUOTE_PRESETS))
@@ -134,7 +160,7 @@ def read_quote(session: Session, proposal: Proposal) -> QuoteRead:
                      presets=list(QUOTE_PRESETS), prices_hidden=draft_hides_prices(draft),
                      hide_source=hide_source(session, proposal, draft),
                      hours_allowance=_hours_allowance(session, proposal, draft), prices_typed=draft_types_prices(draft),
-                     offers=_offers_out(session, proposal, draft))
+                     offers=_offers_out(session, proposal, draft), file_has_old_prices=file_has_old_prices(session, proposal, draft))
 
 
 def _offers_out(session: Session, proposal: Proposal, draft) -> OffersOut:
