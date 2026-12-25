@@ -221,3 +221,19 @@ def test_a_workspace_reads_only_its_own_open_proposals_and_a_private_draft_is_it
             assert {row.title for row in rows} == expected
             # Sent days are read through the proposal: only a sent one of this workspace has one here.
             assert {row.title for row in rows if row.sent_at} == expected & {"Sent", "Other workspace"}
+
+
+def test_a_proposal_whose_review_cannot_be_read_keeps_its_slice(monkeypatch):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.services import open_proposals
+
+    def broken(*_):
+        raise ValueError("an old review report")
+
+    monkeypatch.setattr(open_proposals, "waits_on", broken)
+    draft, sent = SimpleNamespace(id=uuid4(), status=None), SimpleNamespace(id=uuid4(), status="sent")
+    assert open_proposals.readable_wait(None, draft, None, 0.0, False) == ("ready", None, False)
+    assert open_proposals.readable_wait(None, sent, None, 0.0, False) == ("sent", None, False)
+

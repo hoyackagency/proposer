@@ -121,6 +121,17 @@ def waits_on(session: Session, proposal: Proposal, run, price: float, left_out: 
     return "ready", None, False
 
 
+def readable_wait(session: Session, proposal: Proposal, run, price: float, left_out: bool) -> tuple[str, str | None, bool]:
+    """waits_on, or the plain status for a proposal whose review report or jobs cannot be read (an old record): one
+    such proposal must not take the wheel away from every other one."""
+    try:
+        return waits_on(session, proposal, run, price, left_out)
+    except Exception:
+        LOGGER.warning("open_proposals.wait_unreadable proposal=%s", proposal.id, exc_info=True)
+        status = proposal.status or "draft"
+        return ("ready" if status == "draft" else status), None, False
+
+
 def _utc(moment: datetime) -> datetime:
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
@@ -131,7 +142,7 @@ def _row(session: Session, proposal: Proposal, client: str, sent_at: datetime | 
     run = _latest_writer_run(session, proposal.id)
     price, left_out = readable_price(session, proposal, run)
     status = proposal.status or "draft"
-    need, question, failed = waits_on(session, proposal, run, price, left_out)
+    need, question, failed = readable_wait(session, proposal, run, price, left_out)
     changed = _utc(proposal.updated_at)
     sent_at = _utc(sent_at) if sent_at is not None and status != "draft" else None
     return OpenProposal(
