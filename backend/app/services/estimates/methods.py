@@ -15,11 +15,12 @@ from app.schemas.estimation_method import EstimateItem, EstimationMethod, Method
 from app.schemas.estimates import EstimateFigures, MethodEstimateRead, MethodEstimateWrite
 from app.services.engagement import weeks_text
 from app.services.estimates import start, store
-from app.services.estimates.calc import Missing, Result, calculate
+from app.services.estimates.calc import TYPED_HOURS, Missing, Result, calculate, line_price, own_rates
 
 HOURLY = "t_and_m"
 NO_RATE = "Enter an hourly rate first, or choose to hide prices."
 PRICED_SIZES = "Sizes with a price of their own cannot fill the hours table. Add them as prices instead."
+IN_THE_TABLE = "These hours are typed line by line. Change them in the Prices table."
 
 
 def _line(key: str, name: str, value=None, **more) -> MethodLine:
@@ -188,11 +189,20 @@ def pricing_model(session: Session, proposal: Proposal, pricing_method: str):
     def total(side, name, members) -> Decimal:
         return _total(side, members) + (side.items.get("ai_check", Decimal(0)) if name == checked else 0)
 
-    milestones = [{"milestone": name, "scope": ", ".join(item.name for item in members), "hours": float(total(hours, name, members)),
-                   "estimate": float(total(priced, name, members) * rate)} for name, members in groups.items()]
+    own = bool(rate) and own_rates(method, items)  # then every line is one item, and says its rate
+    milestones = [{"milestone": name, "scope": ", ".join(item.name if item.scope is None else item.scope for item in members),
+                   "notes": " ".join(item.notes for item in members if item.notes) or None, "hours": float(total(hours, name, members)),
+                   "estimate": float(line_price(members[0], rate) if own else total(priced, name, members) * rate),
+                   "rate": float(members[0].rate or rate) if own else None} for name, members in groups.items()]
+    if not rate:  # what a line says of a price goes with the prices
+        from app.schemas.proposal_writer import PricingMilestoneEstimate
+        from app.services.proposal_writer_service import _without_milestone_prices
+
+        milestones = [_without_milestone_prices(PricingMilestoneEstimate(**m), n) for n, m in enumerate(milestones, 1)]
+    burn = method.hours_per_week * (priced.price / hours.hours if own else rate)
     return PricingCostModel(
         billing_rate=float(rate), recommended_weekly_hours=float(method.hours_per_week),
-        weekly_burn=float(method.hours_per_week * rate), timeline_weeks=max(1, ceil(hours.hours / method.hours_per_week)),
+        weekly_burn=round(float(burn), 2) if own else float(burn), timeline_weeks=max(1, ceil(hours.hours / method.hours_per_week)),
         total_hours=float(hours.hours), total_budget=float(priced.price or 0), milestones=milestones, prices_hidden=not rate)
 
 
@@ -227,11 +237,42 @@ def comparison(session: Session, proposal: Proposal, pricing_method: str) -> str
             + f"\n\nThe speed-up is our own figure, applied to: {kinds}.")
 
 
-def use(session: Session, proposal: Proposal, payload: MethodEstimateWrite) -> None:
-    """Saves the estimate and puts its hours and price into the newest draft. No model is asked."""
+def typed_hours(items: list[EstimateItem], hours_per_week: Decimal) -> MethodEstimateWrite:
+    """The lines of the Prices table as an estimate: each line's hours as they were typed."""
+    return MethodEstimateWrite(items=items, method=EstimationMethod(
+        key=TYPED_HOURS, name="Your own hours", lines=[_line("hour", "Hours", 1)], hours_per_week=hours_per_week))
+
+
+def with_what_stays(model, before):
+    """A draft's cost model with typed hours keeps what the lines do not say: the client's budget, the term, the months a
+    fixed fee is paid in and the deferred items; and where no hours changed also each line's weeks and tasks, which belong
+    to them."""
+    if before is None or before.prices_typed:
+        return model
+    kept = {name: getattr(before, name) for name in ("client_budget", "client_monthly_budget", "engagement_term", "deferred_items")}
+    if before.monthly_fee and before.term_months and not model.prices_hidden:
+        kept |= {"term_months": before.term_months, "monthly_fee": round(model.total_budget / before.term_months, 2)}
+    if [m.hours for m in model.milestones] == [m.hours for m in before.milestones]:
+        kept["milestones"] = [now.model_copy(update={name: getattr(was, name) for name in ("start_week", "end_week", "blackout_safe", "tasks")})
+                              for now, was in zip(model.milestones, before.milestones)]
+        kept["timeline_weeks"] = before.timeline_weeks
+    return model.model_copy(update=kept)
+
+
+def types_hours(session: Session, proposal: Proposal) -> bool:
+    found = used(session, proposal)
+    return found is not None and found[0].key == TYPED_HOURS
+
+
+def use(session: Session, proposal: Proposal, payload: MethodEstimateWrite, *, by_line: bool = False) -> None:
+    """Saves the estimate and puts its hours and price into the newest draft. No model is asked. Nothing is committed
+    before all of it is. `by_line`: the hours come from the Prices table."""
     from app.services import proposal_writer_service as writer
     from app.services.engine_runs.service import clear_offer
     from app.services.estimates.choice import GOV, PLANNING, Refused, _latest
+
+    if payload.method.key == TYPED_HOURS and not by_line:
+        raise Refused(IN_THE_TABLE)
 
     if proposal.proposal_template == "gov":
         raise Refused(GOV)
@@ -249,8 +290,7 @@ def use(session: Session, proposal: Proposal, payload: MethodEstimateWrite) -> N
         raise Refused(str(exc)) from exc
     _save_points(session, proposal, payload)
     if proposal.engine_offer_json:
-        clear_offer(session, proposal.id)
-        session.refresh(proposal)
+        clear_offer(session, proposal.id, commit=False)
     part = {"key": "project", "method": payload.method.model_dump(mode="json"),
             "items": [item.model_dump(mode="json") for item in payload.items], "rate": str(rate)}
     store.add(session, proposal, mode="method", ranges=store.newest(session, proposal.id).get("ranges"), parts=[part],

@@ -387,8 +387,10 @@ def deterministic_checks(raw, commercial=None):
     if cost:
         milestones = cost.get("milestones", [])
         rate = cost.get("billing_rate", 0)
+        own_rates = any(m.get("rate") is not None for m in milestones)  # then the lines multiply, and the total is their sum
         for i, m in enumerate(milestones):
-            if not explicit and abs(m.get("hours", 0) * rate - m.get("estimate", 0)) > 0.011:
+            at = m["rate"] if m.get("rate") is not None else rate
+            if not explicit and abs(m.get("hours", 0) * at - m.get("estimate", 0)) > 0.011:
                 issues.append(
                     f"Milestone {i + 1}: hours × billing rate differs from amount."
                 )
@@ -409,7 +411,7 @@ def deterministic_checks(raw, commercial=None):
             > 0.011
         ):
             issues.append("Milestone amounts do not sum to the quoted total.")
-        if not explicit and abs(cost.get("total_hours", 0) * rate - cost.get("total_budget", 0)) > 0.011:
+        if not explicit and not own_rates and abs(cost.get("total_hours", 0) * rate - cost.get("total_budget", 0)) > 0.011:
             issues.append("Total hours × billing rate differs from total budget.")
     if raw.get("planning_table"):
         from app.schemas.proposal_writer import ProposalDraft

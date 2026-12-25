@@ -9,6 +9,7 @@ from app.api.deps import SessionDep
 from app.core.auth import Caller, granting_person
 from app.models.proposal import Proposal
 from app.schemas.offers import LineOfferWrite, ProposalOfferWrite
+from app.schemas.price_table import PriceTableRead, PriceTableWrite
 from app.schemas.quote import (
     OfferedItems,
     QuoteLineCreate,
@@ -21,9 +22,10 @@ from app.schemas.quote import (
     QuoteVersionRead,
     QuoteVersionSummary,
 )
-from app.services import offers
+from app.services import offers, price_table
 from app.services import quote_view as service
 from app.services.adversarial.service import review_in_progress
+from app.services.engine_pricing import ConflictError
 
 router = APIRouter(prefix="/proposals/{proposal_id}/quote", tags=["quote"])
 REVIEW_IN_PROGRESS = "a review is in progress; change quote lines or terms after it finishes"
@@ -60,6 +62,31 @@ def _editable(session, proposal_id: UUID, principal) -> Proposal:
 @router.get("", response_model=QuoteRead)
 def get_quote(proposal_id: UUID, session: SessionDep):
     return service.read_quote(session, _proposal(session, proposal_id))
+
+
+@router.get("/table", response_model=PriceTableRead)
+def get_price_table(proposal_id: UUID, session: SessionDep):
+    """Every line a person can change in one place: the lines with hours and the added items."""
+    return price_table.read(session, _writable(session, proposal_id))
+
+
+@router.put("/table", response_model=PriceTableRead)
+def put_price_table(proposal_id: UUID, payload: PriceTableWrite, session: SessionDep, principal=Caller):
+    """Saves the whole table, or nothing of it. Changed hours reach the draft at once; no model is asked."""
+    offers.require_person(_writable(session, proposal_id), principal)
+    proposal = session.get(Proposal, proposal_id, with_for_update=True, populate_existing=True)  # one save at a time
+    session.expire(proposal, ["quote_lines"])
+    try:
+        return price_table.save(session, proposal, payload)
+    except ConflictError as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LookupError as exc:
+        session.rollback()
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:  # a refusal, or payment terms the new total does not fit
+        session.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/lines", response_model=QuoteLineRead, status_code=201)

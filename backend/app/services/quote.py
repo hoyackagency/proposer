@@ -156,9 +156,10 @@ def labor_lines(draft) -> list[QuoteLineView]:
     views = []
     for milestone in model.milestones:
         amount = _cents(_dec(milestone.estimate))
+        at = rate if milestone.rate is None else _cents(_dec(milestone.rate))  # the line's own rate, where lines have one
         views.append(QuoteLineView(
-            id=None, kind="labor", name=milestone.milestone, description="", unit="project" if rate is None else "hour", billing="one_time",
-            quantity=Decimal(1) if rate is None else _dec(milestone.hours), unit_price=amount if rate is None else rate, amount=amount, term_months=None, periods=None,
+            id=None, kind="labor", name=milestone.milestone, description="", unit="project" if at is None else "hour", billing="one_time",
+            quantity=Decimal(1) if at is None else _dec(milestone.hours), unit_price=amount if at is None else at, amount=amount, term_months=None, periods=None,
             contract_value=amount, taxable=False, deposit_included=True, optional=False, quantity_basis=basis,
             scope_ref=milestone.scope, clin=None))
     return views

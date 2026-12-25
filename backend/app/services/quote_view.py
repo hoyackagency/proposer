@@ -212,8 +212,8 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def add_line(session: Session, proposal: Proposal, data: QuoteLineCreate) -> QuoteLine:
-    """Snapshot the catalog item (when given), apply the request's overrides on top, and append at the end."""
+def new_line(session: Session, proposal: Proposal, data: QuoteLineCreate, position: int) -> QuoteLine:
+    """A line from the catalog item (when given) with the request's overrides on top; the caller adds and commits it."""
     fields: dict = {"description": "", "unit": "each", "taxable": False, "deposit_included": True,
                     "unit_cost": None, "term_months": None}
     if data.item_id is not None:
@@ -228,15 +228,20 @@ def add_line(session: Session, proposal: Proposal, data: QuoteLineCreate) -> Quo
         if value is not None:
             fields[name] = value
     check_kind_billing(fields["kind"], fields["billing"])
+    fields["unit_price"] = catalog._money(fields["unit_price"])
+    fields["unit_cost"] = catalog._money(fields["unit_cost"])
+    return QuoteLine(
+        proposal_id=proposal.id, item_id=data.item_id, position=position, quantity=catalog._quantity(data.quantity),
+        optional=data.optional, quantity_basis=data.quantity_basis, scope_ref=data.scope_ref, clin=data.clin, **fields)
+
+
+def add_line(session: Session, proposal: Proposal, data: QuoteLineCreate) -> QuoteLine:
+    """The new line at the end."""
     position = data.position
     if position is None:
         last = session.exec(select(func.max(QuoteLine.position)).where(QuoteLine.proposal_id == proposal.id)).one()
         position = 0 if last is None else last + 1
-    fields["unit_price"] = catalog._money(fields["unit_price"])
-    fields["unit_cost"] = catalog._money(fields["unit_cost"])
-    line = QuoteLine(
-        proposal_id=proposal.id, item_id=data.item_id, position=position, quantity=catalog._quantity(data.quantity),
-        optional=data.optional, quantity_basis=data.quantity_basis, scope_ref=data.scope_ref, clin=data.clin, **fields)
+    line = new_line(session, proposal, data, position)
     session.add(line)
     touch(session, proposal)
     session.commit()
