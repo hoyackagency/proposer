@@ -1,0 +1,89 @@
+"""What an owner says about their business fills in their setup, the same way as on the setup page: the whole text is read
+for every part, what no person had set is saved, and the rest is held back for them to decide. Nothing asks for a yes."""
+import re
+from datetime import UTC, datetime
+from time import monotonic, sleep
+from typing import Any
+from uuid import UUID
+
+from ..client import ProposerClient, ProposerError
+
+SECONDS = 90  # a read takes about two minutes when it is long: then it goes on, and get_filled_setup has the result
+_PLAIN = (400, 402, 409, 413, 422, 429)  # refused with a sentence that is written for people
+
+
+def register(mcp: Any, client: ProposerClient) -> None:
+    @mcp.tool()
+    def fill_setup_from_text(text: str = "", websites: list[str] | None = None, section: str | None = None) -> dict:
+        """Fill in the workspace setup from what the owner wrote about their own business, or from their website.
+
+        Use it only when the owner gave this for setup: an answer, a long text or up to 3 web addresses. Pass their
+        words whole and unchanged. Never pass the scope of a proposal or anything about a client. Give section only for
+        the answer to a question of next_setup_question, with the section that came with it.
+
+        It saves by itself what no person had set yet, so ask for no yes before or after it. filled lists what was
+        saved. held lists what was not, with the reason: the owner decides on those on the setup page. Say both.
+        status reading: it goes on by itself. Use get_filled_setup later. status refused: say what message says.
+        """
+        data = {"texts": [text] if text.strip() else [], "urls": websites or []}
+        if section:
+            data["scope"] = [section]
+        until = monotonic() + SECONDS
+        try:
+            fill = client.request("POST", "/setup/autofill/batch", data=data, timeout=SECONDS - 10)
+        except ProposerError as exc:
+            if exc.status not in _PLAIN or not exc.said:
+                raise
+            return {"status": "refused", "message": re.sub(r" \(\w+\)$", "", exc.said)}
+        while fill["status"] in ("queued", "waiting", "running") and until - monotonic() > 3:
+            sleep(2)
+            fill = client.request("GET", f"/setup/autofill/{UUID(fill['id'])}", timeout=max(1, until - monotonic()))
+        return _told(client, fill)
+
+    @mcp.tool()
+    def get_filled_setup() -> dict:
+        """What the newest read for the workspace setup filled in and held back, or that it is still reading."""
+        try:
+            fill = client.get("/setup/autofill/latest")
+        except ProposerError as exc:
+            if exc.status != 404:
+                raise
+            return {"status": "none"}
+        return _told(client, fill)
+
+
+def _told(client, fill):
+    if fill["status"] in ("queued", "waiting", "running"):
+        return {"id": fill["id"], "status": "reading"}
+    if fill["status"] != "completed":
+        return {"id": fill["id"], "status": "refused", "message": fill.get("error") or "This could not be read."}
+    # THE PLACE TO CONNECT with plan 17-44: once the server saves a finished read by itself, this call changes nothing
+    # (repeating it never does) and can go. What it answers is read the same way.
+    fill = client.post(f"/setup/autofill/{UUID(fill['id'])}/save-stated")
+    since, filled, held = _time(fill["created_at"]), [], []
+    for source in fill.get("sources") or []:
+        if source.get("asks"):
+            held.append({"path": f"source:{source['id']}", "label": source["name"], "why": "whose"})
+    for part in fill["sections"]:
+        for field in part["fields"]:
+            made, row = field.get("decision"), {"path": field["path"], "label": field["label"], "value": _short(field)}
+            if made:
+                # The review carries earlier reads on. Only what this one saved is news.
+                if made["state"] == "saved" and made.get("automatic") and _time(made["at"]) >= since:
+                    filled.append(row)
+            elif field["status"] != "same" and field.get("hold") not in (None, "guess", "whose"):
+                held.append({**row, "why": field["hold"]})
+    return {"id": fill["id"], "status": "completed", "filled": filled, "held": held}
+
+
+def _time(value):
+    at = datetime.fromisoformat(value)
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def _short(field):
+    """A value that fits on one line, or the name of an item. Everything else is looked at on the setup page."""
+    value = field.get("proposed")
+    if isinstance(value, dict):
+        value = value.get("name") or value.get("title")
+    return value if isinstance(value, (bool, int, float)) or isinstance(value, str) and len(value) <= 200 else None

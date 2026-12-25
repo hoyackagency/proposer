@@ -16,7 +16,13 @@ class ProposerError(ToolError, RuntimeError):
 
     A ToolError, so the MCP SDK returns the message to the client as the tool error (any other exception type is
     reduced to "Error executing tool <name>" in mcp 2.x).
+
+    status and said are the API's status code and its own words, when it answered.
     """
+
+    def __init__(self, message: str, *, status: int | None = None, said: str | None = None) -> None:
+        super().__init__(message)
+        self.status, self.said = status, said
 
 
 # The caller's own `prop_` key while the HTTP server handles a request authenticated with one (set by http_app's
@@ -56,9 +62,12 @@ class ProposerClient:
         *,
         params: dict[str, Any] | None = None,
         json: Any | None = None,
+        data: dict[str, Any] | None = None,
         timeout: float | None = None,
     ) -> Any:
-        """timeout replaces the client default for this one call; only the long-running writes pass one. The server
+        """data is sent as a form, for the few routes that take one.
+
+        timeout replaces the client default for this one call; only the long-running writes pass one. The server
         keeps working on a write whose answer did not arrive in time, so that error says the write is still running and
         tells the caller to poll rather than retry."""
         if "?" in path or "#" in path:
@@ -71,7 +80,7 @@ class ProposerClient:
             )
         try:
             response = self._client.request(
-                method, path, params=params, json=json, headers=self.auth_headers() if caller_key.get() else None,
+                method, path, params=params, json=json, data=data, headers=self.auth_headers() if caller_key.get() else None,
                 timeout=httpx.USE_CLIENT_DEFAULT if timeout is None else timeout
             )
         except httpx.HTTPError as exc:
@@ -84,7 +93,8 @@ class ProposerClient:
             ) from exc
 
         if response.status_code >= 400:
-            raise ProposerError(f"{method} {path} -> {response.status_code}: {self._detail(response)}")
+            said = self._detail(response)
+            raise ProposerError(f"{method} {path} -> {response.status_code}: {said}", status=response.status_code, said=said)
 
         if response.status_code == 204 or not response.content:
             return {"ok": True}
