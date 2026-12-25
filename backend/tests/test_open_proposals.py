@@ -18,6 +18,7 @@ from app.services.pricing_service import create_t_and_m_pricing
 from app.services.proposal_writer_service import _save_draft_run
 from tests.quote_fixtures import draft_with, pricing_model
 from tests.test_adversarial import env  # noqa: F401
+from tests.test_dashboard import handed_off
 from tests.test_msa_2026 import api  # noqa: F401
 from tests.test_quote_api import seed_draft
 from tests.test_review_answers import finished_panel, finished_pass, worker_on  # noqa: F401
@@ -117,6 +118,14 @@ def test_a_proposal_sent_before_sent_days_were_saved_counts_from_its_last_change
     row = one(http)
     assert row["sent_at"] is None and row["waiting_since"] == row["updated_at"]
     assert datetime.now(timezone.utc) - stamp(row["waiting_since"]) > timedelta(days=11)
+
+
+def test_a_row_says_whether_a_discovery_link_started_the_proposal(api):
+    http, s, proposal = api
+    assert one(http)["from_link"] is False
+    handed_off(s, proposal.id)
+    s.commit()
+    assert one(http)["from_link"] is True
 
 
 def test_what_a_draft_waits_on(api):

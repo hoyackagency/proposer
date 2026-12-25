@@ -34,6 +34,7 @@ class OpenProposal(BaseModel):
     waiting_since: datetime = Field(description=(
         "The day the wait counts from: the last change of a draft; sent_at of a sent or pending proposal, or its last "
         "change where no sent day is saved."))
+    from_link: bool = Field(description="A submitted brief of a discovery link started it, not a person here.")
 
 
 class OpenProposals(BaseModel):

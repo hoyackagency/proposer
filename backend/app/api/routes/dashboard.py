@@ -22,14 +22,18 @@ def _proposals_and_values(session: SessionDep) -> tuple[list[Proposal], dict]:
     return proposals, {proposal.id: open_proposals.value_of(session, proposal) for proposal in proposals}
 
 
-def _pipeline(proposals: list[Proposal], values: dict) -> list[dict]:
-    """The value and the number of proposals of each status, the highest value first."""
+def _pipeline(session: SessionDep, proposals: list[Proposal], values: dict) -> list[dict]:
+    """The value and the number of proposals of each status, the highest value first, and in `from_link` the part of
+    both that discovery links started."""
+    linked = open_proposals.started_by_links(session, proposals)
     buckets: dict[str, dict] = {}
     for proposal in proposals:
         status = proposal.status or "draft"
-        bucket = buckets.setdefault(status, {"label": status, "value": 0.0, "count": 0})
-        bucket["value"] = round(bucket["value"] + values[proposal.id], 2)
-        bucket["count"] += 1
+        bucket = buckets.setdefault(status, {"label": status, "value": 0.0, "count": 0,
+                                             "from_link": {"value": 0.0, "count": 0}})
+        for part in (bucket, bucket["from_link"]) if proposal.id in linked else (bucket,):
+            part["value"] = round(part["value"] + values[proposal.id], 2)
+            part["count"] += 1
     return sorted(buckets.values(), key=lambda item: item["value"], reverse=True)
 
 
@@ -63,7 +67,7 @@ def dashboard_summary(session: SessionDep, totals_only: bool = False) -> dict:
         client_bucket["count"] = int(client_bucket["count"]) + 1
 
     generated_proposal_ids = {str(document.proposal_id) for document in documents}
-    pipeline = _pipeline(proposals, values)
+    pipeline = _pipeline(session, proposals, values)
     pricing_methods = sorted(pricing_method_buckets.values(), key=lambda item: float(item["value"]), reverse=True)
     top_clients = sorted(client_values.values(), key=lambda item: float(item["value"]), reverse=True)[:5]
 
@@ -111,7 +115,7 @@ def _dashboard_totals(session: SessionDep) -> dict:
     return {
         "totals": _totals(values, proposal_count=len(proposals), client_count=client_count,
                           document_count=document_count, generated_count=generated_count),
-        "pipeline": _pipeline(proposals, values),
+        "pipeline": _pipeline(session, proposals, values),
     }
 
 
