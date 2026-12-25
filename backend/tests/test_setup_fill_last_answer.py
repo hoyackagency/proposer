@@ -405,7 +405,7 @@ def test_a_yes_fills_all_of_a_service_that_a_no_switched_off(reader, db_session,
         accept(reader.client, body, "services.commercial.default_billing_rate", edits={"services.commercial.default_billing_rate": 80})
     now = switched_off(db_session)
     assert now.is_active and now.default_billing_rate == (workspace_rate or 80) and now.target_client_profile == "Small offices"
-    assert (now.description, now.win_themes_json, now.default_deliverables_json) == ("", "[]", "[]") and "help desk" not in now.match_criteria_json
+    assert (now.description, now.win_themes_json, now.default_deliverables_json) == (None, "[]", "[]") and "help desk" not in now.match_criteria_json
 
 
 @pytest.mark.parametrize("when", ["before the no", "after the no", "after the yes to the file", "between the card and the yes", "switched on"])

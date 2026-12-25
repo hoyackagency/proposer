@@ -4,6 +4,7 @@ draft is its member's alone."""
 
 # ruff: noqa: F811 — pytest injects imported fixtures into test arguments
 
+import json
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -192,6 +193,50 @@ def test_an_open_review_question_needs_an_answer_until_it_is_applied(env):
         s.commit()
         finished_pass(s, panel, "completed", {"c1": "apply", "c2": "apply"})
         assert row().waits_on == "ready"
+
+
+def test_a_draft_says_what_the_rule_for_its_next_step_asks(env, monkeypatch):
+    from app.models import GeneratedDocument, ProposalVisualSlot
+    from app.services import open_facts
+
+    engine, pid = env
+    with Session(engine) as s:
+        facts = lambda: open_proposals.list_open(s)[0].facts  # noqa: E731
+        proposal, panel = s.get(Proposal, pid), finished_panel(s, pid)
+        run = s.exec(select(AgentRun)).one()
+        first = facts()
+        assert (first.draft_ids, first.review_questions, first.answers_to_apply, first.file) == ([run.id], 2, 0, "none")
+        for key in ("c1", "c2"):
+            answers.answer_cluster(s, panel, key, "Six weeks.")
+        s.commit()
+        assert (facts().review_questions, facts().answers_to_apply) == (0, 2)  # answered, and not in the draft yet
+        # The cover: made by nobody, and then left out on purpose.
+        monkeypatch.setattr(open_facts.get_settings(), "visuals_worker_enabled", True)
+        assert facts().cover == "missing"
+        monkeypatch.setattr(open_facts.get_settings(), "visuals_worker_enabled", False)
+        assert facts().cover == "ok"  # none can be made
+        monkeypatch.setattr(open_facts.get_settings(), "visuals_worker_enabled", True)
+        s.add(ProposalVisualSlot(proposal_id=pid, slot="cover", skipped=True))
+        run.completed_at = days_ago(2)
+        report = {"format": "pdf", "prices": None, "cover": "none"}
+        made = GeneratedDocument(proposal_id=pid, format="pdf", storage_key="a.pdf", filename="a.pdf", version="1", created_at=days_ago(1),
+                                 check_report_json=json.dumps(report))
+        s.add_all([run, made])
+        s.commit()
+        assert (facts().cover, facts().file) == ("ok", "ready")
+        for changed, said in (({"cover": "another"}, "recovered"), ({"prices": "others"}, "repriced")):
+            made.check_report_json = json.dumps(report | changed)
+            s.add(made)
+            s.commit()
+            assert facts().file == said
+        run.completed_at = days_ago(0)
+        s.add(run)
+        s.commit()
+        assert facts().file == "old"
+        proposal.status = "sent"
+        s.add(proposal)
+        s.commit()
+        assert facts() is None
 
 
 def _work(session, organization, title, status="draft", member=None):

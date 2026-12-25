@@ -99,6 +99,36 @@ def test_non_standard_drafts_never_get_visuals(visual_db, monkeypatch) -> None:
     assert "visual" not in html and "cover-art" not in html
 
 
+def test_a_file_says_whether_its_cover_is_still_the_picked_one(visual_db) -> None:
+    from app.models import ProposalVisualSlot
+
+    s, p = visual_db.session, visual_db.proposal
+    old = lambda: service.state(s, p)["file_has_old_cover"]  # noqa: E731
+
+    def pick(candidate=None, skipped=False):
+        row = service.slot_rows(s, p.id).get("cover") or ProposalVisualSlot(proposal_id=p.id, slot="cover")
+        row.approved_candidate_id, row.skipped = candidate.id if candidate else None, skipped
+        s.add(row)
+        s.commit()
+
+    first, second = add_candidate(s, p.id), add_candidate(s, p.id)
+    assert not old()  # there is no file
+    docs.generate_docx(s, p.id, force=True)
+    assert not old()
+    pick(skipped=True)
+    assert not old()  # the file has no cover either
+    pick(first)
+    assert old()
+    docs.generate_docx(s, p.id, force=True)
+    assert not old()
+    pick(second)
+    assert old()
+    pick(skipped=True)
+    assert old()
+    docs.generate_markdown(s, p.id, force=True)  # it has no cover, so it does not say
+    assert not old()
+
+
 def test_page_units_ignore_visual_markers() -> None:
     """A retired banner or concept marker left in a body weighs nothing for the packer."""
     body = "<!-- visual:banner_solutions -->\n\ntext\n\n<!-- visual:concept_1 -->\n\n<!-- visual:concept_2 -->"

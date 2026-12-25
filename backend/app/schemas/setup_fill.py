@@ -282,6 +282,8 @@ class SetupFillRead(Draft):
     applied_at: datetime | None = None  # stays empty for a batch
     sources: list[SourceRead] = Field(default_factory=list)
     price_questions: list[PriceQuestion] = Field(default_factory=list)  # worked out when a batch is sent, never stored
+    # How many values were saved by themselves and are not undone, by this read or an earlier one that it carries on.
+    filled_in: int = 0  # "Undo all" takes these out.
 
 
 class ApplyRequest(Draft):
@@ -308,7 +310,15 @@ class SkipRequest(Draft):
 
 
 class UndoRequest(Draft):
-    paths: list[str] = Field(min_length=1, max_length=1000)
+    """Either the named paths, or everything that this read filled in by itself."""
+    paths: list[str] = Field(default_factory=list, max_length=1000)
+    all: bool = False
+
+    @model_validator(mode="after")
+    def one_choice(self):
+        if self.all == bool(self.paths):
+            raise ValueError("Choose what to undo, or undo all.")
+        return self
 
 
 class NotUndone(Draft):

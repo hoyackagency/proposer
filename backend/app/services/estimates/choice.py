@@ -92,16 +92,22 @@ def save_start_date(session: Session, proposal: Proposal, day: date | None) -> E
     return read(session, proposal)
 
 
+def way_of(session: Session, proposal: Proposal) -> tuple[str | None, str | None, float | None]:
+    """(how the prices of the proposal are made, the level that says so, the rate). None: nobody has said it."""
+    from app.services.commercial import level_rates
+
+    if (typed := store.typed_at(proposal, session)) is not None:
+        return "typed", typed, None
+    level, rate = next(((name, rate) for name, rate in level_rates(session, proposal).items() if rate is not None), (None, None))
+    return (None if rate is None else "hidden" if rate == 0 else "hourly"), level, rate
+
+
 def read(session: Session, proposal: Proposal) -> EstimateRead:
-    from app.services.commercial import draft_hides_prices, draft_types_prices, level_rates
+    from app.services.commercial import draft_hides_prices, draft_types_prices
 
     run, draft = _latest(session, proposal)
-    typed, stored = store.typed_at(proposal, session), store.newest(session, proposal.id)
-    if typed is not None:
-        way, level, rate = "typed", typed, None
-    else:
-        level, rate = next(((name, rate) for name, rate in level_rates(session, proposal).items() if rate is not None), (None, None))
-        way = None if rate is None else "hidden" if rate == 0 else "hourly"
+    stored = store.newest(session, proposal.id)
+    way, level, rate = way_of(session, proposal)
     priced = draft is not None and not draft.engine_run_id and draft.pricing_model is not None and way is not None
     differs = priced and (draft_types_prices(draft) != (way == "typed")
                           or (way != "typed" and (stored.get("mode") is not None or stored.get("back"))

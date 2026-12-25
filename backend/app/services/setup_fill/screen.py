@@ -416,6 +416,8 @@ class Whose:
     near: dict = field(default_factory=dict)
     yes: frozenset = frozenset()  # sources the owner said are about the business
     no: frozenset = frozenset()
+    told: frozenset = frozenset()  # texts the person gave as their own words about the business
+    given: frozenset = frozenset()  # given to fill in the setup: such a file is asked about only when it points to another firm
 
     def business_is(self, name):
         return any(_is(own, name) for own in self.business)
@@ -447,6 +449,8 @@ class Whose:
             return False  # a document that carries our format asks to be trusted, so a person must say yes
         if source.ours or source.kind == "paste" or self._own_site(source):
             return True
+        if source.id in self.given and source.kind == "file" and about.get("written_to") is not None:
+            return not self._another_firm(about)
         written = about.get("written_to")  # not known of a read from before this was kept: then a person says it
         if source.kind != "url" and (written is None or any(to and self.business_is(name) for name, to in written.items())):
             return False  # it is written to the business, and so by somebody else
@@ -458,6 +462,18 @@ class Whose:
         return (bool(about.get("signed")) and any(it and self.business_is(name) for name, it in about.get("headed", {}).items())
                 and all(map(self._longer_name, names))
                 and all(self._longer_name(name) or self.person_is(name) for name in about.get("others", ())))
+
+    def _another_firm(self, about) -> bool:
+        """Whether a file seems to be somebody else's: it is written to the business, it gives another name as the business's
+        own, or it names strangers and is not both headed with our name and signed by us. One of the two is in a client's or
+        a supplier's paper as well."""
+        if any(to and self.business_is(name) for name, to in about["written_to"].items()):
+            return True
+        if not all(map(self._longer_name, about.get("business", ()))):
+            return True
+        headed = any(it and self.business_is(name) for name, it in about.get("headed", {}).items())
+        strangers = [name for name in about.get("others", ()) if not self._longer_name(name) and not self.person_is(name)]
+        return bool(strangers) and not (headed and about.get("signed"))
 
     def _longer_name(self, name):
         """The business's name, or one that starts with it: Harbor Lane Technology LLC for Harbor Lane."""
@@ -492,6 +508,8 @@ class Whose:
     def signer(self, item, sources) -> bool:
         """Whether a signer's detail is the owner's or the saved signer's own. Never pieced together from two people."""
         sources = [source for source in sources if source.id not in self.no]
+        if any(source.id in self.told for source in sources):
+            return True  # "Dana Walker signs", in the person's own words
         naming = item.path == PERSON + "full_name"
         if (naming or item.path == PERSON + "email") and isinstance(item.proposed, str) and self.person_is(item.proposed):
             return bool(sources)

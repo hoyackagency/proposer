@@ -13,6 +13,7 @@ from app.core.tenancy import organization_of
 from app.models import Campaign, ContractTemplate, SetupFill
 from app.schemas.setup_fill import SetupDecision, SetupFillRead
 from app.services import runtime_resolver
+from app.services.offerings import is_taken_out
 from app.services.settings_store import get_org_settings
 from app.services.setup_fill import diff, parse, price_lists, retention, screen, sources, zero
 from app.services.upload_guard import MAX_UPLOAD_BYTES
@@ -145,6 +146,7 @@ def read(row: SetupFill) -> SetupFillRead:
         for field in section.fields:
             field.decision = decisions.get(field.path)
     if row.path == "batch":
+        review.filled_in = sum(made["state"] == "saved" and bool(made.get("automatic")) for made in row.result_json.get("decisions", {}).values())
         _proof(review, row.result_json)
     for section in review.sections:
         for field in section.fields:
@@ -175,8 +177,8 @@ def saved(session, org, document):
     # The library's list_contracts adopts files on first use. A review must make no library writes.
     offerings = contracts = ()
     if "services" in document:
-        offerings = session.exec(select(Campaign.id, Campaign.offering_key, Campaign.name, Campaign.updated_at).where(
-            Campaign.organization_id == org, Campaign.kind == "offering")).all()
+        offerings = [one for one in session.exec(select(Campaign).where(Campaign.organization_id == org, Campaign.kind == "offering"))
+                     if not is_taken_out(one)]
     if "contracts" in document:
         contracts = session.exec(select(ContractTemplate.id, ContractTemplate.title, ContractTemplate.version,
                                         ContractTemplate.updated_at).where(

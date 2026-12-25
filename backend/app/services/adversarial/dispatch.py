@@ -253,6 +253,7 @@ def open_owner_questions(session, run):
     from app.services.adversarial import answers
 
     panel, _ = service.panel_for_run(session, run)
+    panel = panel or service.review_before_prices(session, run)
     if not panel:
         return []
     round = service.first_round(session, panel.id)
@@ -304,6 +305,10 @@ def automatic_result(session, proposal_id, run_id=None):
         and not automatic
     ):
         status = "disabled"
+    # Only the prices changed since the last review: it still counts for every other section.
+    prices_changed = False
+    if not panel and status in {"disabled", "not_requested"} and (earlier := service.review_before_prices(session, run)):
+        panel, status, prices_changed = earlier, earlier.status, True
     terminal = status in TERMINAL_STATUSES
     round = service.first_round(session, panel.id) if panel else None
     report = (
@@ -323,7 +328,9 @@ def automatic_result(session, proposal_id, run_id=None):
         if panel
         else dict(answered=0, pending=0, owner_needed=0, can_apply=False, last_pass=None)
     )
-    if panel and (revision_run_id or terminal):
+    if prices_changed:
+        finalized = str(run.id)  # the draft the review left, with the new prices
+    elif panel and (revision_run_id or terminal):
         # The latest completed answer pass's draft, else the master revision, else the base.
         finalized = str(answers.finalized_run_id(session, panel))
     elif run and terminal and status != "draft_failed":
@@ -344,6 +351,8 @@ def automatic_result(session, proposal_id, run_id=None):
         # until then. None otherwise (read time only).
         held=(model_rotation.held() or intake_hold.held_reason(session)) if status == "queued" else None,
         panel_id=str(panel.id) if panel else None,
+        # The review is of the draft before its prices changed. Nothing else in the draft is new.
+        prices_changed_since=prices_changed,
         verdict=panel.verdict if panel and round and round.status == "completed" else None,
         score=round.score if report else None,
         coverage_complete=report.get("coverage_complete") if report else None,

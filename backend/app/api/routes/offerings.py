@@ -56,7 +56,7 @@ def create_offering(payload: OfferingCreate, session: SessionDep) -> OfferingRea
     if registry.is_retired(payload.variant):
         raise HTTPException(status_code=422, detail=registry.RETIRED_VARIANT_WRITE_REFUSAL.format(key=payload.variant.strip()))
     try:
-        return _read(service.create_offering(session, payload))
+        return _read(service.create_offering(session, payload, again=True))
     except MissingCampaignRate as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except service.DuplicateOfferingKey as exc:

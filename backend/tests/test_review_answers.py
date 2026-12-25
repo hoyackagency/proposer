@@ -1142,3 +1142,51 @@ def test_round_view_derives_claims_for_an_old_report(env):
         owner = automatic_result(s, pid)["owner_needed"]
         assert sorted(o["cluster_key"] for o in owner) == sorted(c["cluster_key"] for c in report["clusters"])
         assert s.get(ReviewRound, round_.id).report_json == stored  # derived on read, never stored
+
+
+def repriced(s, pid, pricing="New prices."):
+    """The newest draft with its Pricing written again, as saving the price table does."""
+    newest = pws._latest_writer_run(s, pid)
+    run = AgentRun(proposal_id=pid, agent_name="proposal_writer", status="section-regenerated", completed_at=now(),
+                   output_json=canonical({**json.loads(newest.output_json), "pricing": pricing}),
+                   input_json=json.dumps({"regenerated_from_run_id": str(newest.id), "section_key": "pricing", "hermes_profile": "kept"}))
+    s.add(run)
+    s.commit()
+    return run
+
+
+def test_new_prices_keep_the_review_and_its_answers_go_into_the_draft_with_them(env):
+    engine, pid = env
+    with Session(engine) as s:
+        panel = finished_panel(s, pid, PASS_CLAIMS)
+        before = automatic_result(s, pid)
+        repriced(s, pid, "Older prices.")
+        draft = repriced(s, pid)  # saved twice
+        after = automatic_result(s, pid)
+        assert (before["prices_changed_since"], after["prices_changed_since"]) == (False, True)
+        same = ("status", "panel_id", "score", "verdict", "owner_needed")
+        assert {key: after[key] for key in same} == {key: before[key] for key in same} and after["owner_needed"]
+        assert after["finalized_run_id"] == str(draft.id) and after["finalized_is_current"]
+        answers.answer_cluster(s, panel, "c2", SUPPORT_ANSWER)
+        s.commit()
+        assert automatic_result(s, pid)["answers"]["can_apply"] is True
+        item = answers.start_pass(s, pid, panel.id)
+        assert item.base_run_id == draft.id
+        panel_id, draft_id = panel.id, draft.id
+        s.expunge(item)
+    worker.process_passes(engine, writer=scripted([("scope_limitations", LIMITS + [SUPPORT_ITEM], ["c2"])]), auditor=auditor())
+    done = settled(engine, item.id)
+    assert (done.status, done.error) == ("completed", None)
+    with Session(engine) as s:
+        run = pws._latest_writer_run(s, pid)
+        saved, kept = json.loads(run.output_json), json.loads(run.input_json)
+        assert run.id == done.run_id and saved["pricing"] == "New prices." and SUPPORT_ITEM in saved["scope_limitations"]
+        # The next change of the prices starts from these, and the draft is no change of Pricing itself.
+        assert kept["regenerated_from_run_id"] == str(draft_id) and kept["hermes_profile"] == "kept" and "section_key" not in kept
+        assert automatic_result(s, pid)["prices_changed_since"] is False
+        # Anything else that changes ends it: the review was of another text.
+        repriced(s, pid)
+        pws.update_latest_proposal_draft(s, pid, pws.ProposalDraftUpdate(executive_summary="Owner edit."))
+        changed = automatic_result(s, pid)
+        assert changed["panel_id"] is None and changed["prices_changed_since"] is False
+        assert answers.pass_base(s, s.get(ReviewPanel, panel_id)) is None

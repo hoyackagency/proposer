@@ -32,5 +32,5 @@ def test_status_reads_the_last_pass_first():
     import inspect
     from app.services.adversarial import dispatch
 
-    src = inspect.getsource(dispatch)
+    src = inspect.getsource(dispatch.automatic_result)
     assert src.index("answers.latest_pass(session, panel)") < src.index("answers.state(session, panel, report or None)")

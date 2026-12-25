@@ -8,7 +8,7 @@ from collections import defaultdict
 from uuid import uuid4
 from sqlmodel import select
 from app.core import plan_features
-from app.models import Proposal
+from app.models import AgentRun, Proposal
 from app.models.adversarial import (
     ReviewPanel,
     ReviewRound,
@@ -64,6 +64,44 @@ def is_revision_run(run) -> bool:
         return False
     markers = _loads_dict(run.input_json)
     return bool(markers.get("master_revision_of") or markers.get("answers_pass_of"))
+
+
+def _wrote_only_pricing(data) -> bool:
+    """Whether a run changed nothing but Pricing: it was written again, or a person edited its text alone."""
+    if data.get("edited_from_run_id"):
+        fields = set(data.get("edit_fields") or [])
+        return bool(fields) and fields <= {"pricing", "pricing_model"}
+    return bool(data.get("regenerated_from_run_id")) and data.get("section_key") == "pricing"
+
+
+def drafts_before_prices(session, run, max_depth=64):
+    """The drafts `run` came from by changes of Pricing alone, the nearest first. Every other section reads the same in them."""
+    from uuid import UUID
+
+    for _ in range(max_depth):
+        data = _loads_dict(run.input_json)
+        if not _wrote_only_pricing(data):
+            return
+        try:
+            parent = session.get(AgentRun, UUID(str(data.get("edited_from_run_id") or data.get("regenerated_from_run_id"))))
+        except ValueError:
+            return
+        if parent is None or parent.proposal_id != run.proposal_id:
+            return
+        yield parent
+        run = parent
+
+
+def review_before_prices(session, run):
+    """The finished review that still counts for `run`, a draft without one of its own: only Pricing was written since the
+    draft it left, so what it says of every other section holds. None when anything else changed."""
+    from app.services.adversarial.answers import finalized_run_id
+
+    for draft in drafts_before_prices(session, run) if run is not None else ():
+        panel, _ = panel_for_run(session, draft)
+        if panel is not None:
+            return panel if panel.status == "completed" and finalized_run_id(session, panel) == draft.id else None
+    return None
 
 
 def panel_for_run(session, run):
