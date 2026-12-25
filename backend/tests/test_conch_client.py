@@ -202,7 +202,7 @@ def test_capabilities_route_disabled_makes_no_call(route_client, monkeypatch) ->
     monkeypatch.setattr(settings, "conch_enabled", False)
     response = client.get("/api/v1/integrations/conch/capabilities")
     assert response.status_code == 200
-    assert response.json() == {"enabled": False, "ok": False, "error": "Conch integration is disabled",
+    assert response.json() == {"enabled": False, "ok": False, "error": "Meeting recordings are not switched on yet.",
                                "max_upload_bytes": None, "approval_required": None}
     assert fake.calls == []
 

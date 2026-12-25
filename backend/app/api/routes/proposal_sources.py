@@ -80,7 +80,7 @@ def adopt_earlier_input(proposal_id: UUID, session: SessionDep, response: Respon
 @router.post("/sources/recordings",response_model=ProposalSourceRead, status_code=201)
 def import_recording(proposal_id: UUID, payload: RecordingImport, session: SessionDep) -> ProposalSourceRead:
     if not get_settings().conch_enabled:
-        raise HTTPException(status_code=503, detail="Conch integration is disabled")
+        raise HTTPException(status_code=503, detail="Meeting recordings are not switched on yet.")
     row = _call(session, proposal_sources.import_existing_recording, conch_client.get_conch_client(), proposal_id,
                 payload.job_id)
     return ProposalSourceRead.from_row(row)

@@ -24,6 +24,7 @@ from uuid import UUID, uuid4
 from northstar_auth import Principal
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import object_session
 from sqlmodel import Session, select
 
 from app.core import auth
@@ -67,10 +68,10 @@ SIGN_IN_OFF = Actor("sign-in-off", "Sign-in off")
 
 DEFAULT_SETTINGS: OrgSettings = seed_settings(None)
 # A client or partner organization: the commercial seed with no support offered, a rate floor of 0, the neutral
-# (blank) identity and contract, and the seed's document defaults.
+# (blank) identity and contract, and the seed's document defaults. Its covers start with the owner's own prompt.
 NEUTRAL_SETTINGS: OrgSettings = from_profile(NEUTRAL_PROFILE, seed_commercial(None).model_copy(
     update={"default_billing_rate": None}), base=seed_settings(None).model_copy(
-    update={"identity": neutral_identity(), "contract": neutral_contract(), "visuals": VisualsSettings()}))
+    update={"identity": neutral_identity(), "contract": neutral_contract(), "visuals": signature_visuals()}))
 
 
 class VersionConflict(Exception):
@@ -237,14 +238,17 @@ def _row(session: Session, organization_id: UUID | None) -> OrgSettingsRow | Non
     return session.exec(select(OrgSettingsRow).where(OrgSettingsRow.organization_id == organization_id)).first()
 
 
-def default_visual_preset(organization_id: UUID | None) -> Literal["signature", "neutral"]:
-    if organization_id is None or auth.organization_kind(organization_id) == "internal":
-        return "signature"
-    return "neutral"
+# The cover prompt of every workspace that set none: the owner's own (2026-12-25). Until then a client or partner
+# workspace started from the neutral one, which its row then holds.
+DEFAULT_VISUAL_PRESET: Literal["signature", "neutral"] = "signature"
 
 
-def _default_visuals(organization_id: UUID | None) -> VisualsSettings:
-    return signature_visuals() if default_visual_preset(organization_id) == "signature" else VisualsSettings()
+def _chose_visuals(row: OrgSettingsRow) -> bool:
+    """Whether somebody ever saved a cover style there, in Settings, in the setup or by a reset: each is an event of its
+    own. The row alone cannot say it: a workspace made before 2026-12-25 was given the neutral prompt in full."""
+    session = object_session(row)
+    return session is None or session.exec(select(SettingsEvent.id).where(
+        SettingsEvent.organization_id == row.organization_id, SettingsEvent.settings_group == "visuals").limit(1)).first() is not None
 
 
 _reported: set[tuple] = set()  # what _known_document has logged, so a read does not repeat it
@@ -267,13 +271,14 @@ def _known_document(row: OrgSettingsRow) -> dict:
 
 
 def resolved_settings(row: OrgSettingsRow) -> OrgSettings:
-    """Resolve the old generic seed without modifying stored JSON, versions or history.
-    An explicit direction distinguishes an owner's deliberate Neutral selection from a legacy default.
-    A customized legacy style keeps its palette with neutral direction.
+    """Resolve the old neutral cover prompt without modifying stored JSON, versions or history: where nobody chose it, the
+    default stands in its place. A workspace that chose Neutral on purpose keeps it, and a customized legacy style keeps
+    its palette with neutral direction.
     """
     settings = OrgSettings.model_validate(_known_document(row))
-    if "scene_direction" not in settings.visuals.model_fields_set and settings.visuals == VisualsSettings():
-        settings.visuals = _default_visuals(row.organization_id)
+    if settings.visuals == VisualsSettings() and (
+            "scene_direction" not in settings.visuals.model_fields_set or not _chose_visuals(row)):
+        settings.visuals = signature_visuals()
     return settings
 
 
@@ -498,7 +503,7 @@ def write_group(session: Session, organization_id: UUID | None, group: str, valu
             patch = value.model_dump(exclude_unset=True)
             if patch:
                 return _merged_group(old, group, lambda _: patch)
-            return old.model_copy(update={"visuals": _default_visuals(organization_id)})
+            return old.model_copy(update={"visuals": signature_visuals()})
         if group == "estimation":  # an older app sends only the choice: the workspace's own methods stay
             return old.model_copy(update={group: _next_estimation(old.estimation, value)})
         if group in LATER:  # an older app does not send the later keys: they stay as they are

@@ -160,12 +160,11 @@ def test_customer_campaign_and_offering_rates_are_explicit_or_inherited(db_sessi
 
 
 def test_workspace_defaults_use_the_expected_cover_style_and_no_facts(db_session):
-    from app.schemas.org_settings import VisualsSettings
     from app.services.org_settings_seed import signature_visuals
 
     for organization in (None, ACME, CLIENT_ORG, uuid4()):
         settings = settings_store.get_org_settings(db_session, organization)
-        assert settings.visuals == (signature_visuals() if organization in (None, ACME) else VisualsSettings())
+        assert settings.visuals == signature_visuals()
         assert settings.writer.facts == []
 
 
