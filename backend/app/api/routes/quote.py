@@ -28,7 +28,6 @@ from app.services import generation_usage, offers, price_suggest, price_table
 from app.services import quote_view as service
 from app.services.adversarial.service import review_in_progress
 from app.services.engine_pricing import ConflictError
-from app.services.hermes_client import redact
 
 router = APIRouter(prefix="/proposals/{proposal_id}/quote", tags=["quote"])
 LOGGER = logging.getLogger("app.quote")
@@ -96,16 +95,16 @@ def suggest_prices(proposal_id: UUID, payload: SuggestPricesRequest, session: Se
     """Asks the assistant for lines, hours and prices. It saves nothing: a person uses a line and saves the table."""
     proposal = _writable(session, proposal_id)
     try:
-        price_suggest.admit(session, proposal)
+        with price_suggest.place(session, proposal):
+            return price_suggest.suggest(session, proposal, payload)
     except generation_usage.GenerationLimitReached as exc:
         session.rollback()
         raise HTTPException(status_code=402, detail=exc.detail()) from exc
     except price_suggest.Refusal as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
-    try:
-        return price_suggest.suggest(session, proposal, payload)
     except Exception as exc:  # no answer, or none that can be read: the person loses nothing
-        LOGGER.warning("price_suggest.failed proposal_id=%s error=%s", proposal_id, redact(f"{type(exc).__name__}: {exc}")[:300])
+        # Only the kind of error: its message can hold the names and prices of the lines.
+        LOGGER.warning("price_suggest.failed proposal_id=%s error=%s", proposal_id, type(exc).__name__)
         raise HTTPException(status_code=502, detail=price_suggest.FAILED) from exc
 
 

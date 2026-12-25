@@ -7,7 +7,10 @@ of the plan, needs a plan as every other use of the assistant does, and has a nu
 
 import json
 import re
-from collections.abc import Callable
+import threading
+from collections import Counter
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -83,11 +86,29 @@ def _asks_today(session: Session, organization_id) -> int:
             call.c.started_at >= datetime.now(timezone.utc) - timedelta(days=1))).scalar_one()
 
 
-def admit(session: Session, proposal: Proposal) -> None:
-    """Raises generation_usage.GenerationLimitReached without a plan (402), and Refusal when the day's asks are used."""
+# The asks that wait for an answer, by workspace. A call is in the ledger only once it was made, so without this a burst
+# would pass the day's number. In this process only: the API runs as one.
+_asking: Counter = Counter()
+_asking_lock = threading.Lock()
+
+
+@contextmanager
+def place(session: Session, proposal: Proposal) -> Iterator[None]:
+    """One place of the day, held until the answer is there. Raises generation_usage.GenerationLimitReached without a
+    plan (402), and Refusal when the day's asks are used or held by the ones that still run."""
     generation_usage.check_plan(session, proposal.id)
-    if _asks_today(session, proposal.organization_id) >= ASKS_PER_DAY:
-        raise Refusal(TOO_MANY)
+    workspace = proposal.organization_id  # read now: the call below gives the database connection back
+    with _asking_lock:
+        if _asks_today(session, workspace) + _asking[workspace] >= ASKS_PER_DAY:
+            raise Refusal(TOO_MANY)
+        _asking[workspace] += 1
+    try:
+        yield
+    finally:
+        with _asking_lock:
+            _asking[workspace] -= 1
+            if _asking[workspace] <= 0:
+                del _asking[workspace]
 
 
 def _message(session: Session, proposal: Proposal, asked: SuggestPricesRequest, *, typed: bool, hidden: bool) -> str:

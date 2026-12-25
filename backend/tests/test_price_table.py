@@ -416,3 +416,19 @@ def test_a_bad_answer_a_missing_plan_and_a_used_day_change_nothing(owner_client,
     monkeypatch.setattr(auth, "organization_entitlement", lambda _org: none)
     refused = owner_client.post(url, json={})
     assert refused.status_code == 402 and refused.json()["detail"]["code"] == "plan_required" and calls == []
+
+
+def test_a_running_ask_holds_a_place_and_a_failed_one_logs_no_line(owner_client, db_session, monkeypatch, caplog):  # noqa: F811
+    from app.services import price_suggest
+    from tests.settings_fixtures import ACME
+
+    proposal, calls = make_proposal(db_session, ACME), []
+    url = f"/api/v1/proposals/{proposal.id}/quote/suggest"
+    monkeypatch.setattr(price_suggest, "ASKS_PER_DAY", 1)
+    with price_suggest.place(db_session, proposal):  # one that still waits for its answer
+        assert owner_client.post(url, json={}).status_code == 429
+    assert not price_suggest._asking  # given back
+    secret = {"lines": [{"kind": "hours", "name": "Payroll rescue for Harbor", "quantity": -4, "why": "x"}]}
+    ask_with(monkeypatch, secret, calls)
+    assert owner_client.post(url, json={}).status_code == 502 and not price_suggest._asking
+    assert "price_suggest.failed" in caplog.text and "Payroll" not in caplog.text
