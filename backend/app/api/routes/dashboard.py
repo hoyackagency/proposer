@@ -1,6 +1,5 @@
 import json
 from collections import defaultdict
-from decimal import Decimal
 
 from fastapi import APIRouter
 from sqlalchemy import and_, func, or_
@@ -8,9 +7,10 @@ from sqlmodel import select
 
 from app.api.deps import SessionDep
 from app.models import Client, GeneratedDocument, PricingModel, Proposal
-from app.services import quote
-from app.services.commercial import earliest_open_day
+from app.schemas.dashboard import OpenProposals
+from app.services import open_proposals
 from app.services.estimates.store import MODEL_TYPE, TYPED_PRICE_TYPE, prices
+from app.services.open_proposals import worth as _worth
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -95,22 +95,12 @@ def dashboard_summary(session: SessionDep, totals_only: bool = False) -> dict:
     }
 
 
-def _offered(session: SessionDep, proposal: Proposal) -> bool:
-    """Whether the offer is what the client pays: the price that was accepted, else an offer that has not ended."""
-    if not quote.has_offer(proposal):
-        return False
-    if proposal.acceptance is not None:
-        return proposal.acceptance.price == "offer"
-    ends_on = proposal.offer.ends_on if proposal.offer is not None else None
-    return ends_on is None or ends_on >= earliest_open_day(session, proposal)
-
-
-def _worth(session: SessionDep, proposal: Proposal, model_type: str, budget: float) -> float:
-    offered = _offered(session, proposal)
-    if model_type == TYPED_PRICE_TYPE:
-        return float(quote.totals(proposal, None, offer=offered).contract_value)
-    percent = quote.discount_percent(proposal, None) if offered else None
-    return float(budget) if percent is None else float(quote.less(Decimal(str(budget)), percent))
+@router.get("/open-proposals", response_model=OpenProposals)
+def dashboard_open_proposals(session: SessionDep) -> OpenProposals:
+    """Every proposal that is Draft, Sent or Pending, for Home's wheel: the price its quote shows, what it waits on, its
+    last change and the day it was marked Sent. The session's scope limits the rows to the caller's organization and
+    shows a private draft only to its own member."""
+    return OpenProposals(proposals=open_proposals.list_open(session))
 
 
 def _value(session: SessionDep, proposal: Proposal, pricing: PricingModel | None) -> float:

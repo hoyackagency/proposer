@@ -1,0 +1,139 @@
+"""The open proposals of a workspace as Home's wheel reads them (GET /dashboard/open-proposals).
+
+Open is Draft, Sent or Pending. Each row carries
+
+* the price its quote page shows: ``quote.totals`` on the bound latest draft, with the offer while the client still has
+  it. Typed prices are the quote items, and a draft that hides its prices shows only the items with a price of their
+  own. A Gov proposal has no quote items: its newest saved price counts, as on the dashboard;
+* what it waits on: one rule (``waits_on``), so every screen gives the same answer;
+* the day its wait counts from: a draft's last change, or the last time it was marked Sent (``proposal_send``). Without
+  a saved sent day (a proposal sent before the table existed) the last change counts.
+
+Nothing here filters by organization: the request's session does (app.core.tenancy), so another organization's
+proposals, and another member's private drafts, are never read.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from decimal import Decimal
+from uuid import UUID
+
+from sqlmodel import Session, func, select
+
+from app.models import Client, PricingModel, Proposal, ProposalSend
+from app.schemas.dashboard import OpenProposal
+from app.services import quote
+from app.services.commercial import (draft_hides_prices, draft_types_prices, earliest_open_day,
+                                     estimate_hides_prices)
+from app.services.estimates.store import TYPED_PRICE_TYPE, prices
+
+LOGGER = logging.getLogger(__name__)
+
+OPEN_STATUSES = ("draft", "sent", "pending")
+# A writer run in one of these saved no draft (defaults_snapshot.UNDRAFTED_STATUSES).
+_RUNNING, _FAILED = "running", "failed"
+
+
+def offered(session: Session, proposal: Proposal) -> bool:
+    """Whether the offer is what the client pays: the price that was accepted, else an offer that has not ended."""
+    if not quote.has_offer(proposal):
+        return False
+    if proposal.acceptance is not None:
+        return proposal.acceptance.price == "offer"
+    ends_on = proposal.offer.ends_on if proposal.offer is not None else None
+    return ends_on is None or ends_on >= earliest_open_day(session, proposal)
+
+
+def worth(session: Session, proposal: Proposal, model_type: str, budget: float) -> float:
+    """A saved price as the client pays it: the quote items where the person types the prices, and less the offer."""
+    with_offer = offered(session, proposal)
+    if model_type == TYPED_PRICE_TYPE:
+        return float(quote.totals(proposal, None, offer=with_offer).contract_value)
+    percent = quote.discount_percent(proposal, None) if with_offer else None
+    return float(budget) if percent is None else float(quote.less(Decimal(str(budget)), percent))
+
+
+def price_of(session: Session, proposal: Proposal) -> tuple[float, bool]:
+    """(the contract value the proposal's quote page shows, whether its draft leaves prices out on purpose)."""
+    if proposal.proposal_template != "default":
+        pricing = session.exec(prices(select(PricingModel).where(PricingModel.proposal_id == proposal.id))
+                               .order_by(PricingModel.created_at.desc(), PricingModel.id.desc())).first()
+        if pricing is None:
+            return 0.0, False
+        return (worth(session, proposal, pricing.model_type, pricing.total_project_budget),
+                estimate_hides_prices(pricing))
+    from app.services.quote_view import bound_latest_draft  # deferred: it reaches the writer and the engines
+
+    draft = bound_latest_draft(session, proposal)
+    value = quote.totals(proposal, draft, offer=offered(session, proposal)).contract_value
+    # Typed prices are saved as hidden ones too, and they are no hidden price: the items are the price.
+    return float(value), draft_hides_prices(draft) and not draft_types_prices(draft)
+
+
+def waits_on(session: Session, proposal: Proposal, price: float, left_out: bool) -> tuple[str, str | None, bool]:
+    """(what the proposal waits on, the open question with needs_answer, whether the last write failed with
+    needs_draft). A sent or pending proposal waits on its status. For a draft the first that fits:
+
+    1. being_written: a write job, a review or an answer pass is queued or running;
+    2. needs_draft: there is no finished draft, or the last write failed;
+    3. needs_price: the price is 0 and the draft does not leave prices out on purpose;
+    4. needs_answer: the finished review left a question that is not answered, or answered and not applied;
+    5. ready.
+    """
+    status = proposal.status or "draft"
+    if status != "draft":
+        return status, None, False
+    from app.services import write_jobs
+    from app.services.adversarial import dispatch, service as review
+    from app.services.proposal_writer_service import _latest_writer_run
+
+    run = _latest_writer_run(session, proposal.id)
+    if (write_jobs.job_active(session, proposal.id) or (run is not None and run.status == _RUNNING)
+            or review.review_in_progress(session, proposal.id)):
+        return "being_written", None, False
+    if run is None or run.status == _FAILED:
+        return "needs_draft", None, run is not None
+    if price <= 0 and not left_out:
+        return "needs_price", None, False
+    questions = dispatch.open_owner_questions(session, run)
+    if questions:
+        return "needs_answer", questions[0].get("summary") or None, False
+    return "ready", None, False
+
+
+def _utc(moment: datetime) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def _row(session: Session, proposal: Proposal, client: str, sent_at: datetime | None) -> OpenProposal:
+    try:
+        price, left_out = price_of(session, proposal)
+    except Exception:  # one proposal whose quote cannot be read must not take the wheel away
+        LOGGER.warning("open_proposals.price_unreadable proposal=%s", proposal.id, exc_info=True)
+        price, left_out = 0.0, False
+    status = proposal.status or "draft"
+    need, question, failed = waits_on(session, proposal, price, left_out)
+    changed = _utc(proposal.updated_at)
+    sent_at = _utc(sent_at) if sent_at is not None and status != "draft" else None
+    return OpenProposal(
+        id=proposal.id, client=client, title=proposal.title, project_name=proposal.project_name, status=status,
+        waits_on=need, question=question, write_failed=failed, price=round(price, 2), prices_hidden=left_out,
+        updated_at=changed, sent_at=sent_at, waiting_since=sent_at or changed)
+
+
+def list_open(session: Session) -> list[OpenProposal]:
+    """Every open proposal the session can read, the last changed first."""
+    status = func.coalesce(func.nullif(Proposal.status, ""), "draft")
+    proposals = list(session.exec(select(Proposal).where(status.in_(OPEN_STATUSES))
+                                  .order_by(Proposal.updated_at.desc(), Proposal.id)).all())
+    if not proposals:
+        return []
+    names = dict(session.exec(select(Client.id, Client.company_name)
+                              .where(Client.id.in_({proposal.client_id for proposal in proposals}))).all())
+    sent: dict[UUID, datetime] = dict(session.exec(
+        select(ProposalSend.proposal_id, func.max(ProposalSend.sent_at))
+        .where(ProposalSend.proposal_id.in_([proposal.id for proposal in proposals]))
+        .group_by(ProposalSend.proposal_id)).all())
+    return [_row(session, proposal, names.get(proposal.client_id) or "Unknown", sent.get(proposal.id))
+            for proposal in proposals]

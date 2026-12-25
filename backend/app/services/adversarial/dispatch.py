@@ -246,6 +246,25 @@ def _owner_needed(session, round, revision, report=None, read=None):
     return out
 
 
+def open_owner_questions(session, run):
+    """The claims the review of the writer run `run` left for the owner that still wait: not answered, or answered and
+    not applied yet (answer_status other than "applied"). They are automatic_result's owner_needed, read the same way,
+    so Home's wheel and the review page agree. [] for a draft with no review, or one whose review left nothing."""
+    from app.services.adversarial import answers
+
+    panel, _ = service.panel_for_run(session, run)
+    if not panel:
+        return []
+    round = service.first_round(session, panel.id)
+    report = json.loads(round.report_json) if round and round.status == "completed" else {}
+    revision = service.revision_detail(session, panel)
+    read = answers.state(session, panel, report or None)
+    return [
+        item for item in _owner_needed(session, round, revision, report or None, read)
+        if item["answer_status"] != "applied"
+    ]
+
+
 def _authored_count(session, panel, revision):
     from app.services.adversarial import answers
 
