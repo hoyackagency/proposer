@@ -11,8 +11,9 @@ whatever the levels say, so nothing is ever priced from hours.
 A proposal's validity date (its valid_until, by validity_mode) is one of three: "default" is stamped once, at its first
 persisted export, when the organization sets a validity period, and a preview, an export that is not persisted, a later
 export and a later change of the setting leave it as it is; "date" is a day a person chose, which no export changes;
-"off" states none, ever. A marketplace proposal states none either. "Today" is the workspace's day everywhere. Without a
-time zone it is the server's, and a last valid day is over only once it has ended everywhere (earliest_open_day).
+"off" states none, ever. A marketplace proposal states none either. "Today" is one day everywhere (zone_for): the
+workspace's where it chose a time zone, else the day of the person who makes the request. With neither it is the
+server's, and a last valid day is over only once it has ended everywhere (earliest_open_day).
 """
 
 import json
@@ -28,6 +29,7 @@ from app.models import Client, Proposal
 from app.schemas.org_settings import CommercialSettings
 from app.schemas.payment_terms import PaymentTerms
 from app.services.estimates.store import types_prices
+from app.services import person_zone
 from app.services.pricing.planning import PlanningPricingError
 from app.services.settings_store import get_org_settings, organization_for
 
@@ -189,9 +191,17 @@ def planning_deposit_fraction(commercial: CommercialSettings) -> float:
     return commercial.payment_terms.fixed_price.deposit_percent / 100
 
 
+def zone_for(commercial: CommercialSettings) -> str | None:
+    """The time zone whose day counts, for every day a person or a client reads (a file's "Prepared" day, the day a
+    proposal is accepted, the today a last day or a start date is compared with): the workspace's where it chose one
+    (Settings, Commercial), else the zone of the person who makes the request (person_zone), else None."""
+    return commercial.time_zone or person_zone.current()
+
+
 def today_for(commercial: CommercialSettings) -> date:
-    """The day it is for the workspace (Settings, Commercial: time zone); the server's day while it has no zone."""
-    return datetime.now(ZoneInfo(commercial.time_zone)).date() if commercial.time_zone else date.today()
+    """The day it is in the zone that counts (zone_for); the server's day while there is none."""
+    zone = zone_for(commercial)
+    return datetime.now(ZoneInfo(zone)).date() if zone else date.today()
 
 
 def workspace_today(session: Session, owner) -> date:
@@ -199,9 +209,11 @@ def workspace_today(session: Session, owner) -> date:
 
 
 def open_day_for(commercial: CommercialSettings) -> date:
-    """The earliest last valid day that still counts: today in the workspace's zone. While it has none, the day it still
-    is somewhere, so no one's last day is cut short: at 7 pm in Chicago the server's day is already the next one."""
-    return datetime.now(ZoneInfo(commercial.time_zone) if commercial.time_zone else LAST_PLACE).date()
+    """The earliest last valid day that still counts: today in the zone that counts (zone_for). While there is none, the
+    day it still is somewhere, so no one's last day is cut short: at 7 pm in Chicago the server's day is already the next
+    one."""
+    zone = zone_for(commercial)
+    return datetime.now(ZoneInfo(zone) if zone else LAST_PLACE).date()
 
 
 def earliest_open_day(session: Session, owner) -> date:
@@ -210,12 +222,12 @@ def earliest_open_day(session: Session, owner) -> date:
 
 def _zone_of(proposal: Proposal) -> str | None:
     session = object_session(proposal)
-    return get_org_settings(session, proposal).commercial.time_zone if session is not None else None
+    return zone_for(get_org_settings(session, proposal).commercial) if session is not None else person_zone.current()
 
 
 def workspace_now(proposal: Proposal) -> datetime:
-    """The moment a file's cover and version history state, in the workspace's zone. While it has none it is the server's,
-    but not yet the day after the file's own last valid day while that one is still open (last_day_there)."""
+    """The moment a file's cover and version history state, in the zone that counts (zone_for). While there is none it is
+    the server's, but not yet the day after the file's own last valid day while that one is still open (last_day_there)."""
     if zone := _zone_of(proposal):
         return datetime.now(ZoneInfo(zone))
     now, there = datetime.now(), datetime.now(LAST_PLACE)
@@ -224,8 +236,8 @@ def workspace_now(proposal: Proposal) -> datetime:
 
 def last_day_there(proposal: Proposal, server_day: str, open_day: str) -> date | None:
     """The last valid day the files state, when `server_day` is the day after it, `open_day` (the earliest day it still was
-    somewhere at that moment) is not, and the workspace has no time zone: it may well be that day where the person is, so a
-    file says it was prepared then. None otherwise. The days are YYYY-MM-DD."""
+    somewhere at that moment) is not, and no time zone is known: it may well be that day where the person is, so a file
+    says it was prepared then. None otherwise. The days are YYYY-MM-DD."""
     last = printed_valid_until(proposal)
     if last is None or open_day > last.isoformat() or server_day != (last + timedelta(days=1)).isoformat() or _zone_of(proposal):
         return None
