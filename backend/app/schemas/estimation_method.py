@@ -81,3 +81,8 @@ class EstimateItem(BaseModel):
     quantity: Num | None = Field(default=None, ge=0, le=1_000_000, max_digits=12, decimal_places=2)
     kind: Name | None = None  # kind of work, for the AI speed-up
     group: str | None = Field(default=None, max_length=200)  # the milestone or block it stands in
+    # What a person set on one line of the Prices table: an hourly rate of its own (None: the proposal's), and the words
+    # its milestone keeps.
+    rate: Num | None = Field(default=None, gt=0, le=10_000, max_digits=7, decimal_places=2)
+    scope: str | None = Field(default=None, max_length=4000)
+    notes: str | None = Field(default=None, max_length=2000)

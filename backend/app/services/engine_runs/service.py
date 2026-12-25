@@ -304,7 +304,7 @@ def _warm_preview(proposal) -> None:
     preview_cache.warm(proposal.organization_id, proposal.id)
 
 
-def clear_offer(session: Session, proposal_id: UUID, channel: str = "ui") -> dict:
+def clear_offer(session: Session, proposal_id: UUID, channel: str = "ui", *, commit: bool = True) -> dict:
     from app.services.estimation_evidence.audit import record_event
 
     proposal = _proposal(session, proposal_id)
@@ -314,7 +314,8 @@ def clear_offer(session: Session, proposal_id: UUID, channel: str = "ui") -> dic
     session.add(proposal)
     record_event(session, proposal_id, "offer", (previous or {}).get("run_id") or proposal_id, "clear", channel,
                  {"previous": previous})
-    session.commit()
+    if commit:
+        session.commit()
     return {"offer": None}
 
 
