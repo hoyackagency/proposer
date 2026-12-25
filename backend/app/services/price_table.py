@@ -9,6 +9,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from decimal import ROUND_UP, Decimal
+from uuid import UUID
 
 from sqlmodel import Session
 
@@ -169,6 +170,17 @@ def _pace(session: Session, proposal: Proposal, model) -> Decimal:
         return Decimal(str(get_org_settings(session, proposal).commercial.weekly_pace_hours))
     pace = Decimal(str(model.total_hours)) / weeks_named(model)
     return min(max(pace.quantize(Decimal("0.01"), ROUND_UP), Decimal("0.01")), Decimal(1000))
+
+
+def locked(session: Session, proposal_id: UUID) -> Proposal:
+    """The proposal as it is now, held until the save ends: one save at a time. The lock of its drafts comes first, as it
+    does where a draft is saved, so two saves never wait for each other."""
+    from app.services.proposal_writer_service import lock_proposal_drafts
+
+    lock_proposal_drafts(session, proposal_id)
+    proposal = session.get(Proposal, proposal_id, with_for_update=True, populate_existing=True)
+    session.expire(proposal, ["quote_lines"])
+    return proposal
 
 
 def save(session: Session, proposal: Proposal, payload: PriceTableWrite) -> PriceTableRead:

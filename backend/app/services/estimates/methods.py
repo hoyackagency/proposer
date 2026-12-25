@@ -246,7 +246,10 @@ def typed_hours(items: list[EstimateItem], hours_per_week: Decimal) -> MethodEst
 def with_what_stays(model, before):
     """A draft's cost model with typed hours keeps what the lines do not say: the client's budget, the term, the months a
     fixed fee is paid in and the deferred items; and where no hours changed also each line's weeks and tasks, which belong
-    to them."""
+    to them. While prices are hidden, nothing that stays states one."""
+    from app.services.price_text import without_prices
+    from app.services.proposal_writer_service import _without_milestone_prices
+
     if before is None or before.prices_typed:
         return model
     kept = {name: getattr(before, name) for name in ("client_budget", "client_monthly_budget", "engagement_term", "deferred_items")}
@@ -256,6 +259,10 @@ def with_what_stays(model, before):
         kept["milestones"] = [now.model_copy(update={name: getattr(was, name) for name in ("start_week", "end_week", "blackout_safe", "tasks")})
                               for now, was in zip(model.milestones, before.milestones)]
         kept["timeline_weeks"] = before.timeline_weeks
+        if model.prices_hidden:
+            kept["milestones"] = [_without_milestone_prices(m, n) for n, m in enumerate(kept["milestones"], 1)]
+    if model.prices_hidden:
+        kept["deferred_items"] = [left for left in map(without_prices, before.deferred_items) if left]
     return model.model_copy(update=kept)
 
 

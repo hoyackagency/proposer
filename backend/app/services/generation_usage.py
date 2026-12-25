@@ -503,6 +503,17 @@ def _check(session: Session, organization_id: UUID | None, proposal_id: UUID | N
     return True
 
 
+def check_plan(session: Session, proposal_id: UUID) -> None:
+    """Raise GenerationLimitReached (plan_required, or payment_required) when the workspace of the proposal has no plan in
+    force. For a small use of the assistant that is no generation and takes no place, such as lines suggested for the
+    Prices table: a plan's other limits do not stop it."""
+    organization_id = organization_of_proposal(session, proposal_id)
+    plan = _plan(organization_id) if organization_id is not None else None
+    if plan is not None and (plan.key == NO_PLAN or plan.limit(PROPOSALS) == 0):
+        usage = usage_for(session, organization_id, plan=plan)
+        _refuse(organization_id, usage, PROPOSALS, Meter(usage.proposals.used, usage.proposals.in_progress, 0))
+
+
 def check_organization(session: Session, organization_id: UUID | None) -> None:
     """Raise GenerationLimitReached when the organization may not start a new proposal (a Sales-Funnel-Hub handoff).
     An organization of None (sign-in off, or a proposal from before it) is never limited."""

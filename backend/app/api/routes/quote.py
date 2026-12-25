@@ -1,6 +1,7 @@
 """The quote of a proposal: stored lines, terms and the totals the documents print. Internal routes: lines carry
 unit_cost, which never reaches a client-facing document."""
 
+import logging
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Response
@@ -9,7 +10,7 @@ from app.api.deps import SessionDep
 from app.core.auth import Caller, granting_person
 from app.models.proposal import Proposal
 from app.schemas.offers import LineOfferWrite, ProposalOfferWrite
-from app.schemas.price_table import PriceTableRead, PriceTableWrite
+from app.schemas.price_table import PriceTableRead, PriceTableWrite, SuggestedPrices, SuggestPricesRequest
 from app.schemas.quote import (
     OfferedItems,
     QuoteLineCreate,
@@ -22,12 +23,15 @@ from app.schemas.quote import (
     QuoteVersionRead,
     QuoteVersionSummary,
 )
-from app.services import offers, price_table
+from app.schemas.usage import GenerationLimitResponse
+from app.services import generation_usage, offers, price_suggest, price_table
 from app.services import quote_view as service
 from app.services.adversarial.service import review_in_progress
 from app.services.engine_pricing import ConflictError
+from app.services.hermes_client import redact
 
 router = APIRouter(prefix="/proposals/{proposal_id}/quote", tags=["quote"])
+LOGGER = logging.getLogger("app.quote")
 REVIEW_IN_PROGRESS = "a review is in progress; change quote lines or terms after it finishes"
 
 
@@ -74,10 +78,8 @@ def get_price_table(proposal_id: UUID, session: SessionDep):
 def put_price_table(proposal_id: UUID, payload: PriceTableWrite, session: SessionDep, principal=Caller):
     """Saves the whole table, or nothing of it. Changed hours reach the draft at once; no model is asked."""
     offers.require_person(_writable(session, proposal_id), principal)
-    proposal = session.get(Proposal, proposal_id, with_for_update=True, populate_existing=True)  # one save at a time
-    session.expire(proposal, ["quote_lines"])
     try:
-        return price_table.save(session, proposal, payload)
+        return price_table.save(session, price_table.locked(session, proposal_id), payload)
     except ConflictError as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -87,6 +89,24 @@ def put_price_table(proposal_id: UUID, payload: PriceTableWrite, session: Sessio
     except ValueError as exc:  # a refusal, or payment terms the new total does not fit
         session.rollback()
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/suggest", response_model=SuggestedPrices, responses={402: {"model": GenerationLimitResponse}})
+def suggest_prices(proposal_id: UUID, payload: SuggestPricesRequest, session: SessionDep):
+    """Asks the assistant for lines, hours and prices. It saves nothing: a person uses a line and saves the table."""
+    proposal = _writable(session, proposal_id)
+    try:
+        price_suggest.admit(session, proposal)
+    except generation_usage.GenerationLimitReached as exc:
+        session.rollback()
+        raise HTTPException(status_code=402, detail=exc.detail()) from exc
+    except price_suggest.Refusal as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    try:
+        return price_suggest.suggest(session, proposal, payload)
+    except Exception as exc:  # no answer, or none that can be read: the person loses nothing
+        LOGGER.warning("price_suggest.failed proposal_id=%s error=%s", proposal_id, redact(f"{type(exc).__name__}: {exc}")[:300])
+        raise HTTPException(status_code=502, detail=price_suggest.FAILED) from exc
 
 
 @router.post("/lines", response_model=QuoteLineRead, status_code=201)
