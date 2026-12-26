@@ -64,7 +64,7 @@ def test_the_whole_text_is_read_saved_and_told_with_what_is_held_back(monkeypatc
     answer = told(ask(api, "fill_setup_from_text", text=TEXT, websites=["pinemill.example"], section="services"))
     assert api.forms[0] == {"texts": [TEXT], "urls": ["pinemill.example"], "fill_in": True, "chat": "message"}  # for every part, not only the one asked about
     assert [one[:2] for one in api.calls] == [("POST", "/setup/autofill/batch"), ("GET", f"/setup/autofill/{FILL}"),
-                                              ("GET", f"/setup/autofill/{FILL}"), ("POST", f"/setup/autofill/{FILL}/save-stated?own=true")]
+                                              ("GET", f"/setup/autofill/{FILL}"), ("POST", f"/setup/autofill/{FILL}/save-stated")]
     assert answer["status"] == "completed"
     assert [(one["path"], one["value"]) for one in answer["filled"]] == [
         ("services.commercial.default_billing_rate", 175.0), ("services.offerings[0]", "Saw repair")]
@@ -89,8 +89,8 @@ def test_a_long_read_goes_on_and_is_asked_for_later(monkeypatch):
     waits = fill("completed", field("facts.facts[4]", "Business fact", "Always", hold="commitment", sources=[3]))
     assert len(told(ask(Api(waits, waits), "get_filled_setup"))["held"]) == 1  # asked for by itself, all that waits is told
     api = Api(fill("completed"), fill("completed"))
-    assert told(ask(api, "get_filled_setup")) == {"id": FILL, "status": "completed", "filled": [], "held": []}
-    assert api.calls[-1][1].endswith("/save-stated?own=true")
+    assert told(ask(api, "get_filled_setup")) == {"id": FILL, "status": "completed", "began": "2026-12-25T10:00:00", "filled": [], "held": []}
+    assert api.calls[-1][1].endswith("/save-stated")
     assert told(ask(Api(ProposerError("x", status=404)), "get_filled_setup")) == {"status": "none"}
 
 
@@ -140,3 +140,20 @@ def test_the_owners_own_words_are_passed_on_as_such_and_only_when_they_are():
         api = Api(done, done)
         ask(api, "fill_setup_from_text", text="Our rate is 130", **more)
         assert api.forms[0]["chat"] == chat
+
+
+def test_a_finished_read_is_told_through_the_real_client():
+    """Live, December 26, 2026: our client refuses a "?" in a path, so every read that ended in time failed in this tool.
+    The other tests here stand in for the client, and did not see it."""
+    done = fill("completed", field("services.commercial.default_billing_rate", "Hourly rate", 130.0, hold="replaces", status="differs"))
+    asked = []
+
+    def answer(request):
+        asked.append((request.method, request.url.path, dict(request.url.params)))
+        return httpx.Response(200, json=done)
+
+    client = ProposerClient("http://proposer.test/api/v1", api_key="made-up")
+    client._client = httpx.Client(base_url=client.base_url, transport=httpx.MockTransport(answer))
+    result = told(ask(client, "fill_setup_from_text", text="Our hourly rate is 130 dollars", own_words=True))
+    assert result["status"] == "completed" and [row["value"] for row in result["held"]] == [130.0]
+    assert asked[-1] == ("POST", f"/api/v1/setup/autofill/{done['id']}/save-stated", {"own": "true"})

@@ -8,6 +8,7 @@ from uuid import UUID
 
 from ..client import ProposerClient, ProposerError
 
+# The assistant in the app waits 120 seconds for a tool, and its credential lasts as long. What is left is for the save.
 SECONDS = 90  # a read takes about two minutes when it is long: then it goes on, and get_filled_setup has the result
 _PLAIN = (400, 402, 409, 413, 422, 429)  # refused with a sentence that is written for people
 
@@ -94,7 +95,7 @@ def _told(client, fill, sent=None):
         return {"id": fill["id"], "status": "refused", "message": fill.get("error") or "This could not be read."}
     # The server saves a read with fill_in by itself. This asks for the same once more, as the setup page does: a server
     # from before does not know fill_in, and what is saved is never saved twice.
-    fill = client.post(f"/setup/autofill/{UUID(fill['id'])}/save-stated?own=true")
+    fill = client.post(f"/setup/autofill/{UUID(fill['id'])}/save-stated", params={"own": True})
     own = fill.get("own_sources")
 
     def brought(field):
@@ -116,7 +117,7 @@ def _told(client, fill, sent=None):
                 both = {"found": field.get("words"), "saved": field.get("saved_words")} if field.get("saved_words") else {}
                 held.append({**row, "why": field["hold"], **both})
     needed = {"needed": fill["needed"]} if fill.get("needed") is not None else {}
-    return {"id": fill["id"], "status": "completed", "filled": filled, "held": held, **needed}
+    return {"id": fill["id"], "status": "completed", "began": fill["created_at"], "filled": filled, "held": held, **needed}
 
 
 def _time(value):
