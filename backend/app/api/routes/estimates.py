@@ -8,7 +8,7 @@ from app.api.deps import PersonIfOffered, SessionDep
 from app.models.proposal import Proposal
 from app.schemas.estimates import EstimateRead, HoursRangeUpdate, InvoiceDaysUpdate, MethodEstimateRead, MethodEstimateWrite, PriceChoice, StartDateUpdate
 from app.services import write_jobs
-from app.services.adversarial.service import review_in_progress
+from app.services.adversarial.service import answers_running
 from app.services.engine_pricing import ConflictError
 from app.services.estimates import choice as service, methods
 
@@ -30,7 +30,7 @@ def get_estimate(proposal_id: UUID, session: SessionDep):
 @router.put("/prices", dependencies=[PersonIfOffered], response_model=EstimateRead)
 def choose_prices(proposal_id: UUID, payload: PriceChoice, session: SessionDep):
     proposal = _proposal(session, proposal_id)
-    if review_in_progress(session, proposal_id) or write_jobs.job_active(session, proposal_id) or write_jobs.writer_running(session, proposal_id):
+    if answers_running(session, proposal_id) or write_jobs.job_active(session, proposal_id) or write_jobs.writer_running(session, proposal_id):
         raise HTTPException(status_code=409, detail=service.BUSY)
     try:
         return service.choose(session, proposal, payload)
@@ -85,7 +85,7 @@ def preview_method_estimate(proposal_id: UUID, payload: MethodEstimateWrite, ses
 
 def _free(session, proposal_id: UUID) -> Proposal:
     proposal = _proposal(session, proposal_id)
-    if review_in_progress(session, proposal_id) or write_jobs.job_active(session, proposal_id) or write_jobs.writer_running(session, proposal_id):
+    if answers_running(session, proposal_id) or write_jobs.job_active(session, proposal_id) or write_jobs.writer_running(session, proposal_id):
         raise HTTPException(status_code=409, detail=service.BUSY)
     return proposal
 

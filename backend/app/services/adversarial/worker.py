@@ -45,7 +45,7 @@ from app.services.adversarial.packet import (
 from app.services.adversarial import revision as revision_module
 from app.services.adversarial.revision import call_answers_writer, call_auditor, call_writer
 from app.services.adversarial.report import consolidate
-from app.services.adversarial.service import ACTIVE, first_round, review_options
+from app.services.adversarial.service import ACTIVE, drafts_before_prices, first_round, review_options
 from app.services.layout import editor
 from app.services.adversarial.transport import (
     HermesTransport,
@@ -428,17 +428,72 @@ class ProposalGone(Exception):
     """The panel's proposal was deleted under the worker; its panel rows went with it (WS15 cascade)."""
 
 
+def _evidence(packet) -> list:
+    """What the reviewers read beside the document and its prices: the discovery, the transcripts, the brief, the
+    campaigns and the client. The rendered proposal and the calculator's figures are left out: they change with every
+    saved price."""
+    return sorted((d["document_id"], d["sha256"]) for d in packet.get("documents") or []
+                  if d["document_id"] != "proposal" and d["kind"] != "calculator")
+
+
+def reviewed_text(session, panel):
+    """The newest draft when its text is still the one the panel reviewed: the reviewed draft itself, or one that came
+    from it by changes of Pricing alone (a person saved prices or terms while the review ran). None when anything else
+    was written since."""
+    latest = _latest_writer_run(session, panel.proposal_id)
+    if latest is None:
+        return None
+    if latest.id == panel.base_run_id or any(d.id == panel.base_run_id for d in drafts_before_prices(session, latest)):
+        return latest
+    return None
+
+
 def unchanged(session, panel):
+    """Whether the master revision still fits: the text is the reviewed one, and so is what the reviewers read beside it.
+    Prices, terms and the lines of the quote may have changed (17-54): the revision never writes Pricing, and finish()
+    puts it in with the prices as they are then."""
     proposal = session.get(Proposal, panel.proposal_id)
     if proposal is None:
         raise ProposalGone(str(panel.proposal_id))
-    latest = _latest_writer_run(session, panel.proposal_id)
-    if not latest or latest.id != panel.base_run_id:
+    if reviewed_text(session, panel) is None:
         return False
+    base = session.get(AgentRun, panel.base_run_id)
     packet = build_packet(
-        session, proposal, json.loads(latest.output_json), str(latest.id)
+        session, proposal, json.loads(base.output_json), str(base.id)
     )
-    return packet["content_sha256"] == panel.baseline_hash
+    if packet["content_sha256"] == panel.baseline_hash:
+        return True
+    round = first_round(session, panel.id)
+    return round is not None and _evidence(packet) == _evidence(json.loads(round.packet_json))
+
+
+HELD = "held"  # revision_status: the revision is ready and waits for a press, because a file was made while the review ran
+
+
+def exported_since(session, panel) -> bool:
+    """Whether a person made a file of this proposal after the reviewed draft was written. Then the revision is not put
+    in by itself: the client may already have that file."""
+    from app.models.document import GeneratedDocument
+
+    base = session.get(AgentRun, panel.base_run_id)
+    return base is not None and session.exec(
+        select(GeneratedDocument.id).where(GeneratedDocument.proposal_id == panel.proposal_id,
+                                           GeneratedDocument.created_at >= base.created_at)
+    ).first() is not None
+
+
+def with_prices_now(candidate_json, reviewed_json, latest) -> str:
+    """The revision's text with the prices of the newest draft. `latest` came from the reviewed draft by changes of
+    Pricing alone, so whatever it holds that the reviewed draft did not is a price a person saved since (the Pricing
+    text, the cost model, what is computed from them); the revision changed none of those."""
+    candidate, reviewed, newest = json.loads(candidate_json), json.loads(reviewed_json), json.loads(latest.output_json)
+    for key in set(reviewed) | set(newest):
+        if reviewed.get(key) != newest.get(key):
+            if key in newest:
+                candidate[key] = newest[key]
+            else:
+                candidate.pop(key, None)
+    return canonical(candidate)
 
 
 CHANGED_DURING_REVIEW = (
@@ -468,15 +523,45 @@ def round_correction(session, round_id):
 
 
 def _revision_run(s, panel, round, correction):
-    """The finalized master-revision AgentRun (unsaved). Raw dict output; no draft round-trip."""
+    """The finalized master-revision AgentRun (unsaved). Raw dict output; no draft round-trip. Where a person saved
+    prices while the review ran, its Pricing is theirs, never the older one the reviewers read."""
+    latest = reviewed_text(s, panel)
+    output = correction.candidate_json
+    if latest is not None and latest.id != panel.base_run_id:
+        output = with_prices_now(output, round.draft_json, latest)
     return finalized_run(
         s,
         panel,
         revision_module.load_record(correction),
-        correction.candidate_json,
+        output,
         panel.base_run_id,
         {"review_round": round.number},
     )
+
+
+NOT_WAITING = "This review has no changes that wait for you."
+TEXT_CHANGED = "The text was changed after the review, so its changes no longer fit. Read them in the review, and make the ones you want by hand."
+
+
+def use_held_revision(session, panel):
+    """A person pressed "Use them": the revision that waited becomes the newest draft, with the prices as they are now.
+    One writer at a time: the draft lock is held from the check to the caller's commit."""
+    lock_proposal_drafts(session, panel.proposal_id)
+    session.refresh(panel)
+    round = first_round(session, panel.id)
+    correction = round_correction(session, round.id) if round else None
+    if panel.status != "completed" or panel.revision_status != HELD or not correction or not correction.candidate_json:
+        raise ValueError(NOT_WAITING)
+    if not unchanged(session, panel):
+        raise ValueError(TEXT_CHANGED)
+    run = _revision_run(session, panel, round, correction)
+    session.add(run)
+    session.flush()
+    panel.selected_run_id = run.id
+    panel.revision_status = "applied"
+    session.add(panel)
+    editor.try_enqueue(session, panel.proposal_id, reason="review_terminal")
+    return run
 
 
 def finalized_run(s, panel, record, output_json, base_run_id, markers):
@@ -585,9 +670,14 @@ def finish(engine, panel_id, error=None):
                 # Hold the per-proposal draft lock from the check to the commit, so an owner
                 # edit saved meanwhile is ordered after the revision instead of hidden by it.
                 lock_proposal_drafts(s, panel.proposal_id)
+            fits = changed and unchanged(s, panel)
             if not changed:
                 panel.revision_status = "no_applicable_changes"
-            elif unchanged(s, panel):
+            elif fits and exported_since(s, panel):
+                # A file was made while the review ran: nothing a person exported is replaced without a press. The
+                # revision stays with the panel, and the page offers it ("See them", "Use them").
+                panel.revision_status = HELD
+            elif fits:
                 run = _revision_run(s, panel, round, correction)
                 s.add(run)
                 s.flush()

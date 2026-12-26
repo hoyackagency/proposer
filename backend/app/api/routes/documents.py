@@ -152,8 +152,12 @@ def preview_document(proposal_id: UUID, session: SessionDep, fonts: Literal["url
 
 
 @router.get("", response_model=list[GeneratedDocumentRead])
-def list_documents(proposal_id: UUID, session: SessionDep) -> list[GeneratedDocument]:
-    return list(session.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == proposal_id)).all())
+def list_documents(proposal_id: UUID, session: SessionDep) -> list[GeneratedDocumentRead]:
+    from app.services.adversarial.service import made_before_review_end, review_spans
+
+    spans = review_spans(session, proposal_id)
+    return [GeneratedDocumentRead.model_validate(d).model_copy(update={"before_review_end": made_before_review_end(d.created_at, spans)})
+            for d in session.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == proposal_id)).all()]
 
 
 SUPERSEDED = "This export's file was overwritten by a later export before artifacts became immutable (2026-10-20)."

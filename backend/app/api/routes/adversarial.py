@@ -150,6 +150,26 @@ def cancel_review(proposal_id: UUID, panel_id: UUID, session: SessionDep):
     return service.detail(session, panel)
 
 
+@router.post(PREFIX + "/{panel_id}/revision/use")
+def use_revision(proposal_id: UUID, panel_id: UUID, session: SessionDep):
+    """ "Use them": the review's changes that waited (a file was made while it ran) become the newest draft, with the
+    prices as they are now. Answers the automatic review's status, as GET .../automatic-review does."""
+    from app.services import preview_cache
+    from app.services.adversarial import worker
+    from app.services.adversarial.dispatch import automatic_result
+
+    panel = owned(session, proposal_id, panel_id)
+    try:
+        worker.use_held_revision(session, panel)
+    except ValueError as exc:
+        session.rollback()
+        raise HTTPException(409, str(exc)) from exc
+    proposal = session.get(Proposal, proposal_id)
+    session.commit()
+    preview_cache.warm(proposal.organization_id, proposal.id)
+    return automatic_result(session, proposal_id)
+
+
 @router.post(PREFIX + "/{panel_id}/findings/{finding_id}/answer")
 def answer_finding(
     proposal_id: UUID,

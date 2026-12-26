@@ -18,3 +18,6 @@ class GeneratedDocumentRead(BaseModel):
     created_by: str
     check_report: dict | None = None
     superseded_by: UUID | None = None
+    # Made while the automatic review still ran, and the review then had changes: "Made before the review finished".
+    # Said in the list of files only, never inside the client's file.
+    before_review_end: bool = False

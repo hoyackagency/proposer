@@ -754,8 +754,7 @@ def test_hung_writer_times_out_and_export_is_released(env, monkeypatch):
         thread.start()
         assert _wait_for(lambda: _panel_status(env, panel) == "revising")
         with Session(env[0]) as s:
-            with pytest.raises(ValueError, match="in progress"):
-                delivery_guard(s, env[1])
+            assert delivery_guard(s, env[1]) is None  # 17-54: the review holds no export, also while its writer hangs
         thread.join(15)
         assert not thread.is_alive()
     finally:
@@ -937,6 +936,106 @@ def test_concurrent_user_edit_never_overwritten(env):
             json.loads(_latest_writer_run(s, env[1]).output_json)["executive_summary"]
             == "User edit wins."
         )
+
+
+def _prices_saved_meanwhile(env, text="Prices a person saved while the review ran."):
+    """What a save of the Prices table leaves: a newer draft that differs from the reviewed one in Pricing alone."""
+    with Session(env[0]) as s:
+        old = _latest_writer_run(s, env[1])
+        raw = json.loads(old.output_json)
+        raw["pricing"] = text
+        s.add(AgentRun(proposal_id=env[1], agent_name="proposal_writer", output_json=canonical(raw), status="section-regenerated",
+                       input_json=canonical({"regenerated_from_run_id": str(old.id), "section_key": "pricing"})))
+        s.commit()
+
+
+def test_prices_saved_during_the_review_do_not_end_it_and_the_revision_has_them(env):
+    """17-54: nothing holds a person up after the draft. Prices saved while the review runs are the ones its revision has."""
+    from app.services.adversarial.dispatch import automatic_result
+
+    FakeTransport.behavior = "negative"
+    inner = writer([("executive_summary", "Proposed approach.")])
+
+    class Pricing(FakeTransport):
+        def review(self, r, packet, *args):
+            if r.profile == "adversary-ceo-sol":
+                _prices_saved_meanwhile(env, "Prices saved while the reviewers read.")
+            return super().review(r, packet, *args)
+
+    def reviser(prepared):
+        _prices_saved_meanwhile(env)
+        return inner(prepared)
+
+    panel = launch(env)
+    with Session(env[0]) as s:
+        before = json.loads(_latest_writer_run(s, env[1]).output_json)
+    process_panel(env[0], panel, Pricing, reviser)
+    data = result(env, panel)
+    assert data["revision_status"] == "applied" and data["selected_run_id"] and not data["error"], data["error"]
+    with Session(env[0]) as s:
+        latest = _latest_writer_run(s, env[1])
+        final = json.loads(latest.output_json)
+        assert str(latest.id) == data["selected_run_id"]
+        assert final["pricing"] == "Prices a person saved while the review ran."  # never the older ones the reviewers read
+        assert final["executive_summary"] != before["executive_summary"]  # and the review's change is in
+        status = automatic_result(s, env[1])
+        assert status["terminal"] and status["finalized_is_current"] and status["panel_id"] == str(panel)
+
+
+def test_the_review_still_shows_as_running_after_prices_were_saved(env):
+    from app.services.adversarial.dispatch import automatic_result
+    from app.services.adversarial.service import delivery_guard, review_in_progress, running_panel
+
+    panel = launch(env)
+    _prices_saved_meanwhile(env)
+    with Session(env[0]) as s:
+        assert running_panel(s, env[1]).id == panel and review_in_progress(s, env[1])
+        status = automatic_result(s, env[1])
+        assert status["panel_id"] == str(panel) and not status["terminal"]
+        assert delivery_guard(s, env[1]) is None  # a file can be made meanwhile
+
+
+def test_a_file_made_during_the_review_keeps_its_changes_for_a_press(env):
+    """17-54: nothing a person exported is replaced without a press. The revision waits; "Use them" puts it in."""
+    from app.models.document import GeneratedDocument
+    from app.services.adversarial import worker
+    from app.services.adversarial.dispatch import automatic_result
+
+    FakeTransport.behavior = "negative"
+    inner = writer([("executive_summary", "Proposed approach.")])
+
+    def reviser(prepared):
+        with Session(env[0]) as s:
+            s.add(GeneratedDocument(proposal_id=env[1], format="pdf", storage_key="made-during-review.pdf", filename="p.pdf"))
+            s.commit()
+        return inner(prepared)
+
+    panel = launch(env)
+    with Session(env[0]) as s:
+        base = _latest_writer_run(s, env[1])
+    process_panel(env[0], panel, FakeTransport, reviser)
+    data = result(env, panel)
+    assert data["status"] == "completed" and data["revision_status"] == "held" and not data["selected_run_id"]
+    with Session(env[0]) as s:
+        from app.api.routes.documents import list_documents
+
+        s.add(GeneratedDocument(proposal_id=env[1], format="pdf", storage_key="made-after-review.pdf", filename="p.pdf"))
+        s.commit()
+        said = {d.storage_key: d.before_review_end for d in list_documents(env[1], s)}
+        assert said == {"made-during-review.pdf": True, "made-after-review.pdf": False}  # said in the list, never in the file
+        assert _latest_writer_run(s, env[1]).id == base.id  # the draft the file was made from is still the draft
+        status = automatic_result(s, env[1])
+        assert status["terminal"] and status["revision_status"] == "held" and status["suggested_changes"] == 1
+        _prices_saved_meanwhile(env, "Prices saved after the review ended.")
+        run = worker.use_held_revision(s, s.get(ReviewPanel, panel))
+        s.commit()
+        final = json.loads(_latest_writer_run(s, env[1]).output_json)
+        assert _latest_writer_run(s, env[1]).id == run.id and final["pricing"] == "Prices saved after the review ended."
+        assert final["executive_summary"] != json.loads(base.output_json)["executive_summary"]
+        after = automatic_result(s, env[1])
+        assert after["revision_status"] == "applied" and after["finalized_is_current"] and after["suggested_changes"] == 0
+        with pytest.raises(ValueError, match="no changes that wait"):
+            worker.use_held_revision(s, s.get(ReviewPanel, panel))
 
 
 def test_edit_during_master_revision_is_never_overwritten(env):
@@ -4183,10 +4282,7 @@ def test_http_start_export_gate_report_and_deletion(env):
             == 404
         )
         gate = client.post(f"{base}/documents/markdown")
-        assert gate.status_code == 409
-        assert gate.json()["detail"] == (
-            "Automatic review in progress; the finalized draft will be ready shortly."
-        )
+        assert gate.status_code == 200, gate.text  # 17-54: the review holds no export
         assert client.delete(base).status_code == 409
         assert client.post(
             f"{base}/adversarial-reviews/{panel}/retry-failed"
@@ -4198,6 +4294,14 @@ def test_http_start_export_gate_report_and_deletion(env):
             FakeTransport,
             writer([("executive_summary", "Proposed approach with buyer acceptance.")]),
         )
+        # 17-54: a file was made while the review ran, so its changes wait for a press and the list of files says so.
+        held = client.get(f"{base}/automatic-review").json()
+        assert held["terminal"] and held["revision_status"] == "held" and held["suggested_changes"] == 1
+        assert "Status: held" in client.get(f"{base}/adversarial-reviews/{panel}/report").text  # "See them"
+        assert [d["before_review_end"] for d in client.get(f"{base}/documents").json()] == [True]
+        used = client.post(f"{base}/adversarial-reviews/{panel}/revision/use")  # "Use them"
+        assert used.status_code == 200 and used.json()["revision_status"] == "applied", used.text
+        assert client.post(f"{base}/adversarial-reviews/{panel}/revision/use").status_code == 409  # once
         report = client.get(f"{base}/adversarial-reviews/{panel}/report")
         assert report.status_code == 200
         text = report.text
@@ -4260,7 +4364,7 @@ def test_http_cancel_returns_the_cancelled_panel_and_releases_export(env):
         client = TestClient(app)
         base = f"/api/v1/proposals/{pid}"
         panel = client.post(f"{base}/adversarial-reviews", json={}).json()["id"]
-        assert client.post(f"{base}/documents/markdown").status_code == 409
+        assert client.post(f"{base}/documents/markdown").status_code == 200  # 17-54: never held by the review
         cancel = client.post(f"{base}/adversarial-reviews/{panel}/cancel")
         assert cancel.status_code == 200, cancel.text
         body = cancel.json()

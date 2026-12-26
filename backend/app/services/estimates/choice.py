@@ -14,7 +14,7 @@ from app.schemas.estimates import (
 from app.services.estimates import figures, store
 from app.services.offers import SENT_LOCK, is_draft
 
-BUSY = "This proposal is being written or reviewed. Change its prices when that is done."
+BUSY = "This proposal is being written. Change its prices when that is done, in a few minutes."
 GOV = "Formal bids price each item you list. Estimating methods are not used here."
 OFFER = "This proposal uses a price from an estimate. Clear that price first, then type your own."
 PLANNING = "A planning engagement has its own fee, so its prices cannot be typed here."

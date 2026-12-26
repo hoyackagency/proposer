@@ -332,7 +332,7 @@ def test_apply_offering_route_is_idempotent(db_session):
     assert len(http.post(f"{url}/apply-offering").json()["lines"]) == 1
 
 
-REVIEW_BUSY = "a review is in progress; change quote lines or terms after it finishes"
+ANSWERS_BUSY = "Your answers are being put into the proposal. Change prices and terms when that is done, in a few minutes."
 
 
 def _quote_writes(http, url, line_id):
@@ -346,36 +346,46 @@ def _quote_writes(http, url, line_id):
     }
 
 
-def test_quote_writes_refused_while_the_review_runs(quote_api):
-    from app.models.adversarial import ReviewPanel
+def test_quote_writes_go_through_while_the_review_runs(quote_api):
+    """17-54: the automatic review holds nobody up. Only a pass that writes the draft from a person's answers holds prices."""
+    from uuid import uuid4
+
+    from app.models.adversarial import ReviewAnswerPass, ReviewPanel, ReviewRound
     from app.services.adversarial.service import review_in_progress
     from app.services.proposal_writer_service import _latest_writer_run
 
     http, s, proposal, url = quote_api
     seed_draft(s, proposal)
     line_id = http.post(f"{url}/lines", json=adhoc()).json()["id"]
-    before = http.get(url).json()
-    panel = ReviewPanel(proposal_id=proposal.id, base_run_id=_latest_writer_run(s, proposal.id).id, status="running",
+    run = _latest_writer_run(s, proposal.id)
+    panel = ReviewPanel(proposal_id=proposal.id, base_run_id=run.id, status="running",
                         config_json="{}", request_json="{}", baseline_hash="x")
     s.add(panel)
     s.commit()
-    assert review_in_progress(s, proposal.id)  # the test the document exports use for their 409
-    for name, write in _quote_writes(http, url, line_id).items():
-        resp = write()
-        assert resp.status_code == 409 and resp.json()["detail"] == REVIEW_BUSY, (name, resp.text)
-    assert http.get(url).json() == before  # nothing changed
-    frozen = http.post(f"{url}/versions", json={"reason": "manual"})
-    assert frozen.status_code == 201, frozen.text
-    assert http.get(f"{url}/versions").status_code == 200
+    assert review_in_progress(s, proposal.id)
+    results = {name: write() for name, write in _quote_writes(http, url, line_id).items()}
+    assert results["add"].status_code == 201 and results["patch"].status_code == 200, results["patch"].text
+    assert results["delete"].status_code == 204 and results["terms"].status_code == 200
+    assert results["apply-offering"].json().get("detail") != ANSWERS_BUSY
 
+    line_id = http.post(f"{url}/lines", json=adhoc(name="Held")).json()["id"]
+    before = http.get(url).json()
+    round_ = ReviewRound(panel_id=panel.id, number=1, revision_id=str(run.id), packet_json="{}", packet_hash="x", content_hash="x",
+                         draft_json="{}", expected_jobs=0)
+    s.add(round_)
+    s.flush()
+    s.add(ReviewAnswerPass(panel_id=panel.id, round_id=round_.id, proposal_id=proposal.id, base_run_id=run.id, answers_json="{}",
+                           pass_key=str(uuid4())) if "pass_key" in ReviewAnswerPass.model_fields else
+          ReviewAnswerPass(panel_id=panel.id, round_id=round_.id, proposal_id=proposal.id, base_run_id=run.id, answers_json="{}"))
     panel.status = "completed"
     s.add(panel)
     s.commit()
-    results = {name: write() for name, write in _quote_writes(http, url, line_id).items()}
-    assert results["add"].status_code == 201 and results["patch"].status_code == 200
-    assert results["delete"].status_code == 204 and results["terms"].status_code == 200
-    assert results["order"].status_code == 422  # the deleted line is no longer this proposal's: refused on its merits
-    assert results["apply-offering"].json()["detail"] != REVIEW_BUSY
+    for name, write in _quote_writes(http, url, line_id).items():
+        resp = write()
+        assert resp.status_code == 409 and resp.json()["detail"] == ANSWERS_BUSY, (name, resp.text)
+    assert http.get(url).json() == before  # nothing changed
+    frozen = http.post(f"{url}/versions", json={"reason": "manual"})
+    assert frozen.status_code == 201, frozen.text
 
 
 def test_quote_writes_work_with_no_review(quote_api):

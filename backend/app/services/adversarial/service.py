@@ -34,7 +34,7 @@ from app.services.proposal_writer_service import _latest_writer_run, _loads_dict
 # "redrafting" is a legacy status; the worker settles such a panel on its next pass.
 ACTIVE = {"queued", "running", "revising", "redrafting"}
 TERMINAL = {"completed", "failed", "cancelled", "needs_review"}
-IN_PROGRESS = "Automatic review in progress; the finalized draft will be ready shortly."
+IN_PROGRESS = "Your answers are being put into the proposal. The file can be made when that is done, in a few minutes."
 
 
 REVISION_ROLES = ("revision", "auditor")  # the master revision's writer and its commitment auditor
@@ -524,28 +524,54 @@ def _claim_decisions(round, record):
     return decisions
 
 
-def review_in_progress(session, proposal_id):
-    """True only while the latest draft's one-time review, or an owner-answer pass for the
-    proposal, is queued or running. A panel the owner cancelled never holds export, even while
-    the worker is still winding it down."""
-    latest = _latest_writer_run(session, proposal_id)
-    if not latest:
-        return False
-    if session.exec(
+def answers_running(session, proposal_id):
+    """True while an owner-answer pass is queued or running: a person started it, it takes minutes, and it writes the
+    draft from the answers and the prices it read. Prices, terms and files wait for that alone."""
+    return bool(session.exec(
         select(ReviewAnswerPass.id).where(
             ReviewAnswerPass.proposal_id == proposal_id,
             ReviewAnswerPass.status.in_(("queued", "running")),
         )
-    ).first():
-        return True
-    if session.exec(
+    ).first())
+
+
+def reviewed_drafts(session, latest):
+    """The ids of the drafts whose review still speaks of `latest`: its own, and the ones it came from by changes of
+    Pricing alone (a person saved prices while the review ran)."""
+    return [latest.id, *(draft.id for draft in drafts_before_prices(session, latest))]
+
+
+def running_panel(session, proposal_id, latest=None):
+    """The one-time review that is queued or running for the newest draft, or for the draft it came from by changes of
+    Pricing alone. A panel the owner cancelled does not count, even while the worker is still winding it down."""
+    latest = latest or _latest_writer_run(session, proposal_id)
+    if not latest:
+        return None
+    return session.exec(
         select(ReviewPanel).where(
             ReviewPanel.proposal_id == proposal_id,
-            ReviewPanel.base_run_id == latest.id,
+            ReviewPanel.base_run_id.in_(reviewed_drafts(session, latest)),
             ReviewPanel.status.in_(ACTIVE),
             ReviewPanel.cancel_requested == False,  # noqa: E712
         )
-    ).first():
+    ).first()
+
+
+def review_in_progress(session, proposal_id):
+    """True only while the latest draft's one-time review, or an owner-answer pass for the
+    proposal, is queued or running. A panel the owner cancelled never counts, even while
+    the worker is still winding it down.
+
+    This holds what the review reads and what follows the final text (the answers to the questions, the layout kit, the
+    automatic cover). It does NOT hold prices, terms, a cover a person makes or picks, or an export (17-54): the
+    master revision never writes Pricing, so it goes in with the prices as they are when it ends (worker.finish), and a
+    file made meanwhile keeps the revision out until a person asks for it (worker.held_for_person)."""
+    latest = _latest_writer_run(session, proposal_id)
+    if not latest:
+        return False
+    if answers_running(session, proposal_id):
+        return True
+    if running_panel(session, proposal_id, latest):
         return True
     dispatch = session.get(ReviewDispatch, latest.id)
     if dispatch and dispatch.status == "queued" and not dispatch.panel_id:
@@ -560,11 +586,36 @@ def review_in_progress(session, proposal_id):
 
 
 def delivery_guard(session, proposal_id):
-    """Export waits only while the one-time review is in progress. No PASS requirement: a
-    terminal, failed, blocked, disabled or never-requested review never blocks export."""
-    if review_in_progress(session, proposal_id):
+    """Export waits only while an owner-answer pass writes the draft. The automatic review never holds it (17-54): a file
+    made while it runs is marked in the list of files, and the review's revision then waits for a press. No PASS
+    requirement: a terminal, failed, blocked, disabled or never-requested review never blocks export either."""
+    if answers_running(session, proposal_id):
         raise ValueError(IN_PROGRESS)
     return None
+
+
+def review_spans(session, proposal_id) -> list[tuple]:
+    """(from, until) for each review whose changes a file made in between does not have: from when the reviewed draft was
+    written until the review ended (None while it still runs). A review that ended with nothing to change has none."""
+    spans = []
+    for panel in session.exec(select(ReviewPanel).where(ReviewPanel.proposal_id == proposal_id)).all():
+        if panel.status in ACTIVE and not panel.cancel_requested:
+            until = None
+        elif panel.status == "completed" and panel.revision_status in ("held", "applied") and panel.completed_at:
+            until = panel.completed_at
+        else:
+            continue
+        base = session.get(AgentRun, panel.base_run_id)
+        if base is not None:
+            spans.append((base.created_at, until))
+    return spans
+
+
+def made_before_review_end(made_at, spans) -> bool:
+    """Whether a file made at `made_at` was made while a review still ran that then had changes for the text."""
+    naive = lambda moment: moment.replace(tzinfo=None) if moment is not None else None  # noqa: E731  SQLite reads them naive
+    made = naive(made_at)
+    return any(naive(start) <= made and (until is None or made < naive(until)) for start, until in spans)
 
 
 def guard_proposal_delete(session, proposal_id) -> None:

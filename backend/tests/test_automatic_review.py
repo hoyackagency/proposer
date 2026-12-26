@@ -21,7 +21,6 @@ from app.services.adversarial.worker import run_worker
 from app.schemas.adversarial import StartReview
 from test_adversarial import _gov_draft, env, FakeTransport, reset, writer, WRITER_CALLS  # noqa: F401
 
-IN_PROGRESS = "Automatic review in progress; the finalized draft will be ready shortly."
 
 
 def test_draft_and_outbox_commit_and_rollback_together(env):
@@ -282,22 +281,15 @@ def test_manual_and_automatic_start_share_dispatch(env):
         assert len(s.exec(select(ReviewPanel)).all()) == 1
 
 
-def test_export_is_held_only_while_the_review_is_in_progress(env):
+def test_export_is_never_held_by_the_automatic_review(env):
+    """17-54: a file can be made while the review is queued or runs. Only an owner-answer pass holds it (test_review_answers)."""
     engine, pid = env
     with Session(engine) as s:
-        with pytest.raises(ValueError) as exc:
-            delivery_guard(s, pid)  # Dispatch queued, automatic review enabled.
-        assert str(exc.value) == IN_PROGRESS
+        assert delivery_guard(s, pid) is None  # Dispatch queued, automatic review enabled.
     dispatch_pending(engine)
     with Session(engine) as s:
         panel = s.exec(select(ReviewPanel)).one()
-        for status in ("queued", "running", "revising"):
-            panel.status = status
-            s.add(panel)
-            s.commit()
-            with pytest.raises(ValueError, match="in progress"):
-                delivery_guard(s, pid)
-        for status in ("completed", "failed", "cancelled", "needs_review"):
+        for status in ("queued", "running", "revising", "completed", "failed", "cancelled", "needs_review"):
             panel.status = status
             s.add(panel)
             s.commit()

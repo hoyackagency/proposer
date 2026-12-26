@@ -75,7 +75,10 @@ def test_start_generation_conflicts(visual_db, monkeypatch) -> None:
         service.start_generation(s, p)
     import app.services.adversarial.service as adversarial
     monkeypatch.setattr(adversarial, "review_in_progress", lambda *a: True)
-    with pytest.raises(VisualConflict, match="automatic review"):
+    with pytest.raises(VisualConflict, match="art director"):  # 17-54: the automatic review is not what holds a cover
+        service.regenerate(s, p, "cover", SCENE)
+    monkeypatch.setattr(adversarial, "answers_running", lambda *a: True)
+    with pytest.raises(VisualConflict, match="answers are being put"):
         service.regenerate(s, p, "cover", SCENE)
 
 
