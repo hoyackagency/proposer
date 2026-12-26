@@ -271,7 +271,9 @@ class _Work:
             path = field.path
             if ("[" not in path and path not in (LOGO, kinds.METHOD) and self.state(path) is None
                     and field.status == "differs" and field.current != before[path]
-                    and not _empty(path, field.current)):
+                    # Only a value that replaced another one since the last look: one typed before the question
+                    # was ever asked (nothing was compared yet) is what the question is about, not its answer.
+                    and not _empty(path, before[path]) and not _empty(path, field.current)):
                 self.decide(path, "skipped", by="value")
 
     def _brought(self, field):
