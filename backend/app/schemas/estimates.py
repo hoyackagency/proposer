@@ -93,7 +93,8 @@ class EstimateRead(BaseModel):
     # When this proposal's monthly invoices go out; null for a proposal from before the choice, which keeps its invoice
     # days until a person chooses. invoice_days_refused: why it cannot be changed. next_invoices: the invoices this choice
     # gives with the typed start date, each as one line ("March 1: $5,824.00 for February 10 to 28"); empty without a
-    # start date or without monthly invoices. invoice_rule: the rule in words.
+    # start date or without monthly invoices. invoice_rule: the rule in words. Both name how a part month is charged
+    # ("by calendar days") only where it is not the default.
     invoice_days: InvoiceDays | None = None
     invoice_days_refused: str | None = None
     next_invoices: list[str] = []

@@ -132,7 +132,14 @@ def _invoices(session: Session, proposal: Proposal, draft) -> tuple[list[str], s
     rule = engagement.with_invoice_rule(schedule, days).invoice_rule
     if start is None:
         return [], rule
-    return [engagement.next_invoice_words(invoice) for invoice in engagement.dated(schedule, start, days).invoices], rule
+    invoices = engagement.dated(schedule, start, days).invoices
+    lines = [engagement.next_invoice_words(invoice) for invoice in invoices]
+    # How a part month is charged is named once, on the first invoice with days of its own, and only where it is not the default.
+    by = days.fee_by if schedule.terms.type == "monthly_fee" else days.time_by
+    first = next((n for n, invoice in enumerate(invoices) if invoice.first_day is not None), None)
+    if by and first is not None:
+        lines[first] += f", by {by.replace('_', ' ')}"
+    return lines, rule
 
 
 def way_of(session: Session, proposal: Proposal) -> tuple[str | None, str | None, float | None]:

@@ -413,9 +413,16 @@ def _working_days(first: date, last: date) -> int:
     return sum((first + timedelta(days=n)).weekday() < 5 for n in range((last - first).days + 1))
 
 
-def _months_in(first: date, last: date) -> float:
-    """The months from `first` through `last`: each day counts as one over the days of its month."""
-    return sum(1 / monthrange(day.year, day.month)[1] for day in (first + timedelta(days=n) for n in range((last - first).days + 1)))
+def _month_days(year: int, month: int, working: bool) -> int:
+    last = monthrange(year, month)[1]
+    return _working_days(date(year, month, 1), date(year, month, last)) if working else last
+
+
+def _months_in(first: date, last: date, working: bool = False) -> float:
+    """The months from `first` through `last`: each day counts as one over the days of its month; by working days, each
+    Monday to Friday as one over those of its month."""
+    days = (first + timedelta(days=n) for n in range((last - first).days + 1))
+    return sum(1 / _month_days(day.year, day.month, working) for day in days if not working or day.weekday() < 5)
 
 
 FeeRow = tuple[date, int, date, date]  # the invoice day, cents, the first and the last day it is for
@@ -425,13 +432,14 @@ def fee_rows(amount: int, total: int, start: date, months: int, days: InvoiceDay
     """A fee of `amount` cents every `period` months, paid ahead over `months` months from `start` and adding up to
     `total`. The first invoice, at the start, is for the days up to the rule's first invoice day; every whole period
     after it is the full amount; the last one is for the days that are left, so the term costs its months to the cent.
-    A repeat by weeks, which no month fits, shares the total by the days of each invoice."""
+    A repeat by weeks, which no month fits, shares the total by the days of each invoice. The days are calendar days, or
+    with `days.fee_by` the working days of each month."""
     end = same_day_after(start, months)  # the first day after the term
     cuts = invoice_days_between(start, end, days)
     by_month = days.rule != "repeat" or days.every == "month"
     cuts = cuts[::period] if by_month else cuts
     firsts, lasts = [start] + cuts, [cut - timedelta(days=1) for cut in cuts] + [end - timedelta(days=1)]
-    weights = [_months_in(first, last) for first, last in zip(firsts, lasts)]
+    weights = [_months_in(first, last, days.fee_by == "working_days") for first, last in zip(firsts, lasts)]
     count, whole = len(firsts), months // period
     parts = _allocate(weights, total)
     if by_month and months % period == 0 and count in (whole, whole + 1) and count > 1:
@@ -445,7 +453,8 @@ def fee_rows(amount: int, total: int, start: date, months: int, days: InvoiceDay
 def _by_days(schedule: EngagementSchedule, start: date, end: date, days: InvoiceDays) -> list[Invoice] | None:
     """The invoices of a schedule with monthly invoices by the proposal's invoice days; None: it keeps its even months.
 
-    Work by time: each invoice is the work up to the day before it, by the working days of that period, and the last one,
+    Work by time: each invoice is the work up to the day before it, by the working days of that period (with
+    `days.time_by` by its calendar days), and the last one,
     on the day the work ends, is the rest; the deposit is credited across them and a monthly ceiling still caps. A fixed
     monthly fee: `fee_rows`. A plan too short for a monthly invoice keeps its one final invoice, as its terms say."""
     terms, total = schedule.terms, _cents(schedule.total_price)
@@ -462,7 +471,8 @@ def _by_days(schedule: EngagementSchedule, start: date, end: date, days: Invoice
         cuts = invoice_days_between(start, end, days)
         firsts, lasts = [start] + cuts, [cut - timedelta(days=1) for cut in cuts] + [end]
         deposit = sum(_cents(i.amount) for i in schedule.invoices if i.label == "Deposit")
-        accrued = _allocate([float(_working_days(first, last)) for first, last in zip(firsts, lasts)], total)
+        count = (lambda first, last: (last - first).days + 1) if days.time_by == "calendar_days" else _working_days
+        accrued = _allocate([float(count(first, last)) for first, last in zip(firsts, lasts)], total)
         amounts = [a - share for a, share in zip(accrued, _allocate([float(a) for a in accrued], deposit))]
         if terms.monthly_ceiling:
             try:
