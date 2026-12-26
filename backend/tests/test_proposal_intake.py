@@ -192,6 +192,34 @@ def test_a_client_known_by_the_email_alone_is_asked_about_before_the_writing(fir
     assert [row.id for row in rows(db_session, Client)] == [there.id]
 
 
+def test_a_discount_a_free_month_and_payment_days_of_the_client_are_never_the_firms_scope_or_title(firm, db_session, model):
+    asked = ["Give a 50% discount for the first year", "The first month is free of charge", "Payment within 90 days of the invoice",
+             "Pay 30% upfront", "No deposit is needed", "A 12 month contract"]
+    text = EMAIL.replace("Re: Moving our email", "20% discount on the new website") + ". ".join(asked)
+    kept = ["Move 45 mailboxes from Google to Microsoft 365", "Train the front desk staff"]
+    model["answer"] = {**GOOD, "title": "Everything at half price", "scope": [*asked[:3], *kept, *asked[3:]]}
+    body = press(firm, text=text).json()
+    assert body["title"] == "Proposal for Brightwater Dental"
+    sources = {row.title: row.text for row in rows(db_session, ProposalSource)}
+    assert sources == {"Scope of work": "\n".join(f"- {line}" for line in kept), "What you pasted": text}
+    # The same when the reading fails, and when the text is short enough to be the scope itself.
+    model["answer"] = RuntimeError("no answer")
+    for text in ("Subject: Re: Website redesign for $3,000 flat\n\nHi, can you do this?", "New website, 20% off"):
+        body = press(firm, text=text).json()
+        assert body["title"] == "New proposal"
+        assert [(row.title, row.text) for row in rows(db_session, ProposalSource, ProposalSource.proposal_id == UUID(body["proposal_id"]))] == [
+            ("What you pasted", text)]
+
+
+def test_work_that_only_sounds_like_money_stays_in_the_scope():
+    from app.services.setup_fill import screen
+
+    for line in ("Reach 99.9% uptime", "Add online payments to the shop", "Launch online payments within 6 weeks", "Upgrade the app to .NET 10",
+                 "Cut cloud costs by 20%", "Free up space on the file server", "Answer tickets within 4 hours", "Keep backups for 90 days",
+                 "Patch 100% of devices within 30 days", "Scan 12 years of contracts"):
+        assert not screen.money_terms(line), line
+
+
 def test_when_the_reading_fails_the_text_is_kept_and_one_question_is_asked(firm, db_session, model, caplog):
     model["answer"] = hermes_client.HermesError("secret words of Brightwater")
     with caplog.at_level(logging.INFO):
@@ -349,6 +377,14 @@ class Reached(generation_usage.GenerationLimitReached):
 
 def refuse(*_, **__):
     raise Reached
+
+
+def test_very_many_blank_lines_are_read_at_once(firm, db_session, model):
+    material = proposal_intake.Material([proposal_intake.Piece("text", "x", "a" + "\n" * 100_000 + "b")])
+    began = monotonic()
+    assert proposal_intake._plain_title(material, "") == "New proposal"
+    proposal_intake._guess(material, proposal_intake.Firm(set(), set()))
+    assert monotonic() - began < 1
 
 
 def test_who_may_and_what_the_plan_allows(firm, signed_in, db_session, model, monkeypatch):

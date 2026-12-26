@@ -125,6 +125,27 @@ _OFFER = re.compile("|".join((
     (r"\b(?:offers?|deals?|sale|prices?|promotions?)\b[^.!?]{0,30}\b(?:ends?|ending|expires?|expiring)\s+(?:on\s+|in\s+)?"
      rf"(?:{_MONTH}|{_WEEKDAY}|\d|soon\b|today\b|tomorrow\b|tonight\b|this\b|next\b)"),
 )))
+# What a client asks for or lays down about money: in the firm's own scope or title it would read as the firm's offer.
+_SHARE = rf"{_NUMBER}\s?(?:%|per\s?cent\b|pct\b)"
+_PRICED = r"\b(?:prices?|fees?|quotes?|invoices?|bills?|(?:hourly|daily|day|your)\s+rates?|pay|pays|paid|payable|payments?|up-?\s?front|in advance)\b"
+_PAY = r"\b(?:pay|pays|paid|payable|payments?)\b"
+_COUNT_DAYS = rf"{_NUMBER}[\s-]*(?:(?:business|working|calendar)\s+)?days?\b"
+_LENGTH = rf"{_NUMBER}[\s-]*(?:months?|years?)\b"
+_BOUND = r"(?:contracts?|agreements?|commitments?|terms?)\b"
+_MONEY_TERMS = re.compile("|".join((
+    rf"{_SHARE}[^.!?;]{{0,40}}?{_PRICED}", rf"{_PRICED}[^.!?;]{{0,40}}?{_SHARE}", rf"{_SHARE}\s+(?:off|less|cheaper)\b",
+    rf"{_SHARE}\s+(?:is\s+)?(?:due\s+)?(?:on|at|upon|before|after)\s+(?:signing|signature|delivery|completion|acceptance|the\s+start|start)\b",
+    r"\bfree of charge\b", rf"{_FREE}\s+(?:first|for)\b", r"\b(?:hours?|days?|weeks?|months?|years?)\s+(?:is\s+|are\s+)?free\b",
+    r"\b(?:at\s+no|no|without)\s+(?:extra\s+|additional\s+)?(?:charges?|costs?)\b",
+    rf"(?:{_PAY}|\binvoices?\b)[^.!?;]{{0,60}}?{_COUNT_DAYS}", rf"{_COUNT_DAYS}[^.!?;]{{0,40}}?(?:{_PAY}|\binvoices?\b)",
+    rf"\b(?:pay|pays|paid|payable|payment)\s+(?:(?:is|are|due|made|only)\s+){{0,3}}(?:within|in|after|over)\s+{_NUMBER}[\s-]*(?:weeks?|months?|years?)\b",
+    rf"{_PAY}[^.!?;]{{0,30}}?\b(?:up-?\s?front|in advance|in arrears|in instal\w+|(?:on|upon|after)\s+(?:signing|delivery|completion|acceptance))\b",
+    r"\bpayment\s+terms?\b", r"(?<!\.)\bnet[\s-]?\d{2,3}\b(?!\.\d)", r"\bdeposits?\b", r"\bdown[\s-]?payments?\b",
+    rf"{_LENGTH}[\s-]+(?:(?!of\b)\w+\s+)?{_BOUND}", r"\bmonth[\s-]to[\s-]month\b",
+    rf"\b{_BOUND}\s+(?:(?:length|period|is|of|for|to|be|should|must|runs?|lasts?|at least)\s+){{0,4}}{_LENGTH}",
+    r"\b(?:minimum|long[\s-]term|fixed[\s-]term)\s+(?:\w+\s+)?" + _BOUND, r"\bcancel\w*\s+(?:\w+\s+){0,3}?any\s?time\b",
+    r"\bnotice\s+periods?\b", rf"{_NUMBER}[\s-]*(?:days?|weeks?|months?)'?\s+notice\b",
+)))
 _BY_DATE = re.compile(rf"(?<!day )\b(?:until|till|through|before|by)\s+{_DATE}")
 _SPEED = r"\b(?:respon(?:se|ses|d|ds|ding)|repl(?:y|ies|ying)|repairs?|repaired|uptime)\b"
 _WHEN = rf"(?:\d|\b{_WORD_NUMBER}\b|\b(?:minutes?|hours?|days?|same[\s-]day|next[\s-]day|immediate(?:ly)?|overnight)\b)"
@@ -162,6 +183,11 @@ def price(text: str) -> bool:
 
 def percentage(text: str) -> bool:
     return _found((_PERCENT,), text)
+
+
+def money_terms(text: str) -> bool:
+    """A discount, something for free, a share of the price, or when and how it is paid, a deposit or a contract's length."""
+    return _found((_OFFER, _MONEY_TERMS), text)
 
 
 def commitment(text: str, *, result: bool = False) -> bool:

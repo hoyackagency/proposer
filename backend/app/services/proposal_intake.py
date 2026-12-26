@@ -273,9 +273,18 @@ def _said(answer: _Said | None, source: grounding.Text, limit: int, *, quoted: b
     return value if not quoted or grounding.locate(answer.evidence, {0: source}) or grounding._exact(value, source) else ""
 
 
+def _of_money(text: str) -> bool:
+    return screen.price(text) or screen.money_terms(text)
+
+
+def _names_the_job(title: str) -> bool:
+    return not (_of_money(title) or screen.percentage(title))
+
+
 def _supported(line: str, source: grounding.Text) -> bool:
-    """A line of the scope may be worded anew, but its numbers and most of its longer words are the material's."""
-    if not grounding.numbers_supported(line, source) or screen.price(line):
+    """A line of the scope may be worded anew, but its numbers and most of its longer words are the material's. What it
+    says about money is the client's wish and stays in the client's own words only."""
+    if not grounding.numbers_supported(line, source) or _of_money(line):
         return False
     words = [word for word in grounding._words(grounding.normalize(line)) if len(word) >= grounding.LONG_WORD and not word.isdigit()]
     return not words or sum(word in source.words for word in words) >= len(words) / 2
@@ -298,7 +307,7 @@ def checked(answer: Answer, material: Material, firm: Firm, services: dict[str, 
         found.email = email
     found.business = _said(answer.business, everything, 120)
     found.place = _said(answer.place, everything, 120)
-    if not (screen.price(answer.title) or screen.percentage(answer.title) or not grounding.numbers_supported(answer.title, source)):
+    if _names_the_job(answer.title) and grounding.numbers_supported(answer.title, source):
         found.title = answer.title
     for line in answer.scope:
         line = _line(re.sub(r"^\s*(?:[-•*]|\d+[.)])\s+", "", line), 500)
@@ -330,16 +339,20 @@ def checked(answer: Answer, material: Material, firm: Firm, services: dict[str, 
 
 _GREETING = r"(?:hi|hello|hey|dear|good (?:morning|afternoon|evening)|thanks|thank you|from|to|cc|date|sent|subject)\b"
 MAX_PLAIN_TITLE = 60  # characters. What is longer is a sentence or notes, and no title.
+_TOP = 4_000  # characters of a piece in which its subject and the client's name are looked for
 
 
 def _plain_title(material: Material, client: str) -> str:
     """A title without a reading: the subject of the email, else a first line that is short enough to be one. Notes are
     never cut to make a title of them: it stands large on the client's cover."""
     for piece in material.pieces:
-        if subject := re.search(r"^\s*subject:\s*(?:(?:re|fwd?|aw)\s*:\s*)*(\S.*)$", piece.text, re.IGNORECASE | re.MULTILINE):
-            return _line(subject.group(1), 80)
+        # [^\S\n] and not \s: with it, the time to look at a row of empty lines grows with its square.
+        if subject := re.search(r"^[^\S\n]*subject:[^\S\n]*(?:(?:re|fwd?|aw)[^\S\n]*:[^\S\n]*)*(\S.*)$", piece.text.lstrip()[:_TOP],
+                                re.IGNORECASE | re.MULTILINE):
+            return _line(subject.group(1), 80) if _names_the_job(subject.group(1)[:300]) else _title_for(client)
     first = next((line for piece in material.pieces for raw in piece.text.splitlines() if (line := _line(raw, 200))), "")
-    if 8 <= len(first) <= MAX_PLAIN_TITLE and not re.search(r"[,;:@$]", first) and not re.match(_GREETING, first, re.IGNORECASE):
+    if (8 <= len(first) <= MAX_PLAIN_TITLE and not re.search(r"[,;:@$]", first) and not re.match(_GREETING, first, re.IGNORECASE)
+            and _names_the_job(first)):
         return first.rstrip(".!?")
     return _title_for(client)
 
@@ -356,8 +369,8 @@ def _guess(material: Material, firm: Firm) -> str:
     """A name that the text begins with, as notes do ("Harbor Bakery, Lena, new website"), or the one after "Client:".
     It is only ever asked about."""
     for piece in material.pieces:
-        text = piece.text.strip()
-        labelled = re.search(r"^\s*(?:client|customer|company)\s*:\s*", text, re.IGNORECASE | re.MULTILINE)
+        text = piece.text.strip()[:_TOP]
+        labelled = re.search(r"^[^\S\n]*(?:client|customer|company)[^\S\n]*:\s*", text, re.IGNORECASE | re.MULTILINE)
         name = _NAME.match(text[labelled.end():] if labelled else text)
         words = _line(name.group(1), 80) if name else ""
         if words and len(words.split()) <= 6 and not re.match(_GREETING, words, re.IGNORECASE) and _name_key(words) not in firm.names:
@@ -674,9 +687,10 @@ def _add_items(session: Session, proposal: Proposal, service: Campaign | None) -
 
 
 def _add_sources(session: Session, proposal: Proposal, material: Material, found: Found) -> None:
-    """The client's own words are kept whole. A tidy scope stands before them, unless they are short enough to be it."""
+    """The client's own words are kept whole. A tidy scope stands before them, unless they are short enough to be it and
+    say nothing about money."""
     only = material.pieces[0]
-    short = len(material.pieces) == 1 and only.kind == "text" and len(only.text) <= SHORT_TEXT
+    short = len(material.pieces) == 1 and only.kind == "text" and len(only.text) <= SHORT_TEXT and not _of_money(only.text)
     if found.scope and not short:
         proposal_sources.add_note(session, proposal.id, SCOPE_TITLE, "\n".join(f"- {line}" for line in found.scope), commit=False)
         session.flush()
