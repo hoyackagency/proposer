@@ -9,7 +9,7 @@ By code only, no model and no database."""
 import re
 
 from app.schemas.org_settings import TYPED_PRICES
-from app.services.setup_fill import kinds, price_lines, screen
+from app.services.setup_fill import facts, kinds, price_lines, screen
 from app.services.setup_fill.apply import LOGO, RATE
 
 # "On site within an hour: $250" says how soon, and not what an hour costs.
@@ -88,5 +88,7 @@ def value_of(section, field, *, settings, names, on_site, typed, detail=None):
             return without_client(value, value.get("client_name"), names)
         known = any(screen.mentions(client, text, names) for client in names.clients
                     for text in (value if isinstance(value, list) else [value]) if isinstance(text, str))
+        if section.id == facts.FACTS and isinstance(value, str) and facts.names_somebody(value, names):
+            return None  # every proposal may use it as it stands, also the one for that client's competitor
         return None if known or not isinstance(value, str) else value  # "a move to Microsoft 365" names no client
     return None

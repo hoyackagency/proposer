@@ -73,6 +73,7 @@ from app.services.setup_fill import (
     decide,
     diff,
     extractor,
+    facts,
     grounding,
     heading,
     jobs,
@@ -108,13 +109,14 @@ NEAR = 500  # characters on each side of a value
 MAX_PLACES = 100  # looked at for one value in one source
 CARRY = timedelta(days=1)  # what an earlier read set up stays on the page this long, and longer while it has open questions
 
-TOO_LONG = "This took too long. Try it on its own."
-OUT_OF_TIME = "We ran out of time on this one. Try it on its own."
-PART_FAILED = "Some of this could not be read. Try it on its own."
+_REST = "If something is missing, paste that part as text."  # what a person can do about it, the same for every reason
+TOO_LONG = "It took too long to open. Add it again without the other sources, or paste the text instead."
+OUT_OF_TIME = f"The time was up before we were through. {_REST}"
+PART_FAILED = f"A part of it did not go through. {_REST}"
 NO_TEXT = "We found no text in this file. If it is a scan, paste the text instead."
 UNREADABLE = "We could not read this one. Try again, or paste the text instead."
-NOT_USED = "We could not use what this one says. Try it on its own."
-NOT_REACHED = f"We read up to {MAX_CHARS:,} characters at once, and what came before this one used them. Try it on its own."
+NOT_USED = "We could not use what it says. Add it again without the other sources."
+NOT_REACHED = f"We read up to {MAX_CHARS:,} characters at once, and the sources before it used them. Add it again without the others."
 IDENTITY_ONLY = "Only your company details could be read from this site."
 REFUSED = decide.REFUSED
 _COMPANY, _PERSON = "business.identity.", "account.person."
@@ -536,6 +538,17 @@ def _save(session, row, *, work, **more):
     session.commit()
 
 
+def _mostly_read(site, tasks, done):
+    """Whether the assistant read the start of a website, which is its main pages, for its services and most other things.
+    Then nobody has to hear of a later page or one more look at it that did not go through: what is missing shows."""
+    started = {}  # group of sections: whether the first window with this site was read
+    for (at, number), (group, parts) in sorted(tasks.items()):
+        if site in parts and group not in started:
+            started[group] = (at, number) in done
+    services = [ok for group, ok in started.items() if "services.offerings" in group]
+    return bool(started) and all(services) and 2 * sum(started.values()) >= len(started)
+
+
 def read(session, row, failure):
     """Read what is not read yet, one call per window and group of sections, then combine and finish. The worker calls
     it, inside the member's runtime binding. Only this thread touches the session."""
@@ -582,6 +595,9 @@ def read(session, row, failure):
         jobs.fail(session, row, failure)
         return
     for source, message in troubled.items():
+        if states[source]["kind"] == "url" and _mostly_read(source, tasks, done):
+            states[source]["state"] = "partly" if states[source]["message"] else "read"
+            continue
         read_some = any(source in tasks[key][1] for key in done) or any(source in item["source_ids"] for item in work["found"])
         states[source].update(state="partly" if read_some else "failed", message=message)
     row.result_json = {**row.result_json, "sources": list(states.values())}
@@ -627,6 +643,10 @@ def _finish(session, row, texts, *, profile=None, deadline=None):
     about = _about(stored, found, known, plain, {key: [*persons.get(key, ()), *products.get(key, ())] for key in plain})
     whose = screen.Whose(business=tuple(known["business"]), people=tuple(known["people"]), email=known["email"], about=about)
     combined, unused = _combine(_legal_names(found, stored, plain), {one.id for one in every if whose.ours(one)}, clients)
+    if any(section.id == facts.FACTS for name in row.scope for section in for_scope(name)):
+        combined += facts.missed_promises(combined, {key: text for key, text in plain.items() if key not in refused}, screen.Names(
+            ours=(*known["business"], *known["people"], *(name for one in every if whose.ours(one) for name in about.get(str(one.id), {}).get("business", ()))),
+            clients=tuple(clients), services=tuple(name for key in plain for name in _services_of(found, key))))
     for one in every:
         if one.id in unused:
             one.state, one.message = "failed", NOT_USED

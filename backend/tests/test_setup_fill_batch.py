@@ -673,8 +673,8 @@ def test_a_source_that_cannot_be_combined_is_left_out_alone(reader, monkeypatch,
 def test_unseen_characters_are_not_stored(reader, db_session):
     body = send(reader.client, texts=[answer({"facts": {"facts": ["We work in Eng\u200blish.", "Guar\u00adanteed results", "A visit is $\u200b90"]}})])
     found = save(reader.client, body)
-    assert [(field["proposed"], state(found, path)) for path, field in found.items()] == [
-        ("We work in English.", "saved"), ("Guaranteed results", "commitment"), ("A visit is $90", "price")]
+    assert [(field["proposed"], state(found, path)) for path, field in found.items()] == [  # the strongest promise is the first
+        ("Guaranteed results", "commitment"), ("We work in English.", "saved"), ("A visit is $90", "price")]
 
 
 def test_a_page_with_little_text_says_so_at_its_own_row(reader, db_session, monkeypatch):

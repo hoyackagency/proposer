@@ -77,7 +77,10 @@ def _named(key, value):
 def of(path, value) -> str | None:
     """`path` as in a review: the last part of it says what the value is."""
     key = path.rsplit(".", 1)[-1].partition("[")[0]
-    return _of(key, value).strip() or None
+    try:
+        return _of(key, value).strip() or None
+    except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
+        return None  # a review also holds what could not be used, in any form
 
 
 def like(value, found):

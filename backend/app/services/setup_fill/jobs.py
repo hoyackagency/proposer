@@ -15,7 +15,7 @@ from app.schemas.setup_fill import SetupDecision, SetupFillRead
 from app.services import runtime_resolver
 from app.services.offerings import is_taken_out
 from app.services.settings_store import get_org_settings
-from app.services.setup_fill import diff, parse, price_lists, retention, screen, sources, words, zero
+from app.services.setup_fill import diff, facts, parse, price_lists, retention, screen, sources, words, zero
 from app.services.upload_guard import MAX_UPLOAD_BYTES
 
 SETUP_FILL_MODEL_JOBS_PER_DAY = 40
@@ -165,6 +165,8 @@ def read(row: SetupFill) -> SetupFillRead:
                     field.decision is None and field.hold == "rate_needed" and section.id == "services.offerings")
             else:
                 field.own_yes = field.own_yes or diff.own_yes(section.id, field.path, field.proposed)
+        if row.path == "batch" and section.id == facts.FACTS:  # the promise that costs most is the first one to decide on
+            section.fields.sort(key=lambda field: -facts.strength(field.proposed) if field.hold == "commitment" and field.decision is None else 0)
     if retention.expired(row):
         for section in review.sections:
             for field in section.fields:
