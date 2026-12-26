@@ -26,8 +26,9 @@ _WORKS_WITH = frozenset((
     "terraform odoo zoho zapier twilio cloudflare hipaa soc pci iso nist gdpr cmmc comptia english spanish french german").split())
 
 _JOB_TITLE = re.compile(r"\b(?:proposal|quote|quotation|estimate|statement of work|scope of work|bid)\b", re.IGNORECASE)
-_JOB_LINE = re.compile(r"^\W*(?:prepared for|submitted to|proposal for|quote for|quotation for|statement of work|scope of work)\b|\bthis (?:proposal|quote|quotation|offer) (?:is|expires|ends|remains)\b",
-                       re.IGNORECASE | re.MULTILINE)
+# Matched at the start of one line at a time, after a few signs at most: an uploaded text can be a long run of anything.
+_JOB_LINE = re.compile(r"[^\w\n]{0,20}(?:prepared for|submitted to|proposal for|quote for|quotation for|statement of work|scope of work)\b", re.IGNORECASE)
+_THIS_PAPER = re.compile(r"\bthis (?:proposal|quote|quotation|offer) (?:is|expires|ends|remains)\b", re.IGNORECASE)
 # What a paper for one client says of its own job.
 _OF_THE_JOB = re.compile(r"\b(?:not|are|is|be) (?:\w+ )?(?:included|excluded|covered)\b|\bnot (?:in|part of)\b|\b(?:excludes?|includes?|excluding|including|out of scope|deliverables?|milestones?)\b"
                          r"|\b(?:this|the) (?:project|proposal|quote|work|job|scope|engagement|app|application|system|site|website|platform|rollout|launch|order|contract|phase|migration|installation|client|customer)\b"
@@ -98,9 +99,14 @@ def about_others(text, evidence, names, others=()) -> bool:
 
 def for_a_job(text) -> bool:
     """Whether a text is a proposal, a quote or a statement of work: written for one client, about one job."""
-    top = [line.strip() for line in text.splitlines() if line.strip()][:8]
+    lines = [line.strip()[:_LONGEST] for line in text.splitlines() if line.strip()]
+    top = lines[:8]
     # A heading, and no sentence such as "Every client gets a proposal within a day."
-    return bool(_JOB_LINE.search(text)) or any(_JOB_TITLE.search(line) and len(line.split()) <= 12 and line[-1] not in ".!?" for line in top)
+    return bool(_THIS_PAPER.search(text)) or any(map(_JOB_LINE.match, lines)) or any(_JOB_TITLE.search(line) and len(line.split()) <= 12 and line[-1] not in ".!?" for line in top)
+
+
+def named_for_a_job(name) -> bool:
+    return bool(_JOB_TITLE.search(name.replace("_", " ")))
 
 
 def about_firm(text, evidence, names) -> bool:

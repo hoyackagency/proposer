@@ -602,9 +602,9 @@ class _Work:
         return tuple(name for source in self._of(field) if source.kind != "url" for name in self.about.get(str(source.id), {}).get("others", ()))
 
     def _of_a_job(self, field):
-        """Whether only proposals and quotes for one client say it. A file that was read before this was kept may be one."""
+        """Whether only proposals and quotes for one client say it. Of a file that was read before this was kept, its name tells."""
         told = self._of(field)
-        return bool(told) and all(self.about.get(str(source.id), {}).get("job", source.kind == "file") for source in told)
+        return bool(told) and all(self.about.get(str(source.id), {}).get("job", source.kind == "file" and facts.named_for_a_job(source.name)) for source in told)
 
     def _is_ours(self, section, field, whose):
         sources = [source for source in self._of(field) if whose.ours(source)]
