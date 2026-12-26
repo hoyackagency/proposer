@@ -67,6 +67,8 @@ SCOPE_TITLE, PASTED_TITLE = "Scope of work", "What you pasted"
 NOTHING_GIVEN = "Say what the job is: paste the client’s email, add a file, or describe it in a few words."
 TOO_LONG = "This text is very long. Add it as a file instead."
 TOO_MANY_FILES = f"Add at most {MAX_FILES} files."
+AT_ONCE = 2  # proposals one workspace has read at the same time; all workspaces together: body_limit.INTAKE_SLOTS
+BUSY = "Two proposals are already being read. Try again in a moment."
 OWN_SITE = "That website is your own firm’s, so it was not used for the client."
 NOT_READ = "We could not read this by ourselves just now, so your text went in as it is."
 _IDS = UUID("6d1f8a52-0b7e-4d0c-9a5e-2f6f0d0f4747")
@@ -97,6 +99,10 @@ class Refused(Exception):
 
 class Locked(Exception):
     """The proposal was sent, so what it says stays (409)."""
+
+
+class Busy(Exception):
+    """The workspace has as many read at once as it may (429)."""
 
 
 # ---- what was given ----
@@ -639,6 +645,28 @@ def proposal_id_for(session: Session, principal, request_id: UUID) -> UUID:
     """One press, one proposal: the same request of the same person always names the same proposal."""
     person = getattr(getattr(principal, "person", None), "person_id", None)
     return uuid5(_IDS, f"{organization_of(session)}:{person}:{request_id}")
+
+
+_now: dict[UUID | None, int] = {}  # proposals that are being read, by workspace; the API runs as one process
+
+
+@contextmanager
+def reading_now(session: Session):
+    """One of the workspace's places to read at once (AT_ONCE), held until the request ends, whatever its way out.
+    Raises Busy when both are taken, so that one workspace never holds every place there is. Asked for once the
+    request has its turn (inside `once`), so a second press that only waits for the first one takes none."""
+    organization_id = organization_of(session)
+    with _reading_lock:
+        if _now.get(organization_id, 0) >= AT_ONCE:
+            raise Busy(BUSY)
+        _now[organization_id] = _now.get(organization_id, 0) + 1
+    try:
+        yield
+    finally:
+        with _reading_lock:
+            _now[organization_id] -= 1
+            if _now[organization_id] <= 0:
+                del _now[organization_id]
 
 
 @contextmanager

@@ -43,34 +43,38 @@ def start_from_what_you_have(request: Request, session: SessionDep,
             if proposal is not None:  # the same press again: what is there is said, and nothing is started from here
                 return proposal_intake.view(session, proposal)
             proposal_intake.choice(session, client_id, service_key)  # before anything is read: a wrong one costs no reading
-            session.rollback()  # reading files and a website takes a while, and needs no database
-            body_limit.files_to_read(request.scope)
-            try:
-                # One file at a time is in memory, and the upload slot is held until all of them are parsed.
-                material = proposal_intake.gather(
-                    text=text, brief=brief, brief_name=brief_name, address=website,
-                    files=[(file.filename or "document", file.file.read) for file in files or []])
-            finally:
-                body_limit.files_read(request.scope)
-            with runtime_resolver.bind_caller(request):
-                found = proposal_intake.read(session, material, principal)
-            try:
-                proposal = proposal_intake.make(session, proposal_id, material, found, client_id=client_id,
-                                                service_key=service_key, write=write)
-            except IntegrityError:  # the same request was answered elsewhere in the meantime
-                session.rollback()
-                proposal = session.get(Proposal, proposal_id)
-                if proposal is None:
-                    raise
+            with proposal_intake.reading_now(session):  # the workspace's own two, before anything is read
+                session.rollback()  # reading files and a website takes a while, and needs no database
+                body_limit.files_to_read(request.scope)
+                try:
+                    # One file at a time is in memory, and the upload slot is held until all of them are parsed.
+                    material = proposal_intake.gather(
+                        text=text, brief=brief, brief_name=brief_name, address=website,
+                        files=[(file.filename or "document", file.file.read) for file in files or []])
+                finally:
+                    body_limit.files_read(request.scope)
+                with runtime_resolver.bind_caller(request):
+                    found = proposal_intake.read(session, material, principal)
+                try:
+                    proposal = proposal_intake.make(session, proposal_id, material, found, client_id=client_id,
+                                                    service_key=service_key, write=write)
+                except IntegrityError:  # the same request was answered elsewhere in the meantime
+                    session.rollback()
+                    proposal = session.get(Proposal, proposal_id)
+                    if proposal is None:
+                        raise
+                    return proposal_intake.view(session, proposal)
+                proposal_intake.start_writing(session, proposal, pressed=write)
                 return proposal_intake.view(session, proposal)
-            proposal_intake.start_writing(session, proposal, pressed=write)
-            return proposal_intake.view(session, proposal)
     except generation_usage.GenerationLimitReached as exc:
         session.rollback()
         raise HTTPException(402, detail=exc.detail()) from exc
     except LookupError as exc:
         session.rollback()
         raise HTTPException(404, str(exc)) from None
+    except proposal_intake.Busy as exc:
+        session.rollback()
+        raise HTTPException(429, str(exc), headers={"Retry-After": "10"}) from None
     except proposal_intake.Refused as exc:
         session.rollback()
         raise HTTPException(422, str(exc)) from None

@@ -60,6 +60,7 @@ def model(monkeypatch):
 
     monkeypatch.setattr(hermes_client, "chat_json", chat_json)
     proposal_intake._began.clear()
+    proposal_intake._now.clear()
     monkeypatch.setattr(hermes_client, "require_attested", lambda *_: None)
     return state
 
@@ -567,3 +568,16 @@ def test_a_press_that_waits_for_the_same_one_holds_no_upload_slot():
     with pytest.raises(HTTPException) as busy:
         body_limit.files_to_read(scope)
     assert busy.value.status_code == 503 and uploads._value == 0
+
+
+def test_a_workspace_has_two_proposals_read_at_once_and_no_more(firm, db_session, model, monkeypatch):
+    monkeypatch.setitem(proposal_intake._now, GLOBEX, 2)  # another workspace is busy: this one has its own two
+    monkeypatch.setitem(proposal_intake._now, CLIENT_ORG, 1)
+    request_id = str(uuid4())
+    assert press(firm, request_id=request_id, write="false").status_code == 201
+    assert press(firm, text="   ").status_code == 422 and proposal_intake._now[CLIENT_ORG] == 1  # given back on each way out
+    monkeypatch.setitem(proposal_intake._now, CLIENT_ORG, 2)
+    answer = press(firm)
+    assert (answer.status_code, answer.json()["detail"]) == (429, "Two proposals are already being read. Try again in a moment.")
+    assert press(firm, request_id=request_id).status_code == 201  # the same press again reads nothing, so it needs no place
+    assert proposal_intake._now[CLIENT_ORG] == 2 and len(model["calls"]) == len(rows(db_session, Proposal)) == 1
