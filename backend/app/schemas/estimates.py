@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.estimation_method import EstimateItem, EstimationMethod
+from app.schemas.invoice_days import InvoiceDays
 
 _STRICT = ConfigDict(extra="forbid")
 
@@ -89,6 +90,22 @@ class EstimateRead(BaseModel):
     hours: HoursRangeRead | None
     start_date: date | None = None
     start_refused: str | None = None
+    # When this proposal's monthly invoices go out; null for a proposal from before the choice, which keeps its invoice
+    # days until a person chooses. invoice_days_refused: why it cannot be changed. next_invoices: the invoices this choice
+    # gives with the typed start date, each as one line ("March 1: $5,824.00 for February 10 to 28"); empty without a
+    # start date or without monthly invoices. invoice_rule: the rule in words.
+    invoice_days: InvoiceDays | None = None
+    invoice_days_refused: str | None = None
+    next_invoices: list[str] = []
+    invoice_rule: str | None = None
+
+
+class InvoiceDaysUpdate(BaseModel):
+    """When this proposal's monthly invoices go out."""
+
+    model_config = _STRICT
+
+    invoice_days: InvoiceDays
 
 
 class StartDateUpdate(BaseModel):

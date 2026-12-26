@@ -55,7 +55,7 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
     retired-variant drafts, and drafts whose schedule is degenerate, come back as the same object."""
     from app.schemas.proposal_writer import ProposalDraft
     from app.services import charts as chart_service
-    from app.services import engagement
+    from app.services import defaults_snapshot, engagement
     from app.services.charts import choices, ranges
     from app.services.company_profile import get_profile
     from app.services.commercial import draft_types_prices
@@ -100,8 +100,11 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
         if start is not None:
             model = model.model_copy(update={"start_date": start, "start_date_assumed": False})
         basis, schedule = "model", engagement.from_pricing_model(model, terms)
+        days = defaults_snapshot.invoice_days(proposal)  # none: a proposal from before the choice keeps its invoice days
+        if schedule is not None and start is None:
+            schedule = engagement.with_invoice_rule(schedule, days)
         if schedule is not None and start is not None:
-            schedule = engagement.dated(schedule, start)
+            schedule = engagement.dated(schedule, start, days)
             draft = draft.model_copy(update={"pricing": engagement.with_dates(draft.pricing, schedule, draft.pricing_model.start_date)})
     else:
         basis, schedule = "model", None
