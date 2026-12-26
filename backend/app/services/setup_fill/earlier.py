@@ -9,14 +9,16 @@ stored reads that we filled it in: the answer names it, and an undo of such a pa
 import json
 
 from fastapi import HTTPException
+from sqlalchemy import func
 from sqlmodel import select
 
-from app.models import SetupFill
-from app.schemas.setup_fill import NotUndone
+from app.models import Campaign, SetupFill
+from app.schemas.setup_fill import NotUndone, StillSet
 from app.services import settings_store
 from app.services.setup_fill import kinds
 from app.services.setup_fill.sections import SECTIONS
 
+LEFT = "left"  # in result_json: {path: why it is still set}, as StillSet says
 KEY = "earlier"  # in result_json: {id of an earlier read: what of it was taken out}, for "Put it back"
 _MOST = 20  # reads looked at, the newest first
 _PERSON = "account.person"
@@ -26,7 +28,7 @@ _NAMES = {
     "account.person.full_name": "name of who signs", "account.person.title": "title of who signs", "account.person.email": "email of who signs",
     "account.person.phones": "phone number of who signs", "account.person.scheduling_url": "scheduling link of who signs",
     "services.commercial.default_billing_rate": "hourly rate", "services.commercial.payment_terms": "payment terms",
-    "services.commercial.validity_days": "how long a proposal is valid", "services.commercial.quote_defaults": "terms of a quote",
+    "services.commercial.validity_days": "days a proposal is valid", "services.commercial.quote_defaults": "terms of a quote",
     "contracts.details.governing_law_state": "law of your contracts", kinds.KIND: "kind of work", "proposal.visual_style": "cover style"}
 
 
@@ -70,8 +72,12 @@ def take_out(work, principal, mine, refused) -> list[NotUndone]:
     seen = {_mark(path, made) for path, made in work.decisions.items()}
     told = {field.path for _, field in work.fields()}
     taken = {}
+    yours = {path for path, made in work.decisions.items() if made["state"] == "saved" and not made["automatic"]}
+    lines = {_line(made) for path, made in work.decisions.items() if path in yours}
     for row in _rows(work):
         older = _open(work, row, principal)
+        yours |= (his := {path for path, made in older.decisions.items() if made["state"] == "saved" and not made["automatic"]})
+        lines |= {_line(older.decisions[path]) for path in his}
         told |= {field.path for _, field in older.fields()}
         saved = [path for path, made in older.decisions.items() if made["state"] == "saved" and made["automatic"] and "undo" in made
                  and "parent" not in made["undo"] and _mark(path, made) not in seen and not ("[" not in path and path in theirs)]
@@ -85,14 +91,18 @@ def take_out(work, principal, mine, refused) -> list[NotUndone]:
                 older.decisions[path]["automatic"] = True
             taken[str(row.id)] = gone
             _close(work, older)
-    work.fill.result_json = {**{key: value for key, value in work.fill.result_json.items() if key != KEY}, **({KEY: taken} if taken else {})}
+    settings = work.settings()
+    left = {path: "yours" if path in yours or path not in told else "before" for path in _NAMES if _is_set(path, settings)}
+    for path, values in _lists(settings).items():
+        left[path] = "yours" if values and lines.issuperset(values) else "before"
+    work.fill.result_json = {**{key: value for key, value in work.fill.result_json.items() if key != KEY}, LEFT: left, **({KEY: taken} if taken else {})}
     return _there(work, told - {one.path for one in refused})
 
 
 def _there(work, told):
     """The single values that a read said something about and that are set, whoever set them."""
-    settings, neutral = work.settings(), settings_store.NEUTRAL_SETTINGS
-    left = [path for path in _NAMES if path in told and _live(path, settings) not in (None, "", []) and _live(path, settings) != _live(path, neutral)]
+    settings = work.settings()
+    left = [path for path in _NAMES if path in told and _is_set(path, settings)]
     if not left:
         return []
     names = [_NAMES[path] for path in left]
@@ -105,6 +115,42 @@ def _live(path, settings):
     from app.services.setup_fill import decide
 
     return decide._live(_section(path), path, settings)
+
+
+def _is_set(path, settings):
+    return _live(path, settings) not in (None, "", []) and _live(path, settings) != _live(path, settings_store.NEUTRAL_SETTINGS)
+
+
+def _line(made):
+    """The fact or rule, or the project, that a decision saved."""
+    undo = made.get("undo", {})
+    return undo.get("line") or undo.get("id")
+
+
+def _lists(settings):
+    return {"facts.facts": settings.writer.facts, "facts.rules": settings.writer.policies, "experience.past_performance": [one.id for one in settings.writer.past_performance]}
+
+
+_COUNTED = {"facts.facts": ("fact", "facts"), "facts.rules": ("rule for writing", "rules for writing"), "experience.past_performance": ("past project", "past projects")}
+
+
+def still_set(session, row) -> list[StillSet] | None:
+    """What is set now although everything was taken out, each with the reason. Worked out anew each time: what was typed
+    since is the person's, and what was cleared is gone."""
+    stored = row.result_json
+    if not stored.get("out"):
+        return None
+    settings, left = settings_store.get_org_settings(session, row.organization_id), stored.get(LEFT, {})
+    signed = _is_set(_PERSON + ".full_name", settings)
+    result = [StillSet(path=path, label="who signs" if path == _PERSON + ".full_name" else label, why=left.get(path, "yours"), clear=True) for path, label in _NAMES.items()
+              if _is_set(path, settings) and not (signed and path.startswith(_PERSON) and path != _PERSON + ".full_name")]
+    for path, values in _lists(settings).items():
+        if values:
+            result.append(StillSet(path=path, label=f"{len(values)} {_COUNTED[path][len(values) != 1]}", why=left.get(path, "yours"), clear=False))
+    if number := session.scalar(select(func.count()).select_from(Campaign).where(
+            Campaign.organization_id == row.organization_id, Campaign.kind == "offering", Campaign.is_active.is_(True))):
+        result.append(StillSet(path="services.offerings", label=f"{number} service{'' if number == 1 else 's'}", why="before", clear=False))
+    return result
 
 
 def put_back(work, principal):
@@ -126,9 +172,11 @@ def put_back(work, principal):
 
 
 def clear(work, path) -> bool:
-    """Empty a place that was there before, after everything else was taken out. False when it is no such place."""
-    if not work.out or not _single(path) or work.state(path) == "saved":
+    """Empty a place that is still set after everything else was taken out. False when it is no such place."""
+    if not work.out or not _single(path) or work.state(path) == "saved" and work.decisions[path]["automatic"]:
         return False
+    if work.find(path):
+        work.decide(path, "skipped", by="value")  # it does not come back with the rest
     section, neutral = _section(path), settings_store.NEUTRAL_SETTINGS
     if section.id == _PERSON:
         signature = work.settings().identity.signature
