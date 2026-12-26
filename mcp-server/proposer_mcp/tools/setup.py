@@ -128,7 +128,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
                 return {"error": "Ask the owner about each of these by itself, then pass its path.", "left_out": left_out}
         if not isinstance(accept, list) or not accept:
             return {"error": "Provide the paths the owner agreed to change."}
-        result = client.post(url + "/apply", json={"accept": accept, "edits": edits or {}})
+        result = client.post(url + "/apply", json={"accept": accept, "edits": edits or {}, "own": True})
         return {**result, "left_out": left_out} if left_out else result
 
     @mcp.tool()

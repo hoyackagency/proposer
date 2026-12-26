@@ -30,7 +30,7 @@ def test_schema_reports_the_batch_limits(member):
 def test_start_passes_every_source_in_order(member, db_session, monkeypatch, status, code):
     seen = {}
 
-    def start(session, principal, membership_id, *, files, texts, urls, scope, fill_in):
+    def start(session, principal, membership_id, *, files, texts, urls, scope, fill_in, chat):
         seen.update(files=[file.filename for file in files], texts=texts, urls=urls, scope=scope, fill_in=fill_in)
         made = row(status=status)
         made.membership_id = membership_id
@@ -58,12 +58,12 @@ def test_decisions_reach_decide_and_only_for_a_batch(member, monkeypatch):
     fill = row()
     calls = []
     monkeypatch.setattr(jobs, "get", lambda session, fill_id: fill)
-    monkeypatch.setattr(decide, "save_stated", lambda session, fill, principal: calls.append("save") or fill)
+    monkeypatch.setattr(decide, "save_stated", lambda session, fill, principal, own=False: calls.append("save") or fill)
     monkeypatch.setattr(decide, "skip", lambda session, fill, paths, everything, principal, later=False:
                         calls.append((paths, everything)) or fill)
-    monkeypatch.setattr(decide, "undo", lambda session, fill, paths, principal, everything=False:
+    monkeypatch.setattr(decide, "undo", lambda session, fill, paths, principal, everything=False, own=False:
                         (fill, [{"path": "all" if everything else paths[0], "message": "This was changed since. Edit it in Settings."}]))
-    monkeypatch.setattr(decide, "accept", lambda session, fill, paths, edits, principal, quotes=None:
+    monkeypatch.setattr(decide, "accept", lambda session, fill, paths, edits, principal, quotes=None, own=False:
                         calls.append((paths, edits)) or ApplyResult())
     url = f"{ROOT}/{fill.id}"
     assert member.post(url + "/save-stated").json()["id"] == str(fill.id)

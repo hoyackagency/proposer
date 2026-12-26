@@ -1,7 +1,7 @@
 """Setup materials and member-private review proposals."""
 import csv
 from io import StringIO
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile
@@ -120,11 +120,15 @@ def start_batch(request: Request, response: Response, session: SessionDep,
                 urls: Annotated[list[str] | None, Form()] = None,
                 scope: Annotated[list[str] | None, Form()] = None,
                 fill_in: Annotated[bool, Form()] = False,
+                chat: Annotated[Literal["message", "words"] | None, Form()] = None,
                 principal: Principal | None = Owner) -> SetupFillRead:
     """`fill_in`: the person gave these as their own website, words and files, to fill in the setup. What is found is saved
-    where nothing was set, as soon as the read ends and also when nobody looks on. Undo takes all of it out again."""
+    where nothing was set, as soon as the read ends and also when nobody looks on. Undo takes all of it out again.
+
+    `chat`: it was said in the chat, so only what it brings itself is saved with it. "words": it is a plain statement of
+    the owner, which takes the place of what an earlier text, file or website said of the same setting."""
     row = batch.start(session, principal, getattr(request.state, "membership_id", None),
-                      files=files or [], texts=texts or [], urls=urls or [], scope=scope, fill_in=fill_in)
+                      files=files or [], texts=texts or [], urls=urls or [], scope=scope, fill_in=fill_in, chat=chat)
     session.commit()
     session.refresh(row)
     if row.status in ("queued", "waiting", "running"):
@@ -160,7 +164,7 @@ def apply_fill(fill_id: UUID, data: ApplyRequest, session: SessionDep,
 
     fill = jobs.get(session, fill_id)
     if fill.path == "batch":
-        return decide.accept(session, fill, data.accept, data.edits, principal, data.quotes)
+        return decide.accept(session, fill, data.accept, data.edits, principal, data.quotes, data.own)
 
     def rate():
         return get_org_settings(session, organization_of(session)).commercial.default_billing_rate
@@ -180,8 +184,9 @@ def _batch(session, fill_id):
 
 
 @router.post("/autofill/{fill_id}/save-stated")
-def save_stated(fill_id: UUID, session: SessionDep, principal: Principal | None = Owner) -> SetupFillRead:
-    return _with_needed(session, decide.save_stated(session, _batch(session, fill_id), principal))
+def save_stated(fill_id: UUID, session: SessionDep, own: bool = False, principal: Principal | None = Owner) -> SetupFillRead:
+    """`own`: only what this read brought, and nothing that it carries on from an earlier one."""
+    return _with_needed(session, decide.save_stated(session, _batch(session, fill_id), principal, own))
 
 
 @router.post("/autofill/{fill_id}/skip")
@@ -193,7 +198,7 @@ def skip_fields(fill_id: UUID, data: SkipRequest, session: SessionDep,
 @router.post("/autofill/{fill_id}/undo")
 def undo_fields(fill_id: UUID, data: UndoRequest, session: SessionDep,
                 principal: Principal | None = Owner) -> UndoResult:
-    fill, refused = decide.undo(session, _batch(session, fill_id), data.paths, principal, data.all)
+    fill, refused = decide.undo(session, _batch(session, fill_id), data.paths, principal, data.all, data.own)
     return UndoResult(fill=jobs.read(fill), refused=refused)
 
 

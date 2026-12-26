@@ -14,7 +14,8 @@ _PLAIN = (400, 402, 409, 413, 422, 429)  # refused with a sentence that is writt
 
 def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
-    def fill_setup_from_text(text: str = "", websites: list[str] | None = None, section: str | None = None) -> dict:
+    def fill_setup_from_text(text: str = "", websites: list[str] | None = None, section: str | None = None,
+                             own_words: bool = False) -> dict:
         """Fill in the workspace setup from what the owner wrote about their own business, or from their website.
 
         Use it only when the owner gave this for setup: an answer, a long text or up to 3 web addresses. Pass their
@@ -26,6 +27,10 @@ def register(mcp: Any, client: ProposerClient) -> None:
         elsewhere. section is the one of your open question, if there is one. It only helps with an answer that says
         nothing on its own, such as a bare name.
 
+        own_words: true only when text is one short plain statement that the owner just typed in this conversation, such as
+        "Our hourly rate is 130 dollars". It then counts more than what an earlier text, file or website said. Never for a
+        pasted text, a quote or what somebody else says.
+
         It saves by itself what no person had set yet, so ask for no yes before or after it. filled lists what was
         saved. held lists what was not, with the reason: the owner decides on those on the setup page. Say both.
         found and saved, on a row of held, are what was read and what the workspace has instead, in words: name both.
@@ -33,7 +38,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         status reading: it goes on by itself. Use get_filled_setup later. status refused: say what message says.
         """
         # fill_in: the server saves what it finds when the read ends, also when nobody looks on.
-        sources = {"texts": [text] if text.strip() else [], "urls": websites or [], "fill_in": True}
+        sources = {"texts": [text] if text.strip() else [], "urls": websites or [], "fill_in": True,
+                   "chat": "words" if own_words and not websites else "message"}
         until = monotonic() + SECONDS
         told = _read(client, sources, until)
         if section and told["status"] == "completed" and not told["filled"] and not told["held"] and until - monotonic() > 20:
@@ -52,6 +58,18 @@ def register(mcp: Any, client: ProposerClient) -> None:
                 raise
             return {"status": "none"}
         return _told(client, fill)
+
+    @mcp.tool()
+    def undo_filled_setup(fill_id: str, paths: list[str]) -> dict:
+        """Take back what one read for setup saved, when the owner asks to undo it: a value from before is there again, and
+        what went into an empty place or a list is taken out. Pass the id and the paths from filled, and those that were
+        applied. Nothing that an earlier read saved is touched. undone lists what was put back. refused says why the others were
+        not: a value that somebody changed since stays."""
+        done = client.post(f"/setup/autofill/{UUID(fill_id)}/undo", json={"paths": paths, "own": True})
+        kept = {row["path"] for row in done["refused"]}
+        now = {field["path"]: field.get("decision") or {} for part in done["fill"]["sections"] for field in part["fields"]}
+        return {"undone": [path for path in paths if path not in kept and now.get(path, {}).get("state") == "undone"],
+                "refused": done["refused"]}
 
 
 def _read(client, sources, until):
@@ -76,7 +94,12 @@ def _told(client, fill, sent=None):
         return {"id": fill["id"], "status": "refused", "message": fill.get("error") or "This could not be read."}
     # The server saves a read with fill_in by itself. This asks for the same once more, as the setup page does: a server
     # from before does not know fill_in, and what is saved is never saved twice.
-    fill = client.post(f"/setup/autofill/{UUID(fill['id'])}/save-stated")
+    fill = client.post(f"/setup/autofill/{UUID(fill['id'])}/save-stated?own=true")
+    own = fill.get("own_sources")
+
+    def brought(field):
+        return own is None or not set(own).isdisjoint(field.get("source_ids") or ())
+
     since, filled, held = _time(fill["created_at"]), [], []
     for source in fill.get("sources") or []:
         if source.get("asks") and (sent is None or source["id"] <= sent):
@@ -86,7 +109,7 @@ def _told(client, fill, sent=None):
             made, row = field.get("decision"), {"path": field["path"], "label": field["label"], "value": _short(field)}
             if made:
                 # Only what was saved since this read began is news.
-                if made["state"] == "saved" and made.get("automatic") and _time(made["at"]) >= since:
+                if made["state"] == "saved" and made.get("automatic") and _time(made["at"]) >= since and brought(field):
                     filled.append(row)
             elif field["status"] != "same" and field.get("hold") not in (None, "guess", "whose") and (
                     sent is None or any(one <= sent for one in field.get("source_ids") or ())):
