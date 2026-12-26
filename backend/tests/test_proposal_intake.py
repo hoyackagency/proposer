@@ -622,6 +622,10 @@ def test_ten_presses_of_the_same_leave_room_for_another_workspace():
         threading.Event().wait(0.005)
     # Four wait and hold nothing, six were told to try again: seven places are free for another workspace.
     assert (len(waited), refused, proposal_intake._waiting) == (4, [proposal_intake.MANY_WAIT] * 6, {workspace: 4})
+    proposal_intake._waiting[other := uuid4()] = 4  # with another workspace's four, eight wait in all: nobody else does
+    with pytest.raises(proposal_intake.Busy, match="Too many proposals are waiting"), proposal_intake.once(proposal_id, workspace=uuid4()):
+        pass
+    del proposal_intake._waiting[other]
     assert permits._value == 7 and permits.acquire(blocking=False)  # another workspace starts its reading
     done.set()
     [thread.join(10) for thread in threads]

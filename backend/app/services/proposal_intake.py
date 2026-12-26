@@ -70,6 +70,7 @@ TOO_MANY_FILES = f"Add at most {MAX_FILES} files."
 AT_ONCE = 2  # proposals one workspace has read at the same time; all workspaces together: body_limit.INTAKE_SLOTS
 BUSY = "Two proposals are already being read. Try again in a moment."
 WAITING = 4  # presses of one workspace that wait for the same one of theirs at once
+WAITING_IN_ALL = 8  # of all workspaces together: the ones that read and the ones that wait stay well below the thread pool
 MANY_WAIT = "Too many proposals are waiting to be read. Try again in a moment."
 OWN_SITE = "That website is your own firm’s, so it was not used for the client."
 NOT_READ = "We could not read this by ourselves just now, so your text went in as it is."
@@ -676,7 +677,8 @@ def reading_now(session: Session):
 def once(proposal_id: UUID, waiting: Callable[[], None] | None = None, workspace: UUID | None = None):
     """Holds the place of one request. A second press waits for the first one and then finds its proposal. `waiting` is
     called once before it waits: there it gives back what it must not hold meanwhile (its upload slot and its place among
-    the intakes). A workspace has a few that wait at once (WAITING); Busy beyond them."""
+    the intakes). A workspace has a few that wait at once (WAITING), and so have all of them together (WAITING_IN_ALL);
+    Busy beyond them."""
     until, counted = monotonic() + 3 * TIMEOUT_SECONDS, False
     try:
         while True:
@@ -687,7 +689,7 @@ def once(proposal_id: UUID, waiting: Callable[[], None] | None = None, workspace
                     break
                 first = not counted
                 if first:
-                    if _waiting.get(workspace, 0) >= WAITING:
+                    if _waiting.get(workspace, 0) >= WAITING or sum(_waiting.values()) >= WAITING_IN_ALL:
                         raise Busy(MANY_WAIT)
                     _waiting[workspace] = _waiting.get(workspace, 0) + 1
                     counted = True
