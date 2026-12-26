@@ -1038,6 +1038,80 @@ def test_a_file_made_during_the_review_keeps_its_changes_for_a_press(env):
             worker.use_held_revision(s, s.get(ReviewPanel, panel))
 
 
+def _status(env, status):
+    with Session(env[0]) as s:
+        proposal = s.get(Proposal, env[1])
+        proposal.status = status
+        s.add(proposal)
+        s.commit()
+
+
+def test_a_proposal_marked_as_sent_during_the_review_keeps_its_text(env):
+    """Marked as sent with no file while the review ran: the client has this text, so the revision waits for a press."""
+    from app.services.adversarial.dispatch import automatic_result
+
+    FakeTransport.behavior = "negative"
+    inner = writer([("executive_summary", "Proposed approach.")])
+
+    def reviser(prepared):
+        _status(env, "sent")  # "Mark it as sent anyway", or the text pasted into a marketplace
+        return inner(prepared)
+
+    panel = launch(env)
+    with Session(env[0]) as s:
+        base = _latest_writer_run(s, env[1])
+    process_panel(env[0], panel, FakeTransport, reviser)
+    data = result(env, panel)
+    assert data["status"] == "completed" and data["revision_status"] == "held" and not data["selected_run_id"], data
+    with Session(env[0]) as s:
+        assert _latest_writer_run(s, env[1]).id == base.id  # the draft that was sent is still the draft
+        status = automatic_result(s, env[1])
+        assert status["terminal"] and status["revision_status"] == "held" and status["suggested_changes"] == 1
+
+
+def test_use_them_writes_nothing_into_a_proposal_that_left(env):
+    """ "Use them" on a sent or accepted proposal: 409 with the way out, and no new draft. Back in Draft it goes in."""
+    from fastapi.testclient import TestClient
+    from app.core.db import get_session
+    from app.main import app
+    from app.models.document import GeneratedDocument
+
+    FakeTransport.behavior = "negative"
+    inner = writer([("executive_summary", "Proposed approach.")])
+
+    def reviser(prepared):
+        with Session(env[0]) as s:
+            s.add(GeneratedDocument(proposal_id=env[1], format="pdf", storage_key="made-during-review.pdf", filename="p.pdf"))
+            s.commit()
+        return inner(prepared)
+
+    panel = launch(env)
+    with Session(env[0]) as s:
+        base = _latest_writer_run(s, env[1])
+    process_panel(env[0], panel, FakeTransport, reviser)
+    assert result(env, panel)["revision_status"] == "held"
+
+    def sessions():
+        with Session(env[0]) as s:
+            yield s
+
+    app.dependency_overrides[get_session] = sessions
+    try:
+        client = TestClient(app)
+        use = f"/api/v1/proposals/{env[1]}/adversarial-reviews/{panel}/revision/use"
+        for status in ("sent", "accepted"):
+            _status(env, status)
+            refused = client.post(use)
+            assert refused.status_code == 409 and "Set it back to Draft" in refused.json()["detail"], refused.text
+            with Session(env[0]) as s:
+                assert _latest_writer_run(s, env[1]).id == base.id and s.get(ReviewPanel, panel).revision_status == "held"
+        _status(env, "draft")
+        used = client.post(use)
+        assert used.status_code == 200 and used.json()["revision_status"] == "applied", used.text
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_edit_during_master_revision_is_never_overwritten(env):
     FakeTransport.behavior = "negative"
     inner = writer([("executive_summary", "Proposed approach.")])

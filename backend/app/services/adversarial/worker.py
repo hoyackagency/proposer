@@ -47,6 +47,7 @@ from app.services.adversarial.revision import call_answers_writer, call_auditor,
 from app.services.adversarial.report import consolidate
 from app.services.adversarial.service import ACTIVE, drafts_before_prices, first_round, review_options
 from app.services.layout import editor
+from app.services.offers import SENT_LOCK, is_draft
 from app.services.adversarial.transport import (
     HermesTransport,
     MessageTooLarge,
@@ -467,7 +468,9 @@ def unchanged(session, panel):
     return round is not None and _evidence(packet) == _evidence(json.loads(round.packet_json))
 
 
-HELD = "held"  # revision_status: the revision is ready and waits for a press, because a file was made while the review ran
+# revision_status: the revision is ready and waits for a press, because a file was made while the review ran or the
+# proposal left (sent, accepted) meanwhile
+HELD = "held"
 
 
 def exported_since(session, panel) -> bool:
@@ -552,6 +555,9 @@ def use_held_revision(session, panel):
     correction = round_correction(session, round.id) if round else None
     if panel.status != "completed" or panel.revision_status != HELD or not correction or not correction.candidate_json:
         raise ValueError(NOT_WAITING)
+    # Read again under the lock: a proposal that left (sent, accepted) keeps the text the client has.
+    if not is_draft(session.get(Proposal, panel.proposal_id, populate_existing=True)):
+        raise ValueError(SENT_LOCK)
     if not unchanged(session, panel):
         raise ValueError(TEXT_CHANGED)
     run = _revision_run(session, panel, round, correction)
@@ -673,9 +679,10 @@ def finish(engine, panel_id, error=None):
             fits = changed and unchanged(s, panel)
             if not changed:
                 panel.revision_status = "no_applicable_changes"
-            elif fits and exported_since(s, panel):
-                # A file was made while the review ran: nothing a person exported is replaced without a press. The
-                # revision stays with the panel, and the page offers it ("See them", "Use them").
+            elif fits and (exported_since(s, panel) or not is_draft(s.get(Proposal, panel.proposal_id))):
+                # A file was made while the review ran, or the proposal left meanwhile (marked as sent with no file,
+                # accepted): nothing a person exported or sent is replaced without a press. The revision stays with
+                # the panel, and the page offers it ("See them", "Use them"); a sent proposal goes back to Draft first.
                 panel.revision_status = HELD
             elif fits:
                 run = _revision_run(s, panel, round, correction)
