@@ -499,6 +499,84 @@ def test_a_room_with_a_saved_file_waits_on_a_passed_date_and_then_states_the_new
     assert generated == ["new.md"]
 
 
+def test_a_room_file_goes_by_what_was_saved_while_it_waited_for_the_draft_lock(api, engine, monkeypatch, tmp_path):
+    """Between the room's first read and the draft lock another request may save. A file saved in that moment is the
+    room's file, and no second one is made; a date changed in that moment is the date the new file states; and while
+    an owner's answers are being written into the draft in that moment, the room waits and no file is made."""
+    created = receive(api, brief()).json()
+    pid = uuid.UUID(created["proposalId"])
+    text: dict[str, str] = {}
+    generated: list[str] = []
+    lock, meanwhile = sales_funnel.lock_proposal_drafts, []
+
+    def save(session, name):
+        session.add(GeneratedDocument(proposal_id=pid, format="md", storage_key=name, filename=name))
+        session.commit()
+
+    def generate(session, proposal_id):
+        generated.append("new.md")
+        text["new.md"] = f"Pricing. {validity_sentence(session.get(Proposal, proposal_id))}"
+        save(session, "new.md")
+        return session.exec(select(GeneratedDocument).where(GeneratedDocument.storage_key == "new.md")).one()
+
+    def locked(session, proposal_id):  # another request's save lands after this one's first read, before its lock
+        if meanwhile:
+            with Session(engine) as other:
+                meanwhile.pop()(other, other.get(Proposal, proposal_id))
+                other.commit()
+        lock(session, proposal_id)
+
+    def resolved(key, proposal=None):
+        path = tmp_path / key
+        path.write_text(text[key], encoding="utf-8")
+        return path
+
+    def until(day):
+        def change(other, proposal):
+            proposal.validity_mode, proposal.valid_until, proposal.updated_at = "date", day, datetime.now(timezone.utc)
+            other.add(proposal)
+        return change
+
+    monkeypatch.setattr(sales_funnel, "lock_proposal_drafts", locked)
+    monkeypatch.setattr(sales_funnel, "generate_markdown", generate)
+    monkeypatch.setattr(sales_funnel, "resolve", resolved)
+    monkeypatch.setattr(sales_funnel, "preview_html", lambda *args: ("<html></html>", '"etag"', "miss"))
+    with Session(engine) as session:
+        job = session.get(WriteJob, uuid.UUID(created["writeJobId"]))
+        job.status = "completed"
+        session.add(job)
+        until(date(2099, 1, 1))(session, session.get(Proposal, pid))
+        session.commit()
+        text["other.md"] = f"Pricing. {validity_sentence(session.get(Proposal, pid))}"
+
+    meanwhile.append(lambda other, proposal: save(other, "other.md"))  # no file at the first read, one at the lock
+    ready = status(api, created["handoffId"]).json()
+    assert ready["status"] == "ready" and "valid until January 1, 2099" in ready["markdown"] and generated == [], ready
+
+    with Session(engine) as session:  # the file now states a date the proposal no longer has: it is written again
+        until(date(2099, 3, 1))(session, session.get(Proposal, pid))
+        session.commit()
+    meanwhile.append(until(date(2099, 4, 1)))  # and the date changes once more before the lock
+    ready = status(api, created["handoffId"]).json()
+    assert ready["status"] == "ready" and "valid until April 1, 2099" in ready["markdown"], ready
+    assert generated == ["new.md"]
+
+    with Session(engine) as session:
+        until(date(2099, 5, 1))(session, session.get(Proposal, pid))
+        session.commit()
+    guard, asked = sales_funnel.delivery_guard, []
+
+    def answers_begin(session, proposal_id):  # an owner-answer pass starts writing the draft in that same moment
+        asked.append(proposal_id)
+        if len(asked) == 2:
+            raise ValueError(sales_funnel.IN_PROGRESS)
+        return guard(session, proposal_id)
+
+    monkeypatch.setattr(sales_funnel, "delivery_guard", answers_begin)
+    waiting = status(api, created["handoffId"]).json()
+    assert (waiting["status"], waiting["error"]) == ("generating", None) and len(asked) == 2 and generated == ["new.md"]
+
+
 def test_a_handoff_copies_the_services_required_price_items(api, engine):
     with Session(engine) as session:
         service = Campaign(name="Care", kind="offering", offering_key="care", organization_id=ORGANIZATION_ID)

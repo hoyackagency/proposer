@@ -49,9 +49,9 @@ PersonMakesCopy = Depends(_person_makes_copy)
 GENERATORS = {"markdown": generate_markdown, "docx": generate_docx, "pdf": generate_pdf}
 
 
-def _export(proposal_id: UUID, session, kind: str, force: bool, without_cover: bool = False):
-    proposal = session.get(Proposal, proposal_id)
-    if proposal is None:
+def _export(proposal_id: UUID, session, kind: str, force: bool, without_cover: bool = False,
+            principal: Principal | None = None):
+    if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     started, timing = time.perf_counter(), []
     token = gate.check_timing.set(timing)
@@ -62,6 +62,15 @@ def _export(proposal_id: UUID, session, kind: str, force: bool, without_cover: b
         # for a press. Without it the review could put them in while the file was being made, and the file would
         # hold the older text unmarked. A save of prices or text waits for the seconds an export takes.
         lock_proposal_drafts(session, proposal_id)
+        # Nothing read before the lock is used after it: the proposal and its lines are read again, as a save of the
+        # prices reads them (price_table.locked), and who may make the client's copy and whether the draft is being
+        # written are asked again. A proposal sent, priced or accepted while this export waited is the one exported.
+        proposal = session.get(Proposal, proposal_id, populate_existing=True)
+        if proposal is None:
+            raise HTTPException(status_code=404, detail="Proposal not found")
+        session.expire(proposal, ["quote_lines"])
+        review_settled(session, proposal_id)
+        offers.require_person(proposal, principal, offers.PERSON_EXPORTS)
         if kind in {"pdf", "docx"} and not without_cover and (hold := export_hold(session, proposal)):
             return JSONResponse(status_code=409, content={"detail": hold, "code": "cover_not_ready"})
         return GENERATORS[kind](session, proposal_id, force=force)
@@ -87,18 +96,21 @@ def _export(proposal_id: UUID, session, kind: str, force: bool, without_cover: b
 
 
 @router.post("/docx", dependencies=[PersonMakesCopy], response_model=GeneratedDocumentRead)
-def create_docx(proposal_id: UUID, session: SessionDep, force: bool = False, without_cover: bool = False):
-    return _export(proposal_id, session, "docx", force, without_cover)
+def create_docx(proposal_id: UUID, session: SessionDep, force: bool = False, without_cover: bool = False,
+                principal: Principal | None = Caller):
+    return _export(proposal_id, session, "docx", force, without_cover, principal=principal)
 
 
 @router.post("/markdown", dependencies=[PersonMakesCopy], response_model=GeneratedDocumentRead)
-def create_markdown(proposal_id: UUID, session: SessionDep, force: bool = False):
-    return _export(proposal_id, session, "markdown", force)
+def create_markdown(proposal_id: UUID, session: SessionDep, force: bool = False,
+                    principal: Principal | None = Caller):
+    return _export(proposal_id, session, "markdown", force, principal=principal)
 
 
 @router.post("/pdf", dependencies=[PersonMakesCopy], response_model=GeneratedDocumentRead)
-def create_pdf(proposal_id: UUID, session: SessionDep, force: bool = False, without_cover: bool = False):
-    return _export(proposal_id, session, "pdf", force, without_cover)
+def create_pdf(proposal_id: UUID, session: SessionDep, force: bool = False, without_cover: bool = False,
+               principal: Principal | None = Caller):
+    return _export(proposal_id, session, "pdf", force, without_cover, principal=principal)
 
 
 @router.post("/check")
