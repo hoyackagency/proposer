@@ -18,6 +18,9 @@ api_router.include_router(catalog.router, dependencies=[Caller])
 api_router.include_router(clients.router, dependencies=[Caller])
 api_router.include_router(dashboard.router, dependencies=[Caller])
 api_router.include_router(proposals.router, dependencies=[Caller])
+
+from app.api.routes import proposal_intake
+api_router.include_router(proposal_intake.router, dependencies=[Caller])
 api_router.include_router(quote.router, dependencies=[Caller])
 api_router.include_router(estimates.router, dependencies=[Caller])
 api_router.include_router(interviews.router, dependencies=[Caller])

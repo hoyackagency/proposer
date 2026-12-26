@@ -20,8 +20,9 @@ class OpenFacts(BaseModel):
         "With needs_draft: the needed questions about the work that have no answer."))
     draft_ids: list[UUID] = Field(default=[], description=(
         "The newest draft, and the drafts whose prices it still has. Empty where a person is not asked to look at prices."))
-    price: Literal["ok", "unset", "missing"] = Field(default="ok", description=(
-        "unset: nobody said how the prices are set. missing: the price is 0 and was not left out on purpose."))
+    price: Literal["ok", "unset", "missing", "term"] = Field(default="ok", description=(
+        "unset: nobody said how the prices are set. missing: the price is 0 and was not left out on purpose. "
+        "term: a price recurs, and nobody said for how long."))
     items_to_check: int = Field(default=0, description="Quote items whose quantity nobody has confirmed.")
     cover: Literal["ok", "missing", "failed", "choose", "making"] = Field(default="ok", description=(
         "ok: there is a cover, it was left out on purpose, or this workspace cannot make one."))

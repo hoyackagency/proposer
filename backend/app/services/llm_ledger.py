@@ -26,6 +26,7 @@ CALLERS = (
     "gov.narrative", "gov.outline", "gov.cost", "engine.milestones",
     "review.attempt", "review.revision", "review.audit", "review.answers", "layout.kit", "visuals.scenes",
     "visuals.judge", "setup.extract", "pricing.suggest",
+    "proposal.intake",
 )
 UNATTRIBUTED = "unattributed"
 ERROR_LIMIT = 500

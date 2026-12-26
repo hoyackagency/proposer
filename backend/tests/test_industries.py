@@ -168,7 +168,7 @@ def test_refusals_and_a_running_review(signed_in, db_session, monkeypatch):
         assert member.put(f"{url}/{key}", json={"answer": "5"}).status_code == 404
     assert member.put(url + "/driver.endpoints", json={"answer": "x" * 2001}).status_code == 422
     general = proposal_on(db_session, "general")
-    assert member.get(trade_url(general)).json() == {"kind_of_work": None, "message": None, "questions": []}
+    assert member.get(trade_url(general)).json() == {"kind_of_work": None, "message": None, "questions": [], "newer_than_draft": False}
     assert member.put(trade_url(general) + "/driver.endpoints", json={"answer": "5"}).status_code == 404
     assert signed_in(person("viewer", CLIENT_ORG)).put(url + "/driver.endpoints", json={"answer": "5"}).status_code == 403
     assert signed_in(person("owner", ACME)).get(url).status_code == 404

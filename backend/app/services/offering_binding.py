@@ -51,10 +51,10 @@ def bind_offering(session: Session, proposal: Proposal, key: str, *, explicit: s
     return planning.update_settings(session, proposal.id, **options)
 
 
-def apply_new_offering(session: Session, proposal: Proposal, campaign: Campaign) -> None:
-    """Apply an already tenant-validated offering before the proposal's first write."""
+def apply_new_offering(session: Session, proposal: Proposal, campaign: Campaign, previous: Campaign | None = None) -> None:
+    """Apply an already tenant-validated offering before the proposal's first write. `previous`: the one it replaces."""
     _set_campaign(proposal, campaign)
-    options = _planning_options(session, proposal, campaign, set())
+    options = _planning_options(session, proposal, campaign, set(), previous)
     if options:
         proposal.document_profile = options["profile"]
         proposal.planning_document_kinds_json = json.dumps(options["kinds"])

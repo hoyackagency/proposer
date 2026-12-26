@@ -371,11 +371,26 @@ def _join_phrases(parts: list[str]) -> str:
     return ", ".join(parts[:-1]) + ", and " + parts[-1]
 
 
+def _months(count: int) -> str:
+    return f"{count} month{'' if count == 1 else 's'}"
+
+
+def goes_on(terms: QuoteTerms, recurring: list[QuoteLineView]) -> bool:
+    """Whether what recurs just goes on until somebody stops it: a month at a time, with no longer term behind it."""
+    return terms.renewal == "month_to_month" and bool(recurring) and all(v.term_months == 1 for v in recurring)
+
+
+def _monthly(recurring: list[QuoteLineView]) -> bool:
+    return all(v.billing == "monthly" for v in recurring)
+
+
 def _term_sentence(terms: QuoteTerms, recurring: list[QuoteLineView]) -> str:
+    if goes_on(terms, recurring):
+        return f"Recurring services run {'month to month ' if _monthly(recurring) else ''}until either party gives notice."
     months = {v.term_months for v in recurring}
     if len(months) == 1:
         initial = months.pop()
-        run = f"Recurring services run for an initial term of {initial} months"
+        run = f"Recurring services run for an initial term of {_months(initial)}"
         renew = f"renew for successive {initial}-month terms"
     else:
         run = "Recurring services run for the initial term shown for each item"
@@ -410,6 +425,7 @@ OFFER_HEADER = ["Offer", "Applies to", "You save"]
 GLANCE_HEADER = ["What you get", "Price"]
 FREE, INCLUDED, NOTHING_DUE = "Free", "Included", "Nothing due"
 TOTAL_ROW = "Total price"  # the hours-based price and the one-time items together
+ONCE_ROW = "Total paid once"  # the same, where other items recur
 _PERIOD_PRICE = {"monthly": "a month", "quarterly": "a quarter", "semiannual": "every 6 months", "annual": "a year"}
 
 
@@ -449,10 +465,10 @@ def _offer_columns(proposal) -> list[str]:
 
 def _free_for(view: QuoteLineView, terms: QuoteTerms) -> str:
     """What a free recurring item costs after its first term."""
-    run = f"Free for the first {view.term_months} months"
+    run = "Free for the first month" if view.term_months == 1 else f"Free for the first {view.term_months} months"
     if terms.renewal in ("renew", "month_to_month"):
         return f"{run}, then {_money(view.amount)} {_PERIOD_PRICE[view.billing]}."
-    return f"Free for {view.term_months} months."
+    return f"Free for {_months(view.term_months)}."
 
 
 def project_saving(proposal, draft) -> Decimal:
@@ -520,13 +536,15 @@ def summary(proposal, draft) -> QuoteSummary:
         wanted.append(("services", "Services (hours-based, above)"))
     if regular.one_time_lines > 0:
         wanted.append(("one_time", "Products and one-time fees"))
-    recurs = any(v.billing in MONTHS_PER_PERIOD for v in counted)
-    if regular.labor_total > 0 and regular.one_time_lines > 0 and not recurs:
-        # The two rows above are one price to the client (17-36). Where an item recurs, the contract value row is the sum.
-        wanted.append(("one_time_total", TOTAL_ROW))
-    if recurs:
-        wanted += [("monthly", "Monthly recurring"), ("annual", "Annual recurring"), ("first_year", "First-year amount"),
-                   ("contract", f"Contract value over {regular.term_months} months")]
+    recurring = [v for v in counted if v.billing in MONTHS_PER_PERIOD]
+    if regular.labor_total > 0 and regular.one_time_lines > 0:
+        # The two rows above are one price to the client (17-36). What recurs is never a part of it.
+        wanted.append(("one_time_total", ONCE_ROW if recurring else TOTAL_ROW))
+    if recurring:
+        wanted.append(("monthly", "Monthly recurring"))
+        if not goes_on(terms, recurring):  # no term, so there is no sum over one either
+            wanted += [("annual", "Annual recurring"), ("first_year", "First-year amount"),
+                       ("contract", f"Contract value over {_months(regular.term_months)}")]
     if any(t.due_at_signing > 0 for t in sides):
         wanted.append(("due", "Due at signing"))
     rows = [[label, *(column[key] for column in cells)] for key, label in wanted]
@@ -592,12 +610,65 @@ def accepted_sentence(proposal) -> str | None:
 
 
 @dataclass(frozen=True)
+class SaidPrice:
+    """A price as a person says it, the same on every page and in every file: what is paid once, and what is paid again,
+    how often and for how long. What recurs is never added to the rest without its months (17-47)."""
+
+    once: Decimal
+    again: tuple[tuple[Decimal, str], ...]  # (300.00, "a month")
+    run: str  # " for 12 months", ", month to month", ", until either party gives notice"; empty where nothing recurs
+
+    def amounts(self, money=_money) -> str:
+        again = _join_phrases([f"{money(amount)} {period}" for amount, period in self.again])
+        if not again:
+            return money(self.once)
+        return f"{money(self.once)} once and {again}" if self.once > 0 else again
+
+    def words(self, money=_money) -> str:
+        return self.amounts(money) + self.run
+
+
+def said_price(proposal, draft, *, offer: bool = False) -> SaidPrice | None:
+    """The price in words, or None while there is none: at the regular prices, or with offer=True with the offer."""
+    terms = effective_terms(proposal, draft)
+    priced = _priced(stored_lines(proposal, terms), offer=offer, percent=discount_percent(proposal, draft) if offer else None)
+    recurring = [v for v in priced if v.billing in MONTHS_PER_PERIOD and _counted(v) and v.amount > 0]
+    once = totals(proposal, draft, offer=offer).one_time_total
+    if once <= 0 and not recurring:
+        return None
+    again = tuple((sum((v.amount for v in recurring if v.billing == billing), ZERO), period)
+                  for billing, period in _PERIOD_PRICE.items() if any(v.billing == billing for v in recurring))
+    months = sorted({v.term_months for v in recurring})
+    run = ("" if not months else (", month to month" if _monthly(recurring) else ", until either party gives notice") if goes_on(terms, recurring)
+           else f" for {_months(months[0])}" if len(months) == 1 else f" for {months[0]} to {_months(months[-1])}")
+    return SaidPrice(once=once, again=again, run=run)
+
+
+def price_words(proposal, draft, *, offer: bool = False) -> str | None:
+    said = said_price(proposal, draft, offer=offer)
+    return said.words() if said is not None else None
+
+
+def terms_said(proposal, draft) -> bool:
+    """Whether somebody ever said how long what recurs runs: on this proposal, in its brief, or for the whole workspace. If
+    not, it has the terms that every workspace starts with, and those count until somebody does."""
+    terms = effective_terms(proposal, draft)
+    return proposal.quote_terms is not None or (terms.term_months, terms.renewal) != (QuoteTerms().term_months, QuoteTerms().renewal)
+
+
+def terms_open(proposal, draft) -> bool:
+    """Whether a price recurs and nobody ever said for how long."""
+    recurs = any(line.billing in MONTHS_PER_PERIOD and line.term_months is None and not line.optional for line in proposal.quote_lines)
+    return recurs and proposal.proposal_template == "default" and not terms_said(proposal, draft)
+
+
+@dataclass(frozen=True)
 class WholePrice:
     """The hours-based price and the added items together, at the regular price, for the at-a-glance page (17-36)."""
 
     label: str  # the tile's label
-    words: str  # as a sentence names it
-    amount: Decimal
+    said: SaidPrice
+    amount: Decimal  # all of it, over the months it runs
     due_at_signing: Decimal | None  # set only where the items add to the deposit the payment schedule states
     before_offer: bool  # an offer in Pricing changes this amount
 
@@ -610,14 +681,13 @@ def whole_price(proposal, draft) -> WholePrice | None:
     t = totals(proposal, draft)
     if t.labor_total <= 0 or t.contract_value == t.labor_total:
         return None
-    recurs = any(v.billing in MONTHS_PER_PERIOD and _counted(v) for v in stored_lines(proposal, effective_terms(proposal, draft)))
+    said = said_price(proposal, draft)
 
     def amount(of: QuoteTotals) -> Decimal:
-        return of.contract_value if recurs else of.one_time_total
+        return of.contract_value if said.again else of.one_time_total
 
     return WholePrice(
-        label="Contract value" if recurs else TOTAL_ROW,
-        words=f"contract value over {t.term_months} months" if recurs else "total price", amount=amount(t),
+        label=f"Price,{said.run.removeprefix(',')}" if said.again else TOTAL_ROW, said=said, amount=amount(t),
         due_at_signing=t.due_at_signing if t.lines_deposit > 0 else None,
         before_offer=_shown_side(proposal) != "regular" and amount(totals(proposal, draft, offer=True)) != amount(t))
 
@@ -679,7 +749,7 @@ def quote_markdown(proposal, draft) -> str:
     sections = [ITEMS_ONLY] if _hides_prices(draft) and not _types_prices(draft) else []
     if recurring:
         rows = [[_item_cell(v), _number(v.quantity), price(v), _BILLING_LABELS[v.billing],
-                 f"{v.term_months} months", amount(v)] for v in recurring]
+                 ("Month to month" if _monthly([v]) else "Until notice") if goes_on(terms, [v]) else _months(v.term_months), amount(v)] for v in recurring]
         sections.append("**Recurring services**\n\n" + _table(
             ["Item", "Qty", "Unit price", "Billing", "Term", "Amount per period"],
             ["---", "---:", "---:", "---", "---", "---:"], rows))

@@ -7,6 +7,7 @@ from app.api.deps import SessionDep
 from app.models import Proposal, QARecord
 from app.schemas.industry import KindOfWorkRead, TradeAnswer, TradeAnswers, TradeChoiceRead, TradeQuestionRead, TradeQuestionsRead
 from app.schemas.qa import InterviewAnswer, QARecordRead
+from app.services import proposal_definition
 from app.services.adversarial.service import review_in_progress
 from app.services.import_service import strip_nul_bytes
 from app.services.industries import questions as trade
@@ -71,7 +72,8 @@ def _trade_read(session, proposal: Proposal, kind: KindOfWork) -> TradeQuestions
             key=item.key, label=item.label, ask=item.ask, unit=item.unit, needed=item.needed, answer=item.answer,
             does_not_apply=item.does_not_apply,
             choices=[TradeChoiceRead(key=choice.key, label=choice.label) for choice in item.choices],
-        ) for item in trade.asked(session, proposal, kind.industry)])
+        ) for item in trade.asked(session, proposal, kind.industry)],
+        newer_than_draft=proposal_definition.answers_after_draft(session, proposal.id))
 
 
 @router.get("/trade", response_model=TradeQuestionsRead)

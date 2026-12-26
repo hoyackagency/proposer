@@ -58,6 +58,8 @@ class TradeQuestionsRead(BaseModel):
     kind_of_work: KindOfWorkRead | None
     message: str | None = Field(description="Why there are no questions, when the person can do something about it.")
     questions: list[TradeQuestionRead]
+    newer_than_draft: bool = Field(default=False, description=(
+        "An answer was saved or changed after the writing of the newest draft began, so that draft does not have it."))
 
 
 class TradeAnswer(BaseModel):

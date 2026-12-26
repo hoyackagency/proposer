@@ -209,13 +209,13 @@ def check_total_mismatch(text: ExportText, facts: ExportFacts) -> list[Hit]:
 
 
 QUOTE_TOLERANCE = Decimal("0.01")
-QUOTE_CONTRACT_ROW_RE = re.compile(r"^Contract value over (\d+) months$")
+QUOTE_CONTRACT_ROW_RE = re.compile(r"^Contract value over (\d+) months?$")
 QUOTE_AMOUNT_RE = re.compile(r"^\$\s?(\d[\d,]*(?:\.\d{1,2})?)$")
 
 
 def _quote_expected(totals) -> dict[str, Decimal]:
     return {"Services (hours-based, above)": totals.labor_total, "Products and one-time fees": totals.one_time_lines,
-            "Total price": totals.one_time_total,
+            "Total price": totals.one_time_total, "Total paid once": totals.one_time_total,
             "Monthly recurring": totals.monthly_recurring, "Annual recurring": totals.annual_recurring,
             "First-year amount": totals.first_year_total, "Due at signing": totals.due_at_signing}
 

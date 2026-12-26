@@ -14,7 +14,7 @@ from uuid import UUID
 
 from sqlmodel import Session, select
 
-from app.models import AgentRun, Proposal, ProposalSource, QARecord
+from app.models import AgentRun, Proposal, ProposalSource, QARecord, WriteJob
 from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.services.defaults_snapshot import settings_version_entry
 from app.services.industries.questions import readable
@@ -211,6 +211,31 @@ def run_definition(session: Session, run: AgentRun) -> DefinitionInput | None:
     if snapshot is None or snapshot.proposal_id != run.proposal_id:
         raise LookupError("The run's definition snapshot is missing")
     return DefinitionInput(snapshot.id, snapshot.text)
+
+
+def answers_after_draft(session: Session, proposal_id: UUID) -> bool:
+    """Whether an answer about the kind of work was saved or changed after the writing of the newest draft began: what is
+    being written, or was, does not have it."""
+    from app.services import write_jobs
+    from app.services.proposal_writer_service import _latest_writer_run
+
+    job = session.exec(select(WriteJob).where(WriteJob.proposal_id == proposal_id, WriteJob.status.in_(write_jobs.ACTIVE),
+                                              WriteJob.kind.in_(("write_from_input", "write_proposal")))).first()
+    run = _latest_writer_run(session, proposal_id)
+    if job is not None:
+        snapshot = session.get(ProposalDefinitionSnapshot, UUID(str(given))) \
+            if (given := json.loads(job.payload_json).get("definition_snapshot_id")) else None
+        text = snapshot.text if snapshot is not None else None
+    else:
+        try:
+            read = run_definition(session, run) if run is not None else None
+        except LookupError:
+            read = None
+        text = read.text if read is not None else None
+    if text is None:  # nothing was written, or an older draft that does not say what it was written from
+        return False
+    return any(f"Q: {record.question}\nA: {record.answer}" not in text for record in _qa_records(session, proposal_id)
+               if is_trade_key(record.question_key))
 
 
 def with_definition(records: Iterable[QARecord], proposal_id: UUID, definition: DefinitionInput) -> list[QARecord]:

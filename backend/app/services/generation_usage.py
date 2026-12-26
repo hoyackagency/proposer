@@ -507,7 +507,11 @@ def check_plan(session: Session, proposal_id: UUID) -> None:
     """Raise GenerationLimitReached (plan_required, or payment_required) when the workspace of the proposal has no plan in
     force. For a small use of the assistant that is no generation and takes no place, such as lines suggested for the
     Prices table: a plan's other limits do not stop it."""
-    organization_id = organization_of_proposal(session, proposal_id)
+    check_plan_of(session, organization_of_proposal(session, proposal_id))
+
+
+def check_plan_of(session: Session, organization_id: UUID | None) -> None:
+    """`check_plan` for a workspace, where there is no proposal yet."""
     plan = _plan(organization_id) if organization_id is not None else None
     if plan is not None and (plan.key == NO_PLAN or plan.limit(PROPOSALS) == 0):
         usage = usage_for(session, organization_id, plan=plan)

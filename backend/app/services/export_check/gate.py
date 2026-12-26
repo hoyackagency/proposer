@@ -51,10 +51,10 @@ def finish(session: Session, *, proposal_id, document_id: UUID, fmt: str, path: 
         if blocking:
             report = report.model_copy(update={"forced": True, "overridden": sorted({finding.id for finding in blocking})})
         if proposal is not None and not facts.is_gov:
-            from app.services.quote_view import prices_mark
+            from app.services.quote_view import file_price_words, prices_mark
             from app.services.visuals.placement import cover_mark
 
-            report = report.model_copy(update={"prices": prices_mark(session, proposal),
+            report = report.model_copy(update={"prices": prices_mark(session, proposal), "price_words": file_price_words(session, proposal),
                                                "cover": cover_mark(session, proposal) if fmt in ("pdf", "docx") else None})
         record = GeneratedDocument(**fields, check_report_json=report.model_dump_json())
         file_store.publish(path)  # before the row is saved: a row never names a file the bucket does not hold

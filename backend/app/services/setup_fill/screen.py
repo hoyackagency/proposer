@@ -14,10 +14,35 @@ COMPANY = "business.identity."
 PERSON = "account.person."
 BUSINESS_NAMES = ("prepared_by", "legal_name")
 NAMES_OF_BUSINESS = tuple(COMPANY + key for key in BUSINESS_NAMES)
-# A mailbox here says nothing about who owns the site of the same name.
-MAIL_HOSTS = frozenset(("gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com",
-                         "me.com", "aol.com", "proton.me", "protonmail.com", "gmx.com", "gmx.de", "web.de", "mail.com",
-                         "zoho.com", "msn.com"))
+# A mailbox here says nothing about who owns the site of the same name. Mail services, then internet providers by country.
+# It is never complete, so nothing may rest on it alone.
+MAIL_HOSTS = frozenset("""
+gmail.com googlemail.com outlook.com hotmail.com live.com msn.com passport.com windowslive.com yahoo.com ymail.com rocketmail.com
+myyahoo.com icloud.com me.com mac.com aol.com aim.com proton.me protonmail.com pm.me gmx.com gmx.us gmx.net gmx.de gmx.at gmx.ch
+web.de mail.com email.com usa.com zoho.com zohomail.com fastmail.com fastmail.fm hey.com hushmail.com inbox.com tutanota.com
+tutanota.de tuta.io tuta.com posteo.de mailbox.org mail.ru bk.ru list.ru inbox.ru rambler.ru yandex.ru yandex.com ukr.net
+rediffmail.com qq.com foxmail.com 163.com 126.com sina.com naver.com daum.net hanmail.net
+yahoo.co.uk yahoo.ca yahoo.com.au yahoo.co.nz yahoo.ie yahoo.de yahoo.fr yahoo.it yahoo.es yahoo.nl yahoo.se yahoo.no yahoo.dk
+yahoo.pl yahoo.gr yahoo.ro yahoo.co.in yahoo.in yahoo.co.jp yahoo.com.br yahoo.com.mx yahoo.com.ar yahoo.com.sg yahoo.com.hk
+yahoo.com.ph yahoo.co.id yahoo.co.za
+hotmail.co.uk hotmail.ca hotmail.com.au hotmail.co.nz hotmail.de hotmail.fr hotmail.it hotmail.es hotmail.nl hotmail.be hotmail.se
+hotmail.no hotmail.dk hotmail.fi hotmail.gr hotmail.com.br hotmail.com.ar hotmail.co.za
+live.co.uk live.ca live.com.au live.ie live.de live.fr live.it live.nl live.be live.se live.no live.dk live.com.mx live.co.za
+outlook.co.uk outlook.ie outlook.com.au outlook.de outlook.at outlook.fr outlook.it outlook.es outlook.dk outlook.com.br outlook.in
+aol.co.uk aol.de aol.fr
+comcast.net xfinity.com att.net sbcglobal.net bellsouth.net ameritech.net pacbell.net swbell.net nvbell.net snet.net flash.net
+prodigy.net verizon.net cox.net charter.net spectrum.net rr.com twc.com roadrunner.com earthlink.net mindspring.com juno.com
+netzero.net netzero.com centurylink.net embarqmail.com q.com windstream.net frontier.com frontiernet.net optonline.net optimum.net
+suddenlink.net mediacombb.net cableone.net tds.net hughes.net wowway.com rcn.com zoominternet.net ptd.net atlanticbb.net gci.net
+rogers.com shaw.ca telus.net bell.net sympatico.ca videotron.ca cogeco.ca eastlink.ca sasktel.net mts.net
+btinternet.com btopenworld.com virginmedia.com ntlworld.com blueyonder.co.uk sky.com talktalk.net tiscali.co.uk plus.com eircom.net
+bigpond.com bigpond.net.au optusnet.com.au iinet.net.au tpg.com.au westnet.com.au ozemail.com.au xtra.co.nz slingshot.co.nz
+t-online.de freenet.de arcor.de online.de vodafone.de kabelmail.de aon.at chello.at bluewin.ch hispeed.ch sunrise.ch
+orange.fr wanadoo.fr free.fr laposte.net sfr.fr neuf.fr bbox.fr numericable.fr libero.it virgilio.it alice.it tin.it tiscali.it
+fastwebnet.it telefonica.net terra.es ono.com ziggo.nl kpnmail.nl home.nl planet.nl xs4all.nl hetnet.nl upcmail.nl casema.nl chello.nl
+telenet.be skynet.be proximus.be telia.com comhem.se bredband.net online.no wp.pl o2.pl onet.pl interia.pl seznam.cz
+uol.com.br bol.com.br terra.com.br ig.com.br mweb.co.za
+""".split())
 
 # ---- prices and promises ----
 
@@ -100,6 +125,27 @@ _OFFER = re.compile("|".join((
     (r"\b(?:offers?|deals?|sale|prices?|promotions?)\b[^.!?]{0,30}\b(?:ends?|ending|expires?|expiring)\s+(?:on\s+|in\s+)?"
      rf"(?:{_MONTH}|{_WEEKDAY}|\d|soon\b|today\b|tomorrow\b|tonight\b|this\b|next\b)"),
 )))
+# What a client asks for or lays down about money: in the firm's own scope or title it would read as the firm's offer.
+_SHARE = rf"{_NUMBER}\s?(?:%|per\s?cent\b|pct\b)"
+_PRICED = r"\b(?:prices?|fees?|quotes?|invoices?|bills?|(?:hourly|daily|day|your)\s+rates?|pay|pays|paid|payable|payments?|up-?\s?front|in advance)\b"
+_PAY = r"\b(?:pay|pays|paid|payable|payments?)\b"
+_COUNT_DAYS = rf"{_NUMBER}[\s-]*(?:(?:business|working|calendar)\s+)?days?\b"
+_LENGTH = rf"{_NUMBER}[\s-]*(?:months?|years?)\b"
+_BOUND = r"(?:contracts?|agreements?|commitments?|terms?)\b"
+_MONEY_TERMS = re.compile("|".join((
+    rf"{_SHARE}[^.!?;]{{0,40}}?{_PRICED}", rf"{_PRICED}[^.!?;]{{0,40}}?{_SHARE}", rf"{_SHARE}\s+(?:off|less|cheaper)\b",
+    rf"{_SHARE}\s+(?:is\s+)?(?:due\s+)?(?:on|at|upon|before|after)\s+(?:signing|signature|delivery|completion|acceptance|the\s+start|start)\b",
+    r"\bfree of charge\b", rf"{_FREE}\s+(?:first|for)\b", r"\b(?:hours?|days?|weeks?|months?|years?)\s+(?:is\s+|are\s+)?free\b",
+    r"\b(?:at\s+no|no|without)\s+(?:extra\s+|additional\s+)?(?:charges?|costs?)\b",
+    rf"(?:{_PAY}|\binvoices?\b)[^.!?;]{{0,60}}?{_COUNT_DAYS}", rf"{_COUNT_DAYS}[^.!?;]{{0,40}}?(?:{_PAY}|\binvoices?\b)",
+    rf"\b(?:pay|pays|paid|payable|payment)\s+(?:(?:is|are|due|made|only)\s+){{0,3}}(?:within|in|after|over)\s+{_NUMBER}[\s-]*(?:weeks?|months?|years?)\b",
+    rf"{_PAY}[^.!?;]{{0,30}}?\b(?:up-?\s?front|in advance|in arrears|in instal\w+|(?:on|upon|after)\s+(?:signing|delivery|completion|acceptance))\b",
+    r"\bpayment\s+terms?\b", r"(?<!\.)\bnet[\s-]?\d{2,3}\b(?!\.\d)", r"\bdeposits?\b", r"\bdown[\s-]?payments?\b",
+    rf"{_LENGTH}[\s-]+(?:(?!of\b)\w+\s+)?{_BOUND}", r"\bmonth[\s-]to[\s-]month\b",
+    rf"\b{_BOUND}\s+(?:(?:length|period|is|of|for|to|be|should|must|runs?|lasts?|at least)\s+){{0,4}}{_LENGTH}",
+    r"\b(?:minimum|long[\s-]term|fixed[\s-]term)\s+(?:\w+\s+)?" + _BOUND, r"\bcancel\w*\s+(?:\w+\s+){0,3}?any\s?time\b",
+    r"\bnotice\s+periods?\b", rf"{_NUMBER}[\s-]*(?:days?|weeks?|months?)'?\s+notice\b",
+)))
 _BY_DATE = re.compile(rf"(?<!day )\b(?:until|till|through|before|by)\s+{_DATE}")
 _SPEED = r"\b(?:respon(?:se|ses|d|ds|ding)|repl(?:y|ies|ying)|repairs?|repaired|uptime)\b"
 _WHEN = rf"(?:\d|\b{_WORD_NUMBER}\b|\b(?:minutes?|hours?|days?|same[\s-]day|next[\s-]day|immediate(?:ly)?|overnight)\b)"
@@ -137,6 +183,11 @@ def price(text: str) -> bool:
 
 def percentage(text: str) -> bool:
     return _found((_PERCENT,), text)
+
+
+def money_terms(text: str) -> bool:
+    """A discount, something for free, a share of the price, or when and how it is paid, a deposit or a contract's length."""
+    return _found((_OFFER, _MONEY_TERMS), text)
 
 
 def commitment(text: str, *, result: bool = False) -> bool:

@@ -76,8 +76,8 @@ def list_sources(session: Session, proposal_id: UUID) -> list[ProposalSource]:
                              .order_by(ProposalSource.position, ProposalSource.id)).all())
 
 
-def add_document(session: Session, proposal_id: UUID, filename: str, data: bytes) -> ProposalSource:
-    proposal = _proposal(session, proposal_id)
+def document_text(filename: str, data: bytes) -> tuple[str, str]:
+    """The name and the text of an uploaded document; ValueError with a plain sentence when there is none to read."""
     name = Path(filename or "").name or "document"
     suffix = Path(name).suffix.lower()
     if suffix not in DOCUMENT_EXTENSIONS:
@@ -85,11 +85,22 @@ def add_document(session: Session, proposal_id: UUID, filename: str, data: bytes
     text = strip_nul_bytes(extract_import_text(name, data)).strip()
     if not text:
         raise ValueError(f"{name} has no text to import")
-    source = ProposalSource(proposal_id=proposal_id, kind="document", title=name, text=text, revision=_sha256(text),
-                            selected=True, position=_next_position(session, proposal_id))
+    return name, text
+
+
+def put_document(session: Session, proposal: Proposal, name: str, text: str) -> ProposalSource:
+    """A document that was read, in the caller's transaction."""
+    source = ProposalSource(proposal_id=proposal.id, kind="document", title=name, text=text, revision=_sha256(text),
+                            selected=True, position=_next_position(session, proposal.id))
     proposal.source_backed = True
     session.add(source)
     session.add(proposal)
+    return source
+
+
+def add_document(session: Session, proposal_id: UUID, filename: str, data: bytes) -> ProposalSource:
+    proposal = _proposal(session, proposal_id)
+    source = put_document(session, proposal, *document_text(filename, data))
     session.commit()
     session.refresh(source)
     return source

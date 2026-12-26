@@ -4,6 +4,7 @@ from typing import Any, Literal
 from app.schemas.gov import BidContext
 from app.schemas.offers import Acceptance, AcceptanceWrite
 from app.schemas.payment_terms import PaymentTerms
+from app.schemas.proposal_intake import IntakeRead
 from app.services.planning_documents.catalog import BiddingMethodology, DocumentKind, DocumentProfile
 
 
@@ -210,6 +211,8 @@ class ProposalPageRead(BaseModel):
 
     draft_uses: DraftUses | None = Field(default=None, description=(
         "What the proposal's draft holds. None without a draft: the page then says what a draft would use."))
+    intake: IntakeRead | None = Field(default=None, description=(
+        "What was given for the proposal and what was read from it. None for one that was made with the form."))
 
 
 class ProposalContractsWrite(BaseModel):

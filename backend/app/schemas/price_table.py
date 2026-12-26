@@ -9,7 +9,7 @@ from pydantic import Field, StringConstraints
 
 from app.schemas.estimation_method import Num
 from app.schemas.gov import StrictModel
-from app.schemas.quote import Billing, ItemKind
+from app.schemas.quote import Billing, ItemKind, QuoteTerms
 
 LineName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Unit = Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)]
@@ -48,8 +48,9 @@ class PriceTableRead(StrictModel):
     another one since; the next save, also one that changes nothing else, prices the hours at `rate`. text_by_hand: a person
     changed the text of Pricing, and other hours, rates or names write it again. hours_refused: why the lines with hours cannot be changed here. replaces: what
     comes to an end when they are, in the words the page shows. busy: why nothing can be saved at the moment. weeks: how
-    long the hours take now. version: sent back with a save, which is refused when somebody changed the prices in
-    between."""
+    long the hours take now. terms: how long what recurs runs. terms_said: false while nobody ever said it, so
+    that they are only the ones every workspace starts with. version: sent back with a save, which is refused when somebody changed
+    the prices in between."""
 
     version: str
     way: Literal["hourly", "typed", "hidden"]
@@ -62,6 +63,8 @@ class PriceTableRead(StrictModel):
     weeks: int | None = None
     items: list[PriceItemRead]
     busy: str | None = None
+    terms: QuoteTerms = Field(default_factory=QuoteTerms)
+    terms_said: bool = True
 
 
 class HourLineWrite(StrictModel):
@@ -90,11 +93,13 @@ class PriceItemWrite(StrictModel):
 
 
 class PriceTableWrite(StrictModel):
-    """The whole table in its order. A line that is left out is removed. All of it is saved, or nothing."""
+    """The whole table in its order. A line that is left out is removed. `terms`: how long what recurs runs, when the
+    person said it; without them they stay. All of it is saved, or nothing."""
 
     version: str = Field(min_length=1, max_length=64)
     hours: list[HourLineWrite] = Field(max_length=MAX_HOUR_LINES)
     items: list[PriceItemWrite] = Field(max_length=MAX_ITEMS)
+    terms: QuoteTerms | None = None
 
 
 class LineToSuggestFor(StrictModel):
