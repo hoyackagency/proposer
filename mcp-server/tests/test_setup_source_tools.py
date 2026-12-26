@@ -62,9 +62,9 @@ def test_the_whole_text_is_read_saved_and_told_with_what_is_held_back(monkeypatc
                          {"id": 3, "name": "earlier.example", "asks": "later"}])
     api = Api(fill("queued"), fill("running"), fill("completed"), done)
     answer = told(ask(api, "fill_setup_from_text", text=TEXT, websites=["pinemill.example"], section="services"))
-    assert api.forms[0] == {"texts": [TEXT], "urls": ["pinemill.example"], "fill_in": True}  # for every part, not only the one asked about
+    assert api.forms[0] == {"texts": [TEXT], "urls": ["pinemill.example"], "fill_in": True, "chat": "message"}  # for every part, not only the one asked about
     assert [one[:2] for one in api.calls] == [("POST", "/setup/autofill/batch"), ("GET", f"/setup/autofill/{FILL}"),
-                                              ("GET", f"/setup/autofill/{FILL}"), ("POST", f"/setup/autofill/{FILL}/save-stated")]
+                                              ("GET", f"/setup/autofill/{FILL}"), ("POST", f"/setup/autofill/{FILL}/save-stated?own=true")]
     assert answer["status"] == "completed"
     assert [(one["path"], one["value"]) for one in answer["filled"]] == [
         ("services.commercial.default_billing_rate", 175.0), ("services.offerings[0]", "Saw repair")]
@@ -75,8 +75,8 @@ def test_only_an_answer_that_says_nothing_on_its_own_is_read_again_for_its_quest
     name = field("business.identity.legal_name", "Legal name", "Pine Mill", made="2026-12-25T10:01:00Z")
     api = Api(fill(), fill(), fill(), fill("completed", name))
     assert told(ask(api, "fill_setup_from_text", text="Pine Mill", section="business"))["filled"][0]["value"] == "Pine Mill"
-    assert [one for one in api.forms if one] == [{"texts": ["Pine Mill"], "urls": [], "fill_in": True},
-                                                 {"texts": ["Pine Mill"], "urls": [], "fill_in": True, "scope": ["business"]}]
+    assert [one for one in api.forms if one] == [{"texts": ["Pine Mill"], "urls": [], "fill_in": True, "chat": "message"},
+                                                 {"texts": ["Pine Mill"], "urls": [], "fill_in": True, "chat": "message", "scope": ["business"]}]
     api = Api(fill(), fill())
     assert told(ask(api, "fill_setup_from_text", text="Pine Mill"))["filled"] == [] and not api.answers
 
@@ -90,7 +90,7 @@ def test_a_long_read_goes_on_and_is_asked_for_later(monkeypatch):
     assert len(told(ask(Api(waits, waits), "get_filled_setup"))["held"]) == 1  # asked for by itself, all that waits is told
     api = Api(fill("completed"), fill("completed"))
     assert told(ask(api, "get_filled_setup")) == {"id": FILL, "status": "completed", "filled": [], "held": []}
-    assert api.calls[-1][1].endswith("/save-stated")
+    assert api.calls[-1][1].endswith("/save-stated?own=true")
     assert told(ask(Api(ProposerError("x", status=404)), "get_filled_setup")) == {"status": "none"}
 
 
@@ -116,3 +116,27 @@ def test_a_form_is_sent_as_one_and_an_error_keeps_its_status():
         client.request("POST", "/setup/autofill/batch", data={"texts": ["a b", "c"], "urls": [], "fill_in": True})
     assert seen[0].headers["content-type"] == "application/x-www-form-urlencoded" and seen[0].content == b"texts=a+b&texts=c&fill_in=true"
     assert caught.value.status == 422 and caught.value.said == "No. (nothing_read)"
+
+
+def test_an_undo_tells_what_was_put_back_and_what_somebody_changed_since():
+    uid, rate, days = "00000000-0000-4000-8000-000000000001", "services.commercial.default_billing_rate", "services.commercial.validity_days"
+    back, stays = field(rate, "Hourly rate", 130.0), field(days, "Days", 45)
+    back["decision"], stays["decision"] = {"state": "undone"}, {"state": "saved"}
+    changed = {"path": days, "message": "This was changed since. Edit it in Settings."}
+    calls = []
+
+    class Undo(FakeClient):
+        def post(self, path, **more):
+            calls.append((path, more))
+            return {"fill": fill("completed", back, stays), "refused": [changed]}
+
+    assert told(ask(Undo(), "undo_filled_setup", fill_id=uid, paths=[rate, days])) == {"undone": [rate], "refused": [changed]}
+    assert calls == [(f"/setup/autofill/{uid}/undo", {"json": {"paths": [rate, days], "own": True}})]
+
+
+def test_the_owners_own_words_are_passed_on_as_such_and_only_when_they_are():
+    for more, chat in (({"own_words": True}, "words"), ({}, "message"), ({"own_words": True, "websites": ["pinemill.example"]}, "message")):
+        done = fill("completed", field("facts.facts[0]", "Business fact", "x", hold="unsure"))
+        api = Api(done, done)
+        ask(api, "fill_setup_from_text", text="Our rate is 130", **more)
+        assert api.forms[0]["chat"] == chat
