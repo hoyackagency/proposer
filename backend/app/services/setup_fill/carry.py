@@ -99,6 +99,9 @@ class _Carried:
                     continue
                 again = [there for there, other in mine.items() if there not in self.repeated
                          and self._again(section["id"], field, other)]
+                if self.words and again and self.decided.get(path, {}).get("state") in ("undone", "skipped"):
+                    self.paths[path] = None  # said once more by the owner: a no of before is not for this one
+                    continue
                 while f"{section['id']}[{at}]" in used:
                     at += 1
                 self.paths[path] = f"{section['id']}[{at}]"
@@ -118,6 +121,8 @@ class _Carried:
 
     def _reworded(self, before, mine):
         """A source that was read fully gives no new facts when it is read again, only the same ones in other words."""
+        if self.words:
+            return  # a short statement, and what it says again after an undo counts again
         gave = {key for field in before for key in field["source_ids"]}
         known = {self.numbers[source["id"]] for source in self.old["sources"] if source["state"] == "read" and source["id"] in gave}
         self.repeated.update({path: None for path, other in mine.items() if path not in self.repeated and other["source_ids"]
