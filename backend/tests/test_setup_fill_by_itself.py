@@ -62,7 +62,7 @@ def answers(rate="We charge $140 an hour"):
 
 
 def found(body, words):
-    return next(field for field in fields(body).values() if words in json.dumps(field["proposed"]))
+    return next(field for field in fields(body).values() if words in json.dumps(field["proposed"], ensure_ascii=False))
 
 
 def test_it_is_saved_when_the_read_ends_and_one_undo_takes_it_out(reader, db_session):
@@ -468,3 +468,54 @@ def test_a_website_whose_main_pages_were_read_has_no_warning():
     tasks = {(0, 0): (services, {1: "x"}), (0, 1): (facts, {1: "x"}), (0, 2): (contracts, {1: "x"}), (1, 0): (services, {1: "y"})}
     assert batch._mostly_read(1, tasks, {(0, 0), (0, 1)}) and not batch._mostly_read(1, tasks, {(0, 1), (0, 2), (1, 0)})
     assert not batch._mostly_read(1, tasks, set()) and "on its own" not in batch.PART_FAILED
+
+
+PAID_BACK = ("99.99 percent uptime or the client does not pay for that month", "If we are late, you pay nothing for the week",
+             "We pay a penalty of one invoice for each day we are late", "Every job is done by Friday or the visit is free", "Pay $90 a visit, and you pay nothing if we are late", "You don\u2019t pay until it works")
+
+
+@pytest.mark.parametrize("promise", PAID_BACK)
+@pytest.mark.parametrize("way", ["paste", "missed", "file", "website", "structured", "answer"])
+def test_a_promise_with_money_behind_it_waits_for_its_own_yes_whoever_found_it(reader, db_session, monkeypatch, way, promise):
+    """Finding and holding go by the same words (screen.NO_PAY): one that was found is never saved by itself."""
+    from app.services.setup_fill import facts
+
+    assert facts.strength(promise) == 3 and "guarantee" not in promise and "refund" not in promise
+    write(db_session, "identity", prepared_by="Pinemill Networks")
+    text = f"Pinemill Networks looks after computers.\n{promise}.\nWe work in Austin."
+    reader.answers = {} if way == "missed" else {"facts": {"facts": [quote(promise, promise), quote("We work in Austin", "We work in Austin")]}}
+    if way == "answer":  # one question at a time: a review that nobody has said yes to
+        body = reader.client.post(ROOT.removesuffix("/autofill") + "/interview/answer", json={"section": "facts", "text": answer({"facts": {"facts": [promise]}})}).json()
+        field = found(body, promise)
+        assert field["own_yes"] and not field["default_accept"] and settings(db_session).writer.facts == []
+        return
+    if way == "website":
+        site(monkeypatch, f"<html><head><title>Pinemill Networks</title></head><body><p>{'</p><p>'.join(text.splitlines())}</p></body></html>")
+    given = {"file": {"files": [("about.txt", text.encode(), "text/plain")]}, "website": {"urls": [URL]},
+             "structured": {"texts": [answer({"facts": {"facts": [promise]}})]}}.get(way, {"texts": [text]})
+    body = send(reader.client, *given.pop("files", ()), fill_in="true", **given)
+    body = body if body["status"] == "completed" else finish(reader.client, db_session, body)
+    for source in body["sources"]:
+        if source["asks"]:
+            reader.client.post(f"{ROOT}/{body['id']}/apply", json={"accept": [f"source:{source['id']}"]})
+    body = reader.client.post(f"{ROOT}/{body['id']}/save-stated").json()
+    assert found(body, promise)["hold"] in (("price", "commitment") if "$" in promise else ("commitment",)) and not any(promise in line for line in settings(db_session).writer.facts)
+
+
+def test_a_promise_that_was_once_saved_by_itself_is_a_question_when_all_is_put_back(reader, db_session, monkeypatch):
+    from app.services.setup_fill import facts
+
+    text = f"Pinemill Networks looks after computers. {PAID_BACK[0]}. We work in Austin."
+    reader.answers = {"facts": {"facts": [quote(PAID_BACK[0], PAID_BACK[0]), quote("We work in Austin", "We work in Austin")]}}
+    with monkeypatch.context() as before:  # the rules from before
+        before.setattr(facts, "strength", lambda text: 0)
+        before.setattr(screen, "commitment", lambda text, result=False: False)
+        before.setattr(screen, "percentage", lambda text: False)
+        body = finish(reader.client, db_session, send(reader.client, texts=[text], fill_in="true"))
+        assert len(settings(db_session).writer.facts) == 2
+        body = reader.client.post(f"{ROOT}/{body['id']}/undo", json={"all": True}).json()["fill"]
+    undone = [path for path, field in fields(body).items() if (field["decision"] or {}).get("state") == "undone"]
+    assert len(undone) == 2 and settings(db_session).writer.facts == []
+    assert reader.client.post(f"{ROOT}/{body['id']}/apply", json={"accept": undone}).status_code == 200
+    body = reader.client.get(f"{ROOT}/{body['id']}").json()
+    assert settings(db_session).writer.facts == ["We work in Austin"] and found(body, "99.99")["hold"] == "commitment" and found(body, "99.99")["decision"] is None

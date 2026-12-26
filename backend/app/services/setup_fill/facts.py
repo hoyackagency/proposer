@@ -26,9 +26,9 @@ _WORKS_WITH = frozenset((
     "terraform odoo zoho zapier twilio cloudflare hipaa soc pci iso nist gdpr cmmc comptia english spanish french german").split())
 
 _STRONG = (
-    re.compile(r"\b(?:do(?:es)?\s+not|don['\u2019]?t|doesn['\u2019]?t|never|no\s+need\s+to)\s+pay\b|\bpays?\s+nothing\b|\bmoney[\s-]?back\b|\brefund|\bpenalt|\bor\s+(?:it|we)\b[^.]{0,40}\bfree\b", re.IGNORECASE),
-    re.compile(r"\bguarante|\bwarrant", re.IGNORECASE),
-    re.compile(r"\buptime\b|\bservice[\s-]levels?\b|\bslas?\b|\bfree of charge\b|\bwithout\s+(?:extra\s+|additional\s+)?charge\b", re.IGNORECASE),
+    re.compile("|".join(screen.NO_PAY)),
+    re.compile(r"\bguarante|\bwarrant"),
+    re.compile(r"\buptime\b|\bservice[\s-]levels?\b|\bslas?\b|\bfree of charge\b|\bwithout\s+(?:extra\s+|additional\s+)?charge\b"),
 )
 _NO_PROMISE = re.compile(r"^\s*(?:do\s+not|don['\u2019]?t|never|avoid|always|no)\b|\?\s*$|\b(?:no|not|cannot|can['\u2019]?t|without)\s+(?:\w+\s+){0,3}(?:guarante|warrant|refund)", re.IGNORECASE)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z\"\u201c])|\n+")
@@ -36,8 +36,9 @@ _MOST, _SHORTEST, _LONGEST = 5, 20, 400  # promises for one read, and characters
 
 
 def strength(text) -> int:
-    """How much a promise costs when it is not kept: 3 for a price that is given back, 0 for no strong promise."""
-    return next((3 - at for at, words in enumerate(_STRONG) if words.search(text)), 0) if isinstance(text, str) else 0
+    """How much a promise costs when it is not kept: 3 for a price that is given back, 0 for no strong promise. A fact with
+    any strength waits for its own yes, whoever found it and however it comes in (decide._hold, diff.own_yes)."""
+    return next((3 - at for at, words in enumerate(_STRONG) if screen._found((words,), text)), 0) if isinstance(text, str) else 0
 
 
 def _tool(name):
@@ -100,17 +101,17 @@ def _covered(words, texts):
 
 def missed_promises(found, texts, names) -> list[Finding]:
     """The strong promises of the sources that nothing in the review says, as facts, the strongest first. The words of the
-    source itself, so nothing is made up. They are promises to every check, so each of them is asked and none is saved."""
+    source itself, so nothing is made up. Each says itself that it waits for a yes, whatever later checks make of its words."""
     known = [set(grounding._words(text)) for one in found if one.path.startswith(("facts.", "services.")) for text in _said(one.value)]
     missed = []
     for source, text in texts.items():
         for sentence in _SENTENCE.split(visible(text)):
             sentence = " ".join(sentence.strip(" \t-*\u2022#>").split())
-            if not (_SHORTEST <= len(sentence) <= _LONGEST and strength(sentence)) or not screen.commitment(sentence) and strength(sentence) < 3 or _NO_PROMISE.search(sentence) or about_others(sentence, None, names):
+            if not (_SHORTEST <= len(sentence) <= _LONGEST and strength(sentence)) or not screen.commitment(sentence) or _NO_PROMISE.search(sentence) or about_others(sentence, None, names):
                 continue
             words = set(grounding._words(grounding.normalize(sentence)))
             if len(words) < 4 or _covered(words, known):
                 continue
             known.append(words)
-            missed.append(Finding(path=FACTS, value=sentence, source_ids=[source], confidence="high", evidence=sentence))
+            missed.append(Finding(path=FACTS, value=sentence, source_ids=[source], confidence="high", evidence=sentence, hold="commitment"))
     return sorted(missed, key=lambda one: -strength(one.value))[:_MOST]

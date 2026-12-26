@@ -518,6 +518,9 @@ class _Work:
             if section.id == facts.FACTS and isinstance(field.proposed, str) and facts.about_others(field.proposed, field.evidence, names, self._others(field)):
                 # True or not, it is about a client or another firm: a yes to the file is no yes to this.
                 return "client_named" if any(screen.mentions(client, field.proposed, names) for client in names.clients) else "unsure"
+            if section.id == facts.FACTS and facts.strength(field.proposed) and not (
+                    screen.price(field.proposed) and re.search(r"\d", field.proposed)):  # a price waits as one, with a note
+                return "commitment"  # the reader, a file, a page or our own look at the text found it: it is the same promise
             held = self.held.get(path)
             if held == "same_name" and not self._has_namesake(section, field):
                 held = None
@@ -1619,6 +1622,13 @@ class _Work:
             theirs |= {path for path in paths if path.startswith(_PERSON + ".") and path not in edits}
         for path in theirs:
             self.decide(path, "skipped", by="value")
+        for path in paths:  # what was once saved with no yes, and is a promise by the rules of today, is a question now
+            found = self.find(path)
+            if (found and found[0].id in (facts.FACTS, SERVICES) and self.state(path) == "undone" and self.decisions[path]["automatic"] and path not in edits
+                    and isinstance(found[1].proposed, str) and (facts.strength(found[1].proposed) or screen.commitment(found[1].proposed))):
+                del self.decisions[path]
+                self._bring_back(path, found[1].proposed)
+                theirs.add(path)
         return [path for path in paths if path not in theirs and not ((match := _DETAIL.fullmatch(path)) and match[1] in theirs)]
 
     def undo_copies(self):
