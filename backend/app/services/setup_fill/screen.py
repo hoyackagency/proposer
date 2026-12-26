@@ -379,10 +379,11 @@ def always_held(section, detail) -> bool:
     return detail in _ALWAYS[section]
 
 
-def divide(section, item, names: Names, allowed=(), *, texts=True) -> Divided:
+def divide(section, item, names: Names, allowed=(), *, texts=True, job=None) -> Divided:
     """The part of an item that may be saved, and each detail that needs a yes of its own.
     `allowed` holds (detail, value) pairs that have one. Without `texts`, only what is never part of a yes to the item:
-    its rate, its prices and the permission to name a client."""
+    its rate, its prices and the permission to name a client. `job(detail, value)` says whether only a paper about one job
+    gives a detail: that waits as well, however plain its words are."""
     result = Divided(dict(item))
     for detail in _ALWAYS[section]:
         value = get(item, detail)
@@ -390,17 +391,18 @@ def divide(section, item, names: Names, allowed=(), *, texts=True) -> Divided:
         if (value is not None if detail == "default_billing_rate" else value) and (detail, value) not in allowed:
             result.held.append((detail, None, value, detail_hit(section, detail, value, names)))
             result.item = put(result.item, detail, None)
-    if not texts:
+    if not texts and not job:
         return result
+    why_not = lambda detail, value: texts and detail_hit(section, detail, value, names) or (job and job(detail, value) and "unsure") or None  # noqa: E731
     for detail in _TEXTS[section]:
         value = get(item, detail)
-        if (detail, value) not in allowed and (why := detail_hit(section, detail, value, names)):
+        if (detail, value) not in allowed and (why := why_not(detail, value)):
             result.held.append((detail, None, value, why))
             result.item = put(result.item, detail, None)
     for detail in _LISTS[section]:
         kept = []
         for at, value in enumerate(get(item, detail) or ()):
-            if (detail, value) not in allowed and (why := detail_hit(section, detail, value, names)):
+            if (detail, value) not in allowed and (why := why_not(detail, value)):
                 result.held.append((detail, at, value, why))
             else:
                 kept.append(value)
@@ -422,6 +424,8 @@ class Whose:
     yes: frozenset = frozenset()  # sources the owner said are about the business
     no: frozenset = frozenset()
     told: frozenset = frozenset()  # texts the person gave as their own words about the business
+    # Names of the business that only a file with a yes gave. That yes is for the file: another one of that name is asked.
+    confirmed: frozenset = frozenset()
     given: frozenset = frozenset()  # given to fill in the setup: such a file is asked about only when it points to another firm
 
     def business_is(self, name):
@@ -449,6 +453,8 @@ class Whose:
             return False
         if source.id in self.yes:
             return True
+        if source.kind == "file" and self.confirmed:
+            return replace(self, business=tuple(name for name in self.business if name not in self.confirmed), confirmed=frozenset()).ours(source)
         about = self._about(source)
         if about.get("structured"):
             return False  # a document that carries our format asks to be trusted, so a person must say yes

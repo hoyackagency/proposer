@@ -275,6 +275,9 @@ class _Work:
                     # was ever asked (nothing was compared yet) is what the question is about, not its answer.
                     and not _empty(path, before[path]) and not _empty(path, field.current)):
                 self.decide(path, "skipped", by="value")
+            elif ("[" not in path and path not in (LOGO, kinds.METHOD) and self.state(path) is None and field.status == "empty"
+                  and before[path] == field.proposed):
+                self.decide(path, "skipped", by="value")  # the person emptied it: it does not come back by itself
 
     def _brought(self, field):
         """Whether this may be saved by itself now: in the chat only what the message brought."""
@@ -342,15 +345,22 @@ class _Work:
     def _whose(self, settings):
         business = list(business_names(self.writes, self.org))
         yes = {int(path[7:]) for path in self.decisions if path.startswith("source:") and self.state(path) == "saved"}
-        for source in yes:
-            business += self.decisions[f"source:{source}"].get("names", ())
+        confirmed = {name for source in yes for name in self.decisions[f"source:{source}"].get("names", ())}
+        files = {key for key in yes if key in self.sources and self.sources[key].kind == "file"}
+        for path in screen.NAMES_OF_BUSINESS:  # saved by itself, and only because of such a yes
+            made, found = self.decisions.get(path, {}), self.find(path)
+            if made.get("state") == "saved" and made["automatic"] and found and found[1].source_ids and files.issuperset(found[1].source_ids):
+                confirmed.add(made["undo"]["after"])
+        confirmed.discard(auth.organization_name(self.org))
+        business += confirmed
         told = frozenset()
         if self.fills:  # "Your website" and "Paste anything about your business" say whose they are
             no = self._refused()
             own = {key for key in self.given if self.sources[key].ours and self.sources[key].kind != "file"} - no
             told = frozenset(key for key in own if self.sources[key].kind == "paste")
             for source in sorted(own):
-                business += self.about.get(str(source), {}).get("business", ())
+                business += (known := self.about.get(str(source), {}).get("business", ()))
+                confirmed.difference_update(known)
             yes |= own
         signer = settings.identity.signature
         people = [getattr(self.person, "display_name", None), getattr(self.person, "email", None),
@@ -358,6 +368,7 @@ class _Work:
         return screen.Whose(
             business=tuple(business), people=tuple(value for value in people if value and value.strip()),
             email=getattr(self.person, "email", None), about=self.about, near=self.near, yes=frozenset(yes), told=told, given=self.given,
+            confirmed=frozenset(name for name in confirmed if name),
             no=frozenset(int(path[7:]) for path in self.decisions
                          if path.startswith("source:") and self.state(path) == "skipped"))
 
@@ -415,7 +426,9 @@ class _Work:
                 continue
             allowed = [(part["detail"], part["value"]) for path, made in self.decisions.items() if made["state"] == "saved"
                        and made.get("undo", {}).get("parent") == field.path for part in made["undo"]["parts"]]
-            divided = screen.divide(section.id, field.proposed, self._names_in(section, field.path, names), allowed, texts=not shown)
+            job = (lambda detail, value, field=field: facts.of_one_job(detail, value) and self._only_jobs(
+                self._sayers(field.path, detail, value, screen.listed(SERVICES, detail)) or field.source_ids)) if section.id == SERVICES and not guess else None
+            divided = screen.divide(section.id, field.proposed, self._names_in(section, field.path, names), allowed, texts=not shown, job=job)
             field.proposed = divided.item
             owner = field
             if guess and (twin := self._twin(section, field, field.proposed)):
@@ -514,7 +527,8 @@ class _Work:
                 return "conflict"
             if field.status in ("same", "differs"):
                 return "replaces" if field.status == "differs" else None
-            return screen.detail_hit(section.id, match[2], field.proposed, names) or ("unsure" if match[1] in self.again else None)
+            return screen.detail_hit(section.id, match[2], field.proposed, names) or (
+                "unsure" if match[1] in self.again or section.id == SERVICES and facts.of_one_job(match[2], field.proposed) and self._of_a_job(field) else None)
         if path == RATE and field.proposed is None:
             return "rate_needed"  # no source gave one: the card asks for it
         if path not in self.approved and (field.status != "same" or path in self.disputed) and self._rests_on(self.waiting, field):
@@ -544,6 +558,8 @@ class _Work:
                 return "commitment"  # the reader, a file, a page or our own look at the text found it: it is the same promise
             if section.id == facts.FACTS and isinstance(field.proposed, str) and self._of_a_job(field) and not facts.about_firm(field.proposed, field.evidence, names):
                 return "unsure"  # what an old proposal says of its own job is true for that client only
+            if (section.id in ("services.commercial", "contracts.details") or path == "proposal.defaults.pricing_method") and self._of_a_job(field):
+                return "unsure"  # and so are its price, its terms and its law
             held = self.held.get(path)
             if held == "same_name" and not self._has_namesake(section, field):
                 held = None
@@ -623,7 +639,10 @@ class _Work:
 
     def _of_a_job(self, field):
         """Whether only proposals and quotes for one client say it. Of a file that was read before this was kept, its name tells."""
-        told = self._of(field)
+        return self._only_jobs(field.source_ids)
+
+    def _only_jobs(self, numbers):
+        told = [self.sources[key] for key in numbers if key in self.sources]
         return bool(told) and all(self.about.get(str(source.id), {}).get("job", source.kind == "file" and facts.named_for_a_job(source.name)) for source in told)
 
     def _is_ours(self, section, field, whose):
@@ -820,6 +839,8 @@ class _Work:
             if self.state(field.path) is not None or field.hold is None or field.path in self.problems or not self._was_given(field) or not self._brought(field):
                 continue
             match = _DETAIL.fullmatch(field.path)
+            if section.id == SERVICES and match and match[2] in _PRICES and self._of_a_job(field):
+                continue  # what one client paid is no price of the service
             value = by_itself.value_of(section, field, settings=settings, names=self._names_in(section, field.path, names),
                                        on_site=bool(field.source_ids) and self._from_sites(field), typed=self._typed(field),
                                        detail=match and match[2])

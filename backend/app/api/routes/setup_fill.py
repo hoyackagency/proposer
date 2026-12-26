@@ -25,7 +25,7 @@ from app.schemas.setup_fill import (
 )
 from app.services import runtime_resolver, setup_interview
 from app.services.settings_store import actor_of, get_org_settings
-from app.services.setup_fill import batch, decide, jobs, prompts, website
+from app.services.setup_fill import batch, decide, earlier, jobs, prompts, website
 from app.services.setup_fill.sections import CSV_TEMPLATES, SCOPES, SECTIONS
 
 router = APIRouter(prefix="/setup", tags=["setup"])
@@ -149,12 +149,17 @@ def _with_needed(session, row) -> SetupFillRead:
     review = jobs.read(row)
     if row.status == "completed":
         review.needed = setup_interview.needed(session, organization_of(session), row)
+        review.still_set = earlier.still_set(session, row)
     return review
 
 
 @router.get("/autofill/{fill_id}", response_model=SetupFillRead)
 def get_fill(fill_id: UUID, session: SessionDep) -> SetupFillRead:
-    return jobs.read(jobs.get(session, fill_id))
+    row = jobs.get(session, fill_id)
+    review = jobs.read(row)
+    if row.path == "batch" and row.status == "completed":
+        review.still_set = earlier.still_set(session, row)
+    return review
 
 
 @router.post("/autofill/{fill_id}/apply")
@@ -192,14 +197,14 @@ def save_stated(fill_id: UUID, session: SessionDep, own: bool = False, principal
 @router.post("/autofill/{fill_id}/skip")
 def skip_fields(fill_id: UUID, data: SkipRequest, session: SessionDep,
                 principal: Principal | None = Owner) -> SetupFillRead:
-    return jobs.read(decide.skip(session, _batch(session, fill_id), data.paths, data.all, principal, data.later))
+    return _with_needed(session, decide.skip(session, _batch(session, fill_id), data.paths, data.all, principal, data.later))
 
 
 @router.post("/autofill/{fill_id}/undo")
 def undo_fields(fill_id: UUID, data: UndoRequest, session: SessionDep,
                 principal: Principal | None = Owner) -> UndoResult:
     fill, refused = decide.undo(session, _batch(session, fill_id), data.paths, principal, data.all, data.own)
-    return UndoResult(fill=jobs.read(fill), refused=refused)
+    return UndoResult(fill=_with_needed(session, fill), refused=refused)
 
 
 @router.get("/status")

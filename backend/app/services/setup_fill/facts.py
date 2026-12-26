@@ -35,6 +35,8 @@ _OF_THE_JOB = re.compile(r"\b(?:not|are|is|be) (?:\w+ )?(?:included|excluded|cov
                          r"|\bwill\b|\bwe['\u2019]ll\b|\b(?:after|before|at|upon) (?:launch|signing|handover|delivery|go-live|completion)\b|\b(?:stores?|your)\b"
                          r"|\b(?:invoices?|deposit|due|payable|valid|signing|total|billed|per hour|percent)\b|%"
                          rf"|\b(?:by|on|until|from|starting) {screen._DATE}", re.IGNORECASE)
+_TERMS = re.compile(r"\b(?:not|are|is) (?:\w+ )?(?:included|excluded|covered)\b|\b(?:excludes?|excluding|out of scope|except|will|due|valid|signing|deposit|percent|invoices?|billed|total)\b|%|\d+\s*(?:hours?|days?|weeks?|months?)\b",
+                    re.IGNORECASE)
 _FIRM = re.compile(r"\b(?:since|founded|established|incorporated|started in|in business|family[- ]owned|years?(?: of|['\u2019] )? ?(?:experience|old)?|based|located|headquartered|offices?"
                    r"|employs?|employees|staff|team|our people|engineers|developers|designers|technicians|consultants|certifi\w+|accredited|licensed|insur\w+|background checks?|partners?|awards?"
                    r"|always|never|only|speciali[sz]e\w*|subcontract\w*|serves?|clients|customers|industries|businesses|companies|speak|english|spanish|weekdays?|monday|hours of|support hours|records|own)\b", re.IGNORECASE)
@@ -107,6 +109,12 @@ def for_a_job(text) -> bool:
 
 def named_for_a_job(name) -> bool:
     return bool(_JOB_TITLE.search(name.replace("_", " ")))
+
+
+def of_one_job(detail, value) -> bool:
+    """Whether a detail of a service, from a paper about one job, belongs to that job: what was left out and delivered then is
+    not what the service always leaves out and delivers. Its description stays when it holds no terms of the job."""
+    return detail in ("deliverables", "exclusions") or detail == "description" and isinstance(value, str) and bool(_TERMS.search(value))
 
 
 def about_firm(text, evidence, names) -> bool:
