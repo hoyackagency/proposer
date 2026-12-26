@@ -288,3 +288,25 @@ class CommitmentVerdict(_WriterOutput):
 
 class CommitmentAudit(_WriterOutput):
     verdicts: list[CommitmentVerdict]
+
+
+class WaitingEdit(BaseModel):
+    """Sentences of one section as they are (`before`) and as the review's revision has them (`after`). Null `before`:
+    the sentences are new. Null `after`: they are taken out. Long ones are cut with "…"."""
+
+    before: str | None = None
+    after: str | None = None
+
+
+class WaitingChange(BaseModel):
+    section: str
+    title: str = Field(description="The section's name as the document heads it.")
+    edits: list[WaitingEdit]
+    more: int = Field(default=0, description="Further edits of this section that are not listed.")
+
+
+class WaitingChanges(BaseModel):
+    """What "Use them" would put into the proposal: one change for each section that reads differently. Empty unless
+    the revision waits for a press (revision_status held). `suggested_changes` of the automatic review is its length."""
+
+    changes: list[WaitingChange]

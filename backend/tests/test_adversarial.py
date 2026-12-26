@@ -1069,6 +1069,51 @@ def test_a_proposal_marked_as_sent_during_the_review_keeps_its_text(env):
         assert status["terminal"] and status["revision_status"] == "held" and status["suggested_changes"] == 1
 
 
+def test_see_them_lists_what_the_waiting_revision_changes(env):
+    """ "See them": each change that waits is a section by its name with its old and new sentences, and the number the
+    page says ("It suggests N changes.") is the length of that same list. Once they are used, nothing waits."""
+    from fastapi.testclient import TestClient
+    from app.core.db import get_session
+    from app.main import app
+
+    FakeTransport.behavior = "negative"
+    inner = writer([("executive_summary", "Proposed approach.")])
+
+    def reviser(prepared):
+        _status(env, "sent")
+        return inner(prepared)
+
+    panel = launch(env)
+    with Session(env[0]) as s:
+        reviewed = json.loads(_latest_writer_run(s, env[1]).output_json)["executive_summary"]
+    process_panel(env[0], panel, FakeTransport, reviser)
+
+    def sessions():
+        with Session(env[0]) as s:
+            yield s
+
+    app.dependency_overrides[get_session] = sessions
+    try:
+        client = TestClient(app)
+        base = f"/api/v1/proposals/{env[1]}"
+        url = f"{base}/adversarial-reviews/{panel}/revision/changes"
+        changes = client.get(url)
+        assert changes.status_code == 200, changes.text
+        listed = changes.json()["changes"]
+        assert client.get(f"{base}/automatic-review").json()["suggested_changes"] == len(listed) == 1
+        assert listed[0]["section"] == "executive_summary" and listed[0]["title"] == "Executive Summary" and listed[0]["more"] == 0
+        edits = listed[0]["edits"]
+        assert edits and all(edit["before"] or edit["after"] for edit in edits)
+        assert any("Proposed approach." in (edit["after"] or "") for edit in edits)
+        assert all((edit["before"] or "") in reviewed for edit in edits)  # the old sentences are the reviewed draft's
+        assert client.get(f"/api/v1/proposals/{uuid4()}/adversarial-reviews/{panel}/revision/changes").status_code == 404
+        _status(env, "draft")
+        assert client.post(f"{base}/adversarial-reviews/{panel}/revision/use").status_code == 200
+        assert client.get(url).json() == {"changes": []}
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_use_them_writes_nothing_into_a_proposal_that_left(env):
     """ "Use them" on a sent or accepted proposal: 409 with the way out, and no new draft. Back in Draft it goes in."""
     from fastapi.testclient import TestClient

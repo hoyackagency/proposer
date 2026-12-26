@@ -342,6 +342,7 @@ def automatic_result(session, proposal_id, run_id=None):
         finalized = None
     current = _latest_writer_run(session, proposal_id)
     from app.services import intake_hold, model_rotation
+    from app.services.adversarial import held_changes
 
     return dict(
         manual_review_enabled=proposal.membership_id is None and entitled and cfg.enabled,
@@ -363,8 +364,9 @@ def automatic_result(session, proposal_id, run_id=None):
         expected_reviews=report.get("expected_reviews") if report else None,
         revision_status=panel.revision_status if panel else None,
         # "held": a file was made while the review ran, so its changes wait for a press (POST .../revision/use). How many
-        # changes that is, for "The review is finished. It suggests N changes."
-        suggested_changes=len(revision["edits_applied"]) if revision and panel.revision_status == "held" else 0,
+        # changes that is, for "The review is finished. It suggests N changes.": the sections that read differently in
+        # the revised draft, the same list GET .../revision/changes gives ("See them").
+        suggested_changes=len(held_changes.waiting(session, panel)),
         revision_run_id=revision_run_id,
         selected_run_id=revision_run_id,
         finalized_run_id=finalized,
