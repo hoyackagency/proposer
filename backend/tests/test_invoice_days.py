@@ -248,3 +248,19 @@ def test_the_price_step_reads_the_invoices_of_the_choice(priced, monkeypatch) ->
     monkeypatch.setattr(store, "start_date", lambda *_: START)
     assert choice._invoices(session, proposal, draft) == (
         ["February 10: $3,920.00 at the start", "March 1: $5,824.00 for February 10 to 28", "March 30: $9,856.00 for March 1 to 30"], rule)
+
+
+def test_a_proposal_marked_sent_meanwhile_keeps_its_invoice_days(priced) -> None:
+    """The save decides on the stored row, not on the copy the request read first."""
+    from app.services.estimates import choice
+
+    _http, session, proposal, _url, _line = priced
+    stale = Proposal(id=proposal.id, client_id=proposal.client_id, title=proposal.title, organization_id=proposal.organization_id,
+                     status="draft")  # what a request read before somebody else marked the proposal sent
+    proposal.status = "sent"
+    session.add(proposal)
+    session.commit()
+    with pytest.raises(choice.Refused):
+        choice.save_invoice_days(session, stale, InvoiceDays(rule="same_day", day=15))
+    session.refresh(proposal)
+    assert defaults_snapshot.invoice_days(proposal) is None

@@ -97,13 +97,19 @@ def save_invoice_days(session: Session, proposal: Proposal, days: InvoiceDays) -
     """A person's choice of when this proposal's monthly invoices go out. Nothing has to be written again."""
     from app.services import defaults_snapshot
 
-    if not is_draft(proposal):
+    # The row as it is stored now, locked until the commit: a proposal that was marked sent meanwhile is refused, and a
+    # choice or a redraft saved at the same moment is not written over (shows.save does the same).
+    locked = defaults_snapshot._locked(session, proposal.id)
+    if locked is None or not is_draft(locked):
+        session.rollback()
         raise Refused(SENT_LOCK)
-    if days != defaults_snapshot.invoice_days(proposal):
-        defaults_snapshot.set_invoice_days(session, proposal, days)
+    if days != defaults_snapshot.invoice_days(locked):
+        defaults_snapshot.set_invoice_days(session, locked, days)
         session.commit()
-        session.refresh(proposal)
-    return read(session, proposal)
+        session.refresh(locked)
+    else:
+        session.rollback()  # nothing to write: give the lock back
+    return read(session, locked)
 
 
 def _invoices(session: Session, proposal: Proposal, draft) -> tuple[list[str], str | None]:
