@@ -177,3 +177,25 @@ def test_a_new_proposal_starts_with_the_choice_and_an_older_one_has_none(priced)
     assert defaults_snapshot.invoice_days(proposal) == InvoiceDays(rule="same_day", day=15)
     assert "invoice_days" not in http.get(url).json().get("defaults_snapshot", {})
     assert http.put(f"{url}/estimate/invoice-days", json={"invoice_days": {"rule": "same_day", "day": 30}}).status_code == 422
+
+
+def test_the_price_step_reads_the_invoices_of_the_choice(priced, monkeypatch) -> None:
+    # The example again, as the Price step says it: $3,920 at the start, $5,824 on March 1, $9,856 on March 30.
+    from types import SimpleNamespace
+
+    from app.services.estimates import choice, store
+
+    _http, session, proposal, _url, _line = priced
+    model = PricingCostModel(billing_rate=100, recommended_weekly_hours=28, weekly_burn=2800, timeline_weeks=7, total_hours=196,
+                             total_budget=19600, milestones=[PricingMilestoneEstimate(milestone="M1", scope="M1", hours=196, estimate=19600)])
+    draft = SimpleNamespace(pricing_model=model, engine_run_id=None, pricing="")
+    monkeypatch.setattr(engagement, "resolve_schedule_terms", lambda *_: PaymentTerms(type="deposit_monthly", advance_percent=20))
+    assert choice._invoices(session, proposal, draft) == ([], None)  # a proposal from before the choice
+    defaults_snapshot.set_invoice_days(session, proposal, FIRST)
+    session.commit()
+    session.refresh(proposal)
+    rule = "Invoices go out on the 1st of each month. The first one covers only the part of the month worked."
+    assert choice._invoices(session, proposal, draft) == ([], rule)  # no start date yet
+    monkeypatch.setattr(store, "start_date", lambda *_: START)
+    assert choice._invoices(session, proposal, draft) == (
+        ["February 10: $3,920.00 at the start", "March 1: $5,824.00 for February 10 to 28", "March 30: $9,856.00 for March 1 to 30"], rule)
