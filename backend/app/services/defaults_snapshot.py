@@ -29,6 +29,7 @@ from sqlmodel import Session, select
 
 from app.models import AgentRun, Proposal
 from app.schemas.defaults_snapshot import DRIFT_LABELS, DefaultsSnapshot, MsaFieldDefaults, SettingsDrift, SettingsDriftField
+from app.schemas.invoice_days import InvoiceDays
 from app.schemas.org_settings import ContractSettings
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.quote import QuoteTerms
@@ -118,11 +119,14 @@ def _locked(session: Session, proposal_id: UUID) -> Proposal | None:
                         .execution_options(populate_existing=True)).first()
 
 
+OWN = ("shows", "invoice_days")  # the proposal's own choices: no defaults of the organization
+
+
 def _showing(snapshot: dict, live: dict | None) -> dict:
     """`snapshot` with what the proposal shows now, as `live` holds it. That is the proposal's own choice, not a default,
     so neither a redraft nor a failed one changes it. A proposal from before the choice still has none."""
-    rest = {key: value for key, value in snapshot.items() if key != "shows"}
-    return {**rest, "shows": live["shows"]} if live and "shows" in live else rest
+    rest = {key: value for key, value in snapshot.items() if key not in OWN}
+    return {**rest, **{key: live[key] for key in OWN if live and key in live}}
 
 
 def refresh_for_redraft(session: Session, proposal_id: UUID) -> dict | None:
@@ -169,6 +173,26 @@ def starting_shows(session: Session, organization_id: UUID | None) -> dict:
     return shows if chosen.notes is None else {**shows, "notes": list(chosen.notes)}
 
 
+def starting_invoice_days(session: Session, organization_id: UUID | None) -> dict:
+    """When the monthly invoices of a new proposal go out: the workspace's choice in Settings, else on the 1st of each
+    month. Only a new proposal gets it: an older one keeps its invoice days until a person chooses on it."""
+    chosen = settings_store.get_org_settings(session, organization_id).commercial.invoice_days
+    return (chosen or InvoiceDays()).model_dump(mode="json", exclude_none=True)
+
+
+def invoice_days(proposal: Proposal | None) -> InvoiceDays | None:
+    """The proposal's own choice of invoice days; None for a proposal from before the choice."""
+    snapshot = proposal.defaults if proposal is not None else None
+    return snapshot.invoice_days if snapshot is not None else None
+
+
+def set_invoice_days(session: Session, proposal: Proposal, days: InvoiceDays) -> None:
+    """A person's choice for this proposal; the caller commits. The whole dict is assigned: the column is not mutable in place."""
+    proposal.defaults_snapshot = {**(proposal.defaults_snapshot or current_defaults(session, settings_store.organization_for(session, proposal)).model_dump(mode="json")),
+                                  "invoice_days": days.model_dump(mode="json", exclude_none=True)}
+    session.add(proposal)
+
+
 def stamp_new_proposal(session: Session, proposal: Proposal) -> None:
     """Stamp a proposal that is about to be added with the defaults that apply today. A snapshot already present is kept.
 
@@ -179,7 +203,8 @@ def stamp_new_proposal(session: Session, proposal: Proposal) -> None:
     if proposal.defaults_snapshot is None:
         organization_id = settings_store.organization_for(session, proposal.organization_id)
         proposal.defaults_snapshot = {**current_defaults(session, organization_id).model_dump(mode="json"),
-                                      "shows": starting_shows(session, organization_id)}
+                                      "shows": starting_shows(session, organization_id),
+                                      "invoice_days": starting_invoice_days(session, organization_id)}
 
 
 def _snapshot(proposal: Proposal) -> DefaultsSnapshot | None:

@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.invoice_days import InvoiceDays
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.quote import QuoteTerms
 from app.schemas.shows import Shows
@@ -48,6 +49,9 @@ class DefaultsSnapshot(BaseModel):
     # The proposal's own choice, no default of the organization: a redraft keeps it and the drift does not compare it.
     # Left out while there is none, so a version from before it still reads the snapshot.
     shows: Shows | None = Field(default=None, exclude_if=lambda value: value is None)
+    # When this proposal's monthly invoices go out: a new proposal starts with the workspace's choice and a person may
+    # change it. None: a proposal from before the choice, which keeps the invoice days and amounts it has.
+    invoice_days: InvoiceDays | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SettingsDriftField(BaseModel):

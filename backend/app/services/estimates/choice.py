@@ -7,6 +7,7 @@ from uuid import UUID
 from sqlmodel import Session
 
 from app.models import Proposal
+from app.schemas.invoice_days import InvoiceDays
 from app.schemas.estimates import (
     EstimateRead, HoursPartRead, HoursRangeRead, HoursRangeUpdate, HoursRowRead, PriceChoice,
 )
@@ -92,6 +93,55 @@ def save_start_date(session: Session, proposal: Proposal, day: date | None) -> E
     return read(session, proposal)
 
 
+def save_invoice_days(session: Session, proposal: Proposal, days: InvoiceDays) -> EstimateRead:
+    """A person's choice of when this proposal's monthly invoices go out. Nothing has to be written again."""
+    from app.services import defaults_snapshot
+
+    # The row as it is stored now, locked until the commit: a proposal that was marked sent meanwhile is refused, and a
+    # choice or a redraft saved at the same moment is not written over (shows.save does the same).
+    locked = defaults_snapshot._locked(session, proposal.id)
+    if locked is None or not is_draft(locked):
+        session.rollback()
+        raise Refused(SENT_LOCK)
+    if days != defaults_snapshot.invoice_days(locked):
+        defaults_snapshot.set_invoice_days(session, locked, days)
+        session.commit()
+        session.refresh(locked)
+    else:
+        session.rollback()  # nothing to write: give the lock back
+    return read(session, locked)
+
+
+def _invoices(session: Session, proposal: Proposal, draft) -> tuple[list[str], str | None]:
+    """(the invoices this proposal's choice gives with its typed start date, one line each; the rule in words). No lines
+    without a start date, without monthly invoices, or where the price comes from an estimate with dates of its own."""
+    from app.services import defaults_snapshot, engagement
+    from app.services.company_profile import get_profile
+
+    days = defaults_snapshot.invoice_days(proposal)
+    if days is None or draft is None or draft.pricing_model is None or draft.engine_run_id or proposal.engine_offer_json:
+        return [], days.words() if days else None
+    try:
+        terms = engagement.resolve_schedule_terms(proposal, get_profile(session, proposal.organization_id), draft)
+        schedule = engagement.from_pricing_model(draft.pricing_model, terms)
+    except ValueError:
+        schedule = None
+    start = store.start_date(session, proposal)
+    if schedule is None or engagement.with_invoice_rule(schedule, days).invoice_rule is None:
+        return [], days.words()
+    rule = engagement.with_invoice_rule(schedule, days).invoice_rule
+    if start is None:
+        return [], rule
+    invoices = engagement.dated(schedule, start, days).invoices
+    lines = [engagement.next_invoice_words(invoice) for invoice in invoices]
+    # How a part month is charged is named once, on the first invoice with days of its own, and only where it is not the default.
+    by = days.fee_by if schedule.terms.type == "monthly_fee" else days.time_by
+    first = next((n for n, invoice in enumerate(invoices) if invoice.first_day is not None), None)
+    if by and first is not None:
+        lines[first] += f", by {by.replace('_', ' ')}"
+    return lines, rule
+
+
 def way_of(session: Session, proposal: Proposal) -> tuple[str | None, str | None, float | None]:
     """(how the prices of the proposal are made, the level that says so, the rate). None: nobody has said it."""
     from app.services.commercial import level_rates
@@ -112,7 +162,12 @@ def read(session: Session, proposal: Proposal) -> EstimateRead:
     differs = priced and (draft_types_prices(draft) != (way == "typed")
                           or (way != "typed" and (stored.get("mode") is not None or stored.get("back"))
                               and draft_hides_prices(draft) != (way == "hidden")))
-    return EstimateRead(way=way, level=level, rate=rate or None, workspace_way=_workspace_way(session, proposal),
+    from app.services import defaults_snapshot
+
+    next_invoices, invoice_rule = _invoices(session, proposal, draft)
+    return EstimateRead(invoice_days=defaults_snapshot.invoice_days(proposal), next_invoices=next_invoices, invoice_rule=invoice_rule,
+                        invoice_days_refused=None if is_draft(proposal) else SENT_LOCK,
+                        way=way, level=level, rate=rate or None, workspace_way=_workspace_way(session, proposal),
                         own=stored.get("mode") in ("typed", "suggested") or proposal.billing_rate_override is not None, typed_refused=typed_refused(session, proposal),
                         regenerate=bool(differs), hours=_range_read(session, proposal),
                         start_date=store.start_date(session, proposal), start_refused=start_refused(session, proposal))
