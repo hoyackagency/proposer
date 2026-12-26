@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from app.api import body_limit
 from app.api.deps import SessionDep
 from app.core.auth import Caller
+from app.core.tenancy import organization_of
 from app.models import Proposal
 from app.schemas.proposal_intake import IntakeChange, IntakeRead
 from app.schemas.usage import GenerationLimitResponse
@@ -37,8 +38,9 @@ def start_from_what_you_have(request: Request, session: SessionDep,
         raise HTTPException(403, "A private draft is made from the form.")
     proposal_id = proposal_intake.proposal_id_for(session, principal, request_id)
     try:
-        # A press that waits for the same one holds no upload slot meanwhile: it takes one again only to read files itself.
-        with proposal_intake.once(proposal_id, waiting=lambda: body_limit.files_read(request.scope)):
+        # A press that waits for the same one holds no upload slot and no place among the intakes meanwhile: it takes them
+        # again only to read itself.
+        with proposal_intake.once(proposal_id, waiting=lambda: body_limit.waits(request.scope), workspace=organization_of(session)):
             proposal = session.get(Proposal, proposal_id)
             if proposal is not None:  # the same press again: what is there is said, and nothing is started from here
                 return proposal_intake.view(session, proposal)

@@ -61,6 +61,7 @@ def model(monkeypatch):
     monkeypatch.setattr(hermes_client, "chat_json", chat_json)
     proposal_intake._began.clear()
     proposal_intake._now.clear()
+    proposal_intake._waiting.clear()
     monkeypatch.setattr(hermes_client, "require_attested", lambda *_: None)
     return state
 
@@ -581,3 +582,55 @@ def test_a_workspace_has_two_proposals_read_at_once_and_no_more(firm, db_session
     assert (answer.status_code, answer.json()["detail"]) == (429, "Two proposals are already being read. Try again in a moment.")
     assert press(firm, request_id=request_id).status_code == 201  # the same press again reads nothing, so it needs no place
     assert proposal_intake._now[CLIENT_ORG] == 2 and len(model["calls"]) == len(rows(db_session, Proposal)) == 1
+
+
+def test_ten_presses_of_the_same_leave_room_for_another_workspace():
+    from starlette.exceptions import HTTPException
+
+    from app.api import body_limit
+
+    permits = threading.BoundedSemaphore(8)
+    proposal_id, workspace, inside, done, waited, refused = uuid4(), uuid4(), threading.Event(), threading.Event(), [], []
+
+    def first():
+        with proposal_intake.once(proposal_id, workspace=workspace):
+            inside.set()
+            done.wait(10)
+
+    def again():  # as the middleware and the route do it
+        permits.acquire()
+        scope = {body_limit.PERMIT_KEY: body_limit._Slot(permits)}
+        try:
+            with proposal_intake.once(proposal_id, waiting=lambda: (body_limit.waits(scope), waited.append(1)), workspace=workspace):
+                pass
+        except proposal_intake.Busy as exc:
+            refused.append(str(exc))
+        finally:
+            scope[body_limit.PERMIT_KEY].release()
+
+    permits.acquire()  # the one that reads
+    threads = [threading.Thread(target=first), *(threading.Thread(target=again) for _ in range(10))]
+    threads[0].start()
+    assert inside.wait(5)
+    for number, thread in enumerate(threads[1:], 1):
+        thread.start()
+        until = monotonic() + 5
+        while len(waited) + len(refused) < number and monotonic() < until:
+            threading.Event().wait(0.005)
+    until = monotonic() + 5
+    while permits._value < 7 and monotonic() < until:
+        threading.Event().wait(0.005)
+    # Four wait and hold nothing, six were told to try again: seven places are free for another workspace.
+    assert (len(waited), refused, proposal_intake._waiting) == (4, [proposal_intake.MANY_WAIT] * 6, {workspace: 4})
+    assert permits._value == 7 and permits.acquire(blocking=False)  # another workspace starts its reading
+    done.set()
+    [thread.join(10) for thread in threads]
+    assert permits._value == 6 and proposal_intake._waiting == {}  # each one given back once
+    one = threading.BoundedSemaphore(1)
+    one.acquire()
+    scope = {body_limit.PERMIT_KEY: body_limit._Slot(one)}
+    body_limit.waits(scope)
+    one.acquire()  # somebody else reads now
+    with pytest.raises(HTTPException) as busy:
+        body_limit.files_to_read(scope)  # this one would have to read itself after all
+    assert (busy.value.status_code, busy.value.detail) == (429, "Many proposals are being read right now. Try again in a moment.")

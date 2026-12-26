@@ -69,6 +69,8 @@ TOO_LONG = "This text is very long. Add it as a file instead."
 TOO_MANY_FILES = f"Add at most {MAX_FILES} files."
 AT_ONCE = 2  # proposals one workspace has read at the same time; all workspaces together: body_limit.INTAKE_SLOTS
 BUSY = "Two proposals are already being read. Try again in a moment."
+WAITING = 4  # presses of one workspace that wait for the same one of theirs at once
+MANY_WAIT = "Too many proposals are waiting to be read. Try again in a moment."
 OWN_SITE = "That website is your own firm’s, so it was not used for the client."
 NOT_READ = "We could not read this by ourselves just now, so your text went in as it is."
 _IDS = UUID("6d1f8a52-0b7e-4d0c-9a5e-2f6f0d0f4747")
@@ -647,6 +649,7 @@ def proposal_id_for(session: Session, principal, request_id: UUID) -> UUID:
     return uuid5(_IDS, f"{organization_of(session)}:{person}:{request_id}")
 
 
+_waiting: dict[UUID | None, int] = {}  # presses that wait for the same one before them, by workspace
 _now: dict[UUID | None, int] = {}  # proposals that are being read, by workspace; the API runs as one process
 
 
@@ -670,20 +673,34 @@ def reading_now(session: Session):
 
 
 @contextmanager
-def once(proposal_id: UUID, waiting: Callable[[], None] | None = None):
+def once(proposal_id: UUID, waiting: Callable[[], None] | None = None, workspace: UUID | None = None):
     """Holds the place of one request. A second press waits for the first one and then finds its proposal. `waiting` is
-    called once before it waits: there it gives back what it must not hold meanwhile (its upload slot)."""
-    until = monotonic() + 3 * TIMEOUT_SECONDS
-    while True:
-        with _reading_lock:
-            running = _making.get(proposal_id)
-            if running is None:
-                mine = _making[proposal_id] = threading.Event()
-                break
-        if waiting is not None:
-            waiting, _ = None, waiting()
-        if not running.wait(max(0.0, until - monotonic())):
-            raise Refused("This is still being read. Look in your list of proposals in a moment.")
+    called once before it waits: there it gives back what it must not hold meanwhile (its upload slot and its place among
+    the intakes). A workspace has a few that wait at once (WAITING); Busy beyond them."""
+    until, counted = monotonic() + 3 * TIMEOUT_SECONDS, False
+    try:
+        while True:
+            with _reading_lock:
+                running = _making.get(proposal_id)
+                if running is None:
+                    mine = _making[proposal_id] = threading.Event()
+                    break
+                first = not counted
+                if first:
+                    if _waiting.get(workspace, 0) >= WAITING:
+                        raise Busy(MANY_WAIT)
+                    _waiting[workspace] = _waiting.get(workspace, 0) + 1
+                    counted = True
+            if first and waiting is not None:
+                waiting()
+            if not running.wait(max(0.0, until - monotonic())):
+                raise Refused("This is still being read. Look in your list of proposals in a moment.")
+    finally:
+        if counted:
+            with _reading_lock:
+                _waiting[workspace] -= 1
+                if _waiting[workspace] <= 0:
+                    del _waiting[workspace]
     try:
         yield
     finally:

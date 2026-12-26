@@ -84,7 +84,8 @@ def upload_limits(prefix: str) -> list[tuple[re.Pattern, int, str, str | None]]:
 
 UPLOAD_SLOTS = threading.BoundedSemaphore(4)
 INTAKE_SLOTS = threading.BoundedSemaphore(8)  # intakes that run at once, each waiting for a model for up to a minute
-SLOT_KEY = "northstar.upload_slot"
+SLOT_KEY, PERMIT_KEY = "northstar.upload_slot", "northstar.intake_permit"
+MANY_READ = "Many proposals are being read right now. Try again in a moment."
 _BUSY = "All upload slots are busy. Try again shortly."
 RECORDING_SLOTS = threading.BoundedSemaphore(1)
 
@@ -133,10 +134,21 @@ def files_read(scope) -> None:
 
 def files_to_read(scope) -> None:
     """Called by that route before it reads its files: a request that gave its upload slot back while it waited for
-    another one (files_read) takes one again, or is told that all are busy (503). One that still holds its slot keeps it."""
-    slot = scope.get(SLOT_KEY)
+    another one (waits) takes its place among the intakes and a slot again, or is told to try again (429, 503). One that
+    still holds them keeps them."""
+    permit, slot = scope.get(PERMIT_KEY), scope.get(SLOT_KEY)
+    if permit is not None and not permit.take():
+        raise HTTPException(429, MANY_READ, headers={"Retry-After": "10"})
     if slot is not None and not slot.take():
         raise HTTPException(503, _BUSY, headers={"Retry-After": "10"})
+
+
+def waits(scope) -> None:
+    """Called by that route before a request waits for another one with the same id: it reads nothing meanwhile, so it
+    gives back its upload slot and its place among the intakes. files_to_read takes both again, if it reads after all."""
+    for key in (SLOT_KEY, PERMIT_KEY):
+        if (held := scope.get(key)) is not None:
+            held.release()
 
 
 class UploadBodyLimit:
@@ -171,24 +183,26 @@ class UploadBodyLimit:
                 return
             receive = bounded_receive(receive, cap, error)
         slots = RECORDING_SLOTS if recording else UPLOAD_SLOTS
-        running = INTAKE_SLOTS if self.reads_on.fullmatch(path) else None
-        if running is not None and not running.acquire(blocking=False):
-            await _busy()(scope, receive, send)
-            return
+        permit = None  # of an intake: its place among the ones that run at once
+        if self.reads_on.fullmatch(path):
+            if not INTAKE_SLOTS.acquire(blocking=False):
+                await _busy()(scope, receive, send)
+                return
+            permit = _Slot(INTAKE_SLOTS)
         if not slots.acquire(blocking=False):
-            if running is not None:
-                running.release()
+            if permit is not None:
+                permit.release()
             await _busy()(scope, receive, send)
             return
         slot = _Slot(slots)
-        if running is not None:
-            scope[SLOT_KEY] = slot
+        if permit is not None:
+            scope[SLOT_KEY], scope[PERMIT_KEY] = slot, permit
         try:
             await self.app(scope, intake_deadline(receive, 3600 if recording else 180), send)
         finally:
             slot.release()
-            if running is not None:
-                running.release()
+            if permit is not None:
+                permit.release()
 
 
 def _busy() -> JSONResponse:
