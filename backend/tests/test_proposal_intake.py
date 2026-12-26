@@ -379,6 +379,40 @@ def refuse(*_, **__):
     raise Reached
 
 
+def test_nothing_is_written_a_second_time_without_a_press(firm, db_session, model):
+    model["answer"] = {"title": "Laptops"}
+    # Written on the Write step while the question who it is for was open.
+    body = press(firm, text="They need 5 new laptops").json()
+    url = f"/api/v1/proposals/{body['proposal_id']}"
+    assert body["writing"] == "waiting"
+    sent = firm.post(f"{url}/agents/write-from-input?background=true", json={"input_text": "5 laptops", "force_llm": True})
+    assert sent.status_code == 202, sent.text
+    [job] = rows(db_session, WriteJob)
+    job.status = "completed"
+    db_session.add(job)
+    db_session.commit()
+    assert firm.post(f"{url}/intake", json={"client_name": "Harbor Bakery"}).json()["writing"] == "started"
+    assert [row.status for row in rows(db_session, WriteJob)] == ["completed"]
+    # A draft that was written while the page waited leaves no job.
+    body = press(firm, text="They need 5 new laptops").json()
+    db_session.add(AgentRun(proposal_id=UUID(body["proposal_id"]), agent_name="proposal_writer", model_used="writer", status="completed"))
+    db_session.commit()
+    assert firm.post(f"/api/v1/proposals/{body['proposal_id']}/intake", json={"client_unknown": True}).json()["writing"] == "started"
+    assert len(rows(db_session, WriteJob)) == 1
+
+
+def test_after_a_refusal_only_a_press_starts_the_writing(firm, db_session, model, monkeypatch):
+    request_id = str(uuid4())
+    with monkeypatch.context() as full:
+        full.setattr(generation_usage, "check", refuse)
+        body = press(firm, request_id=request_id).json()
+    assert body["writing"] == "refused"
+    url = f"/api/v1/proposals/{body['proposal_id']}/intake"
+    assert firm.post(url, json={"title": "Better title"}).json()["writing"] == "refused" and rows(db_session, WriteJob) == []
+    assert press(firm, request_id=request_id).json()["writing"] == "started"  # the same press once more
+    assert firm.post(url, json={"write": True}).json()["writing"] == "started" and len(rows(db_session, WriteJob)) == 1
+
+
 def test_very_many_blank_lines_are_read_at_once(firm, db_session, model):
     material = proposal_intake.Material([proposal_intake.Piece("text", "x", "a" + "\n" * 100_000 + "b")])
     began = monotonic()

@@ -723,12 +723,30 @@ def _add_answers(session: Session, proposal: Proposal, answers: list[tuple[str, 
 
 # ---- the writing ----
 
-def start_writing(session: Session, proposal: Proposal) -> None:
+def _written(session: Session, proposal_id: UUID) -> UUID | None:
+    """The writing this proposal has already, whoever started it: its job, or the run of a draft that had none."""
+    return (session.exec(select(WriteJob.id).where(WriteJob.proposal_id == proposal_id, WriteJob.kind != "planning_documents")
+                         .order_by(WriteJob.created_at.desc())).first()
+            or session.exec(select(AgentRun.id).where(
+                AgentRun.proposal_id == proposal_id, AgentRun.agent_name == "proposal_writer",
+                AgentRun.status.not_in(defaults_snapshot.UNDRAFTED_STATUSES)).order_by(AgentRun.created_at.desc())).first())
+
+
+def start_writing(session: Session, proposal: Proposal, *, pressed: bool = False) -> None:
     """Starts the writing as the Write step does: a snapshot of the brief, then the job. It waits while a question is
-    open, and a plan without room is kept with its reason."""
+    open, and a plan without room is kept with its reason: then only another press (`pressed`) tries again. What was
+    written already is never written a second time from here."""
     run = _run(session, proposal.id)
     kept = _kept(run)
-    if kept.job_id or not kept.write or _open(kept, _prices(session, proposal), proposal):
+    if kept.job_id or not kept.write:
+        return
+    if written := _written(session, proposal.id):
+        kept.job_id, kept.refused = written, None
+        run.output_json = kept.model_dump_json()
+        session.add(run)
+        session.commit()
+        return
+    if kept.refused and not pressed or _open(kept, _prices(session, proposal), proposal):
         return
     try:
         digest = proposal_definition.compose_definition(session, proposal.id).definition_hash

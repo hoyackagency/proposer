@@ -53,7 +53,7 @@ def start_from_what_you_have(request: Request, session: SessionDep,
                     proposal = session.get(Proposal, proposal_id)
                     if proposal is None:
                         raise
-            proposal_intake.start_writing(session, proposal)
+            proposal_intake.start_writing(session, proposal, pressed=write)
             return proposal_intake.view(session, proposal)
     except generation_usage.GenerationLimitReached as exc:
         session.rollback()
@@ -77,7 +77,7 @@ def answer_or_correct(proposal_id: UUID, payload: IntakeChange, session: Session
     offers.require_person(proposal, principal)
     try:
         proposal_intake.change(session, proposal, payload)
-        proposal_intake.start_writing(session, proposal)
+        proposal_intake.start_writing(session, proposal, pressed=payload.write)
     except LookupError as exc:
         session.rollback()
         raise HTTPException(404, str(exc)) from None
