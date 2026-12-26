@@ -137,7 +137,8 @@ def _proof(review, stored):
 def read(row: SetupFill) -> SetupFillRead:
     public = row.model_dump(include=set(SetupFillRead.model_fields))
     review = SetupFillRead.model_validate({**public, "sections": row.result_json.get("sections", []),
-                                           "sources": row.result_json.get("sources", [])})
+                                           "sources": row.result_json.get("sources", []),
+                                           "own_sources": row.result_json.get("own")})
     # Only these. What is kept to undo a value stays here.
     decisions = {path: SetupDecision.model_validate({**{key: made[key] for key in ("state", "automatic", "at") if key in made},
                                                      "later": made.get("by") == "all"})

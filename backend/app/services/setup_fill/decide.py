@@ -164,6 +164,7 @@ class _Work:
         self.sections = [SetupSectionRead.model_validate(item) for item in stored.get("sections", [])]
         self.sources = {item["id"]: SourceRead.model_validate(item) for item in stored.get("sources", [])}
         self.about, self.near = stored.get("about", {}), stored.get("near", {})
+        self.own, self.own_only, self.looked = stored.get("own"), False, False
         self.aside = stored.get("aside", {})  # path: a disputed value as it was before a source was answered with no
         # What each source says of an item, and the items that a no to one of their files took out (batch.py).
         self.said, self.again = stored.get("said", {}), stored.get("again", {})
@@ -238,7 +239,9 @@ class _Work:
                          if field.options and field.hold == "conflict" and field.status == "same"}
         contracts = self.writes.exec(select(ContractTemplate).where(
             ContractTemplate.organization_id == self.org, ContractTemplate.archived_at.is_(None))).all()
+        before = {field.path: field.current for _, field in self.fields()}
         self._compare_all(settings, version, services, contracts)
+        self._answered_by_hand(before)
         whose = self._whose(settings)
         self.divide()
         self.waiting = {source.id for source in self.sources.values() if source.id not in whose.no
@@ -259,6 +262,21 @@ class _Work:
         self._ask_whose()
         self._hold_signer(settings)
         self._ask_for_rate(settings)
+
+    def _answered_by_hand(self, before):
+        """A setting that somebody changed since the last look is the answer to the question about it. Only the first look
+        of a request sees that: after it, what changed was saved here."""
+        first, self.looked = not self.looked, True
+        for _, field in self.fields() if first else ():
+            path = field.path
+            if ("[" not in path and path not in (LOGO, kinds.METHOD) and self.state(path) is None
+                    and field.status == "differs" and field.current != before[path]
+                    and not _empty(path, field.current)):
+                self.decide(path, "skipped", by="value")
+
+    def _brought(self, field):
+        """Whether this may be saved by itself now: in the chat only what the message brought."""
+        return not self.own_only or self.own is None or not set(self.own).isdisjoint(field.source_ids)
 
     def _compare_all(self, settings, version, services, contracts):
         for section, field in self.fields():
@@ -765,7 +783,7 @@ class _Work:
         for _ in range(5):
             self.refresh()
             ready = [(SECTIONS[section.id], field, field.proposed) for section, field in self.fields()
-                     if self.state(field.path) is None and field.hold is None and field.status != "same"
+                     if self.state(field.path) is None and field.hold is None and field.status != "same" and self._brought(field)
                      and (only is None or field.path in only
                           or (part := _DETAIL.fullmatch(field.path)) and self._item(part[1]) in only)]
             if self.fills and only is None:
@@ -789,7 +807,7 @@ class _Work:
         names = self._names(settings, self.services(), self._whose(settings))
         found = []
         for section, field in self.fields():
-            if self.state(field.path) is not None or field.hold is None or field.path in self.problems or not self._was_given(field):
+            if self.state(field.path) is not None or field.hold is None or field.path in self.problems or not self._was_given(field) or not self._brought(field):
                 continue
             match = _DETAIL.fullmatch(field.path)
             value = by_itself.value_of(section, field, settings=settings, names=self._names_in(section, field.path, names),
@@ -1882,9 +1900,13 @@ def _run(session, fill, principal, action):
     return fill, answer
 
 
-def save_stated(session, fill, principal) -> SetupFill:
-    """Save what is safe and has no decision yet. Repeating it changes nothing."""
-    return _run(session, fill, principal, _Work.automatic)[0]
+def save_stated(session, fill, principal, own=False) -> SetupFill:
+    """Save what is safe and has no decision yet. Repeating it changes nothing. `own`: only what this read brought."""
+    def action(work):
+        work.own_only = own
+        work.automatic()
+
+    return _run(session, fill, principal, action)[0]
 
 
 def rate_given(session, fill, principal) -> None:
@@ -1899,7 +1921,7 @@ def rate_given(session, fill, principal) -> None:
         LOG.warning("The services that waited for the hourly rate were not saved (%s).", type(exc).__name__)
 
 
-def accept(session, fill, paths, edits, principal, quotes=None) -> ApplyResult:
+def accept(session, fill, paths, edits, principal, quotes=None, own=False) -> ApplyResult:
     """A yes on cards. "source:2" in paths means that source 2 is about this business. What the yes makes safe is saved
     with it: the services that waited for a rate, and what waited for the source. `quotes`: ApplyRequest says."""
     if not paths or not set(edits).issubset(paths) or any(_SOURCE.fullmatch(path) for path in edits):
@@ -1908,6 +1930,7 @@ def accept(session, fill, paths, edits, principal, quotes=None) -> ApplyResult:
     edits = visible(edits)
 
     def action(work):
+        work.own_only = own
         wanted = work.put_back(paths, edits) if work.out else paths
         # Taken out with everything else, and put back as it was: saved by itself, or waiting for the rate.
         again = [path for path in wanted if path not in edits and work.state(path) == "undone" and work.decisions[path]["automatic"]]
@@ -1945,18 +1968,21 @@ def skip(session, fill, paths, everything, principal, later=False) -> SetupFill:
     return _run(session, fill, principal, action)[0]
 
 
-def undo(session, fill, paths, principal, everything=False) -> tuple[SetupFill, list[NotUndone]]:
+def undo(session, fill, paths, principal, everything=False, own=False) -> tuple[SetupFill, list[NotUndone]]:
     """Put back the values from before. A value changed since stays, and is listed with the reason. With `everything`, all
-    that was saved by itself, by this read or an earlier one that it carries on, and the services that wait for the rate."""
+    that was saved by itself, by this read or an earlier one that it carries on, and the services that wait for the rate. `own`: what an earlier read
+    brought stays."""
     def action(work):
+        work.own_only = own
+        others = [path for path in paths if own and (found := work.find(path)) and not work._brought(found[1])]
         waiting = work.waited() if everything else ()
         mine = work.with_method([path for path, made in work.decisions.items() if made["state"] == "saved" and made["automatic"]]
-                                if everything else paths)
+                                if everything else [path for path in paths if path not in others])
         refused = work.undo(mine, alone=everything)
         work.undo_copies()
         if everything:
             work.take_out(mine, waiting, refused)
         work.refresh()
-        return refused
+        return [*refused, *(NotUndone(path=path, message="An earlier text gave this, so it stays.") for path in others)]
 
     return _run(session, fill, principal, action)

@@ -1,7 +1,11 @@
 # ruff: noqa: F811 -- pytest fixtures
 """A read that fills in the setup: saved by the server when it ends, never over a person's value, and undone at once (17-44)."""
 import json
-from types import SimpleNamespace
+import sys
+from importlib import import_module
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from sqlmodel import select
@@ -519,3 +523,99 @@ def test_a_promise_that_was_once_saved_by_itself_is_a_question_when_all_is_put_b
     assert reader.client.post(f"{ROOT}/{body['id']}/apply", json={"accept": undone}).status_code == 200
     body = reader.client.get(f"{ROOT}/{body['id']}").json()
     assert settings(db_session).writer.facts == ["We work in Austin"] and found(body, "99.99")["hold"] == "commitment" and found(body, "99.99")["decision"] is None
+
+
+def _mcp_tool():
+    """The code of the MCP server that tells what a read did. The backend has no "mcp" package, and this needs none."""
+    names = ["mcp", "mcp.server", "mcp.server.mcpserver", "mcp.server.mcpserver.exceptions"]
+    stubs = {name: ModuleType(name) for name in names}
+    stubs[names[-1]].ToolError = type("ToolError", (Exception,), {})
+    with patch.dict(sys.modules, stubs), patch.object(sys, "path", [*sys.path, str(Path(__file__).parents[2] / "mcp-server")]):
+        return import_module("proposer_mcp.tools.setup_source")
+
+
+def chat_says(reader, session, words, answers, *, plain):
+    """One message to the chat, read and carried on as in the app, and told by the code of our MCP tool."""
+    source = _mcp_tool()
+    reader.answers = answers
+    body = finish(reader.client, session, send(reader.client, texts=[words], fill_in="true", chat="words" if plain else "message"))
+    client = SimpleNamespace(post=lambda path, **more: reader.client.post(f"/api/v1{path}", **more).json())
+    return body, source._told(client, body, 1)
+
+
+def open_paths(body):
+    return {field["path"]: (field["hold"], field["proposed"]) for field in fields(body).values()
+            if field["decision"] is None and field["status"] != "same"}
+
+
+def test_a_message_in_the_chat_wins_over_an_earlier_text_and_brings_only_itself(reader, db_session):
+    """Live, December 25, 2026: eight facts of an old text were saved and counted, and the new rate was called a conflict."""
+    write(db_session, "commercial", default_billing_rate=140)
+    old = answers("We charge $85")
+    old["services"]["commercial"]["default_billing_rate"] = quote(155, "Our standard rate is $155 an hour")
+    old["facts"]["facts"] += [quote("We answer the phone in person", "We answer the phone in person")]
+    text = f"{WORDS} Our standard rate is $155 an hour. We answer the phone in person."
+    reader.answers = old
+    first = finish(reader.client, db_session, send(reader.client, texts=[text]))  # not given to fill in: all of it is still open
+    waiting = open_paths(first)
+    assert waiting[RATE][1] == 155 and len(waiting) > 6
+    facts = settings(db_session).writer.facts
+
+    words = "Our hourly rate is 130 dollars"
+    rate = {"services": {"commercial": {"default_billing_rate": quote(130, words)}}}
+    body, told = chat_says(reader, db_session, words, rate, plain=True)
+    assert told["filled"] == [] and [(row["path"], row["why"], row["found"], row["saved"]) for row in told["held"]] == [
+        (RATE, "replaces", "$130 an hour", "$140 an hour")]
+    url = f"{ROOT}/{body['id']}"
+    reader.client.post(url + "/apply", json={"accept": [RATE], "edits": {}, "own": True})
+    now = settings(db_session)
+    assert now.commercial.default_billing_rate == 130 and now.writer.facts == facts
+    # The question about the rate of the old text is closed, and everything else is as open as before.
+    after = fields(reader.client.get(url).json())
+    assert {path for path, field in after.items() if field["decision"]} == {RATE} and not services(db_session)
+    assert {row["proposed"] for path, row in after.items() if path.startswith("facts.")} >= {
+        value for path, (_, value) in waiting.items() if path.startswith("facts.")}
+    assert reader.client.post(url + "/undo", json={"paths": [RATE]}).json()["refused"] == []
+    assert settings(db_session).commercial.default_billing_rate == 140
+    # Said once more after the undo, it counts again. An answer of before does not hide it.
+    body, told = chat_says(reader, db_session, words + ".", rate, plain=True)
+    assert [row["found"] for row in told["held"]] == ["$130 an hour"]
+
+    # Another message saves its own fact and none of the old ones, also when somebody asks if it is ready.
+    words = "We are based in Austin and answer within four hours"
+    said = {"facts": {"facts": [quote("Based in Austin", words), quote("We answer within four hours", words)]}}
+    body, told = chat_says(reader, db_session, words, said, plain=True)
+    assert [row["value"] for row in told["filled"]] == ["Based in Austin"]
+    assert [(row["value"], row["why"]) for row in told["held"]] == [("We answer within four hours", "commitment")]
+    assert settings(db_session).writer.facts == [*facts, "Based in Austin"]
+    # A new rate and a new fact in one message: nothing of the old text comes with them, and one undo takes back both.
+    words, before = "Our hourly rate is 165 dollars and we have an office in Houston.", settings(db_session)
+    said = {"services": {"commercial": {"default_billing_rate": quote(165, "Our hourly rate is 165 dollars")}},
+            "facts": {"facts": [quote("We have an office in Houston", "we have an office in Houston")]}}
+    body, told = chat_says(reader, db_session, words, said, plain=True)
+    assert [row["value"] for row in told["filled"]] == ["We have an office in Houston"]
+    assert [(row["found"], row["saved"]) for row in told["held"]] == [("$165 an hour", "$140 an hour")]
+    reader.client.post(f"{ROOT}/{body['id']}/apply", json={"accept": [RATE], "edits": {}, "own": True})
+    assert settings(db_session).commercial.default_billing_rate == 165
+    tools = SimpleNamespace(tool=lambda: lambda made: setattr(tools, made.__name__, made))
+    _mcp_tool().register(tools, SimpleNamespace(post=lambda path, **more: reader.client.post(f"/api/v1{path}", **more).json()))
+    earlier = next(path for path, field in fields(body).items() if field["proposed"] == "Based in Austin")
+    mine = [RATE, told["filled"][0]["path"]]
+    done = tools.undo_filled_setup(body["id"], [*mine, earlier])
+    assert done["undone"] == mine and [row["path"] for row in done["refused"]] == [earlier]
+    now = settings(db_session)
+    assert now.commercial == before.commercial and now.writer.facts == before.writer.facts == [*facts, "Based in Austin"]
+    # A longer text is no such statement: its rate is asked about, and the one that is saved stays.
+    body, told = chat_says(reader, db_session, "Rates of the firm. Our rate is $170 an hour.",
+                           {"services": {"commercial": {"default_billing_rate": quote(170, "Our rate is $170 an hour")}}}, plain=False)
+    assert [row["path"] for row in told["held"]] == [RATE] and settings(db_session).commercial.default_billing_rate == 140
+
+
+def test_a_value_that_is_typed_on_the_page_closes_the_question_about_it(reader, db_session):
+    write(db_session, "commercial", default_billing_rate=150)
+    reader.answers = answers()
+    body = finish(reader.client, db_session, send(reader.client, texts=[WORDS], fill_in="true"))
+    assert open_paths(body)[RATE] == ("replaces", 140)
+    write(db_session, "commercial", default_billing_rate=160)
+    body = reader.client.post(f"{ROOT}/{body['id']}/save-stated").json()
+    assert RATE not in open_paths(body) and settings(db_session).commercial.default_billing_rate == 160

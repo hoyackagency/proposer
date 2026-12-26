@@ -281,6 +281,7 @@ class NeededPart(Draft):
 
 class SetupFillRead(Draft):
     id: UUID
+    own_sources: list[int] | None = None  # the sources of this read, when it carries an earlier one on. None: all of them
     status: Literal["queued", "waiting", "running", "completed", "failed"]
     path: Literal["structured", "csv", "model", "website", "batch"]
     source_kind: Literal["paste", "file", "url"]
@@ -307,6 +308,7 @@ class ApplyRequest(Draft):
     accept: list[str] = Field(max_length=1000)
     edits: dict[str, JsonValue] = Field(default_factory=dict, max_length=1000)
     quotes: dict[str, Annotated[list[TablePrice], Field(max_length=200)]] = Field(default_factory=dict, max_length=1000)
+    own: bool = False  # a yes in the chat: beside it only what the same message brought is saved
 
 
 class SkipRequest(Draft):
@@ -327,6 +329,7 @@ class UndoRequest(Draft):
     """Either the named paths, or everything that this read filled in by itself."""
     paths: list[str] = Field(default_factory=list, max_length=1000)
     all: bool = False
+    own: bool = False  # from the chat: only what this read brought, and nothing that it carries on
 
     @model_validator(mode="after")
     def one_choice(self):

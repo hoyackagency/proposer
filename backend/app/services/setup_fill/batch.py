@@ -30,6 +30,8 @@ What `result_json` of a batch row holds. Every write merges into it and assigns 
   carries on from a read that was not keeps its question.
 - out: the person took out everything that the read had filled in. Nothing of it is saved again without a yes (decide.py),
   and the next read does not carry it on.
+- chat: "message" when it was said in the chat, "words" when it is a plain statement of the owner (carry.py).
+- own: the ids of the sources of this read, when it carries an earlier one on.
 - moved: on an earlier read, the id of the one that carries it on (carry.py). It takes no more decisions.
 - work: only while the read runs, removed with the source text (jobs._finish).
   {"windows": [{"page": bool, "parts": [[source id, start, end]]}], "done": [[window, group]] read so far, "found": the
@@ -157,7 +159,7 @@ class _Taken:
 
 # ---- taking in ----
 
-def start(session, principal, membership_id, *, files, texts, urls, scope, fill_in=False) -> SetupFill:
+def start(session, principal, membership_id, *, files, texts, urls, scope, fill_in=False, chat=None) -> SetupFill:
     """Take in every source and queue or finish one row. The route commits. files are UploadFile. `fill_in`: the web
     addresses are the business's own, and what is found is saved when the read ends (by_itself.py)."""
     if not membership_id or not principal:
@@ -250,7 +252,7 @@ def start(session, principal, membership_id, *, files, texts, urls, scope, fill_
         "sources": [one.read.model_dump(mode="json") for one in taken], "reads": reads,
         "sections": _first_look(session, principal, [item for one in sites for item in one.found], scope, row.warnings)
         if fill_in and windows else [],
-        "about": about, **({"fill_in": True} if fill_in else {}),
+        "about": about, **({"fill_in": True} if fill_in else {}), **({"chat": chat} if chat else {}),
         "work": {"windows": windows, "done": [], "found": [item.model_dump(mode="json") for one in taken for item in one.found],
                  "known": known, "site": {str(one.read.id): one.site for one in taken if one.site},
                  "logo": logo and {"from": logo.read.id, **{key: logo.logo.get(key) for key in ("preview", "light", "source")}},
@@ -299,7 +301,7 @@ def _fill_in(session, row, principal):
         return
     session.commit()
     try:
-        decide.save_stated(session, row, principal)
+        decide.save_stated(session, row, principal, own=bool(row.result_json.get("chat")))
     except Exception as exc:  # noqa: BLE001 -- its text can hold what the sources say
         LOG.warning("What a setup read found was not filled in (%s).", type(exc).__name__)
 
@@ -714,7 +716,8 @@ def _carry_on(session, row):
     decided = retention.LOGO in before.get("decisions", {})
     same = bool(picture) and picture == row.attachment
     try:
-        result = carry.merge(row.result_json, before, logo="same" if same else "kept" if picture or decided else None)
+        result = carry.merge(row.result_json, before, logo="same" if same else "kept" if picture or decided else None,
+                             words=row.result_json.get("chat") == "words")
     except Exception as exc:  # noqa: BLE001 -- what was read now must not be lost. The earlier read stays as it is.
         LOG.warning("An earlier setup read could not be carried on (%s).", type(exc).__name__)
         return
