@@ -25,6 +25,22 @@ _WORKS_WITH = frozenset((
     "kubernetes docker stripe acronis veeam datto sentinelone crowdstrike ubiquiti sophos adobe figma python java react node postgres postgresql mysql mongodb "
     "terraform odoo zoho zapier twilio cloudflare hipaa soc pci iso nist gdpr cmmc comptia english spanish french german").split())
 
+_JOB_TITLE = re.compile(r"\b(?:proposal|quote|quotation|estimate|statement of work|scope of work|bid)\b", re.IGNORECASE)
+# Matched at the start of one line at a time, after a few signs at most: an uploaded text can be a long run of anything.
+_JOB_LINE = re.compile(r"[^\w\n]{0,20}(?:prepared for|submitted to|proposal for|quote for|quotation for|statement of work|scope of work)\b", re.IGNORECASE)
+_THIS_PAPER = re.compile(r"\bthis (?:proposal|quote|quotation|offer) (?:is|expires|ends|remains)\b", re.IGNORECASE)
+# What a paper for one client says of its own job.
+_OF_THE_JOB = re.compile(r"\b(?:not|are|is|be) (?:\w+ )?(?:included|excluded|covered)\b|\bnot (?:in|part of)\b|\b(?:excludes?|includes?|excluding|including|out of scope|deliverables?|milestones?)\b"
+                         r"|\b(?:this|the) (?:project|proposal|quote|work|job|scope|engagement|app|application|system|site|website|platform|rollout|launch|order|contract|phase|migration|installation|client|customer)\b"
+                         r"|\bwill\b|\bwe['\u2019]ll\b|\b(?:after|before|at|upon) (?:launch|signing|handover|delivery|go-live|completion)\b|\b(?:stores?|your)\b"
+                         r"|\b(?:invoices?|deposit|due|payable|valid|signing|total|billed|per hour|percent)\b|%"
+                         rf"|\b(?:by|on|until|from|starting) {screen._DATE}", re.IGNORECASE)
+_FIRM = re.compile(r"\b(?:since|founded|established|incorporated|started in|in business|family[- ]owned|years?(?: of|['\u2019] )? ?(?:experience|old)?|based|located|headquartered|offices?"
+                   r"|employs?|employees|staff|team|our people|engineers|developers|designers|technicians|consultants|certifi\w+|accredited|licensed|insur\w+|background checks?|partners?|awards?"
+                   r"|always|never|only|speciali[sz]e\w*|subcontract\w*|serves?|clients|customers|industries|businesses|companies|speak|english|spanish|weekdays?|monday|hours of|support hours|records|own)\b", re.IGNORECASE)
+_NOT = re.compile(r"\b(?:not|no|never|without)\b|n['\u2019]t\b", re.IGNORECASE)
+_NUMBER = re.compile(rf"\d+(?:[.,]\d+)*|\b{screen._WORD_NUMBER}\b")
+
 _STRONG = (
     re.compile("|".join(screen.NO_PAY)),
     re.compile(r"\bguarante|\bwarrant"),
@@ -79,6 +95,47 @@ def about_others(text, evidence, names, others=()) -> bool:
             return True
     # Two real words: "PM Central" stands in a line of opening hours.
     return any(sum(len(word) > 2 for word in name.split()) > 1 and screen.mentions(name, text, names) for name in strange)
+
+
+def for_a_job(text) -> bool:
+    """Whether a text is a proposal, a quote or a statement of work: written for one client, about one job."""
+    lines = [line.strip()[:_LONGEST] for line in text.splitlines() if line.strip()]
+    top = lines[:8]
+    # A heading, and no sentence such as "Every client gets a proposal within a day."
+    return bool(_THIS_PAPER.search(text)) or any(map(_JOB_LINE.match, lines)) or any(_JOB_TITLE.search(line) and len(line.split()) <= 12 and line[-1] not in ".!?" for line in top)
+
+
+def named_for_a_job(name) -> bool:
+    return bool(_JOB_TITLE.search(name.replace("_", " ")))
+
+
+def about_firm(text, evidence, names) -> bool:
+    """Whether a sentence of such a paper is about the firm itself: who we are, where, since when, how we always work. What is
+    in it or not, its prices, dates and terms, and what is done for this client are no facts for the next one."""
+    for said in filter(None, (text, evidence)):
+        if _OF_THE_JOB.search(said) or screen.price(said):
+            return False
+    ours = "|".join(re.escape(name) for name in names.ours if name)
+    starts = re.match(rf"\W*(?:(?:we|our|us|the (?:firm|company|team|agency))\b{'|' + ours if ours else ''})", text, re.IGNORECASE)
+    return bool(_FIRM.search(text)) and (starts is not None or not re.match(r"\W*(?:the|this|that|these|each|every|after|before|during|all|any)\b", text, re.IGNORECASE))
+
+
+def answered(text, lines) -> bool:
+    """Whether a promise is in the saved facts already, in nearly the same words, with the same numbers and the same yes or
+    no. The person has said yes to it."""
+    if not isinstance(text, str) or not screen.commitment(text):
+        return False
+    said = _telling(text)
+    return len(said) > 2 and any(_figures(text) == _figures(line) & _figures(text) and bool(_NOT.search(text)) == bool(_NOT.search(line))
+                                 and len(said & _telling(line)) >= 0.75 * len(said) for line in lines)
+
+
+def _figures(text):
+    return set(_NUMBER.findall(text.casefold()))
+
+
+def _telling(text):
+    return {re.sub(r"(?:ing|ed|s)$", "", word) for word in grounding._words(grounding.normalize(text)) if word not in strangers._SMALL}
 
 
 def names_somebody(text, names) -> bool:

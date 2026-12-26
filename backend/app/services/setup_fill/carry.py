@@ -63,8 +63,8 @@ def _says(section, field, names):
 
 
 class _Carried:
-    def __init__(self, new, old, logo):
-        self.new, self.old, self.logo = new, old, logo
+    def __init__(self, new, old, logo, words=False):
+        self.new, self.old, self.logo, self.words = new, old, logo, words
         self.decided = old.get("decisions", {})  # a no to a source holds, also when it is read again (batch._refused)
         self.held, self.names = first_look(new["sections"])
         self.old_held, self.old_names = ((old["held"], old["names"]) if old.get("held") is not None
@@ -132,6 +132,8 @@ class _Carried:
             return False  # its picture is gone
         if other is None:
             return True
+        if self.words and other["origin"] == "stated":
+            return False  # what the owner says now is the answer to it, also to an answer of before
         # An answer that was one of the sides already is not asked again. One that nobody has seen yet is.
         known = _sides(field) if field["origin"] == other["origin"] else {_form(path, field.get("proposed"))}
         if self.logo == "same" if path == LOGO else _sides(other) <= known:
@@ -239,11 +241,12 @@ def _with_all_sides(old):
     return {**old, "sections": sections, "aside": aside}
 
 
-def merge(new: dict, old: dict, logo=None) -> dict:
+def merge(new: dict, old: dict, logo=None, words=False) -> dict:
     """What the row of the new read holds, with the earlier one in it. `logo` says whether the earlier logo can still be
-    shown or undone: "kept", "same" when the new read found the same one, or None."""
+    shown or undone: "kept", "same" when the new read found the same one, or None. `words`: the new one is a plain statement
+    of the owner, so what it says of a setting takes the place of what an earlier source said."""
     old = _with_all_sides(old)
-    it = _Carried(new, old, logo)
+    it = _Carried(new, old, logo, words)
     sections = {section["id"]: {**section, "fields": [field for field in section["fields"] if field["path"] not in it.repeated]}
                 for section in new["sections"]}
     held = {path: hold for path, hold in it.held.items() if path not in it.repeated}
@@ -260,7 +263,7 @@ def merge(new: dict, old: dict, logo=None) -> dict:
             path, at = field["path"], by_path.get(field["path"])
             if it.path(path):
                 there["fields"].append(it.field(field))
-            elif (at is not None and path != LOGO and field.get("proposed") is not None and path not in it.decided
+            elif (at is not None and path != LOGO and not (words and there["fields"][at]["origin"] == "stated") and field.get("proposed") is not None and path not in it.decided
                   and field["status"] != "same"
                   and "invalid" not in (field["status"], there["fields"][at]["status"])):
                 both = _disputed(there["fields"][at], {**field, "options": it.options(field["options"]),
@@ -298,7 +301,7 @@ def merge(new: dict, old: dict, logo=None) -> dict:
             {**place, "source_id": it.numbers[place["source_id"]]} for place in places]).items():
         near[path] = [*near.get(path, ()), *(place for place in places if place not in near.get(path, ()))]
     return {
-        **new, "sections": sorted(sections.values(), key=lambda section: order.index(section["id"])),
+        **new, "own": sorted(source["id"] for source in new["sources"]), "sections": sorted(sections.values(), key=lambda section: order.index(section["id"])),
         "sources": [sources[number] for number in sorted(sources)], "about": about, "near": near,
         "clients": sorted({*new.get("clients", ()), *old.get("clients", ())}),
         "decisions": decisions, "said": it.said(), "again": it.by_path(old.get("again"), lambda one: {

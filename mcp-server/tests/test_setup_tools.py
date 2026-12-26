@@ -36,7 +36,7 @@ def test_all_expands_reviewed_paths_and_explicit_list_is_unchanged():
         {"path": path, "status": "empty"}, {"path": "other", "status": "invalid"}]}]}
     for selection in ("all", [path]):
         call(server, "apply_setup_fill", {"fill_id": uid, "accept": selection})
-        assert client.calls[-1] == ("POST", f"/setup/autofill/{uid}/apply", None, {"accept": [path], "edits": {}})
+        assert client.calls[-1] == ("POST", f"/setup/autofill/{uid}/apply", None, {"accept": [path], "edits": {}, "own": True})
         client.calls.clear()
     invalid, _ = call(server, "get_setup_fill", {"fill_id": "../clients"})
     assert "Use the fill id" in invalid[0].text
@@ -51,14 +51,14 @@ def test_all_never_takes_a_price_or_the_kind_of_work_along():
                                                   "own_yes": True}]
     client.get = lambda url: {"status": "completed", "sections": [{"fields": fields}]}
     answer, _ = call(server, "apply_setup_fill", {"fill_id": uid, "accept": "all", "edits": {rate: 90}})
-    assert client.calls == [("POST", f"/setup/autofill/{uid}/apply", None, {"accept": [name], "edits": {}})]
+    assert client.calls == [("POST", f"/setup/autofill/{uid}/apply", None, {"accept": [name], "edits": {}, "own": True})]
     assert "left_out" in answer[0].text and rate in answer[0].text
     client.calls.clear()
     del fields[0]
     answer, _ = call(server, "apply_setup_fill", {"fill_id": uid, "accept": "all"})
     assert "Ask the owner about each of these" in answer[0].text and not client.calls
     call(server, "apply_setup_fill", {"fill_id": uid, "accept": [rate]})
-    assert client.calls[-1][-1] == {"accept": [rate], "edits": {}}
+    assert client.calls[-1][-1] == {"accept": [rate], "edits": {}, "own": True}
 
 
 def test_a_question_that_was_passed_over_is_named():
@@ -76,7 +76,7 @@ def test_approved_all_can_confirm_seeded_term():
         {"path": path, "status": "same"}, {"path": "unchanged", "status": "same"},
         {"path": "contracts.details.bad", "status": "invalid"}]}]}
     call(server, "apply_setup_fill", {"fill_id": uid, "accept": "all"})
-    assert client.calls == [("POST", f"/setup/autofill/{uid}/apply", None, {"accept": [path], "edits": {}})]
+    assert client.calls == [("POST", f"/setup/autofill/{uid}/apply", None, {"accept": [path], "edits": {}, "own": True})]
 
 
 def test_onboard_prompt_is_listed_and_returns_one_user_message():
