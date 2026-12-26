@@ -100,6 +100,8 @@ class CheckReport(BaseModel):
     layout: LayoutReport | None = None
     # What the file says of the prices (quote_view.prices_mark), to know later whether they changed since: never a finding.
     prices: str | None = None
+    # The same in words, to tell two files of one proposal apart.
+    price_words: str | None = None
     # The picture on the file's cover (placement.cover_mark), to know later whether another one was picked since. None for
     # a format without covers, and for a file from before this was kept.
     cover: str | None = None

@@ -34,6 +34,7 @@ EXACT_BLOCK = """**Recurring services**
 | --- | ---: |
 | Services (hours-based, above) | $1,950.00 |
 | Products and one-time fees | $1,499.97 |
+| Total paid once | $3,449.97 |
 | Monthly recurring | $2,500.00 |
 | Annual recurring | $30,000.00 |
 | First-year amount | $33,449.97 |
@@ -98,6 +99,32 @@ def test_renewal_sentences() -> None:
         _only(proposal, _monthly(proposal), renewal=renewal)
         block = quote.quote_markdown(proposal, draft)
         assert f"Recurring services run for an initial term of 12 months {tail}" in block
+
+
+def test_the_price_in_words_never_adds_a_monthly_price_without_its_months() -> None:
+    proposal, draft = mixed_quote()
+    assert quote.price_words(proposal, draft) == "$3,449.97 once and $2,500.00 a month for 12 months"
+    _only(proposal, _monthly(proposal), quote_line(1, "Backups", "recurring_service", "annual", "1", "600.00", proposal_id=proposal.id))
+    assert quote.price_words(proposal, None) == "$2,500.00 a month and $600.00 a year for 12 months"
+    _only(proposal, _monthly(proposal), term_months=1, renewal="month_to_month")
+    block = quote.quote_markdown(proposal, draft)
+    assert quote.price_words(proposal, draft) == "$1,950.00 once and $2,500.00 a month, month to month"
+    assert "| Month to month |" in block and "\n\nRecurring services run month to month until either party gives notice." in block
+    assert "Contract value" not in block and "First-year" not in block and "1 months" not in block
+    proposal.quote_lines = []
+    assert quote.price_words(proposal, draft) == "$1,950.00"
+    assert quote.price_words(proposal, None) is None
+
+
+def test_the_terms_nobody_chose_are_open_only_while_a_price_recurs() -> None:
+    proposal, draft = mixed_quote()
+    proposal.quote_terms_json = None
+    draft = draft.model_copy(update={"pricing_model": draft.pricing_model.model_copy(update={"engagement_term": None})})
+    assert not quote.terms_said(proposal, draft) and quote.terms_open(proposal, draft)
+    proposal.quote_lines = [line for line in proposal.quote_lines if line.billing == "one_time"]
+    assert not quote.terms_open(proposal, draft)
+    _only(proposal, _monthly(proposal))  # the same 12 months, and now somebody said so
+    assert quote.terms_said(proposal, draft) and not quote.terms_open(proposal, draft)
 
 
 def test_differing_terms_use_each_lines_own_term() -> None:

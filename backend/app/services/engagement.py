@@ -698,7 +698,12 @@ def _summary(schedule: EngagementSchedule) -> str:
 def _whole_sentence(schedule: EngagementSchedule, whole, payments: bool) -> str:
     """What the items a person added in Pricing make of the price: the quote's own total, and what is due at signing
     where the items add to the deposit. The milestone and payment tables stay the schedule's, and say so."""
-    line = f"With the items listed in Pricing, the {whole.words} is {_invoice_money(schedule, float(whole.amount))}"
+    def money(value) -> str:
+        return _invoice_money(schedule, float(value))
+
+    line = f"With the items listed in Pricing, the {'price' if whole.said.again else 'total price'} is {whole.said.words(money)}"
+    if whole.said.run.startswith(" for"):
+        line += f", {money(whole.amount)} in all"
     if whole.due_at_signing is not None:
         line += f", and {_invoice_money(schedule, float(whole.due_at_signing))} is due at signing"
     return line + (". The payments below are for the milestones only." if payments else ".")
@@ -712,7 +717,7 @@ def glance_tiles(schedule: EngagementSchedule, whole=None) -> list[tuple[str, st
     from app.services.engine_pricing_render import day
 
     price = (("Total price", _price(schedule, schedule.total_price)) if whole is None
-             else (whole.label, _invoice_money(schedule, float(whole.amount))))
+             else (whole.label, whole.said.amounts(lambda value: _invoice_money(schedule, float(value)))))
     tiles: list[tuple[str, str]] = [] if schedule.prices_hidden else [price]
     tiles.append(("Duration", weeks_text(weeks_shown(schedule))))
     if schedule.basis == "engine":

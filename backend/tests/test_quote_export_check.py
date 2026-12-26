@@ -244,3 +244,10 @@ def test_hours_price_with_an_added_item_states_one_total(tmp_path) -> None:
     wrong = markdown.replace("| Total price | $2,050.00 |", "| Total price | $2,000.00 |")
     assert "quote_total_mismatch" in _ids(run(extract.from_markdown(wrong), _facts(proposal, draft)))
 
+    # A monthly price beside it: said once and a month, and all of it only with its months.
+    proposal.quote_lines.append(quote_line(1, "Help desk", "recurring_service", "monthly", "1", "100.00", proposal_id=proposal.id))
+    markdown = _markdown(proposal, draft, tmp_path)
+    assert "With the items listed in Pricing, the price is $2,050 once and $100 a month for 12 months, $3,250 in all, and $410 is due" in glance(markdown)
+    assert docs._print_tiles(proposal, client, draft)[0] == ("Price, for 12 months", "$2,050 once and $100 a month")
+    report = run(extract.from_markdown(markdown), _facts(proposal, draft))
+    assert not [f for f in report.findings if f.id in {"total_mismatch", "quote_total_mismatch", "stray_dollars"}]

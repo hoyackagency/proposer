@@ -136,8 +136,9 @@ def _read(session: Session, proposal: Proposal):
                              billing=view.billing, kind=view.kind, amount=float(view.amount), optional=view.optional, free=view.offer is not None,
                              check_quantity=check_quantity(view))
                for line, view in zip(proposal.quote_lines, quote.stored_lines(proposal, quote.effective_terms(proposal, draft)))],
-        busy=busy(session, proposal))
-    text = json.dumps(table.model_dump(mode="json", exclude={"version", "busy", "text_by_hand"}), sort_keys=True)
+        busy=busy(session, proposal), terms=quote.effective_terms(proposal, draft), terms_said=quote.terms_said(proposal, draft))
+    # Terms have a form of their own too, and saving that one takes nothing away from what is typed in the table.
+    text = json.dumps(table.model_dump(mode="json", exclude={"version", "busy", "text_by_hand", "terms", "terms_said"}), sort_keys=True)
     return table.model_copy(update={"version": hashlib.sha256(text.encode()).hexdigest()}), model, lines
 
 
@@ -231,6 +232,8 @@ def save(session: Session, proposal: Proposal, payload: PriceTableWrite) -> Pric
     if changed and not sum(item.quantity for item in wanted):
         raise Refused(NO_HOURS)
     _save_items(session, proposal, payload.items)
+    if payload.terms is not None:
+        proposal.quote_terms_json = payload.terms.model_dump_json()
     touch(session, proposal)
     if changed and rate is not None and rate != methods._live_rate(session, proposal):
         proposal.billing_rate_override = float(rate)  # the rate this proposal has, wherever it is read

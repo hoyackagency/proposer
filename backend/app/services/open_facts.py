@@ -70,7 +70,12 @@ def price(session: Session, proposal: Proposal, priced: bool) -> str:
     if way is None:
         return "unset"
     # A whole price given away is a price: the offer says so.
-    return "ok" if priced or way == "hidden" or quote.has_offer(proposal) else "missing"
+    if not (priced or way == "hidden" or quote.has_offer(proposal)):
+        return "missing"
+    from app.services.quote_view import bound_latest_draft
+
+    # The brief can say how long, and only the draft knows that: it is read where nothing else has said it.
+    return "term" if quote.terms_open(proposal, None) and quote.terms_open(proposal, bound_latest_draft(session, proposal)) else "ok"
 
 
 def items_to_check(proposal: Proposal) -> int:

@@ -230,6 +230,7 @@ class Found:
     start: str = ""
     budget: str = ""
     answers: list[tuple[str, str]] = field(default_factory=list)
+    guess: str = ""  # who it may be for, when that is not sure
 
 
 @dataclass
@@ -288,6 +289,7 @@ def checked(answer: Answer, material: Material, firm: Firm, services: dict[str, 
     name = _line(answer.client_name.value, 160) if answer.client_name else ""
     if name and grounding._exact(name, everything) and _name_key(name) not in firm.names and _name_key(name) != _name_key(NEW_CLIENT):
         found.client = name
+    found.guess = "" if found.client else _guess(material, firm)
     contact = _line(answer.contact_name.value, 120) if answer.contact_name else ""
     if contact and grounding._exact(contact, source):
         found.contact = contact
@@ -326,17 +328,41 @@ def checked(answer: Answer, material: Material, firm: Firm, services: dict[str, 
     return found
 
 
-def _plain_title(material: Material) -> str:
-    """A title without a reading: the subject of the email, else the first line that says something."""
+_GREETING = r"(?:hi|hello|hey|dear|good (?:morning|afternoon|evening)|thanks|thank you|from|to|cc|date|sent|subject)\b"
+MAX_PLAIN_TITLE = 60  # characters. What is longer is a sentence or notes, and no title.
+
+
+def _plain_title(material: Material, client: str) -> str:
+    """A title without a reading: the subject of the email, else a first line that is short enough to be one. Notes are
+    never cut to make a title of them: it stands large on the client's cover."""
     for piece in material.pieces:
         if subject := re.search(r"^\s*subject:\s*(?:(?:re|fwd?|aw)\s*:\s*)*(\S.*)$", piece.text, re.IGNORECASE | re.MULTILINE):
             return _line(subject.group(1), 80)
+    first = next((line for piece in material.pieces for raw in piece.text.splitlines() if (line := _line(raw, 200))), "")
+    if 8 <= len(first) <= MAX_PLAIN_TITLE and not re.search(r"[,;:@$]", first) and not re.match(_GREETING, first, re.IGNORECASE):
+        return first.rstrip(".!?")
+    return _title_for(client)
+
+
+def _title_for(client: str) -> str:
+    return f"Proposal for {client}" if client and client != NEW_CLIENT else "New proposal"
+
+
+_WORD = r"[A-Z0-9][\w&'’.-]*"
+_NAME = re.compile(rf"({_WORD}(?:\s+(?:of|and|the|&|{_WORD}))*)\s*(?:[,;:\n–—-]|$)")
+
+
+def _guess(material: Material, firm: Firm) -> str:
+    """A name that the text begins with, as notes do ("Harbor Bakery, Lena, new website"), or the one after "Client:".
+    It is only ever asked about."""
     for piece in material.pieces:
-        for line in piece.text.splitlines():
-            line = _line(line, 80)
-            if len(line) >= 8 and not re.match(r"(?:hi|hello|hey|dear|good (?:morning|afternoon)|from|to|cc|date|sent)\b", line, re.IGNORECASE):
-                return line
-    return "New proposal"
+        text = piece.text.strip()
+        labelled = re.search(r"^\s*(?:client|customer|company)\s*:\s*", text, re.IGNORECASE | re.MULTILINE)
+        name = _NAME.match(text[labelled.end():] if labelled else text)
+        words = _line(name.group(1), 80) if name else ""
+        if words and len(words.split()) <= 6 and not re.match(_GREETING, words, re.IGNORECASE) and _name_key(words) not in firm.names:
+            return words
+    return ""
 
 
 # ---- the reading ----
@@ -451,6 +477,7 @@ class Kept(BaseModel):
     client_id: UUID | None = None  # the client this made; none: it was there before
     named: bool = False
     unknown: bool = False  # the person does not know the name yet
+    guess: str = ""  # a name in the text that may be the client's
     looks_formal: bool = False
     formal: bool | None = None  # what the person said about it
     reference: str = ""
@@ -509,6 +536,7 @@ def view(session: Session, proposal: Proposal) -> IntakeRead | None:
     return IntakeRead(
         proposal_id=proposal.id, title=proposal.title,
         client=IntakeClient(id=client.id, name=client.company_name, is_new=client.id == kept.client_id, named=kept.named,
+                            guess=(kept.guess or None) if not kept.named else None,
                             contact_name=client.contact_name, contact_email=client.contact_email, business=client.industry,
                             place=client.location),
         service=service.name if service else None, service_key=service.offering_key if service else None, service_items=items,
@@ -584,7 +612,7 @@ def once(proposal_id: UUID):
 def make(session: Session, proposal_id: UUID, material: Material, found: Found | None, *, client_id: UUID | None = None,
          service_key: str | None = None, write: bool = False) -> Proposal:
     """The client, the proposal, its sources, its service with the price items, and the answers: all of it or nothing."""
-    was_read, found = found is not None, found or Found()
+    was_read, found = found is not None, found or Found(guess=_guess(material, _firm(session, None)))
     organization_id = organization_for(session, None)
     if client_id is not None:
         client, new = session.get(Client, client_id), False
@@ -599,7 +627,7 @@ def make(session: Session, proposal_id: UUID, material: Material, found: Found |
         except (LookupError, ValueError):
             if service_key:
                 raise Refused("This service is not offered any more. Choose another one.") from None
-    proposal = Proposal(id=proposal_id, client_id=client.id, title=found.title or _plain_title(material))
+    proposal = Proposal(id=proposal_id, client_id=client.id, title=found.title or _plain_title(material, client.company_name))
     apply_creation_defaults(session, proposal, sent=set())
     contracts = proposal_contracts.creation_contracts(session, organization_id, sent_contract_ids=None, sent_msa_template=None,
                                                       offering=service)
@@ -613,10 +641,12 @@ def make(session: Session, proposal_id: UUID, material: Material, found: Found |
     proposal_contracts.seed_contracts(session, proposal, contracts)
     lines = _add_items(session, proposal, service)
     _add_sources(session, proposal, material, found)
-    answered = _add_answers(session, proposal, found.answers)
+    # Where none of the firm's services fits, its usual questions are about other work (industries.resolve).
+    fits = service is not None or not was_read or not offerings.list_offerings(session)
+    answered = _add_answers(session, proposal, found.answers if fits else [])
     kept = Kept(given=material.given, read=was_read, notes=[*([] if was_read else [NOT_READ]), *material.notes],
                 client_id=client.id if new else None, named=client.company_name != NEW_CLIENT, looks_formal=found.formal,
-                reference=found.reference, due=found.due, start=found.start, budget=found.budget, answered=answered,
+                guess=found.guess, reference=found.reference, due=found.due, start=found.start, budget=found.budget, answered=answered,
                 lines=lines, write=write)
     session.add(AgentRun(proposal_id=proposal.id, agent_name=AGENT, model_used="setup", output_json=kept.model_dump_json()))
     session.commit()
@@ -735,6 +765,7 @@ def change(session: Session, proposal: Proposal, asked: IntakeChange) -> None:
 
 def _change_client(session: Session, proposal: Proposal, kept: Kept, asked: IntakeChange) -> None:
     before = session.get(Client, proposal.client_id)
+    was = before.company_name
     if asked.client_id is not None:
         client = session.get(Client, asked.client_id)
         if client is None or client.membership_id is not None:
@@ -762,6 +793,9 @@ def _change_client(session: Session, proposal: Proposal, kept: Kept, asked: Inta
         if ours:
             session.delete(before)
             session.flush()
+    if proposal.title in (_title_for(was), _title_for("")):  # it was only made of the name
+        proposal.title = _title_for(client.company_name)
+        session.add(proposal)
     kept.named, kept.unknown = True, False
 
 

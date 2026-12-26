@@ -13,7 +13,7 @@ from app.models.quote import QuoteLine
 from app.schemas.estimates import MethodEstimateWrite, PriceChoice
 from app.schemas.offers import LineOfferWrite, ProposalOfferWrite
 from app.schemas.price_table import PriceTableWrite
-from app.services import offers, price_table, quote
+from app.services import offers, open_facts, price_table, quote
 from app.services.adversarial.packet import deterministic_checks
 from app.services.engagement import from_pricing_model
 from app.services.engine_pricing import ConflictError
@@ -123,6 +123,24 @@ def test_only_items_leave_the_draft_as_it_is(hourly):  # noqa: F811
     assert [(i.name, i.amount, i.id) for i in second.items] == [("Router, new", 751.5, router.id)]
     assert session.get(QuoteLine, support.id) is None and session.get(QuoteLine, router.id).scope_ref == "Router, new"
     assert pws._latest_writer_run(session, proposal.id).id == run and methods.used(session, proposal) is None
+
+
+def test_how_long_a_monthly_price_runs_is_said_with_the_table(hourly, job, tmp_path):  # noqa: F811
+    session, proposal = hourly
+    table = price_table.read(session, proposal)
+    assert (table.terms.term_months, table.terms_said) == (12, False)
+    care = item("Care plan", 1, 300, billing="monthly")
+    hours = [line.model_dump(include={"key", "name", "hours", "rate"}) for line in table.hours]
+    table = save(session, proposal, hours, [care])
+    assert read_quote(session, proposal).terms_open and open_facts.price(session, proposal, True) == "term"  # it is asked
+    exported(session, proposal, tmp_path)
+    kept = {"id": str(table.items[0].id), **care}
+    table = price_table.save(session, proposal, PriceTableWrite.model_validate({
+        "version": table.version, "hours": hours, "items": [kept], "terms": {"term_months": 1, "renewal": "month_to_month"}}))
+    read = read_quote(session, proposal)
+    assert table.terms_said and not read.terms_open and read.file_has_old_prices  # the file still says 12 months
+    assert open_facts.price(session, proposal, True) == "ok"
+    assert read.price_words == "$6,000.00 once and $300.00 a month, month to month"  # 40 hours x 150
 
 
 def test_a_rate_chosen_for_the_proposal_is_not_undone_by_the_next_save(hourly):  # noqa: F811

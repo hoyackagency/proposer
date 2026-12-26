@@ -417,7 +417,8 @@ class QuoteSummaryOut(_ReadModel):
 
 class OffersOut(_ReadModel):
     """The offer on a proposal. problem says why a saved export is refused now; discount_refused why this proposal
-    cannot carry a discount on the project at all. totals and summary are null without an offer."""
+    cannot carry a discount on the project at all. totals, summary and price_words (QuoteRead.price_words with the offer)
+    are null without an offer."""
 
     discount: ProjectDiscount | None = None
     ends_on: date | None = None
@@ -429,6 +430,7 @@ class OffersOut(_ReadModel):
     problem_code: str | None = None
     totals: QuoteTotalsOut | None = None
     summary: QuoteSummaryOut | None = None
+    price_words: str | None = None
 
 
 class QuoteRead(_ReadModel):
@@ -437,7 +439,9 @@ class QuoteRead(_ReadModel):
     with the write of the latest draft. They differ until the draft's Pricing is regenerated. hours_allowance is null unless
     an automatic price applies to the draft and covers more than the expected hours. prices_typed: the latest draft's
     prices are the ones a person types as quote items, so there are no labor lines at all. file_has_old_prices: an item, the
-    terms, the offer or another price changed after the newest file was made; false without a file."""
+    terms, the offer or another price changed after the newest file was made; false without a file. price_words: the price
+    before an offer as the files say it, such as "$7,250.00 once and $300.00 a month for 12 months"; null without a price.
+    terms_open: something recurs and nobody ever said for how long, so `terms` are only the ones every workspace starts with."""
 
     lines: list[QuoteLineOut]
     terms: QuoteTerms
@@ -449,6 +453,8 @@ class QuoteRead(_ReadModel):
     offers: OffersOut = Field(default_factory=OffersOut)
     prices_typed: bool = False
     file_has_old_prices: bool = False
+    price_words: str | None = None
+    terms_open: bool = False
 
 
 QUOTE_PRESETS: tuple[QuotePresetOut, ...] = (

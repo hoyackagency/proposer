@@ -99,7 +99,7 @@ def test_one_press_makes_the_client_the_proposal_and_starts_the_writing(firm, db
     assert answer.status_code == 201, answer.text
     body = answer.json()
     assert (body["title"], body["service"], body["service_items"], body["read"]) == ("Move to Microsoft 365", "email_moves", 1, True)
-    assert body["client"] | {"id": 0} == {"id": 0, "name": "Brightwater Dental", "is_new": True, "named": True, "contact_name": "Morgan Lee",
+    assert body["client"] | {"id": 0} == {"id": 0, "name": "Brightwater Dental", "is_new": True, "named": True, "guess": None, "contact_name": "Morgan Lee",
                                           "contact_email": "morgan@brightwaterdental.com", "business": "dental practice", "place": "Austin"}
     assert (body["budget"], body["start"], body["prices"]) == ("around $9,000", "before March 1", {"way": "hourly", "rate": 140})
     assert (body["questions"], body["writing"]) == ([], "started")
@@ -186,6 +186,34 @@ def test_when_the_reading_fails_the_text_is_kept_and_one_question_is_asked(firm,
     body = press(firm, text="They need 5 new laptops").json()
     done = firm.post(f"/api/v1/proposals/{body['proposal_id']}/intake", json={"client_unknown": True}).json()
     assert (done["client"]["named"], done["questions"], done["writing"]) == (False, [], "started")
+
+
+NOTES = "Harbor Bakery, Lena, new website, online cake orders, 40 cakes, photos of all cakes, instagram help every month"
+
+
+def test_notes_are_never_cut_into_a_title_and_the_name_in_them_is_asked_about(firm, db_session, model):
+    model["answer"] = RuntimeError("no answer")
+    body = press(firm, text=NOTES).json()
+    assert (body["title"], body["questions"]) == ("New proposal", ["client"])
+    assert (body["client"]["name"], body["client"]["named"], body["client"]["guess"]) == ("New client", False, "Harbor Bakery")
+    after = firm.post(f"/api/v1/proposals/{body['proposal_id']}/intake", json={"client_name": "Harbor Bakery"}).json()
+    assert (after["title"], after["client"]["guess"], after["writing"]) == ("Proposal for Harbor Bakery", None, "started")
+
+
+def test_a_job_that_no_service_fits_gets_no_questions_about_other_work(firm, db_session, model):
+    model["answer"] = {**GOOD, "service": None}
+    body = press(firm, write="false").json()
+    assert (body["service"], body["answered"]) == (None, [])
+    read = firm.get(f"/api/v1/proposals/{body['proposal_id']}/interview/trade").json()
+    assert (read["kind_of_work"], read["questions"]) == (None, []) and "Choose a service" in read["message"]
+
+
+def test_an_answer_after_the_writing_began_says_that_the_draft_lacks_it(firm, db_session, model):
+    url = f"/api/v1/proposals/{press(firm).json()['proposal_id']}/interview/trade"
+    before = firm.get(url).json()
+    assert before["newer_than_draft"] is False
+    key = next(item["key"] for item in before["questions"] if not item["answer"] and not item["choices"])
+    assert firm.put(url, json={"answers": {key: {"answer": "30"}}}).json()["newer_than_draft"] is True
 
 
 def test_a_name_that_is_there_already_takes_the_place_of_the_new_client(firm, db_session, model):

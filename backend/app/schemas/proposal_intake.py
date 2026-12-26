@@ -27,6 +27,7 @@ class IntakeClient(BaseModel):
     name: str
     is_new: bool = Field(description="Saved with this proposal. False: a client the workspace had already.")
     named: bool = Field(description="False while nobody has said who the proposal is for.")
+    guess: str | None = Field(default=None, description="With `named` false: a name in the text that may be the client's. It is asked, never used by itself.")
     contact_name: str | None = None
     contact_email: str | None = None
     business: str | None = None

@@ -139,6 +139,16 @@ def prices_mark(session: Session, proposal: Proposal, draft=_UNREAD) -> str | No
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
 
+def file_price_words(session: Session, proposal: Proposal) -> str | None:
+    """What a file made now says the price is; None where it shows none."""
+    if proposal.proposal_template != "default":
+        return None
+    draft = bound_latest_draft(session, proposal)
+    if draft_hides_prices(draft) and not draft_types_prices(draft):
+        return None
+    return quote.price_words(proposal, draft, offer=quote.has_offer(proposal))
+
+
 def newest_file(session: Session, proposal_id: UUID) -> GeneratedDocument | None:
     return session.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == proposal_id,
                                                         GeneratedDocument.superseded_by.is_(None))
@@ -164,7 +174,8 @@ def read_quote(session: Session, proposal: Proposal) -> QuoteRead:
                      presets=list(QUOTE_PRESETS), prices_hidden=draft_hides_prices(draft),
                      hide_source=hide_source(session, proposal, draft),
                      hours_allowance=_hours_allowance(session, proposal, draft), prices_typed=draft_types_prices(draft),
-                     offers=_offers_out(session, proposal, draft), file_has_old_prices=file_has_old_prices(session, proposal, draft))
+                     offers=_offers_out(session, proposal, draft), file_has_old_prices=file_has_old_prices(session, proposal, draft),
+                     price_words=quote.price_words(proposal, draft), terms_open=quote.terms_open(proposal, draft))
 
 
 def _offers_out(session: Session, proposal: Proposal, draft) -> OffersOut:
@@ -183,7 +194,8 @@ def _offers_out(session: Session, proposal: Proposal, draft) -> OffersOut:
         discount_refused=refusal[1] if refusal is not None else None,
         problem=problem[1] if problem is not None else None, problem_code=problem[0] if problem is not None else None,
         totals=_totals_out(quote.totals(proposal, draft, offer=True)) if granted else None,
-        summary=QuoteSummaryOut(header=printed.header, rows=printed.rows, offers=printed.offers) if printed else None)
+        summary=QuoteSummaryOut(header=printed.header, rows=printed.rows, offers=printed.offers) if printed else None,
+        price_words=quote.price_words(proposal, draft, offer=True) if granted else None)
 
 
 # What a reviewer is told beside a granted offer.
