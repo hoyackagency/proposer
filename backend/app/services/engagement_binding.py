@@ -101,7 +101,7 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
             model = model.model_copy(update={"start_date": start, "start_date_assumed": False})
         basis, schedule = "model", engagement.from_pricing_model(model, terms)
         days = defaults_snapshot.invoice_days(proposal)  # none: a proposal from before the choice keeps its invoice days
-        if schedule is not None and start is None:
+        if schedule is not None:  # in words too: a page without dates prints them, and so do the part months of a fixed fee
             schedule = engagement.with_invoice_rule(schedule, days)
         if schedule is not None and start is not None:
             schedule = engagement.dated(schedule, start, days)
@@ -153,4 +153,6 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
                                    "omitted": [*base["omitted"], *resolved["omitted"]]}
         if basis == "model":
             update["pricing"] = insert_markers(draft.pricing, tuple(k for k in PRICING_KINDS if k in resolved["images"]))
+    if basis == "model":  # last: the exact duplicate above is found by the words as they were written
+        update["pricing"] = engagement.fee_words_for_days(update.get("pricing", draft.pricing), terms, defaults_snapshot.invoice_days(proposal))
     return draft.model_copy(update=update)

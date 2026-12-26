@@ -504,7 +504,8 @@ def dated(schedule: EngagementSchedule, start: date, days: InvoiceDays | None = 
 
 
 def with_invoice_rule(schedule: EngagementSchedule, days: InvoiceDays | None) -> EngagementSchedule:
-    """The schedule with the proposal's invoice rule in words, for a page that prints months and no dates."""
+    """The schedule with the proposal's invoice rule in words, for a page that prints months and no dates, or the part
+    months of a fixed fee (`_compose`). Before `dated`: a repeat by weeks no longer names its invoices by the month."""
     monthly = schedule.terms is not None and schedule.terms.type in ("deposit_monthly", "monthly_fee") \
         and any(i.label.startswith("Month ") for i in schedule.invoices)
     if days is None or not monthly:
@@ -604,7 +605,8 @@ _ESCROW_ADVANCE = re.compile(r"invoice (\d+(?:\.\d+)?)% of each milestone price 
 _DEPOSIT = re.compile(r"invoice (\d+(?:\.\d+)?)% of the approved project budget up front as a project deposit")
 _DAYS_AFTER = re.compile(r"payment due (\d+) days after")
 _DUE_WITHIN = re.compile(r"[Ii]nvoices are due within (\d+) days")
-_MONTHLY_FEE = re.compile(r"invoice a flat monthly fee of \$([\d,]+(?:\.\d+)?) at the start of each month for (\d+) months?")
+_AT_MONTH_START = " at the start of each month"  # left out where the invoices repeat by weeks (`fee_words_for_days`)
+_MONTHLY_FEE = re.compile(rf"invoice a flat monthly fee of \$([\d,]+(?:\.\d+)?)(?:{_AT_MONTH_START})? for (\d+) months?")
 _CEILING = re.compile(r" ?(?:Monthly invoices|The final invoice) will not exceed \$(\d[\d,]*(?:\.\d+)?)\.")
 _REVIEW = re.compile(r"(\d+) business days to review")
 _UPWORK_HOURLY = re.compile(r"bills? the hours worked each week through an Upwork hourly contract(?:, with a weekly limit of (\d+) hours)?")
@@ -638,6 +640,15 @@ def terms_words_for_plan(text: str, model: PricingCostModel) -> str:
         return text
     return (text.replace(MONTHLY_WORDS, ONE_INVOICE_WORDS)
             .replace("Monthly invoices will not exceed", "The final invoice will not exceed"))
+
+
+def fee_words_for_days(pricing: str, terms: PaymentTerms | None, days: InvoiceDays | None) -> str:
+    """Pricing's sentence of a fixed monthly fee where the proposal's invoices repeat by weeks: none of them falls "at
+    the start of each month", so the words promise none, and the line under the payment table says when they go out. The
+    amount and the months stay, and the sentence still reads as the same terms. Any other choice keeps its words."""
+    if terms is None or terms.type != "monthly_fee" or days is None or days.rule != "repeat" or days.every == "month":
+        return pricing
+    return _MONTHLY_FEE.sub(lambda found: found[0].replace(_AT_MONTH_START, ""), pricing)
 
 
 def pricing_terms_paragraph(text: str) -> str | None:
@@ -990,6 +1001,13 @@ _TRIM_LEVELS = (
 )
 
 
+def _fee_in_parts(schedule: EngagementSchedule) -> bool:
+    """A fixed monthly fee that is not one invoice for each month of its term, as Pricing names it: a part month at each
+    end, or a repeat by weeks."""
+    terms = schedule.terms
+    return terms is not None and terms.type == "monthly_fee" and len(schedule.invoices) != terms.term_months
+
+
 def _compose(schedule, draft, level, *, terms_text, scope_hidden, chart, whole=None) -> str:
     cell_limit, collapse, assumptions_kept, out_limit = level
     summary = _summary(schedule)
@@ -998,7 +1016,8 @@ def _compose(schedule, draft, level, *, terms_text, scope_hidden, chart, whole=N
     parts = [summary, _scope_table(schedule, draft, cell_limit)]
     if schedule.invoices and terms_text:
         parts.append(_payment_table(schedule, collapse))
-        if schedule.invoice_rule and schedule.start_date is None:
+        # The rule in words where the table has no dates to show it, and under dates where a fixed fee is billed in parts.
+        if schedule.invoice_rule and (schedule.start_date is None or _fee_in_parts(schedule)):
             parts.append(schedule.invoice_rule)
         if chart and len(schedule.invoices) >= 2:
             parts.append("<!-- chart:investment -->")

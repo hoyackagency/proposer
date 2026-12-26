@@ -125,6 +125,55 @@ def test_a_fixed_monthly_fee_in_the_schedule() -> None:
     assert rows(dated(schedule, START)) == [(START, 1020.0), (date(2027, 3, 10), 1020.0), (date(2027, 4, 12), 1020.0)]  # as before
 
 
+def test_the_words_of_a_fixed_monthly_fee_agree_with_its_payment_table(priced, monkeypatch) -> None:
+    # $1,020 a month for 12 months from February 10, 2027, on the 1st: $692.14 at the start (19 of 28 days), eleven
+    # whole months of $1,020 ($11,220), and on February 1, 2028 the rest, $1,020 - $692.14 = $327.86. Sum $12,240.
+    # Pricing names twelve flat months, so the page says under its thirteen invoices why two of them are less.
+    from app.schemas.proposal_writer import ProposalDraft
+    from app.services import document_service, engagement_binding
+    from app.services.estimates import store
+    from app.services.proposal_writer_service import _render_pricing_model_markdown, _structured_payment_terms
+
+    _http, session, proposal, _url, _line = priced
+    terms = PaymentTerms(type="monthly_fee", advance_percent=0, net_days=15, monthly_amount=1020, term_months=12)
+    model = PricingCostModel(billing_rate=100, recommended_weekly_hours=10, weekly_burn=1000, timeline_weeks=52, total_hours=122.4,
+                             total_budget=12240, monthly_fee=1020, term_months=12, payment_terms=terms,
+                             milestones=[PricingMilestoneEstimate(milestone="M1", scope="M1", hours=122.4, estimate=12240)])
+    sentence = _structured_payment_terms(terms)
+    draft = ProposalDraft(overview_objectives="o", issues_you_face="i", solutions_that_define_success="s", scope_limitations=[],
+                          pricing=_render_pricing_model_markdown(model, sentence, method="subscription"), executive_summary="e",
+                          adversarial_estimate_notes=[], pricing_model=model)
+
+    def printed(days, start=START):
+        defaults_snapshot.set_invoice_days(session, proposal, days)
+        session.commit()
+        session.refresh(proposal)
+        monkeypatch.setattr(store, "start_date", lambda *_: start)
+        bound = engagement_binding.bind(session, proposal, draft, charts=False)
+        return bound.pricing, document_service._glance_body(proposal, bound)
+
+    rule = "Invoices go out on the 1st of each month. The first and the last one cover only their part of the month."
+    pricing, glance = printed(FIRST)
+    assert sentence in pricing and "at the start of each month for 12 months" in sentence
+    assert "| February 10, 2027 | Monthly invoice | $692.14 | $692.14 |" in glance
+    assert "| February 1, 2028 | Monthly invoice | $327.86 | $12,240 |" in glance
+    assert glance.index(rule) > glance.index("| February 1, 2028 |")
+    # From February 1 there is no part month: twelve invoices of $1,020, as Pricing says, and no more words.
+    pricing, glance = printed(FIRST, date(2027, 2, 1))
+    assert sentence in pricing and rule not in glance and "Invoices go out" not in glance
+    assert "| February 1, 2027 | Monthly invoice | $1,020 | $1,020 |" in glance
+    assert "| January 1, 2028 | Monthly invoice | $1,020 | $12,240 |" in glance
+    # Every 2 weeks on Friday no invoice is at the start of a month: Pricing keeps the fee and its months and promises no
+    # such day, and the page says when the invoices go out. The sentence still reads as the same terms.
+    # The start and 26 Fridays, February 12, 2027 to January 28, 2028, are 27 invoices: the page shows two and sums 25.
+    pricing, glance = printed(InvoiceDays(rule="repeat", every="2_weeks", weekday=FRIDAY))
+    assert "at the start of each month" not in pricing
+    assert "will invoice a flat monthly fee of $1,020 for 12 months; invoices are due within 15 days." in pricing
+    assert engagement.terms_from_pricing_text(pricing) == terms
+    assert "| February 10, 2027 | Invoice |" in glance and "| … | 25 more invoices |" in glance and "| January 28, 2028 | Invoice |" in glance
+    assert glance.index("Invoices go out every 2 weeks on Friday.") > glance.index("| January 28, 2028 |")
+
+
 def test_the_days_of_each_rule() -> None:
     # A start on the 31st with "the same day": the last day of a shorter month.
     assert invoice_days_between(date(2027, 1, 31), date(2027, 6, 1), SAME_DAY) == [
