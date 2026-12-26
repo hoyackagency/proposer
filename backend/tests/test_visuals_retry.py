@@ -77,7 +77,7 @@ def test_retry_409_in_flight(visual_api) -> None:
 
 def test_retry_409_review(visual_api, monkeypatch) -> None:
     settled_batch(visual_api)
-    monkeypatch.setattr(adversarial, "review_in_progress", lambda session, proposal_id: True)
+    monkeypatch.setattr(adversarial, "answers_running", lambda session, proposal_id: True)
     assert visual_api.http.post(url(visual_api, "cover/retry"), json={}).status_code == 409
 
 

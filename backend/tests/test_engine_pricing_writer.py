@@ -215,7 +215,8 @@ def fake_crew(monkeypatch, db_session):
 # Re-taken 2026-12-24 (recheck A6): the pace line ends with "In prose, name only the weekly pace the pricing model holds.";
 # without that sentence the digest is the one before.
 PACE_LINE = " In prose, name only the weekly pace the pricing model holds."
-NO_FACTS_CREW_SHA = "9036b715b54289cfbbbd6536e93a2919118411e7252a5bba2c96d942dd28cb21"
+# 17-54: the brief names no budget any more (the request of this crew has one), so the hash is another one.
+NO_FACTS_CREW_SHA = "abb2db8025792c8790651bf58b2e748f3c323689fa6c247a9e3d6c54fc1f3184"
 
 
 def _crew_fingerprint(crew, without: str = "") -> str:
@@ -228,7 +229,7 @@ def test_no_facts_crew_is_unchanged(fake_crew) -> None:
     crew = fake_crew()
     assert [a.role for a in crew.agents] == ["Adversarial Proposal Estimator", "Pricing Model Expert", "Hoyack Proposal Writer"]
     assert _crew_fingerprint(crew) == NO_FACTS_CREW_SHA
-    assert _crew_fingerprint(crew, PACE_LINE) == "3cc5a596826ae9b090349d232980c4a09d53cda2ecb7ca4d0074be563b694436"
+    assert _crew_fingerprint(crew, PACE_LINE) == "0e284a91e7a4743ea225a68becab5fa28c3b398c066125935d341a0ddf59f77d"
 
 
 def test_facts_crew_skips_the_pricing_sizing_task(fake_crew) -> None:

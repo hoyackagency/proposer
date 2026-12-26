@@ -23,6 +23,7 @@ from app.services.export_check import gate
 from app.services.visuals.automatic import export_hold
 from app.services.export_check.model import ExportBlocked
 from app.services.offers import OfferRefused
+from app.services.proposal_writer_service import lock_proposal_drafts
 
 LOGGER = logging.getLogger(__name__)
 
@@ -56,6 +57,11 @@ def _export(proposal_id: UUID, session, kind: str, force: bool, without_cover: b
     token = gate.check_timing.set(timing)
     try:
         review_settled(session, proposal_id)
+        # One writer of the draft at a time, from before the draft is read to the save of the file's row (gate.finish
+        # commits both): the automatic review's end waits for this export, then sees its file and keeps its changes
+        # for a press. Without it the review could put them in while the file was being made, and the file would
+        # hold the older text unmarked. A save of prices or text waits for the seconds an export takes.
+        lock_proposal_drafts(session, proposal_id)
         if kind in {"pdf", "docx"} and not without_cover and (hold := export_hold(session, proposal)):
             return JSONResponse(status_code=409, content={"detail": hold, "code": "cover_not_ready"})
         return GENERATORS[kind](session, proposal_id, force=force)
@@ -152,8 +158,12 @@ def preview_document(proposal_id: UUID, session: SessionDep, fonts: Literal["url
 
 
 @router.get("", response_model=list[GeneratedDocumentRead])
-def list_documents(proposal_id: UUID, session: SessionDep) -> list[GeneratedDocument]:
-    return list(session.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == proposal_id)).all())
+def list_documents(proposal_id: UUID, session: SessionDep) -> list[GeneratedDocumentRead]:
+    from app.services.adversarial.service import made_before_review_end, review_spans
+
+    spans = review_spans(session, proposal_id)
+    return [GeneratedDocumentRead.model_validate(d).model_copy(update={"before_review_end": made_before_review_end(d.created_at, spans)})
+            for d in session.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == proposal_id)).all()]
 
 
 SUPERSEDED = "This export's file was overwritten by a later export before artifacts became immutable (2026-10-20)."

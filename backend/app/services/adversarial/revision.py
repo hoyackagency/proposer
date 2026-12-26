@@ -580,6 +580,7 @@ def writer_context(
         qa,
         pricing,
         request,
+        budget_kept_out=False,  # the revision sets no price, and checks the draft's figures against what it reads
         planning_block=planning_block,
         excerpt_chars=excerpt_chars,
         session=session,

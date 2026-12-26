@@ -157,7 +157,7 @@ def test_no_reason_is_asked_for_a_gap_that_does_not_exist():
     assert not [one for one in pws._unpriced_figures(data, checks=checks) if pws.BUDGET_GAP_PROBLEM in one]
     checks = pws.PricingChecks(target_budget=None, target_monthly_budget=2000, pace=15, start_date=None, blackouts=(), method="t_and_m",
                                billing_rate=100)
-    assert [one for one in pws._unpriced_figures(data, checks=checks) if pws.BUDGET_GAP_PROBLEM in one]
+    assert not [one for one in pws._unpriced_figures(data, checks=checks) if pws.BUDGET_GAP_PROBLEM in one]  # 17-54: nor for one that does
 
 
 def test_an_old_draft_prints_the_budget_sentence_of_the_plan_pace():

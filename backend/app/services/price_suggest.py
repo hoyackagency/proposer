@@ -125,6 +125,13 @@ def _message(session: Session, proposal: Proposal, asked: SuggestPricesRequest, 
         draft.overview_objectives, draft.solutions_that_define_success,
         "Left out of this work: " + "; ".join(draft.scope_limitations) if draft.scope_limitations else "",
         "\n".join(f"{m.milestone}: {m.scope}" for m in (draft.pricing_model.milestones if draft.pricing_model else []))) if text)
+    # The client's budget steers no suggestion (17-54): it is taken out of the brief and the plan the model reads.
+    from app.services import client_budget
+
+    model = draft.pricing_model if draft is not None else None
+    named = (writer._writer_request_from_run(run).target_budget if run is not None else None, getattr(model, "client_budget", None),
+             getattr(model, "client_monthly_budget", None), *client_budget.named_for(session, proposal))
+    brief, plan = client_budget.kept_out(brief, *named), client_budget.kept_out(plan, *named)
     lines = [{"id": f"L{n}", "kind": line.kind, "name": line.name, "quantity": line.quantity, "unit": "hour" if line.kind == "hours" else line.unit,
               "price": None if hidden and line.kind == "hours" else line.price, "billing": line.billing}
              for n, line in enumerate(asked.lines, 1)]

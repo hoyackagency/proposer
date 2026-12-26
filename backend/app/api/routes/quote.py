@@ -26,12 +26,12 @@ from app.schemas.quote import (
 from app.schemas.usage import GenerationLimitResponse
 from app.services import generation_usage, offers, price_suggest, price_table
 from app.services import quote_view as service
-from app.services.adversarial.service import review_in_progress
+from app.services.adversarial.service import answers_running
 from app.services.engine_pricing import ConflictError
 
 router = APIRouter(prefix="/proposals/{proposal_id}/quote", tags=["quote"])
 LOGGER = logging.getLogger("app.quote")
-REVIEW_IN_PROGRESS = "a review is in progress; change quote lines or terms after it finishes"
+REVIEW_IN_PROGRESS = "Your answers are being put into the proposal. Change prices and terms when that is done, in a few minutes."
 
 
 def _proposal(session, proposal_id: UUID) -> Proposal:
@@ -52,12 +52,11 @@ def _writable(session, proposal_id: UUID) -> Proposal:
 
 
 def _editable(session, proposal_id: UUID, principal) -> Proposal:
-    """A writable proposal with no review in progress (the automatic review or an owner-answer pass; the exports'
-    same test). The review packet carries the quote, so a line or terms change mid-review would end the one-time review
-    without its master revision."""
+    """A writable proposal with no owner-answer pass writing its draft (the exports' same test). The automatic review does
+    not hold lines or terms (17-54): its master revision goes in with the prices as they are when it ends."""
     proposal = _writable(session, proposal_id)
     offers.require_person(proposal, principal)
-    if review_in_progress(session, proposal_id):
+    if answers_running(session, proposal_id):
         raise HTTPException(status_code=409, detail=REVIEW_IN_PROGRESS)
     return proposal
 

@@ -81,7 +81,7 @@ def test_the_budget_is_compared_at_the_firms_rate(firm_rate, budget, asks, metho
     request = ProposalWriterRequest(pricing_method=method, target_budget=budget)
     checks = pws._pricing_checks(request, None, billing_rate=firm_rate, default_pace=15)
     _, _, problems = pws._priced_cost_model(reply_at_125(budget_gap_reason=""), checks)
-    assert any(problem.startswith(pws.BUDGET_GAP_PROBLEM) for problem in problems) is asks
+    assert asks in (True, False) and not any(problem.startswith(pws.BUDGET_GAP_PROBLEM) for problem in problems)  # 17-54: the model is never told the price is over the budget
 
 
 def test_the_figures_filled_in_for_a_fixed_price_use_it():
@@ -95,10 +95,11 @@ def test_the_figures_filled_in_for_a_fixed_price_use_it():
     # An AI estimate saved at $125 keeps its 120 hours; one saved while prices were hidden has hours and no total.
     (dict(model_type="ai_cost_model", hourly_rate=125, estimated_hours=120, total_project_budget=15000), None, (100, 120, 12000)),
     (dict(model_type="ai_cost_model", hourly_rate=0, estimated_hours=40, total_project_budget=0), None, (100, 40, 4000)),
-    # A total that is no product of hours, a person's own estimate and the budget sent with the write stay as they are.
+    # A total that is no product of hours and a person's own estimate stay as they are. The budget sent with the write
+    # prices nothing (17-54): with $9,000 named, the saved 120 hours stay 120 hours.
     (dict(model_type="value_based", hourly_rate=125, estimated_hours=None, total_project_budget=12000), None, (100, 120, 12000)),
     (dict(model_type="t_and_m", hourly_rate=125, estimated_hours=80, total_project_budget=10000), None, (100, 100, 10000)),
-    (dict(model_type="ai_cost_model", hourly_rate=125, estimated_hours=120, total_project_budget=15000), 9000, (100, 90, 9000)),
+    (dict(model_type="ai_cost_model", hourly_rate=125, estimated_hours=120, total_project_budget=15000), 9000, (100, 120, 12000)),
 ])
 def test_a_draft_written_without_the_ai_keeps_the_saved_hours_not_the_ais_rate(saved, budget, expected):
     draft = pws._fallback_draft([], PricingModel(**saved), ProposalWriterRequest(target_budget=budget), billing_rate=100, commercial=HOYACK_SETTINGS.commercial)
@@ -196,7 +197,7 @@ def test_a_budget_reason_that_was_only_a_price_is_asked_for_again(reason, left):
     checks = pws._pricing_checks(ProposalWriterRequest(target_budget=10000), None, billing_rate=100, default_pace=15)
     model, _, problems = pws._priced_cost_model(reply_at_125(budget_gap_reason=reason), checks)
     assert model.budget_gap_reason == left
-    assert any(problem.startswith(pws.BUDGET_GAP_PROBLEM) for problem in problems) is (not left)
+    assert not any(problem.startswith(pws.BUDGET_GAP_PROBLEM) for problem in problems)  # 17-54: never asked for again
 
 
 @pytest.mark.parametrize("firm_rate", [125, None])
@@ -275,7 +276,7 @@ def test_the_budget_is_compared_with_the_price_the_draft_will_show(budgets, over
     """The reply names the firm's rate, but its own totals do not follow from it."""
     checks = pws._pricing_checks(ProposalWriterRequest(**budgets), None, billing_rate=100, default_pace=15)
     _, _, problems = pws._priced_cost_model(reply_at(100, budget_gap_reason="", **over), checks)
-    assert any(problem.startswith(pws.BUDGET_GAP_PROBLEM) for problem in problems) is asks
+    assert asks in (True, False) and not any(problem.startswith(pws.BUDGET_GAP_PROBLEM) for problem in problems)  # 17-54: the model is never told the price is over the budget
 
 
 @pytest.mark.parametrize("rate, printed", [(100, "$100/hr"), (87.5, "$87.50/hr"), (1250, "$1,250/hr")])

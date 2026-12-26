@@ -305,6 +305,9 @@ def automatic_result(session, proposal_id, run_id=None):
         and not automatic
     ):
         status = "disabled"
+    # A person saved prices while the review ran: it is still this draft's review, and it goes on.
+    if not panel and run and (going := service.running_panel(session, proposal_id, run)):
+        panel, status = going, going.status
     # Only the prices changed since the last review: it still counts for every other section.
     prices_changed = False
     if not panel and status in {"disabled", "not_requested"} and (earlier := service.review_before_prices(session, run)):
@@ -359,6 +362,9 @@ def automatic_result(session, proposal_id, run_id=None):
         valid_reviews=report.get("valid_reviews") if report else None,
         expected_reviews=report.get("expected_reviews") if report else None,
         revision_status=panel.revision_status if panel else None,
+        # "held": a file was made while the review ran, so its changes wait for a press (POST .../revision/use). How many
+        # changes that is, for "The review is finished. It suggests N changes."
+        suggested_changes=len(revision["edits_applied"]) if revision and panel.revision_status == "held" else 0,
         revision_run_id=revision_run_id,
         selected_run_id=revision_run_id,
         finalized_run_id=finalized,

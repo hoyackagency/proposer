@@ -96,9 +96,10 @@ def _hour_items(session: Session, proposal: Proposal, model) -> list[EstimateIte
 
 def busy(session: Session, proposal: Proposal) -> str | None:
     from app.services import write_jobs
-    from app.services.adversarial.service import review_in_progress
+    from app.services.adversarial.service import answers_running
 
-    running = review_in_progress(session, proposal.id) or write_jobs.job_active(session, proposal.id) or write_jobs.writer_running(session, proposal.id)
+    # The automatic review does not hold the prices (17-54): only a draft that is being written does.
+    running = answers_running(session, proposal.id) or write_jobs.job_active(session, proposal.id) or write_jobs.writer_running(session, proposal.id)
     return BUSY if running else None
 
 

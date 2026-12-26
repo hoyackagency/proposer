@@ -159,6 +159,8 @@ def test_the_scope_section_of_an_export_opens_with_the_workspaces_words(db_sessi
     assert intro in markdown and ("Defer downstream automation" in markdown) is (org == ACME)
 
 
-def test_a_budget_the_firm_gave_is_named_without_the_ai():
+def test_a_budget_sizes_nothing_in_a_draft_written_without_the_ai():
+    """17-54: the client's budget steers no hours, no price and no scope, also when the AI is away."""
     draft = pws._fallback_draft([], None, ProposalWriterRequest(target_budget=9000), internal=False, billing_rate=100, commercial=HOYACK_SETTINGS.commercial)
-    assert draft.scope_limitations[0] == "Keep the first stage to work that fits within $9,000."
+    assert draft.scope_limitations[0] == "Keep the first stage to the work agreed in this proposal."
+    assert "9,000" not in draft.model_dump_json()

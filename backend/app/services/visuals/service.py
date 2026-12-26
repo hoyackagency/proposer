@@ -237,7 +237,7 @@ def state(session, proposal) -> dict:
         "locked": None if is_draft(proposal) else SENT_LOCK,  # why nothing here can change; reading stays open
         "standard": draft is not None,
         "applies": draft is not None and bool(proposal.include_visuals),
-        "review_in_progress": bool(adversarial.review_in_progress(session, proposal.id)),
+        "review_in_progress": bool(adversarial.answers_running(session, proposal.id)),  # what holds a person here: a pass alone
         "request": _request_payload(latest_request(session, proposal.id)),
         "slots": payload,
         "counts": counts,
@@ -269,8 +269,9 @@ def _require_draft(proposal) -> None:
 def _require_no_review(session, proposal) -> None:
     from app.services.adversarial import service as adversarial
 
-    if adversarial.review_in_progress(session, proposal.id):
-        raise VisualConflict("Wait for the automatic review to finish; its master revision may change the text the scenes come from")
+    # A person makes and picks a cover while the automatic review runs (17-54); only a draft being written holds it.
+    if adversarial.answers_running(session, proposal.id):
+        raise VisualConflict("Your answers are being put into the proposal. Make the cover when that is done, in a few minutes.")
 
 
 def _require_covers(proposal) -> None:

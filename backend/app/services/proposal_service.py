@@ -19,6 +19,9 @@ def proposal_detail(session: Session, proposal: Proposal) -> dict:
     ).first()
     pricing = session.exec(prices(select(PricingModel).where(PricingModel.proposal_id == proposal.id))).all()
     documents = session.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == proposal.id)).all()
+    from app.services.adversarial.service import made_before_review_end, review_spans
+
+    spans = review_spans(session, proposal.id) if documents else []
     client = session.get(Client, proposal.client_id)
     campaign_ids = _loads(proposal.campaign_ids_json) if proposal.campaign_ids_json else []
     campaigns = []
@@ -53,7 +56,9 @@ def proposal_detail(session: Session, proposal: Proposal) -> dict:
         "cross_examination": _cross_to_dict(cross) if cross else None,
         "pain_chain_analysis": _pain_to_dict(pain) if pain else None,
         "pricing": [record.model_dump(mode="json") for record in pricing],
-        "documents": [record.model_dump(mode="json") for record in documents],
+        # "Made before the review finished": said beside the file in the list, never inside the client's file (17-54).
+        "documents": [{**record.model_dump(mode="json"), "before_review_end": made_before_review_end(record.created_at, spans)}
+                      for record in documents],
     }
 
 

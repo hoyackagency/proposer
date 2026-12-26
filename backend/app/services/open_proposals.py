@@ -111,7 +111,7 @@ def waits_on(session: Session, proposal: Proposal, run, price: float, left_out: 
     from app.services.adversarial import dispatch, service as review
 
     if (write_jobs.job_active(session, proposal.id) or (run is not None and run.status == _RUNNING)
-            or review.review_in_progress(session, proposal.id)):
+            or review.answers_running(session, proposal.id)):  # not the automatic review: nobody waits for it (17-54)
         return "being_written", None, False
     if run is None or run.status == _FAILED:
         return "needs_draft", None, run is not None

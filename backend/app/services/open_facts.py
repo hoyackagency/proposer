@@ -21,9 +21,9 @@ def readable(session: Session, proposal: Proposal, run: AgentRun | None, need: s
     """The facts of a draft that waits on `need`, or None where they cannot be read: the list then says what it knows."""
     try:
         if need == "being_written":
-            from app.services.adversarial.service import review_in_progress
+            from app.services.adversarial.service import answers_running
 
-            return OpenFacts(checking=bool(review_in_progress(session, proposal.id)))
+            return OpenFacts(checking=bool(answers_running(session, proposal.id)))  # the automatic review is not waited for (17-54)
         if need == "needs_draft":
             return OpenFacts(has_brief=has_brief(session, proposal), open_questions=open_questions(session, proposal))
         questions, to_apply = review(session, run)
