@@ -64,6 +64,11 @@ def _close(work, older):
     work.writes.commit()
 
 
+def _theirs(made) -> bool:
+    """A person saved it from a read, or typed a value of their own where a read offered another (17-50)."""
+    return made["state"] == "saved" and not made["automatic"] or made.get("by") == "value"
+
+
 def take_out(work, principal, mine, refused) -> list[NotUndone]:
     """After an undo of everything in the newest read, of which `mine` were the saved paths: the same for the earlier ones.
     Returns what is still set and may have been there before."""
@@ -72,11 +77,12 @@ def take_out(work, principal, mine, refused) -> list[NotUndone]:
     seen = {_mark(path, made) for path, made in work.decisions.items()}
     told = {field.path for _, field in work.fields()}
     taken = {}
-    yours = {path for path, made in work.decisions.items() if made["state"] == "saved" and not made["automatic"]}
+    yours = {path for path, made in work.decisions.items() if _theirs(made)}
     lines = {_line(made) for path, made in work.decisions.items() if path in yours}
     for row in _rows(work):
         older = _open(work, row, principal)
-        yours |= (his := {path for path, made in older.decisions.items() if made["state"] == "saved" and not made["automatic"]})
+        yours |= (his := {path for path, made in older.decisions.items() if made["state"] == "saved" and not made["automatic"]}) | {
+            path for path, made in older.decisions.items() if _theirs(made)}
         lines |= {_line(older.decisions[path]) for path in his}
         told |= {field.path for _, field in older.fields()}
         saved = [path for path, made in older.decisions.items() if made["state"] == "saved" and made["automatic"] and "undo" in made

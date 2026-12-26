@@ -146,3 +146,19 @@ def test_after_an_undo_the_page_is_told_what_is_still_set_and_why(reader, db_ses
         assert path not in [one["path"] for one in told]
     now = settings(db_session)
     assert now.identity.signature is None and now.commercial.validity_days is None and now.commercial.payment_terms.fixed_price.deposit_percent != 25
+
+
+def test_payment_terms_a_person_typed_beside_what_a_read_offered_are_theirs_after_an_undo(reader, db_session):
+    """17-50, round after the fix: 35 percent was typed into the box while the file's 30 percent stood under "Also found".
+    After "Undo all of it" the page said "There before, and we cannot say who set it: ... payment terms"."""
+    now = settings(db_session).commercial.payment_terms.model_dump()
+    write(db_session, "commercial", payment_terms={**now, "fixed_price": {"deposit_percent": 25, "net_days": 15}})
+    reader.answers = {"services": {"commercial": {"payment_terms": quote({"fixed_price": {"deposit_percent": 30, "net_days": 15}}, "30 percent is due at signing")}},
+                      "business": {"address_lines": quote(["1 Oak Street", "Austin, TX 78701"], "1 Oak Street, Austin, TX 78701")}}
+    body = finish(reader.client, db_session, send(reader.client, texts=["30 percent is due at signing, in 15 days. 1 Oak Street, Austin, TX 78701."], fill_in="true"))
+    assert fields(body)[TERMS]["decision"] is None and settings(db_session).commercial.payment_terms.fixed_price.deposit_percent == 25
+    write(db_session, "commercial", payment_terms={**now, "fixed_price": {"deposit_percent": 35, "net_days": 15}})  # typed into the box
+    reader.client.post(f"{ROOT}/{body['id']}/save-stated")  # what the page does after a save of its own
+    told = reader.client.post(f"{ROOT}/{body['id']}/undo", json={"all": True}).json()["fill"]["still_set"]
+    assert ("payment terms", "yours") in {(one["label"], one["why"]) for one in told}
+    assert settings(db_session).commercial.payment_terms.fixed_price.deposit_percent == 35
