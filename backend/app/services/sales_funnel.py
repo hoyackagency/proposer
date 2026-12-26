@@ -31,6 +31,7 @@ from app.services import file_store
 from app.services.document_storage import resolve
 from app.services.export_check.model import ExportBlocked
 from app.services.offers import OfferRefused, export_guard
+from app.services.proposal_writer_service import lock_proposal_drafts
 
 LOGGER = logging.getLogger(__name__)
 MAX_HANDOFF_BYTES = 300 * 1024
@@ -357,6 +358,13 @@ def _states_another_offer(session: Session, markdown: str, document: GeneratedDo
 _OFFER_TABLE = "| Offer | Applies to | You save |"
 
 
+def _saved_markdown(session: Session, proposal: Proposal) -> GeneratedDocument:
+    """A new saved file for the room, made under the draft lock as the export route makes one: the automatic review's end
+    waits for it, then sees the file and keeps its changes for a press."""
+    lock_proposal_drafts(session, proposal.id)
+    return generate_markdown(session, proposal.id)
+
+
 def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
     job = session.get(WriteJob, handoff.write_job_id)
     proposal = session.get(Proposal, handoff.proposal_id)
@@ -388,13 +396,13 @@ def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
             .order_by(GeneratedDocument.created_at.desc())
         ).first()
         if markdown_document is None:
-            markdown_document = generate_markdown(session, proposal.id)
+            markdown_document = _saved_markdown(session, proposal)
         markdown_path = resolve(markdown_document.storage_key, proposal)
         if not file_store.materialize(markdown_path):
             return {**base, "status": "failed", "error": ROOM_ERROR}
         markdown = markdown_path.read_text(encoding="utf-8")
         if _states_another_date(markdown, markdown_document, proposal) or _states_another_offer(session, markdown, markdown_document, proposal):  # the page below states the date it has now
-            markdown_path = resolve(generate_markdown(session, proposal.id).storage_key, proposal)
+            markdown_path = resolve(_saved_markdown(session, proposal).storage_key, proposal)
             markdown = markdown_path.read_text(encoding="utf-8")
         html, _etag, _state = preview_html(session, proposal.id, "url")  # the cached preview, URL fonts (FB-32)
         documents = session.exec(

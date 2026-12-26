@@ -1112,6 +1112,51 @@ def test_use_them_writes_nothing_into_a_proposal_that_left(env):
         app.dependency_overrides.clear()
 
 
+def test_the_review_cannot_end_while_a_file_is_being_made(env, monkeypatch):
+    """An export holds the draft lock from before it reads the draft to the save of its file. The review's end waits for
+    it, then sees the file: its changes wait for a press, the file holds the draft that is still the draft, and the list
+    of files says it was made before the review finished."""
+    from sqlalchemy.exc import OperationalError
+    from app.api.routes import documents
+    from app.models.document import GeneratedDocument
+    from app.services.adversarial import worker
+    from app.services.export_check import gate
+
+    engine, pid = env
+    FakeTransport.behavior = "negative"
+    end_review = worker.finish
+    monkeypatch.setattr(worker, "finish", lambda *args: None)  # the review stops one step short of its end
+    panel = launch(env)
+    process_panel(engine, panel, FakeTransport, writer([("executive_summary", "Proposed approach.")]))
+    assert result(env, panel)["status"] == "revising"
+    # The review's own connection, which gives up at once where the worker would wait (SQLite has one write lock).
+    impatient = create_engine(str(engine.url), connect_args={"check_same_thread": False, "timeout": 0.2})
+    check, inside = gate.run, []
+
+    def run(*args, **kwargs):  # here the export has read the draft and has not saved its file's row yet
+        try:
+            end_review(impatient, panel)
+            inside.append("ended")
+        except OperationalError:
+            inside.append("waits")
+        return check(*args, **kwargs)
+
+    monkeypatch.setattr(gate, "run", run)
+    try:
+        with Session(engine) as s:
+            base = _latest_writer_run(s, pid).id
+            made = documents._export(pid, s, "markdown", False)
+            assert isinstance(made, GeneratedDocument) and inside == ["waits"], (made, inside)
+    finally:
+        impatient.dispose()
+    end_review(engine, panel)  # the file is saved: the review ends now
+    data = result(env, panel)
+    assert data["status"] == "completed" and data["revision_status"] == "held" and not data["selected_run_id"], data
+    with Session(engine) as s:
+        assert _latest_writer_run(s, pid).id == base
+        assert [d.before_review_end for d in documents.list_documents(pid, s)] == [True]
+
+
 def test_edit_during_master_revision_is_never_overwritten(env):
     FakeTransport.behavior = "negative"
     inner = writer([("executive_summary", "Proposed approach.")])
