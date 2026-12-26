@@ -4,6 +4,7 @@
 import json
 import logging
 import threading
+from time import monotonic
 from uuid import UUID, uuid4
 
 import pytest
@@ -160,13 +161,35 @@ def test_a_client_that_is_there_is_used_and_never_changed(firm, db_session, mode
     db_session.commit()
     body = press(firm).json()
     assert (body["client"]["id"], body["client"]["is_new"], body["client"]["contact_name"]) == (str(there.id), False, "Sam")
-    # By the domain of the email, when the name is written in another way.
-    text = "From kim@harbordental.com: we at Harbor Smiles need new laptops."
-    model["answer"] = {"title": "New laptops", "client_name": said("Harbor Smiles"), "contact_email": said("kim@harbordental.com")}
-    assert press(firm, text=text).json()["client"]["id"] == str(other.id)
     model["answer"] = {"title": "New laptops", "client_name": said("Elsewhere Ltd")}
     assert press(firm, text="Elsewhere Ltd needs new laptops").json()["client"]["is_new"] is True  # another workspace's stays unseen
     assert len(rows(db_session, Client)) == 4
+
+
+@pytest.mark.parametrize("host", ["comcast.net", "hotmail.co.uk", "a-provider-nobody-listed.net", "brightwaterdental.com"])
+def test_a_shared_email_domain_never_picks_the_client(firm, db_session, model, host):
+    there = Client(company_name="Alpha Plumbing", organization_id=CLIENT_ORG, contact_email=f"joe@{host}")
+    db_session.add(there)
+    db_session.commit()
+    text = EMAIL.replace("brightwaterdental.com", host)
+    model["answer"] = {**GOOD, "contact_email": said(f"morgan@{host}")}
+    body = press(firm, text=text).json()
+    assert (body["client"]["name"], body["client"]["is_new"], body["writing"]) == ("Brightwater Dental", True, "started")
+
+
+def test_a_client_known_by_the_email_alone_is_asked_about_before_the_writing(firm, db_session, model):
+    there = Client(company_name="Harbor Dental", organization_id=CLIENT_ORG, website="https://www.harbordental.com/")
+    db_session.add(there)
+    db_session.commit()
+    text = "We need 5 new laptops. Kim Doe, kim@harbordental.com"
+    # A person's name is no other company.
+    for name in ({}, {"client_name": said("Kim Doe"), "contact_name": said("Kim Doe")}):
+        model["answer"] = {"title": "New laptops", "contact_email": said("kim@harbordental.com"), **name}
+        body = press(firm, text=text).json()
+        assert (body["client"]["guess"], body["questions"], body["writing"]) == ("Harbor Dental", ["client"], "waiting")
+        done = firm.post(f"/api/v1/proposals/{body['proposal_id']}/intake", json={"client_name": "Harbor Dental"}).json()
+        assert (done["client"]["id"], done["client"]["is_new"], done["writing"]) == (str(there.id), False, "started")
+    assert [row.id for row in rows(db_session, Client)] == [there.id]
 
 
 def test_when_the_reading_fails_the_text_is_kept_and_one_question_is_asked(firm, db_session, model, caplog):
@@ -315,24 +338,24 @@ def test_everything_or_nothing(firm, db_session, model, monkeypatch):
     assert [rows(db_session, model) for model in (Client, Proposal, ProposalSource, QuoteLine, AgentRun)] == [[]] * 5
 
 
+class Reached(generation_usage.GenerationLimitReached):
+    def __init__(self):
+        Exception.__init__(self, "All used")
+
+    def detail(self):
+        return {"code": "generation_limit_reached", "message": "All used", "limit_kind": "proposals_per_month", "used": 5, "in_progress": 0,
+                "limit": 5, "resets_at": "2027-01-01T00:00:00Z", "plan": "p", "plan_name": "P"}
+
+
+def refuse(*_, **__):
+    raise Reached
+
+
 def test_who_may_and_what_the_plan_allows(firm, signed_in, db_session, model, monkeypatch):
     assert press(signed_in(person("viewer", CLIENT_ORG))).status_code == 403
     assert press(signed_in(bound_key("member", CLIENT_ORG), membership_role="member")).status_code == 403
     body = press(firm, write="false").json()
     assert signed_in(person("owner", GLOBEX)).post(f"/api/v1/proposals/{body['proposal_id']}/intake", json={"title": "x"}).status_code == 404
-
-    detail = {"code": "generation_limit_reached", "message": "All used", "limit_kind": "proposals_per_month", "used": 5, "in_progress": 0,
-              "limit": 5, "resets_at": "2027-01-01T00:00:00Z", "plan": "p", "plan_name": "P"}
-
-    class Reached(generation_usage.GenerationLimitReached):
-        def __init__(self):
-            Exception.__init__(self, "All used")
-
-        def detail(self):
-            return detail
-
-    def refuse(*_, **__):
-        raise Reached
 
     monkeypatch.setattr(generation_usage, "check", refuse)
     body = press(firm).json()  # made and kept; only the writing has no room

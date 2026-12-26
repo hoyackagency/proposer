@@ -548,28 +548,37 @@ def view(session: Session, proposal: Proposal) -> IntakeRead | None:
 
 # ---- the client ----
 
-def match(session: Session, name: str, *addresses: str | None) -> Client | None:
-    """The client the workspace has already: the same name but for Inc. and the like, else the same company domain."""
-    rows = session.exec(select(Client.id, Client.company_name, Client.legal_name, Client.contact_email, Client.website)
-                        .where(Client.membership_id.is_(None)).order_by(Client.created_at, Client.id)).all()
+def match(session: Session, name: str) -> Client | None:
+    """The client the workspace has already under this name, but for Inc. and the like."""
     key = _name_key(name)
     if key and key != _name_key(NEW_CLIENT):
-        for row in rows:
+        for row in session.exec(select(Client.id, Client.company_name, Client.legal_name).where(Client.membership_id.is_(None))
+                                .order_by(Client.created_at, Client.id)).all():
             if key in {_name_key(row[1]), _name_key(row[2])}:
                 return session.get(Client, row[0])
-    domains = {host for address in addresses if (host := _domain(address))}
-    for row in rows:
-        if domains & {_domain(row[3]), _domain(row[4])}:
-            return session.get(Client, row[0])
     return None
 
 
+def _at_domain(session: Session, *addresses: str | None) -> str:
+    """The name of a client with the same domain in its email or website. Strangers can share one, so this is only asked about."""
+    domains = {host for address in addresses if (host := _domain(address))}
+    for name, *theirs in session.exec(select(Client.company_name, Client.contact_email, Client.website)
+                                      .where(Client.membership_id.is_(None)).order_by(Client.created_at, Client.id)).all():
+        if domains & set(map(_domain, theirs)) and _name_key(name) != _name_key(NEW_CLIENT):
+            return name
+    return ""
+
+
 def _client(session: Session, found: Found, material: Material) -> tuple[Client, bool]:
-    """The client and whether it is a new one. One that was there is used as it is: nothing in it is changed."""
+    """The client and whether it is a new one. One that was there is used as it is: nothing in it is changed. A company
+    that the text names is never taken for another one; without such a name, one with the same domain is asked about."""
     site = material.site
     name = found.client or (site.name if site else "")
-    if known := match(session, name, found.email, site.address if site else None):
+    if known := match(session, name):
         return known, False
+    if not found.client or _name_key(found.client) == _name_key(found.contact):
+        if theirs := _at_domain(session, found.email, site.address if site else None):
+            name, found.guess = "", theirs
     client = Client(company_name=name or NEW_CLIENT, contact_name=found.contact or None, contact_email=found.email or None,
                     industry=found.business or None, location=found.place or None,
                     website=f"https://{site.host}" if site else None)
