@@ -15,6 +15,7 @@ from app.schemas.estimation_method import EstimationMethod
 from app.schemas.company_profile import (
     CompanyProfile, ExperienceEntry, clean_facts, known_checks, non_negative_rates, strip_policies, unique_ids,
 )
+from app.schemas.invoice_days import InvoiceDays
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.planning_document import PlanningTemplateDocument
 from app.schemas.quote import QuoteTerms
@@ -88,6 +89,7 @@ class CommercialSettings(BaseModel):
     # Added later (settings_store.LATER): left out of the stored document while at their default.
     validity_off: bool = False  # no expiration date by default; the days above are kept for when it is on again
     time_zone: str | None = None  # an IANA name; decides which day is today. None: the day of whoever asks (person_zone)
+    invoice_days: InvoiceDays | None = None  # when the monthly invoices of a new proposal go out. None: on the 1st of each month
 
     @model_validator(mode="after")
     def _pace_within_maximum(self) -> "CommercialSettings":

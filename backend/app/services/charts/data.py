@@ -384,7 +384,7 @@ def investment_spec(schedule: EngagementSchedule, *, height: int = 300) -> dict:
     if dated and any(i.date is None for i in schedule.invoices):
         raise ChartOmitted("the payment schedule has no dates")
     # The glance table offers this collapse; the chart uses it only above eight monthly invoices.
-    hidden = _hidden_months(schedule) if sum(i.label.startswith("Month ") for i in schedule.invoices) > 8 else []
+    hidden = _hidden_months(schedule) if sum(i.label.startswith(("Month ", "Invoice ")) for i in schedule.invoices) > 8 else []
     points = []
     for index, invoice in enumerate(schedule.invoices):
         if index in hidden and index != hidden[0]:
@@ -393,7 +393,8 @@ def investment_spec(schedule: EngagementSchedule, *, height: int = 300) -> dict:
         last_hidden = schedule.invoices[hidden[-1]] if collapsed else invoice
         before = schedule.invoices[index - 1].cumulative if index else 0
         amount = (_cents(last_hidden.cumulative) - _cents(before)) / 100 if collapsed else invoice.amount
-        label = f"{len(hidden)} more monthly invoices" if collapsed else invoice.label
+        more = "invoices" if invoice.label.startswith("Invoice ") else "monthly invoices"
+        label = f"{len(hidden)} more {more}" if collapsed else invoice.label
         points.append({"label": label, "week": round(invoice.week, 2), "date": invoice.date.isoformat() if invoice.date else None,
                        "amount": amount, "cumulative": last_hidden.cumulative, "amount_label": _invoice_money(schedule, amount),
                        "when_label": "…" if collapsed else _when(schedule, invoice),
