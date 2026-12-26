@@ -96,12 +96,13 @@ def test_zero_budget_prints_no_row() -> None:   # Review Focus 4
     assert "Your stated budget" not in render(model(client_budget=0), method="fixed_price")
 
 
-def test_one_correction_for_a_blank_reason_then_it_is_used(monkeypatch) -> None:
+def test_no_correction_is_asked_for_a_price_above_the_budget(monkeypatch) -> None:
+    """17-54: told that its price was over the client's budget, the model shrank the hours to fit. It is never told."""
     calls = []
     monkeypatch.setattr(pws.llm_tasks, "follow_up", lambda profile, task, outputs, reply, message, *, timeout:
                         calls.append(message) or raw_over(budget_gap_reason=REASON))
     cost, _ = pws._validated_pricing("proposal-pricing", TASK, {"pricing": raw_over(budget_gap_reason="")}, timeout=5, checks=CHECKS)
-    assert len(calls) == 1 and pws.BUDGET_GAP_PROBLEM in calls[0] and cost.budget_gap_reason == REASON
+    assert not [message for message in calls if pws.BUDGET_GAP_PROBLEM in message] and cost.budget_gap_reason == ""
 
 
 def test_blank_gap_reason_after_correction(monkeypatch) -> None:   # Review Focus 4
@@ -109,7 +110,7 @@ def test_blank_gap_reason_after_correction(monkeypatch) -> None:   # Review Focu
     monkeypatch.setattr(pws.llm_tasks, "follow_up", lambda profile, task, outputs, reply, message, *, timeout:
                         calls.append(message) or raw_over(budget_gap_reason=""))
     cost, _ = pws._validated_pricing("proposal-pricing", TASK, {"pricing": raw_over(budget_gap_reason="")}, timeout=5, checks=CHECKS)
-    assert len(calls) == 1 and cost.budget_gap_reason == ""
+    assert not calls and cost.budget_gap_reason == ""  # 17-54: no correction is asked; the firm's own sentence says the gap
     text = render(cost.model_copy(update={"client_budget": 55000}), method="fixed_price")
     assert "This price is $11,500 (21%) above your stated budget of $55,000.\n" in text
 
@@ -256,7 +257,7 @@ def test_monthly_overage_requests_one_reason_correction(monkeypatch, method, fie
     calls = []
     monkeypatch.setattr(pws.llm_tasks, "follow_up", lambda *a, **k: calls.append(a) or raw_over(budget_gap_reason=REASON, **fields))
     cost, _ = pws._validated_pricing("proposal-pricing", TASK, {"pricing": raw_over(**fields)}, timeout=5, checks=checks)
-    assert len(calls) == 1 and cost.budget_gap_reason == REASON
+    assert not calls and cost.budget_gap_reason != REASON  # 17-54: the model is never told it is over a budget
 
 
 def test_soft_first_reply_survives_an_unusable_correction(monkeypatch):
@@ -275,8 +276,9 @@ def test_request_fields_reach_persisted_payload_and_context(db_session):
     request = ProposalWriterRequest.model_validate({"target_budget": 55000, **RC3})
     context = pws._proposal_context(proposal, client, [], None, request, session=db_session)
     audit = revision.audit_offer(proposal, client, None, request, HOYACK_SETTINGS.commercial)
-    for line in pws._request_fact_lines(request):
-        assert line in context and line in audit
+    for line, kept_out in zip(pws._request_fact_lines(request), pws._request_fact_lines(request, budget_kept_out=True)):
+        assert kept_out in context and line in audit  # the writer reads no budget (17-54); the auditor, who sets no price, does
+    assert "55000" not in context and "25000" not in context
     assert pws._pricing_checks(request, proposal).method == "fixed_price"
     run = pws._create_running_writer_run(db_session, proposal, client, [], None, request)
     data = json.loads(run.input_json)

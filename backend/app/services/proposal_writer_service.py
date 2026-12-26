@@ -49,6 +49,7 @@ from app.schemas.proposal_writer import (
 )
 from app.schemas.gov import GovDraftUpdate, GovProposalDraft
 from app.services.variants import registry as variant_registry
+from app.services import client_budget
 from app.services import exhibits as exhibits_service
 from app.services import greeting
 from app.services import quote as quote_service
@@ -427,11 +428,12 @@ def _rc3_log_fields(request: ProposalWriterRequest) -> dict:
     return data
 
 
-def _request_fact_lines(request: ProposalWriterRequest, *, hidden: bool = False) -> list[str]:
-    """The request's facts as the writer reads them; `hidden` (prices are not shown) leaves the budget out."""
+def _request_fact_lines(request: ProposalWriterRequest, *, hidden: bool = False, budget_kept_out: bool = False) -> list[str]:
+    """The request's facts as the writer reads them; `hidden` (prices are not shown) leaves the budget out, and so does
+    `budget_kept_out` (a step that sets hours or a price never reads the client's budget)."""
     lines = []
     if request.target_monthly_budget is not None and not hidden:
-        lines.append(f"Target monthly budget: {request.target_monthly_budget}")
+        lines.append(client_budget.MONTHLY_RULE if budget_kept_out else f"Target monthly budget: {request.target_monthly_budget}")
     if request.start_date:
         lines.append(f"Requested start date: {request.start_date.isoformat()}")
     if request.target_date:
@@ -2963,8 +2965,9 @@ def _unpriced_figures(data: dict, checks: PricingChecks | None = None) -> list[s
         monthly = monthly_figure(priced, checks.method)
         over = ((checks.target_budget and total > checks.target_budget)
                 or (checks.target_monthly_budget and _above_monthly_budget(monthly, checks.target_monthly_budget, checks.method)))
-        if over and not str(data.get("budget_gap_reason") or "").strip():
-            problems.append(f"{BUDGET_GAP_PROBLEM} although the price exceeds the client's budget")
+        # 17-54: a price above the client's budget is no fault of the reply, and the model is never told of it (told, it
+        # shrank the hours to fit). The document says the gap in the firm's own sentence (BUDGET_OVER); a reason is extra.
+        del over
     return problems
 
 
@@ -3073,8 +3076,13 @@ def _proposal_context(
     *,
     session: Session,
     billing_rate: float | None = None,
+    budget_kept_out: bool = True,
 ) -> str:
-    """The writer's context. Agent settings and the company profile are read through `session`. excerpt_chars (the master revision only) cuts the long free text
+    """The writer's context. The client's budget is kept out of it (client_budget, 17-54) for every step that sets hours or
+    a price: the writer, the planner. Only the master revision reads it (`budget_kept_out=False`): it sets no price, and
+    it checks every figure of the draft against what it was given.
+
+    Agent settings and the company profile are read through `session`. excerpt_chars (the master revision only) cuts the long free text
     (proposal notes, the client's known context, Q&A answers) to bounded excerpts; campaign
     scope, constraints, budget, pricing method and rate and the writing rules stay whole.
 
@@ -3144,10 +3152,18 @@ def _proposal_context(
         )
         planning_rules = PLANNING_RULES_BLOCK
     request_facts = "\n".join(
-        _request_fact_lines(request, hidden=hidden) + (quote_service.writer_fact_lines(proposal) if standard_path else []))
+        _request_fact_lines(request, hidden=hidden, budget_kept_out=budget_kept_out) + (quote_service.writer_fact_lines(proposal) if standard_path else []))
     request_facts = f"\n{request_facts}" if request_facts else ""
     support_fact = f"{support_line(proposal, hidden=hidden)}\n" if standard_path else ""
-    budget_line = "" if hidden else f"Target client budget: {request.target_budget if request.target_budget is not None else 'not provided'}"
+    # The client's budget is kept from every step that sets hours or a price (client_budget, 17-54): the line says so, and
+    # the figure is taken out of the whole brief below, wherever the client's own words name it.
+    named_budgets = [request.target_budget, request.target_monthly_budget, *client_budget.named_for(session, proposal)] if budget_kept_out else []
+    if hidden:
+        budget_line = ""
+    elif budget_kept_out:
+        budget_line = client_budget.RULE if request.target_budget or named_budgets[2:] else client_budget.NONE
+    else:
+        budget_line = f"Target client budget: {request.target_budget if request.target_budget is not None else 'not provided'}"
     facts_block = request_facts.removeprefix("\n") if hidden else f"{budget_line}{request_facts}"
     # With an engine offer the price is the engine's and is shown, so a rate of 0 reads as no rate.
     rate_text = billing_rate_text(None if billing_rate == 0 and not hidden else billing_rate)
@@ -3174,17 +3190,18 @@ Discovery record:
 
 {writing_rules}{planning_rules}{experience_block}
 """
+    context = client_budget.kept_out(context, *named_budgets)
     return context + (f"\n{engine_facts.strip()}\n" if engine_facts else estimate_methods.writer_facts(session, proposal))
 
 
 def _fallback_budget(request: ProposalWriterRequest, pricing: PricingModel | None, billing_rate: float) -> float:
-    """What a draft written without the AI is priced at: the budget the request names, else the saved price. A saved AI
-    estimate keeps its hours, at the resolved rate; its total may come from a rate the AI named. 0 when there is neither,
-    and at a rate of 0, where a budget or an older estimate says nothing about the hours."""
+    """What a draft written without the AI is priced at: the saved price, never the budget the client named (17-54: the
+    price comes from the work). A saved AI estimate keeps its hours, at the resolved rate; its total may come from a rate
+    the AI named. 0 when there is no saved price, and at a rate of 0, where an older estimate says nothing about the hours."""
     if billing_rate == 0:
         return 0
-    if request.target_budget or pricing is None:
-        return request.target_budget or 0
+    if pricing is None:
+        return 0
     if pricing.model_type == "ai_cost_model" and (hours := pricing.estimated_hours or 0) > 0 \
             and abs(hours * pricing.hourly_rate - pricing.total_project_budget) < 1:
         return round(hours * billing_rate, 2)
