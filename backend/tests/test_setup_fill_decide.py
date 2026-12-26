@@ -992,8 +992,8 @@ def test_a_disputed_name_is_not_trusted_in_another_spelling_either(batch, given)
               about={"1": {"business": [given, "Birch IT", "Harbor Lane IT Services Inc."]}, "2": {"business": ["Harbor Lane LLC"]},
                      "3": {"business": ["Harbor Lane IT Services Inc."]}})  # nobody was asked about 2 and 3 yet
     batch.accept("source:1")
-    # The third name is another company's as far as anyone can tell, and nobody disputes it.
-    assert [batch.state(path) for path in (LEGAL, F % 0, F % 1, F % 2)] == ["conflict", "saved", "whose", "saved"]
+    # The third name is another company's as far as anyone can tell, and nobody disputes it. The yes is for its own file all the same.
+    assert [batch.state(path) for path in (LEGAL, F % 0, F % 1, F % 2)] == ["conflict", "saved", "whose", "whose"]
 
 
 @pytest.mark.parametrize("given", ["Harbor Lane Technology LLC", "HARBOR LANE TECHNOLOGY, L.L.C."])
@@ -1013,15 +1013,15 @@ def test_a_file_that_is_written_to_a_name_confirmed_later_is_not_ours(batch, wri
 
 
 @pytest.mark.parametrize("asked", [True, False])
-def test_a_yes_to_one_file_makes_the_next_one_with_that_name_ours(batch, asked):
-    """Not one that the owner was asked about already: that one keeps its question until its own answer."""
+def test_a_yes_to_one_file_is_no_yes_to_the_next_one_with_that_name(batch, asked):
+    """Whether the owner was asked about the other one already or not: each file has its own answer (17-50, 2)."""
     about = {key: {"business": ["Harbor Lane Technology LLC"]} for key in ("1", "2")}
     batch.add({F % 0: "We work.", F % 1: ("We bake.", {"source_ids": [2]})}, sources=_named(1, 2), about=about)
     if asked:
         batch.save()
         assert [batch.state(path) for path in (F % 0, F % 1)] == ["whose", "whose"]
     batch.accept("source:1")
-    assert [batch.state(path) for path in (F % 0, F % 1)] == ["saved", "whose" if asked else "saved"]
+    assert [batch.state(path) for path in (F % 0, F % 1)] == ["saved", "whose"]
 
 
 @pytest.mark.parametrize("kind", ["file", "url"])
