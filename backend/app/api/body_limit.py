@@ -83,6 +83,9 @@ def upload_limits(prefix: str) -> list[tuple[re.Pattern, int, str, str | None]]:
 
 
 UPLOAD_SLOTS = threading.BoundedSemaphore(4)
+INTAKE_SLOTS = threading.BoundedSemaphore(8)  # intakes that run at once, each waiting for a model for up to a minute
+SLOT_KEY = "northstar.upload_slot"
+_BUSY = "All upload slots are busy. Try again shortly."
 RECORDING_SLOTS = threading.BoundedSemaphore(1)
 
 
@@ -111,15 +114,12 @@ class _Slot:
             slots.release()
 
 
-def _released_after(receive, slot: _Slot):
-    """receive, giving the slot back with the last part of the body."""
-    async def last():
-        message = await receive()
-        if message.get("type") != "http.request" or not message.get("more_body"):
-            slot.release()
-        return message
-
-    return last
+def files_read(scope) -> None:
+    """Called by the route of a request that waits for a model after its files (the intake): the files are read and
+    parsed, so its upload slot is free for the next upload. Its place among the intakes stays until it answers."""
+    slot = scope.get(SLOT_KEY)
+    if slot is not None:
+        slot.release()
 
 
 class UploadBodyLimit:
@@ -130,7 +130,8 @@ class UploadBodyLimit:
         self.app = app
         self.limits = upload_limits(prefix)
         self.recording = re.compile(rf"^{re.escape(prefix)}/proposals/[^/]+/recordings/?$")
-        # It waits for a model after its body is in, so it gives its slot back then: four of them would stop every upload.
+        # It waits for a model after its files are read, so its route gives the upload slot back then (files_read): four
+        # of them would stop every upload. How many of them run at once has its own number (INTAKE_SLOTS).
         self.reads_on = re.compile(rf"^{re.escape(prefix)}/proposals/intake/?$")
 
     async def __call__(self, scope, receive, send):
@@ -153,18 +154,28 @@ class UploadBodyLimit:
                 return
             receive = bounded_receive(receive, cap, error)
         slots = RECORDING_SLOTS if recording else UPLOAD_SLOTS
-        reads_on = self.reads_on.fullmatch(path)
+        running = INTAKE_SLOTS if self.reads_on.fullmatch(path) else None
+        if running is not None and not running.acquire(blocking=False):
+            await _busy()(scope, receive, send)
+            return
         if not slots.acquire(blocking=False):
-            await JSONResponse({"detail": "All upload slots are busy. Try again shortly."}, status_code=503,
-                               headers={"Retry-After": "10", "Connection": "close"})(scope, receive, send)
+            if running is not None:
+                running.release()
+            await _busy()(scope, receive, send)
             return
         slot = _Slot(slots)
-        if reads_on:
-            receive = _released_after(receive, slot)
+        if running is not None:
+            scope[SLOT_KEY] = slot
         try:
             await self.app(scope, intake_deadline(receive, 3600 if recording else 180), send)
         finally:
             slot.release()
+            if running is not None:
+                running.release()
+
+
+def _busy() -> JSONResponse:
+    return JSONResponse({"detail": _BUSY}, status_code=503, headers={"Retry-After": "10", "Connection": "close"})
 
 
 def _content_length(scope) -> int | None:
