@@ -54,7 +54,7 @@ class IntakeRead(BaseModel):
     looks_formal: bool = Field(default=False, description="It reads as a formal request (RFP or RFQ).")
     formal: bool = Field(default=False, description="It is set up as a formal bid.")
     due: str | None = Field(default=None, description="When the answer is due, in the client's words.")
-    start: str | None = Field(default=None, description="When they want to start, in the client's words.")
+    start: str | None = Field(default=None, description="When they want the work to start, or to be done, in the client's words. It sets no date.")
     budget: str | None = Field(default=None, description="The budget they name. It is theirs and changes no price.")
     answered: list[IntakeAnswered] = []
     prices: IntakePrices = IntakePrices()

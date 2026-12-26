@@ -32,7 +32,7 @@ def start_from_what_you_have(request: Request, session: SessionDep,
                              brief_name: Annotated[str, Form(max_length=200)] = "",
                              write: Annotated[bool, Form(description="Start the writing by itself.")] = False,
                              principal: Principal | None = Caller) -> IntakeRead:
-    """Reads what was given in one go (10 to 30 seconds), finds or saves the client and makes the proposal with its
+    """Reads what was given in one go (a minute or two), finds or saves the client and makes the proposal with its
     sources, its service and the answers, all or nothing. With `write` the writing starts, unless a question is open."""
     if session.info.get("private_only"):
         raise HTTPException(403, "A private draft is made from the form.")
