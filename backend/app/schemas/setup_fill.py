@@ -279,6 +279,14 @@ class NeededPart(Draft):
     words: str  # the same for a sentence: "the title of the person who signs"
 
 
+class StillSet(Draft):
+    """What the setup still holds after an undo of everything, and why it was not taken out."""
+    path: str  # an undo of this path empties it, when `clear` says so
+    label: str  # for a sentence: "payment terms", "1 fact"
+    why: Literal["yours", "before"]  # the person typed it or said yes to it, or it was there and nobody can say who set it
+    clear: bool
+
+
 class SetupFillRead(Draft):
     id: UUID
     own_sources: list[int] | None = None  # the sources of this read, when it carries an earlier one on. None: all of them
@@ -299,6 +307,8 @@ class SetupFillRead(Draft):
     filled_in: int = 0  # "Undo all" takes these out.
     # What the setup still misses. An empty list: nothing. Only there for the newest batch and after its values were saved.
     needed: list[NeededPart] | None = Field(default=None, exclude_if=lambda value: value is None)
+    # After an undo of everything: what is set all the same, as it is now. Not there at any other time.
+    still_set: list[StillSet] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ApplyRequest(Draft):
