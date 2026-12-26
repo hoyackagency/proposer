@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 
 from app.api.deps import PersonIfOffered, SessionDep
 from app.models.proposal import Proposal
-from app.schemas.estimates import EstimateRead, HoursRangeUpdate, MethodEstimateRead, MethodEstimateWrite, PriceChoice, StartDateUpdate
+from app.schemas.estimates import EstimateRead, HoursRangeUpdate, InvoiceDaysUpdate, MethodEstimateRead, MethodEstimateWrite, PriceChoice, StartDateUpdate
 from app.services import write_jobs
 from app.services.adversarial.service import review_in_progress
 from app.services.engine_pricing import ConflictError
@@ -54,6 +54,15 @@ def save_start_date(proposal_id: UUID, payload: StartDateUpdate, session: Sessio
     """The day the work would start. With one, dates print in place of weeks."""
     try:
         return service.save_start_date(session, _free(session, proposal_id), payload.start_date)
+    except service.Refused as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.put("/invoice-days", dependencies=[PersonIfOffered], response_model=EstimateRead)
+def save_invoice_days(proposal_id: UUID, payload: InvoiceDaysUpdate, session: SessionDep):
+    """When this proposal's monthly invoices go out. Every page and graph reads the choice when it is made."""
+    try:
+        return service.save_invoice_days(session, _free(session, proposal_id), payload.invoice_days)
     except service.Refused as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

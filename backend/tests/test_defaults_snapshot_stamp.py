@@ -35,7 +35,7 @@ def test_create_stamps_the_snapshot(store_api):
     body = http.post("/api/v1/proposals", json={"client_id": str(client_id), "title": "New"}).json()
     s.expire_all()
     row = s.get(Proposal, UUID(body["id"]))
-    assert row.defaults.model_copy(update={"shows": None}) == current_defaults(s, row.organization_id)
+    assert row.defaults.model_copy(update={"shows": None, "invoice_days": None}) == current_defaults(s, row.organization_id)
     assert row.defaults.shows.drawings == "new"
     assert row.payment_terms_json is None and row.quote_terms_json is None and row.msa_fields_json == "{}"
 
@@ -62,7 +62,7 @@ def test_create_with_an_offering_is_stamped(store_api):
     assert response.status_code == 200, response.text
     s.expire_all()
     row = s.get(Proposal, UUID(response.json()["id"]))
-    assert row.defaults.model_copy(update={"shows": None}) == current_defaults(s, row.organization_id)
+    assert row.defaults.model_copy(update={"shows": None, "invoice_days": None}) == current_defaults(s, row.organization_id)
     assert row.defaults.shows.drawings == "new"
 
 
@@ -72,7 +72,7 @@ def test_sales_handoff_stamps_with_the_signed_organization(api, engine):  # noqa
     with Session(engine) as session:
         proposal = session.get(Proposal, UUID(created.json()["proposalId"]))
         assert proposal.organization_id == ORGANIZATION_ID
-        assert proposal.defaults.model_copy(update={"shows": None}) == current_defaults(session, ORGANIZATION_ID)
+        assert proposal.defaults.model_copy(update={"shows": None, "invoice_days": None}) == current_defaults(session, ORGANIZATION_ID)
 
 
 def test_a_snapshot_already_present_is_kept(db_session):
