@@ -16,7 +16,7 @@ from app.models.adversarial import (
     ReviewFinding,
     now,
 )
-from app.schemas.adversarial import PanelConfig, StartReview, FindingAnswer, ClusterAnswer
+from app.schemas.adversarial import PanelConfig, StartReview, FindingAnswer, ClusterAnswer, WaitingChanges
 from app.services.adversarial import service, store
 from app.services.last_change import touch
 from app.services.adversarial.transport import HermesTransport, TransportError
@@ -148,6 +148,15 @@ def cancel_review(proposal_id: UUID, panel_id: UUID, session: SessionDep):
     session.commit()
     session.refresh(panel)  # The commit expired the instance; detail() needs its columns.
     return service.detail(session, panel)
+
+
+@router.get(PREFIX + "/{panel_id}/revision/changes", response_model=WaitingChanges)
+def revision_changes(proposal_id: UUID, panel_id: UUID, session: SessionDep):
+    """ "See them": what the review's changes that wait for a press would change, section by section, with the old and
+    the new sentences. Read from the two drafts the review keeps; no model is asked."""
+    from app.services.adversarial import held_changes
+
+    return {"changes": held_changes.waiting(session, owned(session, proposal_id, panel_id))}
 
 
 @router.post(PREFIX + "/{panel_id}/revision/use")

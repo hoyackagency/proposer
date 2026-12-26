@@ -1069,6 +1069,51 @@ def test_a_proposal_marked_as_sent_during_the_review_keeps_its_text(env):
         assert status["terminal"] and status["revision_status"] == "held" and status["suggested_changes"] == 1
 
 
+def test_see_them_lists_what_the_waiting_revision_changes(env):
+    """ "See them": each change that waits is a section by its name with its old and new sentences, and the number the
+    page says ("It suggests N changes.") is the length of that same list. Once they are used, nothing waits."""
+    from fastapi.testclient import TestClient
+    from app.core.db import get_session
+    from app.main import app
+
+    FakeTransport.behavior = "negative"
+    inner = writer([("executive_summary", "Proposed approach.")])
+
+    def reviser(prepared):
+        _status(env, "sent")
+        return inner(prepared)
+
+    panel = launch(env)
+    with Session(env[0]) as s:
+        reviewed = json.loads(_latest_writer_run(s, env[1]).output_json)["executive_summary"]
+    process_panel(env[0], panel, FakeTransport, reviser)
+
+    def sessions():
+        with Session(env[0]) as s:
+            yield s
+
+    app.dependency_overrides[get_session] = sessions
+    try:
+        client = TestClient(app)
+        base = f"/api/v1/proposals/{env[1]}"
+        url = f"{base}/adversarial-reviews/{panel}/revision/changes"
+        changes = client.get(url)
+        assert changes.status_code == 200, changes.text
+        listed = changes.json()["changes"]
+        assert client.get(f"{base}/automatic-review").json()["suggested_changes"] == len(listed) == 1
+        assert listed[0]["section"] == "executive_summary" and listed[0]["title"] == "Executive Summary" and listed[0]["more"] == 0
+        edits = listed[0]["edits"]
+        assert edits and all(edit["before"] or edit["after"] for edit in edits)
+        assert any("Proposed approach." in (edit["after"] or "") for edit in edits)
+        assert all((edit["before"] or "") in reviewed for edit in edits)  # the old sentences are the reviewed draft's
+        assert client.get(f"/api/v1/proposals/{uuid4()}/adversarial-reviews/{panel}/revision/changes").status_code == 404
+        _status(env, "draft")
+        assert client.post(f"{base}/adversarial-reviews/{panel}/revision/use").status_code == 200
+        assert client.get(url).json() == {"changes": []}
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_use_them_writes_nothing_into_a_proposal_that_left(env):
     """ "Use them" on a sent or accepted proposal: 409 with the way out, and no new draft. Back in Draft it goes in."""
     from fastapi.testclient import TestClient
@@ -1155,6 +1200,50 @@ def test_the_review_cannot_end_while_a_file_is_being_made(env, monkeypatch):
     with Session(engine) as s:
         assert _latest_writer_run(s, pid).id == base
         assert [d.before_review_end for d in documents.list_documents(pid, s)] == [True]
+
+
+def test_an_export_goes_by_the_proposal_as_it_is_under_the_draft_lock(env, monkeypatch):
+    """Between an export's first read and its lock another request may save. A proposal accepted and marked sent in that
+    moment is exported as that proposal: a key may not make its copy, though it could when the request began, and a
+    person's file is made from the row as it is now."""
+    from app.api.routes import documents
+    from app.core.auth import Principal
+    from app.models.document import GeneratedDocument
+    from app.services.offer_templates import Refusal
+
+    engine, pid = env
+    lock, seen = documents.lock_proposal_drafts, []
+
+    def meanwhile(session, proposal_id):  # another request's save lands after this one's first read, before its lock
+        with Session(engine) as other:
+            proposal = other.get(Proposal, proposal_id)
+            proposal.status, proposal.acceptance_json = "sent", '{"recorded": true}'
+            other.add(proposal)
+            other.commit()
+        lock(session, proposal_id)
+
+    def generate(session, proposal_id, force=False):  # what the generator reads, in place of the file
+        proposal = session.get(Proposal, proposal_id)
+        seen.append((proposal.status, bool(proposal.acceptance_json)))
+        return seen[-1]
+
+    monkeypatch.setattr(documents, "lock_proposal_drafts", meanwhile)
+    monkeypatch.setitem(documents.GENERATORS, "markdown", generate)
+    key = Principal(person=None, organization_id=uuid4(), organization_slug="acme", role="member", via="api_key")
+    with Session(engine) as s:
+        documents._person_makes_copy(pid, s, key)  # allowed at the first read: no offer and no acceptance yet
+        with pytest.raises(Refusal) as refused:
+            documents._export(pid, s, "markdown", False, principal=key)
+        assert (refused.value.status, refused.value.code) == (403, "person_required") and seen == []
+        assert s.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == pid)).all() == []
+    with Session(engine) as s:
+        proposal = s.get(Proposal, pid)
+        proposal.status, proposal.acceptance_json = "draft", None
+        s.add(proposal)
+        s.commit()
+    with Session(engine) as s:
+        assert s.get(Proposal, pid).status == "draft"  # the first read
+        assert documents._export(pid, s, "markdown", False) == ("sent", True) and seen == [("sent", True)]
 
 
 def test_edit_during_master_revision_is_never_overwritten(env):

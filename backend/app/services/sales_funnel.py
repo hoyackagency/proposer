@@ -358,11 +358,46 @@ def _states_another_offer(session: Session, markdown: str, document: GeneratedDo
 _OFFER_TABLE = "| Offer | Applies to | You save |"
 
 
-def _saved_markdown(session: Session, proposal: Proposal) -> GeneratedDocument:
-    """A new saved file for the room, made under the draft lock as the export route makes one: the automatic review's end
-    waits for it, then sees the file and keeps its changes for a press."""
-    lock_proposal_drafts(session, proposal.id)
-    return generate_markdown(session, proposal.id)
+class _DraftBeingWritten(Exception):
+    """An owner-answer pass began writing the draft while the room's file waited for the draft lock: the room asks again."""
+
+
+def _current_markdown(session: Session, proposal_id: UUID) -> GeneratedDocument | None:
+    return session.exec(
+        select(GeneratedDocument)
+        .where(
+            GeneratedDocument.proposal_id == proposal_id,
+            GeneratedDocument.format == "md",
+            GeneratedDocument.superseded_by.is_(None),
+        )
+        .order_by(GeneratedDocument.created_at.desc())
+    ).first()
+
+
+def _saved_markdown(session: Session, handoff: SalesFunnelHandoff, proposal: Proposal,
+                    replacing: GeneratedDocument | None = None) -> GeneratedDocument:
+    """The saved file for the room, made under the draft lock as the export route makes one: the automatic review's end
+    waits for it, then sees the file and keeps its changes for a press. Nothing read before the lock is used after it:
+    the proposal and its lines are read again (the caller's `proposal` is that same row, now current), whose it is and
+    whether its draft is being written are asked again, and a file another question saved meanwhile is the room's file.
+    `replacing`: the file this one is to stand in for, so that only a newer one counts as saved meanwhile."""
+    proposal_id = proposal.id
+    lock_proposal_drafts(session, proposal_id)
+    proposal = session.get(Proposal, proposal_id, populate_existing=True)
+    if (proposal is None or str(proposal.organization_id) != str(handoff.organization_id)
+            or proposal.membership_id is not None):
+        raise SalesFunnelRejected(404, "Handoff not found")
+    session.expire(proposal, ["quote_lines"])
+    try:
+        delivery_guard(session, proposal_id)
+    except ValueError as exc:
+        if str(exc) == IN_PROGRESS:
+            raise _DraftBeingWritten from exc
+        raise
+    current = _current_markdown(session, proposal_id)
+    if current is not None and (replacing is None or current.id != replacing.id):
+        return current
+    return generate_markdown(session, proposal_id)
 
 
 def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
@@ -386,23 +421,15 @@ def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
     try:
         if not own_validity(proposal):  # a saved file must not outlive the date it states
             export_guard(proposal, open_day=earliest_open_day(session, proposal), session=session)
-        markdown_document = session.exec(
-            select(GeneratedDocument)
-            .where(
-                GeneratedDocument.proposal_id == proposal.id,
-                GeneratedDocument.format == "md",
-                GeneratedDocument.superseded_by.is_(None),
-            )
-            .order_by(GeneratedDocument.created_at.desc())
-        ).first()
+        markdown_document = _current_markdown(session, proposal.id)
         if markdown_document is None:
-            markdown_document = _saved_markdown(session, proposal)
+            markdown_document = _saved_markdown(session, handoff, proposal)
         markdown_path = resolve(markdown_document.storage_key, proposal)
         if not file_store.materialize(markdown_path):
             return {**base, "status": "failed", "error": ROOM_ERROR}
         markdown = markdown_path.read_text(encoding="utf-8")
         if _states_another_date(markdown, markdown_document, proposal) or _states_another_offer(session, markdown, markdown_document, proposal):  # the page below states the date it has now
-            markdown_path = resolve(_saved_markdown(session, proposal).storage_key, proposal)
+            markdown_path = resolve(_saved_markdown(session, handoff, proposal, markdown_document).storage_key, proposal)
             markdown = markdown_path.read_text(encoding="utf-8")
         html, _etag, _state = preview_html(session, proposal.id, "url")  # the cached preview, URL fonts (FB-32)
         documents = session.exec(
@@ -413,6 +440,8 @@ def generation_status(session: Session, handoff: SalesFunnelHandoff) -> dict:
             )
             .order_by(GeneratedDocument.created_at)
         ).all()
+    except _DraftBeingWritten:
+        return {**base, "status": "generating", "error": None}
     except (ExportBlocked, OfferRefused):
         # A person can clear this in the app. "failed" would make the room stop asking for good, so it keeps waiting.
         LOGGER.warning("sales_funnel.export_waits proposal_id=%s", proposal.id)
