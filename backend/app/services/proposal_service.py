@@ -32,6 +32,7 @@ def proposal_detail(session: Session, proposal: Proposal) -> dict:
     snapshot = known(DefaultsSnapshot, proposal.defaults_snapshot)[0]
     if snapshot is not None:
         snapshot.pop("shows", None)  # the proposal's own choice, no default: it gets a route of its own
+        snapshot.pop("invoice_days", None)  # the same: the estimate's route reads and saves it
     return {
         **proposal.model_dump(exclude={
             "bid_context_json", "msa_fields_json", "payment_terms_json", "experience_json", "engine_offer_json",

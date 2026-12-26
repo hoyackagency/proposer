@@ -14,6 +14,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Literal, NamedTuple
 
+from app.schemas.invoice_days import InvoiceDays
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.proposal_writer import DateRange, PricingCostModel
 from app.services.engine_pricing import OfferView
@@ -43,6 +44,8 @@ class Invoice:
     date: date | None
     amount: float
     cumulative: float
+    first_day: date | None = None  # the days the invoice is for, where the proposal has a choice of invoice days
+    last_day: date | None = None
 
 
 class Band(NamedTuple):
@@ -70,6 +73,7 @@ class EngagementSchedule:
     phase_basis: Literal["planned", "derived"] = "derived"
     bands: tuple[Band, ...] = ()
     prices_hidden: bool = False  # the draft shows no price: every amount here is 0, there are no invoices, and nothing prints one
+    invoice_rule: str | None = None  # when monthly invoices go out, in words; only where the proposal has that choice
 
 
 def is_trivial_for_charts(schedule: EngagementSchedule) -> bool:
@@ -357,17 +361,140 @@ def from_pricing_model(model: PricingCostModel, terms: PaymentTerms | None) -> E
                               phase_basis="planned" if planned else "derived", bands=_bands(model, weeks), prices_hidden=hidden)
 
 
+def _month(start: date, months: int) -> tuple[int, int]:
+    years, month = divmod(start.month - 1 + months, 12)
+    return start.year + years, month + 1
+
+
+def same_day_after(start: date, months: int) -> date:
+    """The same day of a later month, or that month's last day."""
+    year, month = _month(start, months)
+    return date(year, month, min(start.day, monthrange(year, month)[1]))
+
+
 def _months_after(start: date, months: int) -> date:
     """The same day of a later month, or that month's last day; a weekend moves to Monday."""
-    years, month = divmod(start.month - 1 + months, 12)
-    year, month = start.year + years, month + 1
-    day = date(year, month, min(start.day, monthrange(year, month)[1]))
+    day = same_day_after(start, months)
     return day + timedelta(days=7 - day.weekday() if day.weekday() > 4 else 0)
 
 
-def dated(schedule: EngagementSchedule, start: date) -> EngagementSchedule:
-    """The writer's schedule from the day a person typed: each week becomes the working day it falls on, and a monthly
-    invoice falls on the same day of each month."""
+def _nth_weekday(year: int, month: int, weekday: int, nth: int) -> date:
+    """The first to fourth, or with -1 the last, `weekday` (0 Monday) of a month."""
+    if nth < 0:
+        last = date(year, month, monthrange(year, month)[1])
+        return last - timedelta(days=(last.weekday() - weekday) % 7)
+    first = date(year, month, 1)
+    return first + timedelta(days=(weekday - first.weekday()) % 7 + 7 * (nth - 1))
+
+
+def invoice_days_between(start: date, end: date, days: InvoiceDays) -> list[date]:
+    """The invoice days of the rule after `start` and before `end`, in order. The day is the one chosen, also on a weekend."""
+    if days.rule == "repeat" and days.every != "month":
+        step = timedelta(days={"week": 7, "2_weeks": 14, "4_weeks": 28}[days.every])
+        day, out = start + timedelta(days=(days.weekday - start.weekday() - 1) % 7 + 1), []
+        while day < end:
+            out.append(day)
+            day += step
+        return out
+    out = []
+    for n in range((end.year - start.year) * 12 + end.month - start.month + 1):
+        year, month = _month(start, n)
+        if days.rule == "repeat":
+            day = _nth_weekday(year, month, days.weekday, days.nth)
+        else:  # the 1st, a chosen day, the last day (31), or without a number the day of the start date
+            day = date(year, month, min(1 if days.rule == "first" else days.day or start.day, monthrange(year, month)[1]))
+        if start < day < end:
+            out.append(day)
+    return out
+
+
+def _working_days(first: date, last: date) -> int:
+    """Monday to Friday, both days counted."""
+    return sum((first + timedelta(days=n)).weekday() < 5 for n in range((last - first).days + 1))
+
+
+def _month_days(year: int, month: int, working: bool) -> int:
+    last = monthrange(year, month)[1]
+    return _working_days(date(year, month, 1), date(year, month, last)) if working else last
+
+
+def _months_in(first: date, last: date, working: bool = False) -> float:
+    """The months from `first` through `last`: each day counts as one over the days of its month; by working days, each
+    Monday to Friday as one over those of its month."""
+    days = (first + timedelta(days=n) for n in range((last - first).days + 1))
+    return sum(1 / _month_days(day.year, day.month, working) for day in days if not working or day.weekday() < 5)
+
+
+FeeRow = tuple[date, int, date, date]  # the invoice day, cents, the first and the last day it is for
+
+
+def fee_rows(amount: int, total: int, start: date, months: int, days: InvoiceDays, period: int = 1) -> list[FeeRow]:
+    """A fee of `amount` cents every `period` months, paid ahead over `months` months from `start` and adding up to
+    `total`. The first invoice, at the start, is for the days up to the rule's first invoice day; every whole period
+    after it is the full amount; the last one is for the days that are left, so the term costs its months to the cent.
+    A repeat by weeks, which no month fits, shares the total by the days of each invoice. The days are calendar days, or
+    with `days.fee_by` the working days of each month."""
+    end = same_day_after(start, months)  # the first day after the term
+    cuts = invoice_days_between(start, end, days)
+    by_month = days.rule != "repeat" or days.every == "month"
+    cuts = cuts[::period] if by_month else cuts
+    firsts, lasts = [start] + cuts, [cut - timedelta(days=1) for cut in cuts] + [end - timedelta(days=1)]
+    weights = [_months_in(first, last, days.fee_by == "working_days") for first, last in zip(firsts, lasts)]
+    count, whole = len(firsts), months // period
+    parts = _allocate(weights, total)
+    if by_month and months % period == 0 and count in (whole, whole + 1) and count > 1:
+        first = amount if count == whole else min(amount, round(amount * weights[0] / period))
+        last = total - first - amount * (count - 2)
+        if last >= 0:
+            parts = [first] + [amount] * (count - 2) + [last]
+    return list(zip(firsts, parts, firsts, lasts))
+
+
+def _by_days(schedule: EngagementSchedule, start: date, end: date, days: InvoiceDays) -> list[Invoice] | None:
+    """The invoices of a schedule with monthly invoices by the proposal's invoice days; None: it keeps its even months.
+
+    Work by time: each invoice is the work up to the day before it, by the working days of that period (with
+    `days.time_by` by its calendar days), and the last one,
+    on the day the work ends, is the rest; the deposit is credited across them and a monthly ceiling still caps. A fixed
+    monthly fee: `fee_rows`. A plan too short for a monthly invoice keeps its one final invoice, as its terms say."""
+    terms, total = schedule.terms, _cents(schedule.total_price)
+    if terms is None or not any(i.label.startswith("Month ") for i in schedule.invoices):
+        return None
+    name = "Month" if days.rule != "repeat" or days.every == "month" else "Invoice"
+    covers: dict[str, tuple[date, date]] = {}
+    raw: list[Row] = []
+    if terms.type == "monthly_fee":
+        for number, (when, part, first, last) in enumerate(fee_rows(_cents(terms.monthly_amount), total, start, terms.term_months, days), 1):
+            raw.append((f"{name} {number}", (when - start).days / 7, when, part))
+            covers[raw[-1][0]] = (first, last)
+    elif terms.type == "deposit_monthly":
+        cuts = invoice_days_between(start, end, days)
+        firsts, lasts = [start] + cuts, [cut - timedelta(days=1) for cut in cuts] + [end]
+        deposit = sum(_cents(i.amount) for i in schedule.invoices if i.label == "Deposit")
+        count = (lambda first, last: (last - first).days + 1) if days.time_by == "calendar_days" else _working_days
+        accrued = _allocate([float(count(first, last)) for first, last in zip(firsts, lasts)], total)
+        amounts = [a - share for a, share in zip(accrued, _allocate([float(a) for a in accrued], deposit))]
+        if terms.monthly_ceiling:
+            try:
+                amounts = _cap(amounts, _cents(terms.monthly_ceiling))
+            except ValueError:  # the ceiling holds for even months only: the schedule keeps them
+                return None
+        raw.append(("Deposit", 0.0, start, deposit))
+        for number, (cut, amount) in enumerate(zip(cuts, amounts), 1):
+            raw.append((f"{name} {number}", (cut - start).days / 7, cut, amount))
+        raw.append(("Final", schedule.timeline_weeks, end, amounts[-1]))
+        covers = {label: period for (label, *_), period in zip(raw[1:], zip(firsts, lasts))}
+    else:
+        return None
+    return [dataclasses.replace(i, first_day=covers[i.label][0], last_day=covers[i.label][1]) if i.label in covers else i
+            for i in _close(raw)]
+
+
+def dated(schedule: EngagementSchedule, start: date, days: InvoiceDays | None = None) -> EngagementSchedule:
+    """The writer's schedule from the day a person typed: each week becomes the working day it falls on. `days` is the
+    proposal's choice of when monthly invoices go out: each invoice is then the work or the fee of its own days
+    (`_by_days`). Without one (a proposal from before the choice) a monthly invoice falls on the same day of each month
+    and keeps its even months."""
     def day_of(week: float) -> date:
         return calendar_end(start, Decimal(str(round(week, 6)))) if week > 0 else start
 
@@ -379,10 +506,36 @@ def dated(schedule: EngagementSchedule, start: date) -> EngagementSchedule:
             return _months_after(start, number - 1)
         return min(_months_after(start, number), day_of(schedule.timeline_weeks))  # never after the final invoice
 
+    by_days = _by_days(schedule, start, day_of(schedule.timeline_weeks), days) if days is not None else None
     return dataclasses.replace(
         schedule, start_date=start,
         phases=[dataclasses.replace(p, begin_date=day_of(p.begin), end_date=day_of(p.end)) for p in schedule.phases],
-        invoices=[dataclasses.replace(i, date=invoiced(i)) for i in schedule.invoices])
+        invoices=by_days if by_days is not None else [dataclasses.replace(i, date=invoiced(i)) for i in schedule.invoices])
+
+
+def with_invoice_rule(schedule: EngagementSchedule, days: InvoiceDays | None) -> EngagementSchedule:
+    """The schedule with the proposal's invoice rule in words, for a page that prints months and no dates, or the part
+    months of a fixed fee (`_compose`). Before `dated`: a repeat by weeks no longer names its invoices by the month."""
+    monthly = schedule.terms is not None and schedule.terms.type in ("deposit_monthly", "monthly_fee") \
+        and any(i.label.startswith("Month ") for i in schedule.invoices)
+    if days is None or not monthly:
+        return schedule
+    return dataclasses.replace(schedule, invoice_rule=days.words(fee=schedule.terms.type == "monthly_fee"))
+
+
+def next_invoice_words(invoice: Invoice) -> str:
+    """"March 1: $5,824.00 for February 10 to 28", for the Price step."""
+    def named(day: date, month: bool = True) -> str:
+        return f"{day:%B} {day.day}" if month else str(day.day)
+
+    words = f"{named(invoice.date)}: ${invoice.amount:,.2f}"
+    if invoice.first_day is None or invoice.last_day is None:
+        return words + (" at the start" if invoice.label == "Deposit" else "")
+    first, last = invoice.first_day, invoice.last_day
+    if first == last:
+        return f"{words} for {named(first)}"
+    year = f", {last.year}" if first.year != last.year else ""
+    return f"{words} for {named(first)} to {named(last, month=(first.year, first.month) != (last.year, last.month))}{year}"
 
 
 _TIMELINE_ROW = re.compile(r"^\| Estimated timeline \|.*$", re.M)
@@ -462,7 +615,8 @@ _ESCROW_ADVANCE = re.compile(r"invoice (\d+(?:\.\d+)?)% of each milestone price 
 _DEPOSIT = re.compile(r"invoice (\d+(?:\.\d+)?)% of the approved project budget up front as a project deposit")
 _DAYS_AFTER = re.compile(r"payment due (\d+) days after")
 _DUE_WITHIN = re.compile(r"[Ii]nvoices are due within (\d+) days")
-_MONTHLY_FEE = re.compile(r"invoice a flat monthly fee of \$([\d,]+(?:\.\d+)?) at the start of each month for (\d+) months?")
+_AT_MONTH_START = " at the start of each month"  # left out where the invoices repeat by weeks (`fee_words_for_days`)
+_MONTHLY_FEE = re.compile(rf"invoice a flat monthly fee of \$([\d,]+(?:\.\d+)?)(?:{_AT_MONTH_START})? for (\d+) months?")
 _CEILING = re.compile(r" ?(?:Monthly invoices|The final invoice) will not exceed \$(\d[\d,]*(?:\.\d+)?)\.")
 _REVIEW = re.compile(r"(\d+) business days to review")
 _UPWORK_HOURLY = re.compile(r"bills? the hours worked each week through an Upwork hourly contract(?:, with a weekly limit of (\d+) hours)?")
@@ -496,6 +650,15 @@ def terms_words_for_plan(text: str, model: PricingCostModel) -> str:
         return text
     return (text.replace(MONTHLY_WORDS, ONE_INVOICE_WORDS)
             .replace("Monthly invoices will not exceed", "The final invoice will not exceed"))
+
+
+def fee_words_for_days(pricing: str, terms: PaymentTerms | None, days: InvoiceDays | None) -> str:
+    """Pricing's sentence of a fixed monthly fee where the proposal's invoices repeat by weeks: none of them falls "at
+    the start of each month", so the words promise none, and the line under the payment table says when they go out. The
+    amount and the months stay, and the sentence still reads as the same terms. Any other choice keeps its words."""
+    if terms is None or terms.type != "monthly_fee" or days is None or days.rule != "repeat" or days.every == "month":
+        return pricing
+    return _MONTHLY_FEE.sub(lambda found: found[0].replace(_AT_MONTH_START, ""), pricing)
 
 
 def pricing_terms_paragraph(text: str) -> str | None:
@@ -763,13 +926,15 @@ def _invoice_label(invoice: Invoice) -> str:
     """The Invoice column: a monthly row says what it is; its month already sits in the When column."""
     if invoice.label.startswith("Week "):
         return "Weekly billing"
+    if invoice.label.startswith("Invoice "):  # a repeat by weeks
+        return "Invoice"
     return "Monthly invoice" if invoice.label.startswith("Month ") else invoice.label
 
 
 def _hidden_months(schedule: EngagementSchedule) -> list[int]:
     """Indexes of the monthly (or weekly) rows a collapse hides: all but the first and the final invoice (two or more, or none)."""
     last = len(schedule.invoices) - 1
-    months = [i for i, inv in enumerate(schedule.invoices) if inv.label.startswith(("Month ", "Week ")) and i != last]
+    months = [i for i, inv in enumerate(schedule.invoices) if inv.label.startswith(("Month ", "Week ", "Invoice ")) and i != last]
     return months[1:] if len(months) >= 3 else []
 
 
@@ -782,7 +947,8 @@ def _payment_table(schedule: EngagementSchedule, collapse: bool) -> str:
                 before = schedule.invoices[index - 1].cumulative
                 after = schedule.invoices[hidden[-1]].cumulative
                 summed = (_cents(after) - _cents(before)) / 100
-                more = "weekly billings" if schedule.invoices[index].label.startswith("Week ") else "monthly invoices"
+                first = schedule.invoices[index].label
+                more = "weekly billings" if first.startswith("Week ") else "invoices" if first.startswith("Invoice ") else "monthly invoices"
                 rows.append(f"| … | {len(hidden)} more {more} | {_invoice_money(schedule, summed)} | {_invoice_money(schedule, after)} |")
             continue
         rows.append(f"| {_cell_text(_when(schedule, inv))} | {_cell_text(_invoice_label(inv))} | {_invoice_money(schedule, inv.amount)} | "
@@ -845,6 +1011,13 @@ _TRIM_LEVELS = (
 )
 
 
+def _fee_in_parts(schedule: EngagementSchedule) -> bool:
+    """A fixed monthly fee that is not one invoice for each month of its term, as Pricing names it: a part month at each
+    end, or a repeat by weeks."""
+    terms = schedule.terms
+    return terms is not None and terms.type == "monthly_fee" and len(schedule.invoices) != terms.term_months
+
+
 def _compose(schedule, draft, level, *, terms_text, scope_hidden, chart, whole=None) -> str:
     cell_limit, collapse, assumptions_kept, out_limit = level
     summary = _summary(schedule)
@@ -853,6 +1026,9 @@ def _compose(schedule, draft, level, *, terms_text, scope_hidden, chart, whole=N
     parts = [summary, _scope_table(schedule, draft, cell_limit)]
     if schedule.invoices and terms_text:
         parts.append(_payment_table(schedule, collapse))
+        # The rule in words where the table has no dates to show it, and under dates where a fixed fee is billed in parts.
+        if schedule.invoice_rule and (schedule.start_date is None or _fee_in_parts(schedule)):
+            parts.append(schedule.invoice_rule)
         if chart and len(schedule.invoices) >= 2:
             parts.append("<!-- chart:investment -->")
     bullets = _assumption_bullets(schedule, draft)[:assumptions_kept]
