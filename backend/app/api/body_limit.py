@@ -72,6 +72,7 @@ def upload_limits(prefix: str) -> list[tuple[re.Pattern, int, str, str | None]]:
         (r"/setup/interview/answer", 2 * 1024 * 1024, "Shorten the setup answer.", None),
         (rf"/setup/autofill/{segment}/apply", 4 * 1024 * 1024, "Shorten the setup edits.", None),
         (r"/imports/(?:contract|extract-text|scan-proposal)", upload, _UPLOAD_TOO_LARGE, None),
+        (r"/proposals/intake", upload, _BATCH_TOO_LARGE, None),
         (rf"/proposals/{segment}/sources/documents", upload, "The document is larger than 25 MB", None),
         (rf"/proposals/{segment}/transcripts", upload,
          "The transcript file is larger than 25 MB. Upload a smaller file.", None),
@@ -98,6 +99,29 @@ def intake_deadline(receive, seconds):
     return timed
 
 
+class _Slot:
+    """A taken upload slot, given back once."""
+
+    def __init__(self, slots) -> None:
+        self.slots = slots
+
+    def release(self) -> None:
+        slots, self.slots = self.slots, None
+        if slots is not None:
+            slots.release()
+
+
+def _released_after(receive, slot: _Slot):
+    """receive, giving the slot back with the last part of the body."""
+    async def last():
+        message = await receive()
+        if message.get("type") != "http.request" or not message.get("more_body"):
+            slot.release()
+        return message
+
+    return last
+
+
 class UploadBodyLimit:
     """Caps the request body of the upload routes (module docstring). Pure ASGI: every other request passes through
     untouched."""
@@ -106,6 +130,8 @@ class UploadBodyLimit:
         self.app = app
         self.limits = upload_limits(prefix)
         self.recording = re.compile(rf"^{re.escape(prefix)}/proposals/[^/]+/recordings/?$")
+        # It waits for a model after its body is in, so it gives its slot back then: four of them would stop every upload.
+        self.reads_on = re.compile(rf"^{re.escape(prefix)}/proposals/intake/?$")
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] not in {"POST", "PUT"}:
@@ -127,14 +153,18 @@ class UploadBodyLimit:
                 return
             receive = bounded_receive(receive, cap, error)
         slots = RECORDING_SLOTS if recording else UPLOAD_SLOTS
+        reads_on = self.reads_on.fullmatch(path)
         if not slots.acquire(blocking=False):
             await JSONResponse({"detail": "All upload slots are busy. Try again shortly."}, status_code=503,
                                headers={"Retry-After": "10", "Connection": "close"})(scope, receive, send)
             return
+        slot = _Slot(slots)
+        if reads_on:
+            receive = _released_after(receive, slot)
         try:
             await self.app(scope, intake_deadline(receive, 3600 if recording else 180), send)
         finally:
-            slots.release()
+            slot.release()
 
 
 def _content_length(scope) -> int | None:

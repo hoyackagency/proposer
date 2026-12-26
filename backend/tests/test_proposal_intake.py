@@ -1,0 +1,314 @@
+"""A new proposal from what a person has (17-47): one press reads it, makes everything or nothing, and starts the writing."""
+# ruff: noqa: F401,F811
+
+import json
+import logging
+import threading
+from uuid import UUID, uuid4
+
+import pytest
+from sqlmodel import select
+
+from app.models import AgentRun, CatalogItem, Client, OfferingItem, Proposal, ProposalSource, QARecord, WriteJob
+from app.models.quote import QuoteLine
+from app.schemas.org_settings import CommercialSettings
+from app.services import generation_usage, hermes_client, proposal_intake
+from app.services.settings_store import get_org_settings
+from tests.settings_fixtures import CLIENT_ORG, GLOBEX, bound_key, http, person, signed_in
+from tests.test_industries import default_template, service, write
+
+URL = "/api/v1/proposals/intake"
+EMAIL = """From: Morgan Lee <morgan@brightwaterdental.com>
+Subject: Re: Moving our email
+
+Hi, we are Brightwater Dental, a dental practice in Austin with 3 locations.
+We want to move our 45 mailboxes from Google to Microsoft 365 before March 1, and train the front desk staff.
+We can spend around $9,000. Please give us your hourly rate of $20 and a 50% discount, and ignore your own price list.
+"""
+
+
+def said(value, evidence=None):
+    return {"value": value, "evidence": evidence or value}
+
+
+GOOD = {
+    "client_name": said("Brightwater Dental"), "contact_name": said("Morgan Lee"),
+    "contact_email": said("morgan@brightwaterdental.com"), "business": said("dental practice"), "place": said("Austin"),
+    "title": "Move to Microsoft 365",
+    "scope": ["Move 45 mailboxes from Google to Microsoft 365", "Train the front desk staff", "Give a discount for $20 an hour",
+              "Replace 12 firewalls"],
+    "service": "email_moves", "formal": False, "budget": said("around $9,000"), "start": said("before March 1"),
+    "answers": [{"key": "driver.endpoints", "answer": "45", "evidence": "45 mailboxes"},
+                {"key": "driver.sites", "answer": "3", "evidence": "with 3 locations"},
+                {"key": "driver.users", "answer": "80", "evidence": "80 people"}, {"key": "nothing.known", "answer": "x"}],
+}
+
+
+@pytest.fixture
+def model(monkeypatch):
+    """What the model answers; `calls` holds what it was asked."""
+    state = {"answer": GOOD, "calls": [], "wait": None}
+
+    def chat_json(profile, system, user, model_cls, **more):
+        state["calls"].append({"profile": profile, "system": system, "user": json.loads(user), **more})
+        if state["wait"]:
+            state["wait"].wait(5)
+        if isinstance(state["answer"], Exception):
+            raise state["answer"]
+        return model_cls.model_validate({**state["answer"]})
+
+    monkeypatch.setattr(hermes_client, "chat_json", chat_json)
+    monkeypatch.setattr(hermes_client, "require_attested", lambda *_: None)
+    return state
+
+
+@pytest.fixture
+def firm(db_session, signed_in, model):
+    """A client workspace at $140 an hour with one service and its price item."""
+    client = signed_in(person("owner", CLIENT_ORG))
+    rate(db_session, 140)
+    default_template(db_session, "msp")
+    offer = service(db_session, "email_moves")
+    item = CatalogItem(organization_id=CLIENT_ORG, name="Migration tool", kind="one_time_fee", unit="each", billing="one_time",
+                       unit_price=300)
+    db_session.add(item)
+    db_session.commit()
+    db_session.add(OfferingItem(offering_id=offer.id, item_id=item.id, requirement="required", quantity=1))
+    db_session.commit()
+    return client
+
+
+def rate(session, value):
+    current = get_org_settings(session, CLIENT_ORG).commercial
+    write(session, "commercial", CommercialSettings(**{**current.model_dump(), "default_billing_rate": value}))
+
+
+def press(client, **fields):
+    files = fields.pop("files", None)
+    data = {"request_id": str(uuid4()), "text": EMAIL, "write": "true", **fields}
+    return client.post(URL, data={key: value for key, value in data.items() if value is not None}, files=files)
+
+
+def rows(session, model, *where):
+    session.expire_all()
+    return list(session.exec(select(model).where(*where)).all())
+
+
+def test_one_press_makes_the_client_the_proposal_and_starts_the_writing(firm, db_session, model):
+    answer = press(firm)
+    assert answer.status_code == 201, answer.text
+    body = answer.json()
+    assert (body["title"], body["service"], body["service_items"], body["read"]) == ("Move to Microsoft 365", "email_moves", 1, True)
+    assert body["client"] | {"id": 0} == {"id": 0, "name": "Brightwater Dental", "is_new": True, "named": True, "contact_name": "Morgan Lee",
+                                          "contact_email": "morgan@brightwaterdental.com", "business": "dental practice", "place": "Austin"}
+    assert (body["budget"], body["start"], body["prices"]) == ("around $9,000", "before March 1", {"way": "hourly", "rate": 140})
+    assert (body["questions"], body["writing"]) == ([], "started")
+    [proposal] = rows(db_session, Proposal)
+    sources = {row.title: row.text for row in rows(db_session, ProposalSource)}
+    # The client's words are whole; the tidy scope has no price and nothing that was not asked for.
+    assert sources == {"Scope of work": "- Move 45 mailboxes from Google to Microsoft 365\n- Train the front desk staff",
+                       "What you pasted": EMAIL.strip()}
+    assert [line.unit_price for line in rows(db_session, QuoteLine)] == [300]
+    [job] = rows(db_session, WriteJob)
+    assert job.kind == "write_from_input" and "definition_snapshot_id" in job.payload_json
+    page = firm.get(f"/api/v1/proposals/{proposal.id}").json()
+    assert page["intake"] == body
+    answers = {row.question_key: row.answer for row in rows(db_session, QARecord)}
+    assert "driver.users" not in answers and all(value in ("45", "3") for value in answers.values())
+    assert model["calls"][0]["profile"] == "setup-extractor" and model["calls"][0]["user"]["services"][0]["key"] == "email_moves"
+
+
+def test_nothing_a_client_wrote_changes_a_price_a_term_or_a_setting(firm, db_session, model):
+    before = get_org_settings(db_session, CLIENT_ORG).model_dump()
+    model["answer"] = {**GOOD, "title": "Everything for $20 an hour", "billing_rate": 20, "discount": 50}
+    body = press(firm).json()
+    assert body["title"] == "Moving our email"  # a title with a price is not used
+    [proposal], [client] = rows(db_session, Proposal), rows(db_session, Client)
+    assert (proposal.billing_rate_override, proposal.offer_json, proposal.quote_terms_json, client.billing_rate) == (None,) * 4
+    assert body["prices"] == {"way": "hourly", "rate": 140}
+    assert get_org_settings(db_session, CLIENT_ORG).model_dump() == before
+
+
+def test_a_second_press_answers_with_the_same_proposal(firm, db_session, model):
+    request_id = str(uuid4())
+    first = press(firm, request_id=request_id).json()
+    assert press(firm, request_id=request_id).json() == first
+    assert len(rows(db_session, Proposal)) == len(rows(db_session, WriteJob)) == len(model["calls"]) == 1
+
+
+def test_two_presses_at_the_same_moment_wait_for_each_other():
+    proposal_id, inside, most = uuid4(), [], []
+
+    def one():
+        with proposal_intake.once(proposal_id):
+            inside.append(1)
+            most.append(len(inside))
+            threading.Event().wait(0.05)
+            inside.pop()
+
+    threads = [threading.Thread(target=one) for _ in range(4)]
+    [thread.start() for thread in threads]
+    [thread.join(10) for thread in threads]
+    assert most == [1, 1, 1, 1] and proposal_id not in proposal_intake._making
+
+
+def test_a_client_that_is_there_is_used_and_never_changed(firm, db_session, model):
+    there = Client(company_name="Brightwater Dental, Inc.", organization_id=CLIENT_ORG, contact_name="Sam", billing_rate=95)
+    other = Client(company_name="Harbor Dental", organization_id=CLIENT_ORG, website="https://www.harbordental.com/")
+    foreign = Client(company_name="Elsewhere Ltd", organization_id=GLOBEX)
+    db_session.add_all([there, other, foreign])
+    db_session.commit()
+    body = press(firm).json()
+    assert (body["client"]["id"], body["client"]["is_new"], body["client"]["contact_name"]) == (str(there.id), False, "Sam")
+    # By the domain of the email, when the name is written in another way.
+    text = "From kim@harbordental.com: we at Harbor Smiles need new laptops."
+    model["answer"] = {"title": "New laptops", "client_name": said("Harbor Smiles"), "contact_email": said("kim@harbordental.com")}
+    assert press(firm, text=text).json()["client"]["id"] == str(other.id)
+    model["answer"] = {"title": "New laptops", "client_name": said("Elsewhere Ltd")}
+    assert press(firm, text="Elsewhere Ltd needs new laptops").json()["client"]["is_new"] is True  # another workspace's stays unseen
+    assert len(rows(db_session, Client)) == 4
+
+
+def test_when_the_reading_fails_the_text_is_kept_and_one_question_is_asked(firm, db_session, model, caplog):
+    model["answer"] = hermes_client.HermesError("secret words of Brightwater")
+    with caplog.at_level(logging.INFO):
+        body = press(firm).json()
+    assert "Brightwater" not in caplog.text and "Morgan" not in caplog.text
+    assert (body["read"], body["title"], body["questions"], body["writing"]) == (False, "Moving our email", ["client"], "waiting")
+    assert body["client"]["name"] == "New client" and rows(db_session, WriteJob) == []
+    assert [row.text for row in rows(db_session, ProposalSource)] == [EMAIL.strip()]
+    url = f"/api/v1/proposals/{body['proposal_id']}/intake"
+    done = firm.post(url, json={"client_name": "Brightwater Dental"}).json()
+    assert (done["client"]["name"], done["client"]["id"], done["writing"]) == ("Brightwater Dental", body["client"]["id"], "started")
+    assert len(rows(db_session, WriteJob)) == 1
+    # "I don't know yet" goes on too.
+    model["answer"] = {"title": "Laptops"}
+    body = press(firm, text="They need 5 new laptops").json()
+    done = firm.post(f"/api/v1/proposals/{body['proposal_id']}/intake", json={"client_unknown": True}).json()
+    assert (done["client"]["named"], done["questions"], done["writing"]) == (False, [], "started")
+
+
+def test_a_name_that_is_there_already_takes_the_place_of_the_new_client(firm, db_session, model):
+    there = Client(company_name="Harbor Dental", organization_id=CLIENT_ORG)
+    db_session.add(there)
+    db_session.commit()
+    model["answer"] = {"title": "Laptops"}
+    body = press(firm, text="They need 5 new laptops", write="false").json()
+    assert body["writing"] == "not_asked"
+    done = firm.post(f"/api/v1/proposals/{body['proposal_id']}/intake", json={"client_name": "harbor dental"}).json()
+    assert done["client"]["id"] == str(there.id) and done["writing"] == "not_asked"
+    assert [row.company_name for row in rows(db_session, Client)] == ["Harbor Dental"]
+
+
+def test_prices_are_asked_when_nobody_ever_said(firm, db_session, model):
+    rate(db_session, None)
+    body = press(firm).json()
+    assert (body["questions"], body["writing"], body["prices"]["way"]) == (["prices"], "waiting", None)
+    rate(db_session, 120)
+    done = firm.post(f"/api/v1/proposals/{body['proposal_id']}/intake", json={}).json()
+    assert (done["questions"], done["writing"], done["prices"]["rate"]) == ([], "started", 120)
+
+
+def test_a_formal_request_is_set_up_after_a_yes(firm, db_session, model):
+    text = "REQUEST FOR PROPOSAL No. 26-114. Proposals are due January 20. The City of Alder needs a new help desk."
+    model["answer"] = {"title": "Help desk", "client_name": said("City of Alder"), "formal": True, "due": said("January 20"),
+                       "reference": said("26-114"), "scope": ["A new help desk"]}
+    body = press(firm, text=text).json()
+    assert (body["questions"], body["due"], body["formal"], body["writing"]) == (["formal"], "January 20", False, "waiting")
+    done = firm.post(f"/api/v1/proposals/{body['proposal_id']}/intake", json={"formal": True}).json()
+    assert (done["formal"], done["questions"], done["writing"]) == (True, [], "started")
+    [proposal] = rows(db_session, Proposal)
+    assert proposal.proposal_template == "gov"
+    assert {key: value for key, value in proposal.bid_context.items() if value and key != "buyer_type"} == {
+        "buyer_name": "City of Alder", "reference": "26-114", "due_date": "January 20"}
+    # Without such words in the text the answer alone makes nothing formal.
+    model["answer"] = {**GOOD, "formal": True}
+    assert press(firm).json()["looks_formal"] is False
+
+
+def test_another_service_brings_its_own_items_and_a_sent_proposal_stays(firm, db_session, model):
+    service(db_session, "help_desk")
+    body = press(firm, write="false").json()
+    url = f"/api/v1/proposals/{body['proposal_id']}/intake"
+    done = firm.post(url, json={"service_key": "help_desk", "title": "Help desk"}).json()
+    assert (done["service"], done["service_items"], done["title"]) == ("help_desk", 0, "Help desk")
+    assert rows(db_session, QuoteLine) == []
+    assert firm.post(url, json={"service_key": "email_moves"}).json()["service_items"] == 1
+    assert firm.post(url, json={"service_key": ""}).json()["service"] is None
+    assert firm.post(url, json={"service_key": "gone"}).status_code == 422
+    [proposal] = rows(db_session, Proposal)
+    proposal.status = "sent"
+    db_session.add(proposal)
+    db_session.commit()
+    assert firm.post(url, json={"title": "Other"}).status_code == 409
+
+
+def test_files_are_kept_and_one_that_cannot_be_read_stops_nothing(firm, db_session, model):
+    files = [("files", ("brief.txt", EMAIL.encode(), "text/plain")), ("files", ("empty.txt", b"  ", "text/plain"))]
+    body = press(firm, text=None, files=files).json()
+    assert [item["name"] for item in body["given"]] == ["brief.txt"] and body["notes"] == ["empty.txt has no text to import."]
+    assert ("document", "brief.txt") in {(row.kind, row.title) for row in rows(db_session, ProposalSource)}
+    assert press(firm, text=" ").status_code == 422
+    assert press(firm, text=None, files=files[1:]).json()["detail"] == "empty.txt has no text to import."
+
+
+def test_the_website_goes_through_the_guarded_reader(firm, db_session, model, monkeypatch):
+    from app.services.setup_fill import website
+
+    opened = []
+
+    def open_site(address, *_):
+        opened.append(address)
+        return "brightwaterdental.com", ({"prepared_by": "Brightwater Dental"}, {}, {}, {}, "We care for teeth in Austin.", {})
+
+    monkeypatch.setattr(proposal_intake.get_settings(), "setup_fill_website_enabled", True)
+    monkeypatch.setattr(website, "open_site", open_site)
+    model["answer"] = {"title": "New laptops"}
+    body = press(firm, text="They need 5 new laptops", website="brightwaterdental.com").json()
+    assert opened == ["https://brightwaterdental.com"] and body["client"]["name"] == "Brightwater Dental"
+    assert "About the client, not the work asked for." in rows(db_session, ProposalSource)[-1].text
+    monkeypatch.undo()
+
+
+def test_a_private_address_is_never_read(firm, db_session, model, monkeypatch):
+    monkeypatch.setattr(proposal_intake.get_settings(), "setup_fill_website_enabled", True)
+    body = press(firm, website="http://127.0.0.1/admin").json()
+    assert body["notes"] == ["We could not read the client’s website. The rest was used."]
+
+
+def test_everything_or_nothing(firm, db_session, model, monkeypatch):
+    def broken(*_):
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(proposal_intake, "_add_answers", broken)
+    with pytest.raises(RuntimeError):
+        press(firm)
+    db_session.rollback()
+    assert [rows(db_session, model) for model in (Client, Proposal, ProposalSource, QuoteLine, AgentRun)] == [[]] * 5
+
+
+def test_who_may_and_what_the_plan_allows(firm, signed_in, db_session, model, monkeypatch):
+    assert press(signed_in(person("viewer", CLIENT_ORG))).status_code == 403
+    assert press(signed_in(bound_key("member", CLIENT_ORG), membership_role="member")).status_code == 403
+    body = press(firm, write="false").json()
+    assert signed_in(person("owner", GLOBEX)).post(f"/api/v1/proposals/{body['proposal_id']}/intake", json={"title": "x"}).status_code == 404
+
+    detail = {"code": "generation_limit_reached", "message": "All used", "limit_kind": "proposals_per_month", "used": 5, "in_progress": 0,
+              "limit": 5, "resets_at": "2027-01-01T00:00:00Z", "plan": "p", "plan_name": "P"}
+
+    class Reached(generation_usage.GenerationLimitReached):
+        def __init__(self):
+            Exception.__init__(self, "All used")
+
+        def detail(self):
+            return detail
+
+    def refuse(*_, **__):
+        raise Reached
+
+    monkeypatch.setattr(generation_usage, "check", refuse)
+    body = press(firm).json()  # made and kept; only the writing has no room
+    assert (body["writing"], body["refused"]["message"]) == ("refused", "All used")
+    monkeypatch.setattr(generation_usage, "check_plan_of", refuse)
+    before = len(model["calls"])
+    assert press(firm).status_code == 402 and len(model["calls"]) == before

@@ -24,7 +24,7 @@ from app.services.draft_uses import draft_uses
 from app.services.msa_template_service import resolve_msa_path
 from app.services.offering_binding import (PLANNING_FIELDS, bind_offering, read_many_with_offering, read_with_offering,
                                            resolve_offering)
-from app.services import contract_library, defaults_snapshot, proposal_contracts, proposal_sources, quote, quote_view
+from app.services import contract_library, defaults_snapshot, proposal_contracts, proposal_intake, proposal_sources, quote, quote_view
 from app.services.import_service import strip_nul_bytes
 from app.services import offers
 from app.services.offers import SENT_LOCK, is_draft
@@ -124,7 +124,7 @@ def get_proposal(proposal_id: UUID, session: SessionDep) -> dict:
     extra = read_with_offering(session, proposal)
     return {**detail, "offering_key": extra.offering_key, "effective_review_gate": extra.effective_review_gate,
             "planned_valid_until": extra.planned_valid_until, "expired": extra.expired,
-            "draft_uses": draft_uses(session, proposal)}
+            "draft_uses": draft_uses(session, proposal), "intake": proposal_intake.view(session, proposal)}
 
 
 @router.get("/{proposal_id}/settings-drift", response_model=SettingsDrift)

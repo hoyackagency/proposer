@@ -73,6 +73,7 @@ CALLER_ROLES: dict[str, tuple[str, ...]] = {
     "visuals.scenes": ("art",),
     "visuals.judge": ("judge",),
     "pricing.suggest": ("pricing",),
+    "proposal.intake": ("setup",),
 }
 
 
