@@ -833,6 +833,7 @@ def _about(stored, found, known, plain, left_out):
     for source, text in plain.items():
         about[str(source)]["written_to"] = _written_to(businesses, text)
         about[str(source)]["headed"] = heading.headed(businesses, text)
+        about[str(source)]["job"] = facts.for_a_job(text)
         ours, street = partial(_own_domain, known=known), known.get("address", [])
         people_known = [name for name in known["people"] if "@" not in name]
         written = [line for one in found if one.path == _COMPANY + "address_lines" and source in one.source_ids

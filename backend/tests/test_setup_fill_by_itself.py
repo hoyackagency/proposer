@@ -412,14 +412,14 @@ def test_the_status_says_what_is_missing_and_what_is_held_back_in_words(reader, 
 
 OLD = ("Proposal: Produce ordering app for Tidemark Grocers\nPrepared for: Tidemark Grocers, 77 Harbor Row, Galveston, TX 77550\nPrepared by: Pinemill Networks\n"
        "Tidemark Grocers runs nine stores. Store managers order produce by phone and lose about six hours a week.\n"
-       "Produce ordering app: screens for store managers.\nWe train two people in each store. We answer questions for 30 days.\n")
+       "Produce ordering app: screens for store managers.\nWe do not subcontract field work. We answer questions for 30 days.\n")
 
 
 @pytest.mark.parametrize("as_file", [True, False])
 def test_a_client_of_a_past_proposal_never_becomes_a_fact_not_even_with_a_yes_to_the_file(reader, db_session, as_file):
     write(db_session, "identity", prepared_by="Pinemill Networks")
     said = {"Tidemark Grocers runs nine stores": "Tidemark Grocers runs nine stores", "Runs nine stores": "Tidemark Grocers runs nine stores",
-            "We train two people in each store": "We train two people in each store"}
+            "We do not subcontract field work": "We do not subcontract field work"}
     reader.answers = {"facts": {"facts": [quote(value, evidence) for value, evidence in said.items()]}}
     files = [("old-proposal.txt", OLD.encode(), "text/plain")] if as_file else []
     body = finish(reader.client, db_session, send(reader.client, *files, texts=[] if as_file else [OLD], fill_in="true"))
@@ -427,7 +427,7 @@ def test_a_client_of_a_past_proposal_never_becomes_a_fact_not_even_with_a_yes_to
         assert body["sources"][0]["asks"] == "now" and settings(db_session).writer.facts == []
         reader.client.post(f"{ROOT}/{body['id']}/apply", json={"accept": ["source:1"]})
         body = reader.client.get(f"{ROOT}/{body['id']}").json()
-    assert settings(db_session).writer.facts == ["We train two people in each store"]
+    assert settings(db_session).writer.facts == ["We do not subcontract field work"]
     assert {found(body, words)["hold"] for words in ("Tidemark Grocers runs", "Runs nine")} == {"unsure"}  # listed, each with its own yes
     path = found(body, "Tidemark Grocers runs")["path"]
     reader.client.post(f"{ROOT}/{body['id']}/apply", json={"accept": [path]})

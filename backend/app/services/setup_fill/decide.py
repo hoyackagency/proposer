@@ -41,7 +41,7 @@ from app.schemas.setup_fill import (
     SourceRead,
 )
 from app.services import contract_library, file_store, offerings, price_items, settings_store
-from app.services.setup_fill import by_itself, carry, combine, diff, facts, kinds, price_lists, repeats, retention, screen, targets
+from app.services.setup_fill import by_itself, carry, combine, diff, earlier, facts, kinds, price_lists, repeats, retention, screen, targets
 from app.services.setup_fill.apply import LOGO, RATE, _check_selection, _save
 from app.services.setup_fill.apply_rows import apply_row
 from app.services.setup_fill.screen import PROJECTS, SERVICES
@@ -303,7 +303,8 @@ class _Work:
             field.invalid_reason = now.invalid_reason
         elif section.id in ("facts.facts", "facts.rules"):
             lines = settings.writer.facts if section.id == "facts.facts" else settings.writer.policies
-            saved = field.proposed.strip().casefold() in {line.strip().casefold() for line in lines}
+            saved = field.proposed.strip().casefold() in {line.strip().casefold() for line in lines} or (
+                section.id == facts.FACTS and self.state(field.path) is None and facts.answered(field.proposed, lines))
             field.status, field.current = ("same", field.proposed) if saved else ("new_item", None)
         elif field.path == LOGO:
             field.current = {"logo_light": settings.identity.logo_light, "version": version}
@@ -539,6 +540,8 @@ class _Work:
             if section.id == facts.FACTS and facts.strength(field.proposed) and not (
                     screen.price(field.proposed) and re.search(r"\d", field.proposed)):  # a price waits as one, with a note
                 return "commitment"  # the reader, a file, a page or our own look at the text found it: it is the same promise
+            if section.id == facts.FACTS and isinstance(field.proposed, str) and self._of_a_job(field) and not facts.about_firm(field.proposed, field.evidence, names):
+                return "unsure"  # what an old proposal says of its own job is true for that client only
             held = self.held.get(path)
             if held == "same_name" and not self._has_namesake(section, field):
                 held = None
@@ -615,6 +618,11 @@ class _Work:
     def _others(self, field):
         """The names in its files and texts that are not known to be ours. A website is full of headings that look like names."""
         return tuple(name for source in self._of(field) if source.kind != "url" for name in self.about.get(str(source.id), {}).get("others", ()))
+
+    def _of_a_job(self, field):
+        """Whether only proposals and quotes for one client say it. Of a file that was read before this was kept, its name tells."""
+        told = self._of(field)
+        return bool(told) and all(self.about.get(str(source.id), {}).get("job", source.kind == "file" and facts.named_for_a_job(source.name)) for source in told)
 
     def _is_ours(self, section, field, whose):
         sources = [source for source in self._of(field) if whose.ours(source)]
@@ -1578,6 +1586,8 @@ class _Work:
         """`alone`: these and no others. A person who undoes one detail of the signer means all of them."""
         wanted = []
         for path in dict.fromkeys(paths):
+            if not alone and earlier.clear(self, path):
+                continue
             if path not in self.decisions and not self.find(path):
                 raise HTTPException(422, CHOOSE)
             if path.startswith(_PERSON + ".") and not alone:
@@ -1942,6 +1952,8 @@ def accept(session, fill, paths, edits, principal, quotes=None, own=False) -> Ap
             work.approved.pop(path, None)
             if work.state(path) == "saved":
                 work.decisions[path]["automatic"] = True
+        if again:
+            earlier.put_back(work, principal)  # before anything of this read takes the empty places
         work.automatic()
         work.result.settings_version = settings_store.current_version(work.writes, work.org)
         return work.result
@@ -1982,6 +1994,7 @@ def undo(session, fill, paths, principal, everything=False, own=False) -> tuple[
         work.undo_copies()
         if everything:
             work.take_out(mine, waiting, refused)
+            refused = [*refused, *earlier.take_out(work, principal, mine, refused)]
         work.refresh()
         return [*refused, *(NotUndone(path=path, message="An earlier text gave this, so it stays.") for path in others)]
 
