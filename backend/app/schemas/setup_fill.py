@@ -175,6 +175,7 @@ class Option(Draft):
     value: JsonValue
     source_ids: list[int]
     evidence: str | None = None
+    words: str | None = Field(default=None, exclude_if=lambda value: value is None)  # for its button. Worked out when a review is sent.
 
 
 class SetupDecision(Draft):
@@ -233,6 +234,9 @@ class SetupFieldRead(Draft):
     # Whether two of the options have no source in common. One source can give several answers, and then no source
     # disagrees with another. Only there when there are options. Worked out when a review is sent.
     sources_disagree: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    # What was found and what is saved instead, in the words of the setup page. For a batch, when the two are different.
+    words: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    saved_words: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SetupSectionRead(Draft):
@@ -267,6 +271,14 @@ class PriceQuestion(Draft):
     paths: list[str]  # of all its lists. A no is a skip of these.
 
 
+class NeededPart(Draft):
+    """One of the four things that a proposal cannot do without, and that is not there yet."""
+    id: Literal["account", "business", "services", "prices"]
+    part: str  # its name on the setup page: "Who signs"
+    missing: list[str]  # what of it: ["title"]
+    words: str  # the same for a sentence: "the title of the person who signs"
+
+
 class SetupFillRead(Draft):
     id: UUID
     status: Literal["queued", "waiting", "running", "completed", "failed"]
@@ -284,6 +296,8 @@ class SetupFillRead(Draft):
     price_questions: list[PriceQuestion] = Field(default_factory=list)  # worked out when a batch is sent, never stored
     # How many values were saved by themselves and are not undone, by this read or an earlier one that it carries on.
     filled_in: int = 0  # "Undo all" takes these out.
+    # What the setup still misses. An empty list: nothing. Only there for the newest batch and after its values were saved.
+    needed: list[NeededPart] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ApplyRequest(Draft):

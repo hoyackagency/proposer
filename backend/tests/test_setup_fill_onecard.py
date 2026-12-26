@@ -576,7 +576,7 @@ def test_the_legal_name_needs_a_legal_form_or_to_be_called_so(reader, db_session
     reader.answers = {"business": {key: [quote("Acme", "Acme")]}}
     _, found = read(reader, db_session, texts=[text])
     assert settings(db_session).identity.legal_name == (legal or "") and (LEGAL in fields(found)) == bool(legal)
-    assert not any(field["hold"] for field in fields(found).values())  # nobody is asked
+    assert not any(field["hold"] for path, field in fields(found).items() if not path.startswith("facts."))  # nobody is asked for a name, only for the warranty
 
 
 @pytest.mark.parametrize("text", ["The legal name of Acme is Harbor Tills LLC.", "Acme LLC is a trading name of Harbor Tills LLC."])

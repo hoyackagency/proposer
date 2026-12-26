@@ -1,5 +1,6 @@
 """Visuals in the preview, the PDF and the markdown export: the cover picture only; nothing changes without approved visuals."""
 
+import json
 import re
 import shutil
 import tempfile
@@ -127,6 +128,13 @@ def test_a_file_says_whether_its_cover_is_still_the_picked_one(visual_db) -> Non
     assert old()
     docs.generate_markdown(s, p.id, force=True)  # it has no cover, so it does not say
     assert not old()
+    before = docs.generate_docx(s, p.id, force=True)  # a file from the time when this was not kept
+    before.check_report_json = json.dumps({key: value for key, value in before.check_report.items() if key != "cover"})
+    s.add(before)
+    pick(first)
+    assert not old()  # the picture is older than the file: it may well be in it
+    pick(add_candidate(s, p.id))
+    assert old()  # the first cover came after the file
 
 
 def test_page_units_ignore_visual_markers() -> None:

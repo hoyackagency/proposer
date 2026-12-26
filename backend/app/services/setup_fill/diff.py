@@ -74,9 +74,9 @@ def own_yes(section_id, path, value) -> bool:
     if (section_id == "services.commercial" or path in kinds.ASKED
             or path.endswith((".default_billing_rate", ".pricing_table", ".may_name_client"))):
         return True
-    from app.services.setup_fill import screen  # it needs this module
+    from app.services.setup_fill import facts, screen  # they need this module
 
-    if screen.asks(section_id, path, value):
+    if screen.asks(section_id, path, value) or section_id == facts.FACTS and facts.strength(value):
         return True
     return isinstance(value, dict) and (value.get("default_billing_rate") is not None or any(
         value.get(key) for key in ("pricing_table", "may_name_client")))

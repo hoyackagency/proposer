@@ -11,12 +11,12 @@ from app.core import auth
 from app.models import Campaign, ContractTemplate, SetupFill
 from app.schemas.contract import CONTRACT_KINDS, TITLE_MAX_CHARS
 from app.schemas.org_settings import TYPED_PRICES
-from app.schemas.setup_fill import SETUP_FORMAT, SETUP_VERSION
+from app.schemas.setup_fill import SETUP_FORMAT, SETUP_VERSION, NeededPart
 from app.services.industries import renamed
 from app.services.industries.resolve import industry_of
 from app.services.planning_documents.templates import READY_MADE
 from app.services.settings_store import NEUTRAL_SETTINGS, get_org_settings
-from app.services.setup_fill import jobs, parse, zero
+from app.services.setup_fill import batch, decide, jobs, parse, words, zero
 from app.services.setup_fill.sections import SECTIONS
 
 CONTRACT_QUESTION = (
@@ -58,6 +58,16 @@ class StartingValue(BaseModel):
     value: str
 
 
+class HeldBack(BaseModel):
+    """A value that was found, and not saved because something else stands there. The person decides on the setup page."""
+    path: str
+    part: str  # where it stands on the setup page: "How you set your prices"
+    label: str
+    found: str  # "$125 an hour"
+    saved: str  # "$150 an hour"
+    sources: list[str]  # who said it: "hoyack.com", "Pasted text 1"
+
+
 class SetupStatus(BaseModel):
     steps: list[Step]
     next: str | None  # None too for someone who cannot set up the workspace
@@ -66,6 +76,10 @@ class SetupStatus(BaseModel):
     message: str | None = None
     starting_note: str | None = None
     starting_values: list[StartingValue] = []
+    # The four things that a proposal cannot do without, as the setup page counts them. `steps` counts more than these.
+    ready: bool = False  # nothing of the four is missing
+    needed: list[NeededPart] = []
+    held: list[HeldBack] = []  # for an owner
 
 
 class Question(BaseModel):
@@ -143,12 +157,60 @@ def _hours(number) -> str:
     return "1 hour" if number == 1 else f"{number.normalize():f} hours"
 
 
+def needed(session, organization_id, fill=None) -> list[NeededPart]:
+    """What is missing of who signs, the business name, one service and how prices are set. `fill`: the newest read. A service
+    that it found and that waits for the prices is there, as on the page."""
+    current = get_org_settings(session, organization_id)
+    signer, identity = current.identity.signature, current.identity
+    found = []
+
+    def add(key, missing, said):
+        found.append(NeededPart(id=key, part=words.PARTS[key], missing=missing, words=said))
+
+    if left := [name for name, value in (("name", signer and signer.name), ("title", signer and signer.title), ("email", signer and signer.email))
+                if not (value and value.strip())]:
+        add("account", left, "who signs, with a title and an email" if len(left) == 3 else f"the {' and the '.join(left)} of the person who signs")
+    if not identity.prepared_by.strip() or identity.prepared_by == NEUTRAL_SETTINGS.identity.prepared_by:
+        add("business", ["business name"], "your business name")
+    if not _services(session, organization_id) and not any(
+            field["path"].startswith("services.offerings[") and field.get("hold") == "rate_needed" and field["path"] not in fill.result_json.get("decisions", {})
+            for section in (fill.result_json.get("sections", []) if fill else []) for field in section["fields"]):
+        add("services", ["service"], "one service")
+    if decide._rate_open(current):
+        add("prices", ["hourly rate or another way"], "how you set your prices")
+    return found
+
+
+def held(session, organization_id, fill) -> list[HeldBack]:
+    """What the newest read found for a place where something else is saved now, both in words."""
+    if fill is None:
+        return []
+    current, review, result = get_org_settings(session, organization_id), jobs.read(fill), []
+    names = {source.id: source.name for source in review.sources}
+    for section in review.sections:
+        for field in section.fields:
+            if field.decision or field.status != "differs" or field.hold not in ("replaces", "conflict") or field.path.endswith("]"):
+                continue
+            # As it is now: a person may have changed it since the read.
+            now = decide._live(SECTIONS[section.id], field.path, current) if "[" not in field.path else field.current
+            found, saved = [one.words for one in field.options if one.words] or [field.words], words.of(field.path, words.like(now, field.proposed))
+            if all(found) and saved and saved not in found:
+                result.append(HeldBack(path=field.path, part=words.part(section.id, field.path), label=field.label, found=" or ".join(found), saved=saved,
+                                       sources=[names[one] for one in field.source_ids if one in names]))
+    return result
+
+
+def _services(session, organization_id) -> bool:
+    return session.exec(select(Campaign.id).where(Campaign.organization_id == organization_id,
+                        Campaign.kind == "offering", Campaign.is_active.is_(True)).limit(1)).first() is not None
+
+
 def status(session, organization_id, can_set_up=True):
     current = get_org_settings(session, organization_id)
+    fill = batch.last_read(session) if can_set_up else None
     identity, neutral = current.identity, NEUTRAL_SETTINGS
     signer = identity.signature
-    services = session.exec(select(Campaign.id).where(Campaign.organization_id == organization_id,
-                            Campaign.kind == "offering", Campaign.is_active.is_(True)).limit(1)).first()
+    services = _services(session, organization_id)
     contracts = session.exec(select(ContractTemplate.id).where(ContractTemplate.organization_id == organization_id,
                              ContractTemplate.archived_at.is_(None)).limit(1)).first()
     # Saving a signer also populates the project manager. It says nothing about contract review.
@@ -183,6 +245,7 @@ def status(session, organization_id, can_set_up=True):
             note = hours_note(session, organization_id, current)
         steps.append(Step(id=key, title=QUESTIONS[key][0], complete=not missing, missing=missing, note=note))
     pending = next((step.id for step in steps if not step.complete), None)
+    missing = needed(session, organization_id, fill)
     ours = starting_values(current)
     notes = [STARTING_NOTE] if ours else []
     if renamed.asked_again(session, organization_id, current):
@@ -190,7 +253,8 @@ def status(session, organization_id, can_set_up=True):
         notes.append(renamed.NOTE)
         ours.append(StartingValue(id="kind_of_work", label="Kind of work", value=renamed.QUESTION))
     return SetupStatus(steps=steps, next=pending if can_set_up else None, complete=pending is None, can_set_up=can_set_up,
-                       message=None if can_set_up else OWNER_ONLY, starting_note=" ".join(notes) or None, starting_values=ours)
+                       message=None if can_set_up else OWNER_ONLY, starting_note=" ".join(notes) or None, starting_values=ours,
+                       ready=not missing, needed=missing, held=held(session, organization_id, fill))
 
 
 def next_question(session, organization_id, progress, passed_over=()):

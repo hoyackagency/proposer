@@ -54,7 +54,12 @@ _PRICE = re.compile("|".join((
     rf"\bfrom\s+(?!{_YEAR}){_DIGITS}(?=\s*(?:$|[.;!)]))",
 )))
 _PERCENT = re.compile(rf"{_NUMBER}\s?(?:%|per\s?cent\b|pct\b)")
+# Money that a promise gives back. facts.py ranks by the same words, so what it finds is always held here too.
+NO_PAY = (r"\b(?:do|does|did|will|would|shall|need|have to)(?: not|n't)\s+(?:(?:have|need)\s+to\s+)?(?:pay|owe)\b", r"\b(?:don|doesn|won|wouldn)t\s+(?:(?:have|need)\s+to\s+)?(?:pay|owe)\b",
+          r"\b(?:pays?|owes?)\s+nothing\b", r"\bpenalt(?:y|ies)\b", r"\bor\s+(?:it|we|the\s+\w+)\b[^.!?;]{0,40}\bfree\b", r"\bat\s+no\s+(?:extra\s+|additional\s+)?(?:charge|cost)\b",
+          r"\bmoney[\s-]?back\b", r"\brefund\w*")
 _COMMITMENT = re.compile("|".join((
+    *NO_PAY,
     r"\bguarantee(?:s|d|ing)?\b", r"\bwarrant(?:y|ies|ied|s)\b", r"\brefund\w*", r"\bmoney[\s-]?back\b", r"\bfree of charge\b",
     r"\brisk[\s-]free\b", r"\bfree\s+(?:first\b|for\s+(?:the|your|a|an|one|all|new|\d+)\b)", rf"\b{_TIME}\s+(?:is\s+|are\s+)?free\b",
     r"\b(?:months?|years?)\s+(?:is\s+|are\s+)?free\b", r"\b(?:no|without)\s+(?:extra\s+|additional\s+)?(?:charges?|costs?)\b",

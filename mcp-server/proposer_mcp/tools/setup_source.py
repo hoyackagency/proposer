@@ -28,6 +28,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         It saves by itself what no person had set yet, so ask for no yes before or after it. filled lists what was
         saved. held lists what was not, with the reason: the owner decides on those on the setup page. Say both.
+        found and saved, on a row of held, are what was read and what the workspace has instead, in words: name both.
+        needed lists what the setup still misses, by the names of the setup page. An empty list: nothing is missing.
         status reading: it goes on by itself. Use get_filled_setup later. status refused: say what message says.
         """
         # fill_in: the server saves what it finds when the read ends, also when nobody looks on.
@@ -88,8 +90,10 @@ def _told(client, fill, sent=None):
                     filled.append(row)
             elif field["status"] != "same" and field.get("hold") not in (None, "guess", "whose") and (
                     sent is None or any(one <= sent for one in field.get("source_ids") or ())):
-                held.append({**row, "why": field["hold"]})
-    return {"id": fill["id"], "status": "completed", "filled": filled, "held": held}
+                both = {"found": field.get("words"), "saved": field.get("saved_words")} if field.get("saved_words") else {}
+                held.append({**row, "why": field["hold"], **both})
+    needed = {"needed": fill["needed"]} if fill.get("needed") is not None else {}
+    return {"id": fill["id"], "status": "completed", "filled": filled, "held": held, **needed}
 
 
 def _time(value):

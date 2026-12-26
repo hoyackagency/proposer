@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import UTC
 from pathlib import Path
 
 from app.services.visuals import service, slots, storage
@@ -79,12 +80,24 @@ def cover_mark(session, proposal) -> str:
 
 
 def file_has_old_cover(session, proposal) -> bool:
-    """Whether the newest file was made with another cover than the one picked now. A file that does not say is not old."""
+    """Whether the newest file was made with another cover than the one picked now. A file from
+    before this was kept does not say: it is old when the picture was made after it."""
     from app.services.quote_view import newest_file  # deferred: it reaches the documents, and they reach this module
 
     newest = newest_file(session, proposal.id)
-    made = (newest.check_report or {}).get("cover") if newest is not None else None
-    return made is not None and made != cover_mark(session, proposal)
+    if newest is None:
+        return False
+    made, now = (newest.check_report or {}).get("cover"), cover_mark(session, proposal)
+    if made is None:  # it cannot have a picture that was made after it, and a text file has none
+        if newest.format not in ("docx", "pdf"):
+            return False
+        picked = next((one for one in service.candidates_by_slot(session, proposal.id)["cover"] if str(one.id) == now), None)
+        return picked is not None and _utc(picked.created_at) > _utc(newest.created_at)
+    return made != now
+
+
+def _utc(at):
+    return at if at.tzinfo else at.replace(tzinfo=UTC)  # SQLite drops it
 
 
 def cover_lines(visuals: VisualSet | None) -> list[str]:
