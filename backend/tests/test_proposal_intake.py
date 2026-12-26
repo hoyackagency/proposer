@@ -59,6 +59,7 @@ def model(monkeypatch):
         return model_cls.model_validate({**state["answer"]})
 
     monkeypatch.setattr(hermes_client, "chat_json", chat_json)
+    proposal_intake._began.clear()
     monkeypatch.setattr(hermes_client, "require_attested", lambda *_: None)
     return state
 
@@ -409,7 +410,8 @@ def test_after_a_refusal_only_a_press_starts_the_writing(firm, db_session, model
     assert body["writing"] == "refused"
     url = f"/api/v1/proposals/{body['proposal_id']}/intake"
     assert firm.post(url, json={"title": "Better title"}).json()["writing"] == "refused" and rows(db_session, WriteJob) == []
-    assert press(firm, request_id=request_id).json()["writing"] == "started"  # the same press once more
+    # The same press once more says what is there and starts nothing: only a press on the proposal itself does.
+    assert press(firm, request_id=request_id).json()["writing"] == "refused" and rows(db_session, WriteJob) == []
     assert firm.post(url, json={"write": True}).json()["writing"] == "started" and len(rows(db_session, WriteJob)) == 1
 
 
@@ -433,3 +435,97 @@ def test_who_may_and_what_the_plan_allows(firm, signed_in, db_session, model, mo
     monkeypatch.setattr(generation_usage, "check_plan_of", refuse)
     before = len(model["calls"])
     assert press(firm).status_code == 402 and len(model["calls"]) == before
+
+
+def test_the_same_press_again_starts_nothing_and_a_sent_proposal_is_never_written(firm, db_session, model):
+    request_id = str(uuid4())
+    body = press(firm, request_id=request_id, write="false").json()
+    assert press(firm, request_id=request_id).json() == body and body["writing"] == "not_asked"
+    [proposal] = rows(db_session, Proposal)
+    proposal.status = "sent"
+    db_session.add(proposal)
+    db_session.commit()
+    answer = firm.post(f"/api/v1/proposals/{body['proposal_id']}/intake", json={"write": True})
+    assert answer.status_code == 409 and "was sent" in answer.json()["detail"]
+    proposal_intake.start_writing(db_session, rows(db_session, Proposal)[0], pressed=True)
+    assert rows(db_session, WriteJob) == [] and len(model["calls"]) == 1
+
+
+def test_a_name_is_looked_for_in_one_line_and_a_long_file_is_cut():
+    nobody = proposal_intake.Firm(set(), set())
+    notes = proposal_intake.Material([proposal_intake.Piece("text", "x", "Client:\n\n\nHarbor Bakery\nnew website")])
+    assert proposal_intake._guess(notes, nobody) == ""  # the name stands on the line of its label, or it is none
+    notes.pieces[0].text = "Client:  Harbor Bakery\nLena wants a new website"
+    assert proposal_intake._guess(notes, nobody) == "Harbor Bakery"
+    hostile = proposal_intake.Material([proposal_intake.Piece("text", "x", "A" + " \n" * 200_000 + "B " * 200_000 + "b")])
+    began = monotonic()
+    proposal_intake._guess(hostile, nobody)
+    assert proposal_intake._plain_title(hostile, "") == "New proposal" and monotonic() - began < 1
+    long = proposal_intake.gather(files=[("long.txt", lambda: b"word " * 100_000)])
+    assert len(long.pieces[0].text) <= proposal_intake.MAX_FILE_CHARS
+    assert long.notes == ["long.txt is very long, so only its first part was used."]
+
+
+def test_a_wrong_choice_costs_no_reading_and_a_reading_counts_whatever_becomes_of_it(firm, db_session, model, monkeypatch):
+    assert press(firm, client_id=str(uuid4())).status_code == 404
+    assert press(firm, service_key="gone").status_code == 422 and model["calls"] == []
+    monkeypatch.setattr(proposal_intake, "READS_PER_DAY", 2)
+    model["answer"] = RuntimeError("no answer")
+    assert press(firm, write="false").json()["read"] is False  # it failed, and it counts
+    model["answer"] = GOOD
+    assert press(firm, write="false").json()["read"] is True
+    for run in rows(db_session, AgentRun):  # as when the proposals are deleted
+        db_session.delete(run)
+    db_session.commit()
+    body = press(firm, write="false").json()
+    assert (body["read"], body["notes"], len(model["calls"])) == (False, [proposal_intake.NOT_READ], 2)
+
+
+def test_the_upload_slot_is_held_until_the_files_are_read_and_the_intakes_at_once_are_counted(monkeypatch):
+    import asyncio
+
+    from app.api import body_limit
+
+    uploads, intakes, seen, sent = threading.BoundedSemaphore(1), threading.BoundedSemaphore(1), [], []
+    monkeypatch.setattr(body_limit, "UPLOAD_SLOTS", uploads)
+    monkeypatch.setattr(body_limit, "INTAKE_SLOTS", intakes)
+
+    async def app(scope, receive, send):
+        await receive()
+        seen.append(("body is in", uploads._value, intakes._value))
+        body_limit.files_read(scope)
+        seen.append(("files are read", uploads._value, intakes._value))
+
+    async def receive():
+        return {"type": "http.request", "body": b"x", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/api/v1/proposals/intake", "headers": []}
+    limit = body_limit.UploadBodyLimit(app, "/api/v1")
+    asyncio.run(limit(dict(scope), receive, send))
+    assert seen == [("body is in", 0, 0), ("files are read", 1, 0)] and (uploads._value, intakes._value) == (1, 1)
+    intakes.acquire()  # one runs already
+    asyncio.run(limit(dict(scope), receive, send))
+    assert sent[0]["status"] == 503 and len(seen) == 2 and uploads._value == 1
+    order = []
+    proposal_intake.gather(files=[(name, lambda name=name: order.append(name) or b"words") for name in ("a.txt", "b.txt")])
+    assert order == ["a.txt", "b.txt"]
+
+
+def test_a_members_own_private_client_is_none_for_a_proposal_the_team_shares(firm, db_session, model):
+    private = Client(company_name="Only Mine", organization_id=CLIENT_ORG, membership_id=uuid4())
+    db_session.add(private)
+    db_session.commit()
+    with pytest.raises(LookupError):
+        proposal_intake.choice(db_session, private.id, None)
+    assert press(firm, client_id=str(private.id)).status_code == 404 and rows(db_session, Proposal) == [] and model["calls"] == []
+
+
+def test_the_firms_own_website_is_never_its_client():
+    material = proposal_intake.Material([proposal_intake.Piece("text", "x", "They need 5 laptops")],
+                                        site=proposal_intake.Site(host="www.acme-it.com", address="https://acme-it.com/about", name="Acme IT"))
+    proposal_intake._not_own_site(material, proposal_intake.Firm({"acme it"}, {"acme-it.com"}))
+    assert material.site is None and material.notes == [proposal_intake.OWN_SITE]
+    assert [given.kind for given in material.given] == ["text"]

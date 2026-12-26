@@ -14,7 +14,6 @@ import json
 import logging
 import re
 import threading
-from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -60,6 +59,7 @@ TIMEOUT_SECONDS = 45.0  # of one call; an answer that cannot be used is asked fo
 WEBSITE_SECONDS = 12.0
 MAX_FILES = 10
 MAX_MATERIAL, MAX_WEBSITE = 48_000, 5_000  # characters the model reads
+MAX_FILE_CHARS = 4 * SCOPE_MAX_CHARS  # characters kept of one file; pasted text has its own cap (SCOPE_MAX_CHARS)
 MAX_SERVICES, MAX_QUESTIONS = 40, 40
 SHORT_TEXT = 280  # characters. So little needs no tidy version beside it.
 NEW_CLIENT = "New client"
@@ -67,6 +67,7 @@ SCOPE_TITLE, PASTED_TITLE = "Scope of work", "What you pasted"
 NOTHING_GIVEN = "Say what the job is: paste the client’s email, add a file, or describe it in a few words."
 TOO_LONG = "This text is very long. Add it as a file instead."
 TOO_MANY_FILES = f"Add at most {MAX_FILES} files."
+OWN_SITE = "That website is your own firm’s, so it was not used for the client."
 NOT_READ = "We could not read this by ourselves just now, so your text went in as it is."
 _IDS = UUID("6d1f8a52-0b7e-4d0c-9a5e-2f6f0d0f4747")
 
@@ -127,9 +128,10 @@ class Material:
                 + ([IntakeGiven(kind="website", name=self.site.host)] if self.site else []))
 
 
-def gather(*, text: str = "", brief: str = "", brief_name: str = "", files: list[tuple[str, bytes]] = (),
+def gather(*, text: str = "", brief: str = "", brief_name: str = "", files: list[tuple[str, bytes | Callable[[], bytes]]] = (),
            address: str = "") -> Material:
-    """Reads what was given. One file or website that cannot be read never stops the rest: it is said in a note."""
+    """Reads what was given. One file or website that cannot be read never stops the rest: it is said in a note. A file
+    may come as a function that reads it, so that only one of them is in memory at a time."""
     if len(text) > SCOPE_MAX_CHARS or len(brief) > SCOPE_MAX_CHARS:
         raise Refused(TOO_LONG)
     if len(files) > MAX_FILES:
@@ -140,9 +142,16 @@ def gather(*, text: str = "", brief: str = "", brief_name: str = "", files: list
             found.pieces.append(Piece(kind, name, words))
     for filename, data in files:
         try:
-            found.pieces.append(Piece("file", *proposal_sources.document_text(filename, data)))
+            name, words = proposal_sources.document_text(filename, data() if callable(data) else data)
         except ValueError as exc:
             found.notes.append(f"{exc}".rstrip(".") + ".")
+            continue
+        finally:
+            del data
+        if len(words) > MAX_FILE_CHARS:
+            words = words[:MAX_FILE_CHARS].rstrip()
+            found.notes.append(f"{_line(name, 120)} is very long, so only its first part was used.")
+        found.pieces.append(Piece("file", name, words))
     if not found.pieces:
         raise Refused(found.notes[0] if found.notes else NOTHING_GIVEN)
     if address.strip():
@@ -310,7 +319,7 @@ def checked(answer: Answer, material: Material, firm: Firm, services: dict[str, 
     if _names_the_job(answer.title) and grounding.numbers_supported(answer.title, source):
         found.title = answer.title
     for line in answer.scope:
-        line = _line(re.sub(r"^\s*(?:[-•*]|\d+[.)])\s+", "", line), 500)
+        line = _line(re.sub(r"^(?:[-•*]|\d{1,3}[.)])[^\S\n]+", "", line[:2_000].strip()), 500)
         if line and line not in found.scope and _supported(line, source):
             found.scope.append(line)
     found.scope = found.scope[:14]
@@ -340,6 +349,7 @@ def checked(answer: Answer, material: Material, firm: Firm, services: dict[str, 
 _GREETING = r"(?:hi|hello|hey|dear|good (?:morning|afternoon|evening)|thanks|thank you|from|to|cc|date|sent|subject)\b"
 MAX_PLAIN_TITLE = 60  # characters. What is longer is a sentence or notes, and no title.
 _TOP = 4_000  # characters of a piece in which its subject and the client's name are looked for
+_ROW = 400  # characters of one line that are looked at
 
 
 def _plain_title(material: Material, client: str) -> str:
@@ -350,7 +360,7 @@ def _plain_title(material: Material, client: str) -> str:
         if subject := re.search(r"^[^\S\n]*subject:[^\S\n]*(?:(?:re|fwd?|aw)[^\S\n]*:[^\S\n]*)*(\S.*)$", piece.text.lstrip()[:_TOP],
                                 re.IGNORECASE | re.MULTILINE):
             return _line(subject.group(1), 80) if _names_the_job(subject.group(1)[:300]) else _title_for(client)
-    first = next((line for piece in material.pieces for raw in piece.text.splitlines() if (line := _line(raw, 200))), "")
+    first = next((line for piece in material.pieces for raw in piece.text.lstrip()[:_TOP].splitlines() if (line := _line(raw[:_ROW], 200))), "")
     if (8 <= len(first) <= MAX_PLAIN_TITLE and not re.search(r"[,;:@$]", first) and not re.match(_GREETING, first, re.IGNORECASE)
             and _names_the_job(first)):
         return first.rstrip(".!?")
@@ -362,7 +372,7 @@ def _title_for(client: str) -> str:
 
 
 _WORD = r"[A-Z0-9][\w&'’.-]*"
-_NAME = re.compile(rf"({_WORD}(?:\s+(?:of|and|the|&|{_WORD}))*)\s*(?:[,;:\n–—-]|$)")
+_NAME = re.compile(rf"({_WORD}(?:[^\S\n]+(?:of|and|the|&|{_WORD}))*)[^\S\n]*(?:[,;:–—-]|$)")  # of one line
 
 
 def _guess(material: Material, firm: Firm) -> str:
@@ -370,8 +380,9 @@ def _guess(material: Material, firm: Firm) -> str:
     It is only ever asked about."""
     for piece in material.pieces:
         text = piece.text.strip()[:_TOP]
-        labelled = re.search(r"^[^\S\n]*(?:client|customer|company)[^\S\n]*:\s*", text, re.IGNORECASE | re.MULTILINE)
-        name = _NAME.match(text[labelled.end():] if labelled else text)
+        # Line by line, and [^\S\n] and never \s: nothing here looks across a row of empty lines.
+        labelled = re.search(r"^[^\S\n]*(?:client|customer|company)[^\S\n]*:[^\S\n]*", text, re.IGNORECASE | re.MULTILINE)
+        name = _NAME.match((text[labelled.end():] if labelled else text).split("\n", 1)[0][:_ROW])
         words = _line(name.group(1), 80) if name else ""
         if words and len(words.split()) <= 6 and not re.match(_GREETING, words, re.IGNORECASE) and _name_key(words) not in firm.names:
             return words
@@ -380,29 +391,39 @@ def _guess(material: Material, firm: Firm) -> str:
 
 # ---- the reading ----
 
-_reading: Counter = Counter()  # readings that wait for an answer, by workspace; the API runs as one process
+# A reading is counted when it starts, so one that failed, or whose proposal was deleted since, still counts. The ones
+# of this process are counted here, by workspace, with when each began: so the ones that still wait for an answer are
+# in it too. The API runs as one process; what an earlier one read is counted from the runs it left (they go with a
+# deleted proposal).
+_began: dict[UUID | None, list[datetime]] = {}
 _reading_lock = threading.Lock()
+_SINCE = datetime.now(timezone.utc)  # when this process began to count
+
+
+def _read_before(session: Session, organization_id: UUID | None, day: datetime) -> int:
+    """Counted past what the caller can see, as every use of the plan is."""
+    run, proposal = AgentRun.__table__, Proposal.__table__
+    return session.connection().execute(
+        select(func.count()).select_from(run.join(proposal, proposal.c.id == run.c.proposal_id)).where(
+            proposal.c.organization_id == organization_id, run.c.agent_name == AGENT, run.c.created_at >= day,
+            run.c.created_at < _SINCE)).scalar_one()
 
 
 @contextmanager
 def _place(session: Session, organization_id: UUID | None):
-    """Whether the workspace may have one more reading today."""
-    # Counted past what the caller can see, as every use of the plan is.
-    run, proposal = AgentRun.__table__, Proposal.__table__
-    day = datetime.now(timezone.utc) - timedelta(days=1)
-    used = session.connection().execute(
-        select(func.count()).select_from(run.join(proposal, proposal.c.id == run.c.proposal_id)).where(
-            proposal.c.organization_id == organization_id, run.c.agent_name == AGENT, run.c.created_at >= day)).scalar_one()
+    """Whether the workspace may have one more reading today. One that may is counted at once, before the model is
+    asked, and stays counted whatever becomes of it (as price_suggest.place holds its place)."""
+    now = datetime.now(timezone.utc)
+    day = now - timedelta(days=1)
+    before = _read_before(session, organization_id, day) if day < _SINCE else 0
     with _reading_lock:
-        free = used + _reading[organization_id] < READS_PER_DAY
-        _reading[organization_id] += free
-    try:
-        yield free
-    finally:
-        with _reading_lock:
-            _reading[organization_id] -= free
-            if _reading[organization_id] <= 0:
-                del _reading[organization_id]
+        began = _began[organization_id] = [at for at in _began.get(organization_id, []) if at >= day]
+        free = before + len(began) < READS_PER_DAY
+        if free:
+            began.append(now)
+        elif not began:
+            del _began[organization_id]
+    yield free
 
 
 def _questions(settings, services: list[Campaign]) -> dict[str, dict]:
@@ -425,6 +446,14 @@ def _firm(session: Session, principal) -> Firm:
     person = getattr(principal, "person", None)
     return Firm(names={key for name in names if (key := _name_key(name))},
                 domains={host for host in (_domain(identity.website), _domain(getattr(person, "email", None))) if host})
+
+
+def _not_own_site(material: Material, firm: Firm) -> None:
+    """A person who typed their own firm's website: it says nothing about the client, and never names one."""
+    site = material.site
+    if site and (_domain(site.address) in firm.domains or _domain(site.host) in firm.domains or _name_key(site.name) in firm.names):
+        material.site = None
+        material.notes.append(OWN_SITE)
 
 
 def _message(material: Material, firm: Firm, services: list[Campaign], asked: dict[str, dict], client: str | None) -> str:
@@ -450,6 +479,7 @@ def read(session: Session, material: Material, principal, *, client: str | None 
     services = offerings.list_offerings(session)[:MAX_SERVICES]
     asked = {} if organization_id and auth.is_internal(organization_id) else _questions(get_org_settings(session, organization_id), services)
     firm = _firm(session, principal)
+    _not_own_site(material, firm)
     keys = {service.offering_key: service.id for service in services}
     user = _message(material, firm, services, asked, client)
     system = SYSTEM + json.dumps(Answer.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
@@ -631,24 +661,34 @@ def once(proposal_id: UUID):
         mine.set()
 
 
+def choice(session: Session, client_id: UUID | None, service_key: str | None) -> tuple[Client | None, Campaign | None]:
+    """The client and the service a person chose, of this workspace. Asked before the reading, so that a wrong one costs
+    none. LookupError: no such client here; a member's own private client is none for a proposal the team shares.
+    Refused: the service is not offered."""
+    client = session.get(Client, client_id) if client_id is not None else None
+    if client_id is not None and (client is None or client.membership_id is not None):
+        raise LookupError("Client not found")
+    try:
+        return client, offering_binding.resolve_offering(session, service_key) if service_key else None
+    except (LookupError, ValueError):
+        raise Refused("This service is not offered any more. Choose another one.") from None
+
+
 def make(session: Session, proposal_id: UUID, material: Material, found: Found | None, *, client_id: UUID | None = None,
          service_key: str | None = None, write: bool = False) -> Proposal:
     """The client, the proposal, its sources, its service with the price items, and the answers: all of it or nothing."""
     was_read, found = found is not None, found or Found(guess=_guess(material, _firm(session, None)))
     organization_id = organization_for(session, None)
-    if client_id is not None:
-        client, new = session.get(Client, client_id), False
-        if client is None:
-            raise LookupError("Client not found")
-    else:
+    _not_own_site(material, _firm(session, None))
+    client, service = choice(session, client_id, service_key)
+    new = False
+    if client is None:
         client, new = _client(session, found, material)
-    service = None
-    if key := service_key or found.service:
+    if service is None and found.service:
         try:
-            service = offering_binding.resolve_offering(session, key)
+            service = offering_binding.resolve_offering(session, found.service)
         except (LookupError, ValueError):
-            if service_key:
-                raise Refused("This service is not offered any more. Choose another one.") from None
+            pass
     proposal = Proposal(id=proposal_id, client_id=client.id, title=found.title or _plain_title(material, client.company_name))
     apply_creation_defaults(session, proposal, sent=set())
     contracts = proposal_contracts.creation_contracts(session, organization_id, sent_contract_ids=None, sent_msa_template=None,
@@ -737,6 +777,8 @@ def start_writing(session: Session, proposal: Proposal, *, pressed: bool = False
     open, and a plan without room is kept with its reason: then only another press (`pressed`) tries again. What was
     written already is never written a second time from here."""
     run = _run(session, proposal.id)
+    if run is None or not is_draft(proposal):  # what was sent is never written anew from here
+        return
     kept = _kept(run)
     if kept.job_id or not kept.write:
         return
@@ -778,7 +820,7 @@ def change(session: Session, proposal: Proposal, asked: IntakeChange) -> None:
         raise LookupError("This proposal was not made from a text")
     kept = _kept(run)
     alters = asked.model_fields_set - {"write"}
-    if alters and not is_draft(proposal):
+    if (alters or asked.write) and not is_draft(proposal):
         raise Locked(SENT_LOCK)
     if asked.client_id is not None or asked.client_name is not None:
         _change_client(session, proposal, kept, asked)

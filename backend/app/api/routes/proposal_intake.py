@@ -7,6 +7,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from northstar_auth import Principal
 from sqlalchemy.exc import IntegrityError
 
+from app.api import body_limit
 from app.api.deps import SessionDep
 from app.core.auth import Caller
 from app.models import Proposal
@@ -38,21 +39,28 @@ def start_from_what_you_have(request: Request, session: SessionDep,
     try:
         with proposal_intake.once(proposal_id):
             proposal = session.get(Proposal, proposal_id)
-            if proposal is None:
-                session.rollback()  # reading files and a website takes a while, and needs no database
+            if proposal is not None:  # the same press again: what is there is said, and nothing is started from here
+                return proposal_intake.view(session, proposal)
+            proposal_intake.choice(session, client_id, service_key)  # before anything is read: a wrong one costs no reading
+            session.rollback()  # reading files and a website takes a while, and needs no database
+            try:
+                # One file at a time is in memory, and the upload slot is held until all of them are parsed.
                 material = proposal_intake.gather(
                     text=text, brief=brief, brief_name=brief_name, address=website,
-                    files=[(file.filename or "document", file.file.read()) for file in files or []])
-                with runtime_resolver.bind_caller(request):
-                    found = proposal_intake.read(session, material, principal)
-                try:
-                    proposal = proposal_intake.make(session, proposal_id, material, found, client_id=client_id,
-                                                    service_key=service_key, write=write)
-                except IntegrityError:  # the same request was answered elsewhere in the meantime
-                    session.rollback()
-                    proposal = session.get(Proposal, proposal_id)
-                    if proposal is None:
-                        raise
+                    files=[(file.filename or "document", file.file.read) for file in files or []])
+            finally:
+                body_limit.files_read(request.scope)
+            with runtime_resolver.bind_caller(request):
+                found = proposal_intake.read(session, material, principal)
+            try:
+                proposal = proposal_intake.make(session, proposal_id, material, found, client_id=client_id,
+                                                service_key=service_key, write=write)
+            except IntegrityError:  # the same request was answered elsewhere in the meantime
+                session.rollback()
+                proposal = session.get(Proposal, proposal_id)
+                if proposal is None:
+                    raise
+                return proposal_intake.view(session, proposal)
             proposal_intake.start_writing(session, proposal, pressed=write)
             return proposal_intake.view(session, proposal)
     except generation_usage.GenerationLimitReached as exc:
