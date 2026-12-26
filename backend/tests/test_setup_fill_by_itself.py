@@ -534,12 +534,17 @@ def _mcp_tool():
         return import_module("proposer_mcp.tools.setup_source")
 
 
+def _posted(reader, path, more):
+    assert "?" not in path  # as our real client: it refuses a query in a path
+    return reader.client.post(f"/api/v1{path}", **more).json()
+
+
 def chat_says(reader, session, words, answers, *, plain):
     """One message to the chat, read and carried on as in the app, and told by the code of our MCP tool."""
     source = _mcp_tool()
     reader.answers = answers
     body = finish(reader.client, session, send(reader.client, texts=[words], fill_in="true", chat="words" if plain else "message"))
-    client = SimpleNamespace(post=lambda path, **more: reader.client.post(f"/api/v1{path}", **more).json())
+    client = SimpleNamespace(post=lambda path, **more: _posted(reader, path, more))
     return body, source._told(client, body, 1)
 
 
@@ -598,13 +603,17 @@ def test_a_message_in_the_chat_wins_over_an_earlier_text_and_brings_only_itself(
     reader.client.post(f"{ROOT}/{body['id']}/apply", json={"accept": [RATE], "edits": {}, "own": True})
     assert settings(db_session).commercial.default_billing_rate == 165
     tools = SimpleNamespace(tool=lambda: lambda made: setattr(tools, made.__name__, made))
-    _mcp_tool().register(tools, SimpleNamespace(post=lambda path, **more: reader.client.post(f"/api/v1{path}", **more).json()))
+    _mcp_tool().register(tools, SimpleNamespace(post=lambda path, **more: _posted(reader, path, more)))
     earlier = next(path for path, field in fields(body).items() if field["proposed"] == "Based in Austin")
     mine = [RATE, told["filled"][0]["path"]]
     done = tools.undo_filled_setup(body["id"], [*mine, earlier])
     assert done["undone"] == mine and [row["path"] for row in done["refused"]] == [earlier]
     now = settings(db_session)
     assert now.commercial == before.commercial and now.writer.facts == before.writer.facts == [*facts, "Based in Austin"]
+    # The same sentence once more after the undo: both count again.
+    body, told = chat_says(reader, db_session, words, said, plain=True)
+    assert [row["value"] for row in told["filled"]] == ["We have an office in Houston"] and [row["found"] for row in told["held"]] == ["$165 an hour"]
+    tools.undo_filled_setup(body["id"], [told["filled"][0]["path"]])
     # A longer text is no such statement: its rate is asked about, and the one that is saved stays.
     body, told = chat_says(reader, db_session, "Rates of the firm. Our rate is $170 an hour.",
                            {"services": {"commercial": {"default_billing_rate": quote(170, "Our rate is $170 an hour")}}}, plain=False)
