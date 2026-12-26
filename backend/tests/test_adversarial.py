@@ -4299,6 +4299,7 @@ def test_http_start_export_gate_report_and_deletion(env):
         assert held["terminal"] and held["revision_status"] == "held" and held["suggested_changes"] == 1
         assert "Status: held" in client.get(f"{base}/adversarial-reviews/{panel}/report").text  # "See them"
         assert [d["before_review_end"] for d in client.get(f"{base}/documents").json()] == [True]
+        assert [d["before_review_end"] for d in client.get(base).json()["documents"]] == [True]  # the page reads these
         used = client.post(f"{base}/adversarial-reviews/{panel}/revision/use")  # "Use them"
         assert used.status_code == 200 and used.json()["revision_status"] == "applied", used.text
         assert client.post(f"{base}/adversarial-reviews/{panel}/revision/use").status_code == 409  # once
