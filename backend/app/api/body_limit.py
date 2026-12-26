@@ -103,15 +103,24 @@ def intake_deadline(receive, seconds):
 
 
 class _Slot:
-    """A taken upload slot, given back once."""
+    """A taken upload slot. It is given back once however often that is asked, and can be taken again."""
 
     def __init__(self, slots) -> None:
         self.slots = slots
+        self.held = True
+        self.lock = threading.Lock()
 
     def release(self) -> None:
-        slots, self.slots = self.slots, None
-        if slots is not None:
-            slots.release()
+        with self.lock:
+            if self.held:
+                self.held = False
+                self.slots.release()
+
+    def take(self) -> bool:
+        with self.lock:
+            if not self.held:
+                self.held = self.slots.acquire(blocking=False)
+            return self.held
 
 
 def files_read(scope) -> None:
@@ -120,6 +129,14 @@ def files_read(scope) -> None:
     slot = scope.get(SLOT_KEY)
     if slot is not None:
         slot.release()
+
+
+def files_to_read(scope) -> None:
+    """Called by that route before it reads its files: a request that gave its upload slot back while it waited for
+    another one (files_read) takes one again, or is told that all are busy (503). One that still holds its slot keeps it."""
+    slot = scope.get(SLOT_KEY)
+    if slot is not None and not slot.take():
+        raise HTTPException(503, _BUSY, headers={"Retry-After": "10"})
 
 
 class UploadBodyLimit:

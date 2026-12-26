@@ -37,12 +37,14 @@ def start_from_what_you_have(request: Request, session: SessionDep,
         raise HTTPException(403, "A private draft is made from the form.")
     proposal_id = proposal_intake.proposal_id_for(session, principal, request_id)
     try:
-        with proposal_intake.once(proposal_id):
+        # A press that waits for the same one holds no upload slot meanwhile: it takes one again only to read files itself.
+        with proposal_intake.once(proposal_id, waiting=lambda: body_limit.files_read(request.scope)):
             proposal = session.get(Proposal, proposal_id)
             if proposal is not None:  # the same press again: what is there is said, and nothing is started from here
                 return proposal_intake.view(session, proposal)
             proposal_intake.choice(session, client_id, service_key)  # before anything is read: a wrong one costs no reading
             session.rollback()  # reading files and a website takes a while, and needs no database
+            body_limit.files_to_read(request.scope)
             try:
                 # One file at a time is in memory, and the upload slot is held until all of them are parsed.
                 material = proposal_intake.gather(

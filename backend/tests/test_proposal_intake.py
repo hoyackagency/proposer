@@ -529,3 +529,41 @@ def test_the_firms_own_website_is_never_its_client():
     proposal_intake._not_own_site(material, proposal_intake.Firm({"acme it"}, {"acme-it.com"}))
     assert material.site is None and material.notes == [proposal_intake.OWN_SITE]
     assert [given.kind for given in material.given] == ["text"]
+
+
+def test_a_press_that_waits_for_the_same_one_holds_no_upload_slot():
+    from starlette.exceptions import HTTPException
+
+    from app.api import body_limit
+
+    uploads = threading.BoundedSemaphore(1)
+    uploads.acquire()
+    scope = {body_limit.SLOT_KEY: body_limit._Slot(uploads)}
+    proposal_id, inside, done, seen = uuid4(), threading.Event(), threading.Event(), []
+
+    def first():
+        with proposal_intake.once(proposal_id):
+            inside.set()
+            done.wait(5)
+
+    def waiting():
+        body_limit.files_read(scope)
+        seen.append(uploads._value)
+        done.set()
+
+    thread = threading.Thread(target=first)
+    thread.start()
+    assert inside.wait(5)
+    with proposal_intake.once(proposal_id, waiting=waiting):
+        assert seen == [1]  # given back before the wait, and asked for once
+        body_limit.files_to_read(scope)  # the first one made nothing, so this one reads its files itself
+        assert uploads._value == 0
+    thread.join(5)
+    body_limit.files_read(scope)
+    body_limit.files_read(scope)
+    scope[body_limit.SLOT_KEY].release()
+    assert uploads._value == 1  # given back once, however many ways out asked for it
+    uploads.acquire()  # somebody else's upload
+    with pytest.raises(HTTPException) as busy:
+        body_limit.files_to_read(scope)
+    assert busy.value.status_code == 503 and uploads._value == 0

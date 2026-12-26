@@ -642,8 +642,9 @@ def proposal_id_for(session: Session, principal, request_id: UUID) -> UUID:
 
 
 @contextmanager
-def once(proposal_id: UUID):
-    """Holds the place of one request. A second press waits for the first one and then finds its proposal."""
+def once(proposal_id: UUID, waiting: Callable[[], None] | None = None):
+    """Holds the place of one request. A second press waits for the first one and then finds its proposal. `waiting` is
+    called once before it waits: there it gives back what it must not hold meanwhile (its upload slot)."""
     until = monotonic() + 3 * TIMEOUT_SECONDS
     while True:
         with _reading_lock:
@@ -651,6 +652,8 @@ def once(proposal_id: UUID):
             if running is None:
                 mine = _making[proposal_id] = threading.Event()
                 break
+        if waiting is not None:
+            waiting, _ = None, waiting()
         if not running.wait(max(0.0, until - monotonic())):
             raise Refused("This is still being read. Look in your list of proposals in a moment.")
     try:
